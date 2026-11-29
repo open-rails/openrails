@@ -300,15 +300,18 @@ type DeclaredSubscription struct {
 }
 
 // DeclaredTransactionRef is a provider transaction the source knows only by
-// its id and customer. Its provider's record gives its amount, date, outcome
-// and the subscription it belongs to; an approved charge no imported
-// subscription holds is recorded as the customer's payment, with no access.
-// NMI only.
+// its id and customer. Its provider's record gives its amount, date and
+// outcome. It belongs to the subscription the provider's record names, else
+// to the one RailSubscriptionID names; otherwise an approved charge is
+// recorded as the customer's payment, with no access. NMI only.
 type DeclaredTransactionRef struct {
 	SourceID      string     `json:"source_id,omitempty"`
 	Customer      CustomerID `json:"customer"`
 	PSP           PSPRef     `json:"psp,omitzero"`
 	TransactionID string     `json:"transaction_id"`
+	// RailSubscriptionID is the provider subscription the source recorded
+	// the charge on, omitted when it recorded none.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 }
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider

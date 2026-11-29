@@ -2226,6 +2226,7 @@ pkg openrails/billing, type DeclaredTransaction struct, Type string `json:"type,
 pkg openrails/billing, type DeclaredTransactionRef struct
 pkg openrails/billing, type DeclaredTransactionRef struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredTransactionRef struct, PSP PSPRef `json:"psp,omitzero"`
+pkg openrails/billing, type DeclaredTransactionRef struct, RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, SourceID string `json:"source_id,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type DeclineCause string

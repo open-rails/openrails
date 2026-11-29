@@ -1043,6 +1043,7 @@ export type DeclaredTransactionRef = {
   customer?: string
   psp?: PSPRef
   transaction_id?: string
+  rail_subscription_id?: string
 }
 
 export type DefaultPaymentMethod = {

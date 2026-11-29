@@ -19447,6 +19447,9 @@
           },
           "transaction_id": {
             "type": "string"
+          },
+          "rail_subscription_id": {
+            "type": "string"
           }
         }
       },
