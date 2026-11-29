@@ -284,7 +284,8 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 	}
 	action := fmt.Sprintf("the provider answers that it holds no %s subscription %s under this PSP's credentials. That is no evidence it ended: the id may be another account's, or the key may reach another gateway. Nothing is decided from the read; check the PSP's credentials and the subscription's id.",
 		sub.Rail, sub.RailSubscriptionID)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+	source := string(billing.ProposalSourceVerification)
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
 		FindingType: FindingProviderRecordAbsent, SubjectKey: "subscription:" + sub.ID.String(),
 		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err

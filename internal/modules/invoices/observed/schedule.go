@@ -572,6 +572,10 @@ const SourceUnpricedRenewal = "provider_unpriced_renewal"
 // unpriced renewal: no rail rebills less often than yearly.
 const unpricedRenewalCap = 366 * 24 * time.Hour
 
+// unpricedRenewalLead is how long after the paid-through a charge still
+// renews from it: a provider bills a cycle at or just before its boundary.
+const unpricedRenewalLead = 7 * 24 * time.Hour
+
 // unpricedRenewal is the bill of an approved provider renewal of a
 // subscription whose price its source did not record: the provider's amount
 // on a line naming the product alone, paying from the charge to the
@@ -592,10 +596,16 @@ func unpricedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	} else if err != nil && !db.IsNotFound(err) {
 		return Bill{}, err
 	}
-	product, one := sub.ProductID, 1
+	// A charge near the paid-through renews from it; one after a gap pays
+	// from the charge.
+	start := receipt.OccurredAt
+	if end := sub.CurrentPeriodEndsAt; end != nil && end.Before(next) && !end.Before(receipt.OccurredAt.Add(-unpricedRenewalLead)) {
+		start = end.UTC().Truncate(time.Microsecond)
+	}
+	product := sub.ProductID
 	return Bill{PSPID: sub.PspID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, Owner: string(sub.CollectionPolicy), Kind: "renewal",
 		SourceKind: SourceUnpricedRenewal, SourceKey: receipt.TransactionID, ProviderReference: sub.RailSubscriptionID,
 		Currency: moneyutil.NormalizeCurrency(receipt.Currency), Total: receipt.Amount,
-		PeriodStart: receipt.OccurredAt, PeriodEnd: next, DueAt: receipt.OccurredAt,
-		Lines: []Line{{ProductID: &product, Description: description, Quantity: &one, UnitAmount: receipt.Amount, Amount: receipt.Amount, ProviderAccessDefault: true}}}, nil
+		PeriodStart: start, PeriodEnd: next, DueAt: start,
+		Lines: []Line{{ProductID: &product, Description: description, UnitAmount: receipt.Amount, Amount: receipt.Amount, ProviderAccessDefault: true}}}, nil
 }

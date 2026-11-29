@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -25,6 +26,7 @@ import (
 func TestImportEvidence(t *testing.T) {
 	t.Run("OR-J55-S01/a-historical-sale-of-no-recorded-price-names-its-product-and-takes-its-usdc-amount-and-sender-from-the-chain", func(t *testing.T) {
 		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		pass := oneOffPrice(t, s.authorityWorld, "pass", 9_000_000, ptr(720))
 		product, err := s.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:access"}})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
@@ -49,7 +51,7 @@ func TestImportEvidence(t *testing.T) {
 				sale("windowed", windowed, map[string]any{"product": product.ID, "access_ends_at": ends}),
 				sale("unwindowed", unwindowed, map[string]any{"product": product.ID}),
 				sale("misdated", misdated, map[string]any{"product": product.ID}),
-				sale("both", windowed+"x", map[string]any{"product": product.ID, "price": "price_x"}),
+				sale("both", windowed+"x", map[string]any{"product": product.ID, "price": pass}),
 			}}))
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{"windowed", "unwindowed", "misdated"}, res.Imported, "%v", res.Reasons)
@@ -171,10 +173,12 @@ func TestImportEvidence(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND NOT period_start_known", landed.ID.UUID()), "the period's start is the import's derivation, recorded as one")
 
 		fleet := quietFleet(t, c.a.world)
-		catchUpsSettled(t, fleet)
-		require.Eventually(t, func() bool {
+		var jobErrors []string
+		refuted := assert.Eventually(t, func() bool {
+			jobErrors = catchUpErrors(t, fleet)
 			return c.count(t, "reconciliation_findings", "finding_type = 'life.import.runway_refuted' AND subject_key = $2", "subscription:"+landed.ID.UUID().String()) == 1
-		}, 20*time.Second, 20*time.Millisecond, "NMI's payments do not cover the runway")
+		}, 20*time.Second, 20*time.Millisecond)
+		require.True(t, refuted, "NMI's payments do not cover the runway (catch-up errors: %v)", jobErrors)
 		ended := onlySubscription(t, c.a.alpha, long.customer)
 		require.NotNil(t, ended.EndedAt)
 		require.WithinDuration(t, c.a.clock.Now(), *ended.EndedAt, time.Minute, "it ends where NMI's payments cover it, never before now")
@@ -427,7 +431,7 @@ func TestImportEvidence(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		subscriptionState(t, a, sub.ID, "canceled")
 		// Stripe, which has not heard of the cancel, bills the next period.
-		a.clock.Advance(32 * 24 * time.Hour)
+		a.clock.Advance(time.Minute)
 		stripe.RenewSubscription(remote, true)
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
@@ -465,4 +469,21 @@ func TestImportEvidence(t *testing.T) {
 		require.Zero(t, auto, "nothing is refunded automatically")
 		require.NotZero(t, stops, "the member's Stripe subscription is stopped")
 	})
+}
+
+// catchUpErrors are the errors the PSP catch-up jobs recorded, for a failure
+// message.
+func catchUpErrors(t *testing.T, fleet *river.Client[pgx.Tx]) []string {
+	t.Helper()
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_catch_up").First(50))
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var out []string
+	for _, j := range jobs.Jobs {
+		for _, e := range j.Errors {
+			out = append(out, e.Error)
+		}
+	}
+	return out
 }
