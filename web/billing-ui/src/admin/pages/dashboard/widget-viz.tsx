@@ -1,5 +1,6 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
-// Viz renderers: kpi (value, change and sparkline), stat, line/area/bar
+// Viz renderers: kpi (value, change and sparkline), forecast (a figure and
+// the chain that reaches it), stat, line/area/bar
 // (shadcn chart on recharts), donut, table. Input is the raw tabular metrics
 // result; nothing re-queries client-side. Direction and thresholds come from
 // the registry, so any measure draws.
@@ -131,6 +132,8 @@ function WidgetVizBody({
           registry={registry}
         />
       )
+    case "forecast":
+      return <ForecastViz result={result} currency={currency} />
     case "stat":
       return <StatViz result={result} currency={currency} registry={registry} />
     case "line":
@@ -345,6 +348,109 @@ function KpiViz({
       ) : null}
       {line && series && line.data.length > 1 ? (
         <Sparkline data={line.data} dataKey={series.key} thresholds={levels} />
+      ) : null}
+    </div>
+  )
+}
+
+// ForecastViz is the first measure's figure over the result's range, then
+// the chain of the query's other measures that reaches it, each cell as the
+// result gives it: MRR, after scheduled cancels (CMRR), due in the window,
+// after expected cancels and failed payments; then the months the rates
+// read. A measure the chain has no words for reads by its name.
+function ForecastViz({
+  result,
+  currency: fallback,
+}: {
+  result: MetricsResult
+  currency?: string
+}) {
+  const { text: adminText } = useAdminUI()
+  const units = useUnits()
+  const idx = indexColumns(result.columns)
+  const [figure, ...steps] = idx.measures
+  if (!figure) return <Empty label={adminText("no measure")} />
+  const row = result.rows[0]
+  const currency = row ? rowCurrency(row, idx, fallback) : fallback
+  const cell = (name: string) => {
+    const m = idx.measures.find((x) => x.name === name)
+    return m && row ? row[m.index] : null
+  }
+  const shown = (name: string, unit?: string) =>
+    formatMeasure(cell(name), unit, currency, units)
+  const day = (iso: string) =>
+    new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      timeZone: result.timezone ?? "UTC",
+    })
+  const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
+  const rate = (name: string) => idx.measures.some((m) => m.name === name)
+  const chain: string[] = []
+  for (const step of steps) {
+    switch (step.name) {
+      case "mrr":
+        chain.push(`${adminText("MRR")} ${shown("mrr", step.unit)}`)
+        break
+      case "cmrr":
+        chain.push(
+          `${shown("cmrr", step.unit)} ${adminText("after scheduled cancels (CMRR)")}`
+        )
+        break
+      case "renewals_due":
+        chain.push(
+          `${shown("renewals_due", step.unit)} ${adminText("due by")} ${day(last(result.range.to))}`
+        )
+        break
+      case "expected_cancel_rate":
+      case "expected_rebill_rate":
+        break
+      default:
+        chain.push(`${measureLabel(step.name)} ${shown(step.name, step.unit)}`)
+    }
+  }
+  const cancels = cell("expected_cancel_rate")
+  const paid = cell("expected_rebill_rate")
+  const value = shown(figure.name, figure.unit)
+  if (rate("expected_cancel_rate") && rate("expected_rebill_rate")) {
+    chain.push(
+      `${value} ${adminText("after expected cancels")} (${formatMeasure(cancels, "ratio")}) ${adminText("and failed payments")} (${
+        paid === null ? "—" : formatMeasure(1 - Number(paid), "ratio")
+      })`
+    )
+  }
+  const period = idx.measures
+    .map((m) => result.columns[m.index]?.period)
+    .find(Boolean)
+  return (
+    <div className="flex h-full flex-col justify-between gap-1">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl">
+          {value}
+        </span>
+        {result.rows.length > 1 ? (
+          <span className="text-xs text-muted-foreground">
+            +{result.rows.length - 1}
+            <AdminMessage id={" more"} />
+          </span>
+        ) : null}
+      </div>
+      {chain.length > 0 ? (
+        <p className="text-xs text-muted-foreground tabular-nums" data-chain>
+          {chain.join(" → ")}
+        </p>
+      ) : null}
+      {period ? (
+        <p className="text-[0.6875rem] text-muted-foreground" data-period>
+          {cell(figure.name) === null ? (
+            <AdminMessage id={"Not enough history for the rates in "} />
+          ) : (
+            <AdminMessage
+              id={"Cancel rate per month and renewals paid after retries, "}
+            />
+          )}
+          {day(period.from)} – {day(last(period.to))}
+        </p>
       ) : null}
     </div>
   )

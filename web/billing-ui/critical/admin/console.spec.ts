@@ -228,6 +228,16 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ])
     await expect(page.getByRole("heading", { name: section })).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
+  // The overview leads with the renewals it expects and the chain from MRR
+  // that reaches them, then churn by its two causes.
+  const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
+  await expect(forecast.locator("[data-chain]")).toContainText(
+    /^MRR .+ → .+ after scheduled cancels \(CMRR\) → .+ due by .+ → .+ after expected cancels \(.+\) and failed payments \(.+\)$/
+  )
+  await expect(forecast.locator("[data-period]")).toBeVisible()
+  for (const tile of ["kpi-voluntary-churn", "kpi-involuntary-churn"])
+    await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
+  await expect(page.locator('[data-widget="kpi-mrr"]')).toHaveCount(0)
   await expect(
     page
       .locator('[data-widget="cash-by-psp"]')

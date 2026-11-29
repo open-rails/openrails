@@ -3498,6 +3498,21 @@
       "name": "accounting.basis cash leads the overview with cash collected and the accrual default with recognised revenue, both bases answering on either; a balance read across accounts is refused with dimension_required; the migration drops saved widgets naming outstanding_credit_liability, outstanding_owed, stream or credits_sold by customer, and deletes a layout it empties"
     },
     {
+      "id": "OR-J53-S13",
+      "journey": "J53",
+      "name": "Alice holds two $10 monthly plans and Bob one; an hour apart Alice cancels one at its period's end, Bob cancels his, the merchant schedules Alice's other down to $4 at its renewal, and Bob resumes: MRR stays $30 while committed MRR read at each instant is $30, $20, $10, $4 and $14, what was committed as known then, by currency too"
+    },
+    {
+      "id": "OR-J53-S14",
+      "journey": "J53",
+      "name": "Three $10 monthly subscribers two days before the three calendar months before the range: one cancels at period end (a voluntary monthly cancel rate of 1 - (2/3)^(1/3)), one renews three times, one's renewal declines and is lost (a rebill rate of 3/4); a fourth subscribes five days before and cancels: the renewals due in the next 30 days are the one renewal, expected renewal revenue is it times both rates, each rate's column names the three months it read, committed MRR leaves out the pending cancel, and the overview leads with the same query"
+    },
+    {
+      "id": "OR-J53-S15",
+      "journey": "J53",
+      "name": "A saved layout of the earlier overview (MRR first, one churn rate) that someone only moved takes the new top row exactly as the overview gives it today, once; one with a widget someone added, or with its MRR tile renamed, is kept as saved"
+    },
+    {
       "id": "OR-J43-S01",
       "journey": "J43",
       "name": "A catalog edit and its history entry commit together, and a refused edit rolls both back"

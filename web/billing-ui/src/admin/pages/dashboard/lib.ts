@@ -439,3 +439,50 @@ export function funnelSteps(
   })
   return steps
 }
+
+// SHOWN_CHURN are the churn types the overview's churn tiles show; the
+// caption names the rest.
+const SHOWN_CHURN = ["voluntary", "involuntary"]
+
+// churnSplitQuery is a churn tile's query by churn_type and unfiltered by
+// it, for its caption; null for any other widget.
+export function churnSplitQuery(
+  viz: string,
+  query: QueryMetricsParams
+): QueryMetricsParams | null {
+  if (
+    viz !== "kpi" ||
+    query.measures.length !== 1 ||
+    query.measures[0] !== "subscriber_churn_rate" ||
+    !query.filters?.churn_type
+  )
+    return null
+  const filters = { ...query.filters }
+  delete filters.churn_type
+  return {
+    ...query,
+    filters,
+    by: [...(query.by ?? []), "churn_type"],
+    compare: undefined,
+  }
+}
+
+// otherChurn is the churn of the types neither churn tile shows, each with
+// its rate, when not zero: an unknown cause, chargebacks.
+export function otherChurn(
+  result: MetricsResult | undefined
+): { type: string; rate: number }[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const dim = idx.dims.find((d) => d.name === "churn_type")
+  const rate = idx.measures[0]
+  if (!dim || !rate) return []
+  const out: { type: string; rate: number }[] = []
+  for (const row of result.rows) {
+    const type = String(row[dim.index] ?? "")
+    const value = Number(row[rate.index] ?? 0)
+    if (!SHOWN_CHURN.includes(type) && value > 0)
+      out.push({ type, rate: value })
+  }
+  return out
+}

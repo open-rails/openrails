@@ -17,7 +17,7 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 			}
 			first := map[billing.AccountingBasis]string{billing.AccountingAccrual: "recognized_revenue", billing.AccountingCash: "cash"}[basis]
 			if p.Subscriptions || Empty(p) {
-				first = "mrr"
+				first = "expected_renewal_revenue"
 			}
 			if widgets[0].Query.Measures[0] != first {
 				t.Errorf("%+v %s: the overview starts with %s", p, basis, widgets[0].ID)

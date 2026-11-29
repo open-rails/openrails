@@ -26,6 +26,7 @@ sql:
       - "internal/migrate/postgres/0021_readonly_by_default.up.sql"
       - "internal/migrate/postgres/0022_pending_action_approvals.up.sql"
       - "internal/migrate/postgres/0023_provider_ended.up.sql"
+      - "internal/migrate/postgres/0024_forward_revenue.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

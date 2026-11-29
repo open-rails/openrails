@@ -990,7 +990,7 @@
       "type MeterRateCard struct {\n\tProductID  ProductID           `json:\"product_id\"`\n\tProductKey string              `json:\"product_key\"`\n\tFilter     map[string][]string `json:\"filter\"`\n\tPrice      catalog.RatePrice   `json:\"price\"`\n\tAllowance  *catalog.Allowance  `json:\"allowance\"`\n\tCreatedAt  time.Time           `json:\"created_at\"`\n\tUpdatedAt  time.Time           `json:\"updated_at\"`\n}",
       "type MeterRateCardParams struct {\n\tProductID ProductID           `json:\"product_id\"`\n\tFilter    map[string][]string `json:\"filter,omitempty\"`\n\tPrice     catalog.RatePrice   `json:\"price\"`\n\tAllowance *catalog.Allowance  `json:\"allowance,omitempty\"`\n}",
       "type MetricsClass string",
-      "type MetricsColumn struct {\n\tName string `json:\"name\"`\n\tKind string `json:\"kind\"`\n\tUnit string `json:\"unit,omitempty\"`\n}",
+      "type MetricsColumn struct {\n\tName   string              `json:\"name\"`\n\tKind   string              `json:\"kind\"`\n\tUnit   string              `json:\"unit,omitempty\"`\n\tPeriod *MetricsResultRange `json:\"period,omitempty\"`\n}",
       "type MetricsDimension struct {\n\tName        string   `json:\"name\"`\n\tDescription string   `json:\"description\"`\n\tValues      []string `json:\"values,omitempty\"`\n}",
       "type MetricsDirection string",
       "type MetricsExample struct {\n\tIntent string             `json:\"intent\"`\n\tQuery  QueryMetricsParams `json:\"query\"`\n}",

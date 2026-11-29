@@ -89,6 +89,7 @@ function labelRoom(widgets: Widget[], font: string): number {
 }
 
 type Kind = "tile" | "chart" | "heading"
+// A forecast reflows with the charts: its chain needs their width.
 const kindOf = (widget: Widget): Kind =>
   widget.viz === "heading" ? "heading" : isTile(widget) ? "tile" : "chart"
 
@@ -136,6 +137,7 @@ function balancedColumns(count: number, width: number, min: number) {
 function reflowHeight(widget: Widget): string {
   if (widget.viz === "heading") return "h-9"
   if (widget.viz === "kpi") return "h-[164px]"
+  if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
 // The loading skeleton's rows: auto-fit, so a few placeholders spread over

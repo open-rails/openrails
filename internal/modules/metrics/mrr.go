@@ -212,20 +212,25 @@ WHERE ` + strings.Join(append([]string{"mv.inr", "NOT mv.fresh"}, ctWhere...), "
 	return stmt{family: FamMRRBase, sql: sql, args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
 }
 
-// compileTrailing is LTV's churn: per bucket (the range's end without
-// time), the three months ending at its end. The base is the customers with
-// MRR at the window's start less those a correction took out in it, the
-// churn the base's: an event counts when its run began before the window
-// (its customer's latest gain from none within the rows read, none read
-// being before them all).
-func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+// compileTrailing is churn over a window per bucket (the range's end
+// without time): LTV's, the three months ending at the bucket's end, or a
+// forecast's (prior), the three months before the range. The base is the
+// customers with MRR at the window's start less those a correction took out
+// in it, the churn the base's: an event counts when its run began before the
+// window (its customer's latest gain from none within the rows read, none
+// read being before them all).
+func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior bool) (stmt, error) {
 	labels := []time.Time{plan.To}
 	if plan.HasTime {
 		labels = plan.Buckets
 	}
 	starts, ends := make([]time.Time, len(labels)), make([]time.Time, len(labels))
 	for i, l := range labels {
-		starts[i], ends[i] = trailingWindow(plan, l)
+		if prior {
+			starts[i], ends[i] = priorWindow(plan)
+		} else {
+			starts[i], ends[i] = trailingWindow(plan, l)
+		}
 	}
 	uniq := slices.Clone(starts)
 	sort.Slice(uniq, func(i, j int) bool { return uniq[i].Before(uniq[j]) })
@@ -252,13 +257,13 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt,
 		sel = append(sel, l.Expr+" AS m_"+l.Name)
 	}
 	sql := `WITH mv AS (
-  SELECT m.currency, m.kind, m.logo_delta, m.occurred_at,
+  SELECT m.currency, m.kind, m.logo_delta, m.voluntary, m.occurred_at,
          max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id, m.currency ORDER BY m.occurred_at, m.id
            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS began
   FROM billing.mrr_movements m
   WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + b.arg(uniq[0]) + ` AND m.occurred_at < ` + b.arg(hi) + currency + `
 ), ev AS (
-  SELECT mv.currency, mv.kind, mv.logo_delta, mv.occurred_at, mv.began FROM mv WHERE mv.kind IN ('churn', 'correction')
+  SELECT mv.currency, mv.kind, mv.logo_delta, mv.voluntary, mv.occurred_at, mv.began FROM mv WHERE mv.kind IN ('churn', 'correction')
 ), g AS (
   SELECT m.currency, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
   FROM billing.mrr_movements m
@@ -320,6 +325,74 @@ FROM (
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
 	return stmt{family: FamScheduled, sql: sql, args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
+}
+
+// compileCommitted is what was scheduled by each edge to leave after it.
+// While a cancel decision of a subscription is open (made before the edge,
+// not reversed before it) its MRR there counts: its lines before the edge,
+// summed as events (each line from the later of it and the decision, less
+// at the reversal) before each edge. While a downgrade of it is pending
+// (created before the edge, neither applied nor canceled before it) and no
+// cancel is, what its MRR there exceeds the target's by counts, read at each
+// edge. A blocked or skipped migration move never counts.
+func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+	if len(leaves) != 1 || leaves[0].Name != "committed_loss" {
+		return stmt{}, fmt.Errorf("metrics: committed compiles committed_loss alone (registry bug)")
+	}
+	edges := snapshotEdges(plan, leaves)
+	b := &binder{}
+	m, e := b.arg(merchantID), b.arg(edges)
+	first, last, asOf := b.arg(edges[0]), b.arg(edges[len(edges)-1]), b.arg(plan.AsOf)
+	lines, changes := "", ""
+	if f := plan.Filters["currency"]; f != nil {
+		in := b.arg(f)
+		lines, changes = " AND l.currency = ANY("+in+")", " AND p.currency = ANY("+in+")"
+	}
+	sel, from, own := "e.edge AS bucket", "unnest("+e+"::timestamptz[]) WITH ORDINALITY AS e(edge, k)", ""
+	if slices.Contains(plan.Dims, "currency") {
+		sel += ", cur.currency AS dim_currency"
+		from += "\nCROSS JOIN (SELECT currency FROM g UNION SELECT currency FROM d) cur"
+		own = " AND x.currency = cur.currency"
+	}
+	sql := `WITH l AS MATERIALIZED (
+  SELECT l.subscription_id, l.currency, l.occurred_at, l.delta
+  FROM billing.mrr_movement_lines l
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
+), c AS MATERIALIZED (
+  SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
+  FROM billing.subscription_cancellations sc
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + last + ` AND sc.decided_at <= ` + asOf + `
+), g AS (
+  SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
+  FROM c JOIN l ON l.subscription_id = c.subscription_id
+  CROSS JOIN LATERAL (VALUES (greatest(c.decided_at, l.occurred_at), l.delta), (c.reversed_at, -l.delta)) v(at, amount)
+  WHERE v.at IS NOT NULL AND v.at <= ` + asOf + ` AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
+  GROUP BY 1, 2
+), ch AS (
+  SELECT x.id, x.subscription_id, x.created_at, COALESCE(x.applied_at, x.canceled_at) AS closed_at, p.currency,
+         billing.price_mrr(p, COALESCE(x.quantity, s.quantity)) AS target
+  FROM billing.scheduled_changes x
+  JOIN billing.subscriptions s ON s.merchant_id = x.merchant_id AND s.id = x.subscription_id
+  JOIN billing.prices p ON p.merchant_id = x.merchant_id AND p.id = x.price_id
+  WHERE x.merchant_id = ` + m + ` AND x.status IN ('scheduled', 'applied', 'canceled') AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + `
+    AND (x.status = 'scheduled' OR COALESCE(x.applied_at, x.canceled_at) >= ` + first + `)` + changes + `
+), d AS (
+  SELECT v.k, v.currency, greatest(v.level - v.target, 0) AS amount
+  FROM (
+    SELECT e.k, ch.id, ch.currency, ch.target, sum(l.delta) AS level
+    FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)
+    JOIN ch ON ch.created_at < e.edge AND (ch.closed_at IS NULL OR ch.closed_at >= e.edge)
+    JOIN l ON l.subscription_id = ch.subscription_id AND l.currency = ch.currency AND l.occurred_at < e.edge
+    WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.subscription_id = ch.subscription_id AND c.decided_at < e.edge
+      AND (c.reversed_at IS NULL OR c.reversed_at >= e.edge))
+    GROUP BY e.k, ch.id, ch.currency, ch.target
+  ) v
+)
+SELECT ` + sel + `,
+       (COALESCE((SELECT sum(x.amount) FROM g x WHERE x.k < e.k` + own + `), 0)
+        + COALESCE((SELECT sum(x.amount) FROM d x WHERE x.k = e.k` + own + `), 0))::bigint AS m_committed_loss
+FROM ` + from
+	return stmt{family: FamCommitted, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
 // compileCohort reads the movements by the cohort month (their cohort_at)
