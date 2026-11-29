@@ -237,6 +237,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CancelFeedback:        s.CancelFeedback,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
+		ProviderEndedAt:       s.ProviderEndedAt,
 		Metadata:              s.GatewayResponse,
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,

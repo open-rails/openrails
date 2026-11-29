@@ -1134,7 +1134,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			return errors.New("resume membership: accepted customer or collection ownership changed")
 		}
 		if !Resumable(subscription, now) {
-			return fmt.Errorf("resume membership: subscription %s is not resumable", subscription.ID)
+			return ErrNotResumable
 		}
 
 		if CardSubscription(subscription) {

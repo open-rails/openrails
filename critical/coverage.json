@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 972,
+  "scenario_count": 974,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -567,6 +567,16 @@
       "id": "OR-J17-S21",
       "journey": "J17",
       "name": "A replacement membership of the same product or tier group refunds a canceled subscription's late renewal charge without another period or changes to the replacement"
+    },
+    {
+      "id": "OR-J17-S22",
+      "journey": "J17",
+      "name": "A customer's cancel of a past-due Stripe subscription ends it at Stripe now (one DELETE), keeps access to the period end and is not resumable: the cancel answer says so, and the customer's and the merchant's resume are refused before and after Stripe ends it, committing nothing"
+    },
+    {
+      "id": "OR-J17-S23",
+      "journey": "J17",
+      "name": "A Stripe cancel taken while the subscription was paid up that finds it delinquent at Stripe makes the cancel final before it ends it (one DELETE): the subscription reads not resumable and its resume is refused, committing nothing"
     },
     {
       "id": "OR-J18-S01",
@@ -2966,7 +2976,7 @@
     {
       "id": "OR-J42-S17",
       "journey": "J42",
-      "name": "A subscription at risk for its status canceled at period end adds its MRR and stays at risk until the end, its case written closed churned, voluntary, at the end; a resume reopens the same case; canceled again, the end closes it with nothing run"
+      "name": "A past-due Stripe subscription canceled by its customer is ended at Stripe now, adds its MRR and stays at risk until its period end, its case written closed churned, voluntary, at the end, none of it changed by Stripe ending it; a resume is refused and the end closes the case with nothing run"
     },
     {
       "id": "OR-J42-S18",

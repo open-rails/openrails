@@ -61,9 +61,10 @@ const stripeCancelDenialMaxAttempts = 3
 //     won dispute that restores it supersedes the intent.
 //   - execute: read first. Gone, canceled, or an active subscription already
 //     set to cancel at period end is success. A paid-up subscription is set to
-//     cancel at period end (reversible, and it never bills again); a
-//     delinquent one is ended now, which also stops retries of its open
-//     invoice.
+//     cancel at period end (reversible, and it never bills again); one whose
+//     cancel was final, or delinquent at Stripe, is ended now, which also
+//     stops retries of its open invoice. Before it is ended its cancel is made
+//     final, so no resume is answered for a subscription Stripe ended.
 //   - an uncertain write is resolved by the verifier's read, never resent blind.
 type StripeCancelHandler struct {
 	DB      *db.DB
@@ -117,8 +118,19 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 	}
 
 	method, form, op := http.MethodDelete, url.Values(nil), "end"
-	if rec.Status == "active" || rec.Status == "trialing" {
+	switch {
+	case sub.ProviderEndedAt == nil && (rec.Status == "active" || rec.Status == "trialing"):
 		method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
+	case sub.ProviderEndedAt == nil:
+		ended, err := h.DB.Gen(ctx).MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
+			At: timeutil.FirstClock(h.Clock).Now().UTC(), ID: sub.ID, MerchantID: sub.MerchantID,
+		})
+		if err != nil {
+			return Retryable("make the cancel final before Stripe ends it: " + err.Error())
+		}
+		if ended == 0 {
+			return Retryable("the subscription is no longer canceled; Stripe is not told to end it")
+		}
 	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
