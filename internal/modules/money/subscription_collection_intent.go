@@ -156,7 +156,7 @@ func (h *SubscriptionCollectionHandler) submissionHeld(ctx context.Context, in g
 	if h.Config == nil {
 		return "engine execution mode is not configured"
 	}
-	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.Origin(in.Origin)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, intents.ActingOrigin(in)); blocked {
 		return reason
 	}
 	if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {

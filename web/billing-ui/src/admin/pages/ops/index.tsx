@@ -5,7 +5,7 @@ import * as React from "react"
 
 import { useForm } from "@tanstack/react-form"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useSearchParams } from "#orck/admin/router"
+import { Link, Navigate, useSearchParams } from "#orck/admin/router"
 
 import { StatusBadge } from "#orck/admin/components/status-badge"
 import { Badge } from "#orck/admin/components/ui/badge"
@@ -44,10 +44,15 @@ import {
   useMerchantConfig,
   useMerchantConfigUpdates,
   useMetrics,
+  usePendingActions,
 } from "#orck/admin/lib/capabilities"
 
+// Ops lands on the findings; one who holds only pending actions lands there.
 export function OpsPage() {
-  return useMerchantConfig() ? <FindingsTab /> : null
+  const config = useMerchantConfig()
+  const pending = usePendingActions()
+  if (config) return <FindingsTab />
+  return pending ? <Navigate to="/ops/pending-actions" replace /> : null
 }
 
 const severityTone: Record<string, string> = {

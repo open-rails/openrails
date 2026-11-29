@@ -1283,7 +1283,7 @@ type BillingNotificationIssueRevision struct {
 	SourceEvent *uuid.UUID
 }
 
-// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator's cancel of one that never ran; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold or a cancel commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
+// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator's approval or cancel of one waiting; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold, an approval or a cancel commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
 type BillingOperationLog struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1838,6 +1838,10 @@ type BillingProviderIntent struct {
 	DestructiveActionID *uuid.UUID
 	// The attempt the destructive-volume breaker last admitted to the provider, set under its lock before the call. An in_flight intent counts against the breaker's budget only while this is its current attempt: a claim alone sends nothing.
 	SentAttempt *int32
+	// When a person approved this system-origin operation; it then executes as a person's request (under a limited write posture, and not held by held rebills). NULL until approved. The approval and its reason are an operations-history entry.
+	ApprovedAt *time.Time
+	// Who approved this system-origin operation, as the operations history names a staff actor. NULL until approved.
+	ApprovedBy *string
 }
 
 // Provider observations: each rebill a CCBill DataLink read listed, first listed at listed_at: its transaction id and subscription id without leading zeros, and the amount as DataLink states it. A callback-recorded rebill no read lists under its subscription is raised as pull.charge.unconfirmed. Retention: rows are deleted 90 days after listed_at.

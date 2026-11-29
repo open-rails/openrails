@@ -24,6 +24,7 @@ sql:
       - "internal/migrate/postgres/0019_operation_log_delete_guard.up.sql"
       - "internal/migrate/postgres/0020_no_blind_deletes.up.sql"
       - "internal/migrate/postgres/0021_readonly_by_default.up.sql"
+      - "internal/migrate/postgres/0022_pending_action_approvals.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

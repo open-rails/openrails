@@ -16,6 +16,7 @@ import type {
   DestructiveHold,
   Finding,
   FindingResolution,
+  Forecast,
   ListPage,
   MerchantConfigurationState,
   MerchantControls,
@@ -24,6 +25,10 @@ import type {
   Payment,
   PaymentAttempt,
   PaymentMethod,
+  PendingAction,
+  PendingActionDecision,
+  PendingActionDecisionParams,
+  PendingActionFilter,
   Price,
   PriceKeyMovement,
   Product,
@@ -606,6 +611,35 @@ export function createEndpoints(client: AdminClient) {
       { method: "POST", body: { reason } }
     )
 
+  // --- Forecast and pending actions ---
+
+  // getForecast is what the merchant's controls hold now, computed as if they
+  // were open; it writes nothing.
+  const getForecast = (signal?: AbortSignal) =>
+    api<Forecast>("/merchant/forecast", { signal })
+
+  const listPendingActions = (
+    filter: PendingActionFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<PendingAction>>("/merchant/pending-actions", {
+      query: { ...filter, approved: filter.approved ?? undefined, ...page },
+      signal,
+    })
+
+  // decidePendingActions approves or denies the ids, or a filter's set with
+  // the count it expects (409 expected_count_mismatch otherwise). A person
+  // only; a dry run decides nothing.
+  const decidePendingActions = (
+    decision: "approve" | "deny",
+    body: PendingActionDecisionParams
+  ) =>
+    api<PendingActionDecision>(`/merchant/pending-actions/${decision}`, {
+      method: "POST",
+      body,
+    })
+
   // --- Settings ---
 
   const getMerchantConfiguration = (signal?: AbortSignal) =>
@@ -759,6 +793,9 @@ export function createEndpoints(client: AdminClient) {
     resolveFinding,
     listDestructiveHolds,
     clearDestructiveHold,
+    getForecast,
+    listPendingActions,
+    decidePendingActions,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,

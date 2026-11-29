@@ -65,11 +65,8 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if s == nil || s.db == nil {
 		return fmt.Errorf("intent ledger unavailable for provider cancel scheduling")
 	}
-	if sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "" {
-		return nil
-	}
-	nmi := rails.RemoteDeleteOnTerminalCancel(sub.Rail)
-	if !nmi && sub.Rail != models.RailCCBill && !StripeOwned(sub) {
+	intentType, ok := ProviderCancelType(sub)
+	if !ok {
 		return nil
 	}
 	at := now
@@ -80,10 +77,10 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 	if err := s.db.Gen(ctx).MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at}); err != nil {
 		return fmt.Errorf("hold slot for provider stop: %w", err)
 	}
-	switch {
-	case nmi:
+	switch intentType {
+	case TypeNMIDeleteSubscription:
 		return s.ScheduleNMIDelete(ctx, sub.CustomerID.String(), sub.ID, at)
-	case sub.Rail == models.RailCCBill:
+	case TypeCCBillCancelSubscription:
 		return s.enqueue(ctx, sub, TypeCCBillCancelSubscription, CCBillCancelIdempotencyKey(sub.ID),
 			CCBillCancelPayload{UserID: sub.CustomerID.String(), RailSubscriptionID: sub.RailSubscriptionID}, now)
 	default:
@@ -94,6 +91,23 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 		return s.enqueue(ctx, sub, TypeStripeCancelSubscription, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt),
 			StripeCancelPayload{RailSubscriptionID: sub.RailSubscriptionID}, now)
 	}
+}
+
+// ProviderCancelType is the intent ScheduleProviderCancel queues to stop
+// sub's provider schedule: an NMI delete, a CCBill cancel or a Stripe cancel;
+// ok is false when no provider schedule bills it.
+func ProviderCancelType(sub *models.Subscription) (string, bool) {
+	switch {
+	case sub == nil || strings.TrimSpace(sub.RailSubscriptionID) == "":
+		return "", false
+	case rails.RemoteDeleteOnTerminalCancel(sub.Rail):
+		return TypeNMIDeleteSubscription, true
+	case sub.Rail == models.RailCCBill:
+		return TypeCCBillCancelSubscription, true
+	case StripeOwned(sub):
+		return TypeStripeCancelSubscription, true
+	}
+	return "", false
 }
 
 // enqueue writes one remote-cancel intent, addressed to the PSP account that

@@ -1362,6 +1362,61 @@ func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, param
 	return &out, nil
 }
 
+// GetForecast is everything OpenRails would do for the merchant at params.At
+// (now when none) were its writes full, its rebills released and its
+// destructive actions armed, computed from its current data without writing
+// anything: the charges, ends, provider writes, messages and changes the
+// billing pass would decide and the provider operations already queued, each
+// with what would still hold it and the controls that hold it now, and
+// totals per category and currency.
+func (c *Client) GetForecast(ctx context.Context, params billing.ForecastParams) (*billing.Forecast, error) {
+	var out billing.Forecast
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/forecast", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPendingActions pages the merchant's provider operations that have not
+// run, oldest first, each with the merchant's controls that hold it (its
+// blockers) and whether a person may approve or deny it; params filter them.
+func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingActionListParams) (*billing.ListPage[billing.PendingAction], error) {
+	var out billing.ListPage[billing.PendingAction]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApprovePendingActions makes each waiting system operation the params name
+// the approver's request, recorded with its reason in the operations
+// history: it runs under limited writes at once, is no longer held by held
+// rebills, and under readonly runs only once writes are above readonly;
+// destructive arming still holds a destructive one. A filtered approval
+// names the number it approves (Expect); DryRun reports it and changes
+// nothing. Only a person signed in, or the in-process host, approves.
+func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DenyPendingActions cancels each operation the params name that never
+// reached its provider, recorded with its reason in the operations history,
+// as CancelProviderIntents does; one in flight, unknown, past its submission
+// or a collection is left and reported as skipped. A filtered denial names
+// the number it denies (Expect); DryRun reports it and changes nothing. Only
+// a person signed in, or the in-process host, denies.
+func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListProvisioningTokens lists the merchant's provisioning tokens, oldest
 // first; their secrets are never read back.
 func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error) {

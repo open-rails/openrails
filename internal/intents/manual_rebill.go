@@ -83,7 +83,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if h.Config == nil {
 		return Parked("rebill execution mode is not configured")
 	}
-	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, Origin(in.Origin)); blocked {
+	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, ActingOrigin(in)); blocked {
 		return Parked(reason)
 	}
 	if reason := RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {

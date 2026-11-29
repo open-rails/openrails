@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 965,
+  "scenario_count": 969,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -4827,6 +4827,26 @@
       "id": "OR-J06-S92",
       "journey": "J06",
       "name": "A Stripe write that names no merchant is refused before the wire; the merchant's own write goes out"
+    },
+    {
+      "id": "OR-J06-S93",
+      "journey": "J06",
+      "name": "A merchant held readonly, rebills held and destructive disarmed, with an engine renewal due, a dunning retry due, an expired wait for a card and a queued NMI delete, forecasts exactly what releasing it then does: both charges at their amounts on their cards, the end and its message, the delete; the forecast writes nothing and asks no provider for anything"
+    },
+    {
+      "id": "OR-J06-S94",
+      "journey": "J06",
+      "name": "A person's approval of a waiting system charge under limited writes makes it their request, recorded in the operations history, and it runs at once while an unapproved one waits; a filtered denial needs its expected count, which a dry run gives, and its denied recovery is never sent"
+    },
+    {
+      "id": "OR-J06-S95",
+      "journey": "J06",
+      "name": "The forecast and pending actions need merchant:pending-actions:read, approving and denying merchant:pending-actions:manage as a person: a customer-support viewer is refused permission_required, an API key person_required, and the merchant's owner holds both"
+    },
+    {
+      "id": "OR-J06-S96",
+      "journey": "J06",
+      "name": "Under readonly nothing reaches a provider: an approved charge waits through billing passes and runs once writes are limited, and an unapproved one still waits"
     }
   ]
 }

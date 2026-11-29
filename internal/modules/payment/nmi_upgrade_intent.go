@@ -271,7 +271,7 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 		}
 		if err := h.pushScheduleAmount(ctx, client, in, p, send); err != nil {
 			if errors.Is(err, errNMIScheduleWriteRequired) {
-				if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.Origin(in.Origin)); blocked || client.ReadOnly {
+				if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); blocked || client.ReadOnly {
 					return intents.Parked("NMI schedule write held: " + reason)
 				}
 				return intents.Retryable(err.Error())
@@ -347,7 +347,7 @@ func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client
 	}
 	// Verify may observe an already-applied update, but it never performs one.
 	// Recheck the gates at the write boundary after reading the current plan.
-	if blocked, _ := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.Origin(in.Origin)); !send || blocked || client.ReadOnly {
+	if blocked, _ := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); !send || blocked || client.ReadOnly {
 		return errNMIScheduleWriteRequired
 	}
 	sub, err := h.Purchases.SubscriptionService.GetByID(ctx, p.OldSubscriptionID)
