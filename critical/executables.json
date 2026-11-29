@@ -1952,6 +1952,9 @@
     "OR-J53-S15": [
       "TestForwardRevenue/OR-J53-S15/a-saved-layout-nobody-customised-takes-the-new-top-row-a-customised-one-is-kept"
     ],
+    "OR-J53-S16": [
+      "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],

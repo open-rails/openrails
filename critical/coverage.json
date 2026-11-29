@@ -3513,6 +3513,11 @@
       "name": "A saved layout of the earlier overview (MRR first, one churn rate) that someone only moved takes the new top row exactly as the overview gives it today, once; one with a widget someone added, or with its MRR tile renamed, is kept as saved"
     },
     {
+      "id": "OR-J53-S16",
+      "journey": "J53",
+      "name": "Five customers imported on NMI and CCBill: in a month two cancel and one moves from NMI to CCBill in one movement; voluntary churn by PSP is NMI's one of three subscriptions and CCBill's one of two, the move churn on neither, under a PSP filter and by month too, while the overall rate is two customers of five"
+    },
+    {
       "id": "OR-J43-S01",
       "journey": "J43",
       "name": "A catalog edit and its history entry commit together, and a refused edit rolls both back"

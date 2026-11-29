@@ -24,6 +24,13 @@ import {
   DropdownMenuTrigger,
 } from "#orck/admin/components/ui/dropdown-menu"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#orck/admin/components/ui/select"
 import { ApiError } from "#orck/admin/lib/api/client"
 import { errorText } from "#orck/admin/lib/error-text"
 import {
@@ -34,7 +41,13 @@ import {
 
 import { cn } from "#orck/admin/lib/utils"
 
-import { churnSplitQuery, deepLinkFor, formatMeasure, otherChurn } from "./lib"
+import {
+  churnSplitQuery,
+  deepLinkFor,
+  formatMeasure,
+  otherChurn,
+  pspNarrowable,
+} from "./lib"
 import { ProgramsView } from "./programs"
 import {
   rangeDates,
@@ -43,6 +56,7 @@ import {
   type DashboardView,
 } from "./range"
 import type { Registry } from "./registry"
+import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
 
 interface TileProps {
@@ -95,6 +109,9 @@ function ProgramsTile({
   )
 }
 
+// ALL_PSPS is the PSP picker's choice of every PSP.
+const ALL_PSPS = "all"
+
 // CHURN_WORDS name the churn types a churn tile's caption counts.
 const CHURN_WORDS: Record<string, string> = {
   unknown: "with an unknown cause",
@@ -131,7 +148,18 @@ function QueryTile({
   const { adminQueries } = useAdminServices()
   const { text: adminText } = useAdminUI()
 
-  const query = widgetQuery(widget, view, registry.takesCurrency)
+  // A widget whose measures all take psp narrows to one PSP from its tile.
+  const narrowable = pspNarrowable(widget.query, registry.dims)
+  const [psp, setPSP] = useWidgetPSP(widget.id)
+  const psps = useQuery({
+    ...adminQueries.metricsFreshness(),
+    enabled: !empty && narrowable,
+  }).data?.freshness
+  const viewed = widgetQuery(widget, view, registry.takesCurrency)
+  const query =
+    narrowable && psp
+      ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
+      : viewed
   // A measure read from a rollup kept per UTC date says so on its title.
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
@@ -181,17 +209,50 @@ function QueryTile({
         onDelete={onDelete}
       />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
-        <span
-          className={cn(
-            "line-clamp-2",
-            isTile(widget) || widget.viz === "forecast"
-              ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
-              : "text-sm font-medium"
-          )}
-          title={title}
-        >
-          {widget.title}
-        </span>
+        <div className="flex items-start justify-between gap-2">
+          <span
+            className={cn(
+              "line-clamp-2",
+              isTile(widget) || widget.viz === "forecast"
+                ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
+                : "text-sm font-medium"
+            )}
+            title={title}
+          >
+            {widget.title}
+          </span>
+          {narrowable && psps && psps.length > 1 ? (
+            <Select
+              items={[
+                { value: ALL_PSPS, label: adminText("All PSPs") },
+                ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
+              ]}
+              value={psp ?? ALL_PSPS}
+              onValueChange={(next) =>
+                setPSP(next && next !== ALL_PSPS ? next : undefined)
+              }
+            >
+              <SelectTrigger
+                size="sm"
+                className="h-6 w-auto shrink-0 gap-1 px-2 text-xs"
+                aria-label={adminText("PSP")}
+                data-psp-picker
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_PSPS}>
+                  <AdminMessage id={"All PSPs"} />
+                </SelectItem>
+                {psps.map((p) => (
+                  <SelectItem key={p.psp_id} value={p.psp_id}>
+                    {p.key}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+        </div>
         <div className="min-h-0 flex-1">
           {empty ? (
             <div className="text-2xl font-semibold tabular-nums">—</div>

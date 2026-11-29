@@ -327,10 +327,17 @@ func calendarBound(t time.Time, zone *time.Location, up bool) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// byProduct reports a query that groups or filters MRR by product: the
-// product flows answer it.
-func byProduct(plan *Plan) bool {
-	return slices.Contains(plan.Dims, "product_id") || plan.Filters["product_id"] != nil
+// byLines reports a query that groups or filters MRR by product or PSP: the
+// movement lines answer it, per subscription.
+func byLines(plan *Plan) bool {
+	return byDim(plan, "product_id") || byPSP(plan)
+}
+
+// byPSP reports a query that groups or filters by PSP.
+func byPSP(plan *Plan) bool { return byDim(plan, "psp") }
+
+func byDim(plan *Plan, dim string) bool {
+	return slices.Contains(plan.Dims, dim) || plan.Filters[dim] != nil
 }
 
 func byCurrency(plan *Plan) bool {
