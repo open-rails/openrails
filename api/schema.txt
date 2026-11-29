@@ -26,6 +26,7 @@ migration 0022_pending_action_approvals.up.sql sha256:1a15a87f3dc0232994e6b9bea0
 migration 0023_provider_ended.up.sql sha256:7d1f5495a223698847449e86b7ef04e2c6526189de901800b84c1de89806df3e
 migration 0024_forward_revenue.up.sql sha256:8409751437b5aeef82b62b44668e407edc38293e123e9aada5e62d04063de6fc
 migration 0025_import_unknowns.up.sql sha256:c0dd2a269a9c74233b8ab5b7d00285d2ffa94bdd9e663fb7362670807acd8e82
+migration 0026_import_unknown_amounts.up.sql sha256:53db3d9d06e7e2e5b18221d6f841c8961e8e9ed591dda07811f6454e26984629
 
 table billing.balance_watches
   column merchant_id uuid NOT NULL
@@ -3426,6 +3427,7 @@ table billing.subscriptions
   column checkout_invoice_id uuid
   column unverified_reason text
   column provider_ended_at timestamp with time zone
+  column start_known boolean NOT NULL DEFAULT true
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscriptions_canceled_has_type_check CHECK (((status <> 'canceled'::text) OR (cancel_type IS NOT NULL)))
@@ -3502,6 +3504,40 @@ table billing.subscriptions
   trigger CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
   trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
   trigger CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified()
+
+table billing.unpriced_purchases
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column source_id text NOT NULL
+  column customer_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column rail text NOT NULL
+  column transaction_id text NOT NULL
+  column currency text NOT NULL
+  column paid_at timestamp with time zone NOT NULL
+  column lines jsonb NOT NULL
+  column settlement jsonb
+  column evidence jsonb
+  column payment_id uuid
+  column priced_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint unpriced_purchases_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint unpriced_purchases_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
+  constraint unpriced_purchases_lines_check CHECK (((jsonb_typeof(lines) = 'array'::text) AND ((jsonb_array_length(lines) >= 1) AND (jsonb_array_length(lines) <= 100))))
+  constraint unpriced_purchases_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint unpriced_purchases_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments(merchant_id, customer_id, id)
+  constraint unpriced_purchases_pkey PRIMARY KEY (merchant_id, id)
+  constraint unpriced_purchases_priced_check CHECK (((payment_id IS NULL) = (priced_at IS NULL)))
+  constraint unpriced_purchases_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
+  constraint unpriced_purchases_settlement_check CHECK ((jsonb_typeof(settlement) = 'object'::text))
+  constraint unpriced_purchases_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 255)))
+  constraint unpriced_purchases_source_id_key UNIQUE (merchant_id, source_id)
+  constraint unpriced_purchases_transaction_id_check CHECK (((octet_length(transaction_id) >= 1) AND (octet_length(transaction_id) <= 512)))
+  constraint unpriced_purchases_transaction_id_key UNIQUE (merchant_id, psp_id, transaction_id)
+  index CREATE UNIQUE INDEX unpriced_purchases_pkey ON billing.unpriced_purchases USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX unpriced_purchases_source_id_key ON billing.unpriced_purchases USING btree (merchant_id, source_id)
+  index CREATE UNIQUE INDEX unpriced_purchases_transaction_id_key ON billing.unpriced_purchases USING btree (merchant_id, psp_id, transaction_id)
 
 table billing.usage_card_prints
   column merchant_id uuid NOT NULL
@@ -4510,6 +4546,7 @@ function billing.guard_billing_restore_receipt()
                     'subscription_status_transitions',
                     'subscription_verifications',
                     'subscriptions',
+                    'unpriced_purchases',
                     'usage_card_prints',
                     'usage_pending',
                     'usage_receipts',
@@ -5677,6 +5714,47 @@ function billing.require_finished_billing_restore()
           PERFORM billing.check_billing_restore_credit_grants(NEW.merchant_id);
       END IF;
       RETURN NULL;
+  END;
+  $function$
+
+function billing.restate_mrr_history(uuid,uuid[],timestamp with time zone)
+  CREATE OR REPLACE FUNCTION billing.restate_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_as_of timestamp with time zone)
+   RETURNS void
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+   SET enable_seqscan TO 'off'
+   SET plan_cache_mode TO 'force_custom_plan'
+  AS $function$
+  BEGIN
+      PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
+      PERFORM billing.mrr_history_tables();
+      DELETE FROM mrr_history_input;
+      -- Its history runs to its first live change, at what it added then;
+      -- without one, to p_as_of, at what it adds now.
+      INSERT INTO mrr_history_input (merchant_id, customer_id, subscription_id, cutoff, currency, product_id, price_id, mrr, ends)
+      SELECT m.merchant_id, m.customer_id, m.subscription_id, COALESCE(l.occurred_at, p_as_of),
+             COALESCE(l.currency, m.currency), COALESCE(l.product_id, m.product_id), COALESCE(l.price_id, m.price_id),
+             CASE WHEN l.subscription_id IS NOT NULL THEN l.mrr_before WHEN m.ends_at IS NULL OR m.ends_at > p_as_of THEN m.mrr ELSE 0 END,
+             CASE WHEN s.status = 'canceled' THEN s.ended_at END
+        FROM billing.subscription_mrr m
+        JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+        LEFT JOIN LATERAL (
+            SELECT x.subscription_id, x.occurred_at, x.currency, x.product_id, x.price_id, x.mrr_before
+              FROM billing.mrr_movement_lines x
+             WHERE x.merchant_id = p_merchant AND x.subscription_id = m.subscription_id AND NOT x.imported
+               AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = p_merchant AND v.id = x.movement_id AND v.scheduled)
+             ORDER BY x.occurred_at, (x.mrr_before > 0) DESC, x.id
+             LIMIT 1) l ON true
+       WHERE m.merchant_id = p_merchant AND m.subscription_id = ANY(p_subscriptions);
+      PERFORM billing.write_mrr_history(p_merchant, p_as_of);
+      UPDATE billing.subscription_mrr m
+         SET recorded_currency = m.currency, recorded_product_id = m.product_id, recorded_price_id = m.price_id,
+             recorded_mrr = m.mrr, recorded_ends_at = m.ends_at
+        FROM mrr_history_input i
+       WHERE m.merchant_id = p_merchant AND m.customer_id = i.customer_id AND m.subscription_id = i.subscription_id
+         AND ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at)
+             IS DISTINCT FROM ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at);
+      DELETE FROM mrr_history_input;
   END;
   $function$
 

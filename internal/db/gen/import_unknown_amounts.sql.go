@@ -116,55 +116,6 @@ func (q *Queries) InsertUnpricedPurchase(ctx context.Context, arg InsertUnpriced
 	return i, err
 }
 
-const listUnpricedPurchases = `-- name: ListUnpricedPurchases :many
-SELECT merchant_id, id, source_id, customer_id, psp_id, rail, transaction_id, currency, paid_at, lines, settlement, evidence, payment_id, priced_at, created_at, updated_at FROM billing.unpriced_purchases
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND payment_id IS NULL
-ORDER BY id
-`
-
-type ListUnpricedPurchasesParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// The named sales still without their amount.
-func (q *Queries) ListUnpricedPurchases(ctx context.Context, arg ListUnpricedPurchasesParams) ([]BillingUnpricedPurchase, error) {
-	rows, err := q.db.Query(ctx, listUnpricedPurchases, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingUnpricedPurchase
-	for rows.Next() {
-		var i BillingUnpricedPurchase
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.ID,
-			&i.SourceID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.Rail,
-			&i.TransactionID,
-			&i.Currency,
-			&i.PaidAt,
-			&i.Lines,
-			&i.Settlement,
-			&i.Evidence,
-			&i.PaymentID,
-			&i.PricedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSubscriptionUnknowns = `-- name: ListSubscriptionUnknowns :many
 SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at
 FROM billing.subscriptions
@@ -212,6 +163,55 @@ func (q *Queries) ListSubscriptionUnknowns(ctx context.Context, arg ListSubscrip
 			&i.Status,
 			&i.StartKnown,
 			&i.StartedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnpricedPurchases = `-- name: ListUnpricedPurchases :many
+SELECT merchant_id, id, source_id, customer_id, psp_id, rail, transaction_id, currency, paid_at, lines, settlement, evidence, payment_id, priced_at, created_at, updated_at FROM billing.unpriced_purchases
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND payment_id IS NULL
+ORDER BY id
+`
+
+type ListUnpricedPurchasesParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The named sales still without their amount.
+func (q *Queries) ListUnpricedPurchases(ctx context.Context, arg ListUnpricedPurchasesParams) ([]BillingUnpricedPurchase, error) {
+	rows, err := q.db.Query(ctx, listUnpricedPurchases, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingUnpricedPurchase
+	for rows.Next() {
+		var i BillingUnpricedPurchase
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.SourceID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Currency,
+			&i.PaidAt,
+			&i.Lines,
+			&i.Settlement,
+			&i.Evidence,
+			&i.PaymentID,
+			&i.PricedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
