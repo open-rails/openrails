@@ -427,12 +427,33 @@ func (r *run) queued(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("forecast: queued operations: %w", err)
 		}
-		for _, row := range rows {
-			if row.Status == intents.StatusInFlight {
-				continue
+		views := make([]billing.PendingAction, len(rows))
+		methods := make([]*billing.ForecastPaymentMethod, len(rows))
+		if err := r.f.dry(ctx, func(ctx context.Context, d *db.DB) error {
+			for i, row := range rows {
+				if row.Status == intents.StatusInFlight {
+					continue
+				}
+				var err error
+				if views[i], err = viewOf(ctx, d, row, r.current); err != nil {
+					return fmt.Errorf("operation %s: %w", row.ID, err)
+				}
+				t, err := termsOf(ctx, d, row)
+				if err != nil {
+					return fmt.Errorf("operation %s: %w", row.ID, err)
+				}
+				methods[i] = r.method(ctx, d, t.method)
+				if t.wallet != "" {
+					methods[i] = &billing.ForecastPaymentMethod{Wallet: &t.wallet}
+				}
 			}
-			if err := r.queuedOne(ctx, row); err != nil {
-				return err
+			return nil
+		}); err != nil {
+			return fmt.Errorf("forecast: queued operations: %w", err)
+		}
+		for i, row := range rows {
+			if row.Status != intents.StatusInFlight {
+				r.queuedOne(ctx, row, views[i], methods[i])
 			}
 		}
 		if len(rows) < 500 {
@@ -442,20 +463,7 @@ func (r *run) queued(ctx context.Context) error {
 	}
 }
 
-func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent) error {
-	var view billing.PendingAction
-	var method *billing.ForecastPaymentMethod
-	if err := r.f.dry(ctx, func(ctx context.Context, d *db.DB) error {
-		var err error
-		if view, err = viewOf(ctx, d, row, r.current); err != nil {
-			return err
-		}
-		t, err := termsOf(ctx, d, row)
-		method = r.method(ctx, d, t.method)
-		return err
-	}); err != nil {
-		return fmt.Errorf("forecast: operation %s: %w", row.ID, err)
-	}
+func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, view billing.PendingAction, method *billing.ForecastPaymentMethod) {
 	reason := row.IntentType
 	if row.OriginReason != nil {
 		reason = *row.OriginReason
@@ -483,7 +491,6 @@ func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent) erro
 		}
 	}
 	r.items = append(r.items, item)
-	return nil
 }
 
 // charge is a quoted charge of sub.

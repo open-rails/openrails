@@ -92,6 +92,8 @@ type frozenTerms struct {
 	currency string
 	customer uuid.UUID
 	method   uuid.UUID
+	// wallet is the Solana wallet a pull draws on.
+	wallet string
 }
 
 // termsOf is what in's frozen payload says it moves; nothing for an
@@ -100,13 +102,13 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 	switch in.IntentType {
 	case subscriptions.TypeManualRebill:
 		p, err := subscriptions.DecodeManualRebillPayload(in)
-		return frozenTerms{p.Renewal.Amount, p.Renewal.Currency, p.Renewal.CustomerID, p.PaymentMethodID}, err
+		return frozenTerms{amount: p.Renewal.Amount, currency: p.Renewal.Currency, customer: p.Renewal.CustomerID, method: p.PaymentMethodID}, err
 	case subscriptions.TypeSubscriptionCollection:
 		p, err := subscriptions.DecodeSubscriptionCollectionPayload(in)
-		return frozenTerms{p.Renewal.Amount, p.Renewal.Currency, p.Renewal.CustomerID, p.PaymentMethodID}, err
+		return frozenTerms{amount: p.Renewal.Amount, currency: p.Renewal.Currency, customer: p.Renewal.CustomerID, method: p.PaymentMethodID}, err
 	case intents.TypeInvoiceCollection:
 		p, err := intents.DecodeInvoiceCollectionPayload(in)
-		return frozenTerms{p.Amount, p.Currency, p.CustomerID, p.PaymentMethodID}, err
+		return frozenTerms{amount: p.Amount, currency: p.Currency, customer: p.CustomerID, method: p.PaymentMethodID}, err
 	case intents.TypeNMIRefund, intents.TypeStripeRefund:
 		p, err := intents.DecodeRefundPayload(in)
 		if err != nil {
@@ -127,7 +129,11 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 		if err != nil {
 			return frozenTerms{}, nil
 		}
-		return frozenTerms{amount: terms.Amount, currency: terms.Currency, customer: terms.CustomerID}, nil
+		out := frozenTerms{amount: terms.Amount, currency: terms.Currency, customer: terms.CustomerID}
+		if row, err := d.Gen(ctx).GetSolanaSubscriptionBySubscriptionID(ctx, gen.GetSolanaSubscriptionBySubscriptionIDParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID}); err == nil {
+			out.wallet = row.SubscriberWallet
+		}
+		return out, nil
 	}
 	return frozenTerms{}, nil
 }
