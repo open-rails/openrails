@@ -24,7 +24,7 @@ task dev:services
 task dev
 ```
 
-`task dev:services` starts PostgreSQL, Valkey, ClickHouse and Vault in Docker Compose; `task dev:services:stop` stops them. `task dev` runs the API server on 127.0.0.1:3053, rebuilt by Air on every change, with its output also in `tmp/dev.log`, and the merchant dashboard on localhost:3054/admin/, served by Vite for fast reloads. Sign in as `operator@localhost.test` with the password `openrails`; `task dev:login` prints it again. [Local development](docs/standalone.md#local-development) has the details.
+`task dev:services` starts PostgreSQL, Redis, ClickHouse and Vault in Docker Compose; `task dev:services:stop` stops them. `task dev` runs the API server on 127.0.0.1:3053, rebuilt by Air on every change, with its output also in `tmp/dev.log`, and the merchant dashboard on localhost:3054/admin/, served by Vite for fast reloads. Sign in as `operator@localhost.test` with the password `openrails`; `task dev:login` prints it again. [Local development](docs/standalone.md#local-development) has the details.
 
 ## License
 
