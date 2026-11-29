@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 974,
+  "scenario_count": 976,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -3622,6 +3622,16 @@
       "id": "OR-J46-S18",
       "journey": "J46",
       "name": "A chargeback of a refunded charge says to contest it"
+    },
+    {
+      "id": "OR-J46-S19",
+      "journey": "J46",
+      "name": "A chargeback's cancel of the customer's other NMI schedule on the charged card is final: while its NMI delete waits, the schedule reads not resumable and destructive, the customer's and the merchant's resume are refused, access does not return and the delete stays queued"
+    },
+    {
+      "id": "OR-J46-S20",
+      "journey": "J46",
+      "name": "A Stripe subscription ended by a chargeback with its paid period ahead reads not resumable and destructive; the customer's and the merchant's resume are refused and nothing reaches Stripe"
     },
     {
       "id": "OR-J43-S08",

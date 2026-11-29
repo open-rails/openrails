@@ -2028,6 +2028,12 @@
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/already-refunded",
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/not-refunded"
     ],
+    "OR-J46-S19": [
+      "TestDisputes/OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final"
+    ],
+    "OR-J46-S20": [
+      "TestDisputes/OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable"
+    ],
     "OR-J46-S12": [
       "TestDisputes/OR-J46-S12/the-dispute-metrics-equal-the-records"
     ],
