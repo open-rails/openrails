@@ -5783,7 +5783,7 @@
           "admin"
         ],
         "operationId": "CreateCreditGrants",
-        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency or expiry refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -13273,6 +13273,70 @@
         ]
       }
     },
+    "/v1/merchant/provider-intents/cancel": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "CancelProviderIntents",
+        "description": "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or past its submission is left and reported as skipped. Each cancel records who and why in the operations history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the in-process host, cancels.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelProviderIntentsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderIntentCancelResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "invalid_param",
+          "person_required",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/merchant/proposals": {
       "get": {
         "tags": [
@@ -14930,6 +14994,10 @@
               "owed_reopened",
               "owed_repayment",
               "owed_writeoff",
+              "refund",
+              "refund_failed",
+              "refund_pending",
+              "refund_reversed",
               "reinstate",
               "revoke",
               "spend"
@@ -15314,6 +15382,29 @@
           }
         }
       },
+      "CancelProviderIntentsParams": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "type": "string"
+          },
+          "origin_reason": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        }
+      },
       "CancelSubscriptionParams": {
         "type": "object",
         "properties": {
@@ -15327,6 +15418,118 @@
             "type": "boolean"
           }
         }
+      },
+      "CanceledProviderIntent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "expired",
+              "failed_retryable",
+              "failed_terminal",
+              "in_flight",
+              "pending",
+              "succeeded",
+              "superseded",
+              "unknown_needs_verify"
+            ]
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscription_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "provider",
+              "system",
+              "user"
+            ]
+          },
+          "origin_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_failure_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "was_status": {
+            "type": "string",
+            "enum": [
+              "expired",
+              "failed_retryable",
+              "failed_terminal",
+              "in_flight",
+              "pending",
+              "succeeded",
+              "superseded",
+              "unknown_needs_verify"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "rail",
+          "status",
+          "psp_id",
+          "subscription_id",
+          "origin",
+          "origin_reason",
+          "last_failure_reason",
+          "created_at",
+          "was_status"
+        ]
       },
       "Capabilities": {
         "type": "object",
@@ -16536,12 +16739,17 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
+          "refunding_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
           "state": {
             "type": "string",
             "enum": [
               "active",
               "expired",
               "pending",
+              "refund_pending",
               "refunded",
               "revoked",
               "scheduled",
@@ -16653,6 +16861,7 @@
           "revoked_amount",
           "expired_amount",
           "refunded_amount",
+          "refunding_amount",
           "state",
           "funding_source",
           "paid_amount",
@@ -22058,17 +22267,6 @@
               "$ref": "#/components/schemas/PSPKnownThrough"
             }
           },
-          "complete_through": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "known_through": {
             "oneOf": [
               {
@@ -22087,7 +22285,6 @@
           "columns",
           "rows",
           "freshness",
-          "complete_through",
           "known_through"
         ]
       },
@@ -25772,6 +25969,129 @@
           "currency",
           "billing_interval_hours",
           "billing_interval_months"
+        ]
+      },
+      "ProviderIntent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "expired",
+              "failed_retryable",
+              "failed_terminal",
+              "in_flight",
+              "pending",
+              "succeeded",
+              "superseded",
+              "unknown_needs_verify"
+            ]
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subscription_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "provider",
+              "system",
+              "user"
+            ]
+          },
+          "origin_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_failure_reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "rail",
+          "status",
+          "psp_id",
+          "subscription_id",
+          "origin",
+          "origin_reason",
+          "last_failure_reason",
+          "created_at"
+        ]
+      },
+      "ProviderIntentCancelResult": {
+        "type": "object",
+        "properties": {
+          "canceled": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanceledProviderIntent"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderIntent"
+            }
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "canceled",
+          "skipped",
+          "dry_run"
         ]
       },
       "ProvisioningToken": {
@@ -30313,7 +30633,7 @@
     "provider_writes_disabled": {
       "status": 503,
       "type": "api_error",
-      "meaning": "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."
+      "meaning": "Provider writes are off for the merchant, so it takes no payment."
     },
     "provider_writes_held": {
       "status": 409,

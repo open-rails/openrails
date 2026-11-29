@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 929,
+  "scenario_count": 957,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -662,6 +662,11 @@
       "id": "OR-J20-S09",
       "journey": "J20",
       "name": "A full NMI dashboard refund ends the engine membership and prevents renewal, redelivery changes nothing, and a partial refund keeps access and renewal"
+    },
+    {
+      "id": "OR-J20-S10",
+      "journey": "J20",
+      "name": "A late NMI void revokes only the period its sale paid for, and a void of the latest sale ends the membership"
     },
     {
       "id": "OR-J21-S01",
@@ -2006,7 +2011,7 @@
     {
       "id": "OR-J38-S75",
       "journey": "J38",
-      "name": "A subscription end the provider confirmed is stored as the provider's: read back, a later renewal is kept for refund review and does not reopen it"
+      "name": "A host book's terminated end is no provider's word: it lands expired, and a later renewal the provider reports makes it live again"
     },
     {
       "id": "OR-J38-S79",
@@ -2021,7 +2026,7 @@
     {
       "id": "OR-J38-S81",
       "journey": "J38",
-      "name": "A failed-rebill cancel on a provider's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
+      "name": "A failed-rebill cancel on a customer's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
     },
     {
       "id": "OR-J22-S06",
@@ -2091,7 +2096,7 @@
     {
       "id": "OR-J34-S44",
       "journey": "J34",
-      "name": "A declared canceled row whose NMI schedule is owed a stop, for a customer already holding the product, is blocked as a lifecycle conflict with no stop scheduled; the rest of the book lands"
+      "name": "A declared canceled row whose NMI schedule may still bill is an end claim holding its product; for a customer already holding the product it is blocked as a lifecycle conflict with no claim, the rest of the book lands and no provider write is queued"
     },
     {
       "id": "OR-J34-S34",
@@ -2101,7 +2106,7 @@
     {
       "id": "OR-J34-S35",
       "journey": "J34",
-      "name": "A declined charge that spends dunning in a billing import is an admitted cancel, held while the switch is off"
+      "name": "A declined charge that spends dunning in a billing import is an admitted cancel, held while the switch is off; its end is a claim, never a provider write"
     },
     {
       "id": "OR-J34-S36",
@@ -2229,6 +2234,21 @@
       "name": "A merchant whose billing fields hide country and postal code saves and charges a card without either, and drops either one sent before NMI or storage sees it"
     },
     {
+      "id": "OR-J12-S20",
+      "journey": "J12",
+      "name": "NMI's Account Updater summary naming a vault card or its schedule rereads the vault: a schedule awaiting a new card after an expired-card decline resumes, and its retry is collected on the reissued card"
+    },
+    {
+      "id": "OR-J12-S21",
+      "journey": "J12",
+      "name": "NMI's closed-account and contact-customer summaries close or flag the named card and ask the customer for another; the subscription is never canceled, and a redelivery changes nothing"
+    },
+    {
+      "id": "OR-J12-S22",
+      "journey": "J12",
+      "name": "An NMI schedule whose card the updater closed or flagged, and which NMI therefore paused, waits for another card once its renewal goes uncharged past NMI's rebill deadline: awaiting_method, nothing charged, the customer asked"
+    },
+    {
       "id": "OR-J06-S30",
       "journey": "J06",
       "name": "A declared or changed Stripe PSP registers its webhook endpoint at once"
@@ -2287,6 +2307,36 @@
       "id": "OR-J22-S51",
       "journey": "J22",
       "name": "A refund the provider refuses gives back the credit it took off the balance, its money never left deferral"
+    },
+    {
+      "id": "OR-J22-S52",
+      "journey": "J22",
+      "name": "A refund refused after its lot lapsed expires the credit it gives back, and its money breaks"
+    },
+    {
+      "id": "OR-J22-S53",
+      "journey": "J22",
+      "name": "A reinstated lot that lapses is watched again and expires"
+    },
+    {
+      "id": "OR-J22-S54",
+      "journey": "J22",
+      "name": "A grant that has already expired or overflows the ledger is refused as invalid; an identical replay after its expiry still replays"
+    },
+    {
+      "id": "OR-J22-S55",
+      "journey": "J22",
+      "name": "A refused whole-pack refund of an arrears customer still expires at its lapse"
+    },
+    {
+      "id": "OR-J22-S56",
+      "journey": "J22",
+      "name": "A refund settling for less than it withdrew after the lapse retires the difference"
+    },
+    {
+      "id": "OR-J22-S57",
+      "journey": "J22",
+      "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
     },
     {
       "id": "OR-J26-S54",
@@ -2719,6 +2769,11 @@
       "name": "While ClickHouse is out of reach a balance look at a customer without pending usage expires its lapsed lot"
     },
     {
+      "id": "OR-J25-S44",
+      "journey": "J25",
+      "name": "A revocation or refund that empties a balance tells the host and the customer; a lapse tells the customer its credits expired"
+    },
+    {
       "id": "OR-J29-S37",
       "journey": "J29",
       "name": "A provider operation scheduled ahead is no stuck finding however long ago it was queued; one a day past its attempt, or parked or failing for a day, is"
@@ -3006,12 +3061,27 @@
     {
       "id": "OR-J42-S44",
       "journey": "J42",
-      "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, MRR keeps its last known level, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is as of its known-through"
+      "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
     },
     {
       "id": "OR-J42-S45",
       "journey": "J42",
-      "name": "A stale PSP with data and no evidence reads a null known-through, never a zero instant: a metrics figure is incomplete after the other PSPs' earliest known-through and as of their latest, and with none dated it carries neither"
+      "name": "A stale PSP with data and no evidence reads a null known-through, never a zero instant: what it sums is unknown throughout and dated by no instant, a figure filtered to another PSP is known through that one's own date, and with none dated nothing is"
+    },
+    {
+      "id": "OR-J42-S46",
+      "journey": "J42",
+      "name": "With one PSP known through 24 days ago and another current, a total series is null from the stale date though the current PSP's renewal is known, MRR is never carried forward, the series filtered to the current PSP is complete with its renewal, and a figure (MRR, subscribers) is its last known value as of the stale date"
+    },
+    {
+      "id": "OR-J42-S47",
+      "journey": "J42",
+      "name": "With every PSP current, no figure is dated and no series point is missing"
+    },
+    {
+      "id": "OR-J42-S48",
+      "journey": "J42",
+      "name": "The console notes beside the range picker the one PSP that is out of date, with its known-through, cause, fix and what awaits it; charts draw its unknown part as missing, figures read as of its known-through, and no widget says incomplete"
     },
     {
       "id": "OR-J28-S09",
@@ -3042,6 +3112,11 @@
       "id": "OR-J38-S47",
       "journey": "J38",
       "name": "A CCBill cancellation whose webhook was missed, read from a paced day of transactions with no roster, cancels at the period end and keeps the time paid for"
+    },
+    {
+      "id": "OR-J38-S48",
+      "journey": "J38",
+      "name": "A CCBill notice for a subscription OpenRails does not hold answers 200 and changes nothing; a rebill for one keeps retrying and is booked once when the subscription lands"
     },
     {
       "id": "OR-J28-S11",
@@ -3579,6 +3654,11 @@
       "name": "The operations history refuses a delete retention or a merchant purge did not make"
     },
     {
+      "id": "OR-J43-S15",
+      "journey": "J43",
+      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded with who and why, each with a canceled operations-history entry; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
+    },
+    {
       "id": "OR-J45-S01",
       "journey": "J45",
       "name": "Each refusal is stored with its outcome, cause and the PSP's and network's advice, approvals with neither, and the attempt list filters by outcome and cause"
@@ -3642,6 +3722,16 @@
       "id": "OR-J45-S15",
       "journey": "J45",
       "name": "A new card on a case the old card's advice deferred is not held to that advice: its plain decline keeps dunning, and the case ends as the card failed, not issuer_deferred"
+    },
+    {
+      "id": "OR-J45-S16",
+      "journey": "J45",
+      "name": "An NMI renewal declined with the catch-all 200 and the text \"Issuer Declined MCC\" waits for another card: no retry is scheduled on the card, retry-now on it is refused, and no due pass charges it"
+    },
+    {
+      "id": "OR-J45-S17",
+      "journey": "J45",
+      "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a bracketed code in the text is the code, a daily limit is retried"
     },
     {
       "id": "OR-J41-S01",
@@ -4379,6 +4469,11 @@
       "name": "A confirmed Solana pull whose fork is dropped books nothing and is signed again only after its blockhash provably expired"
     },
     {
+      "id": "OR-J37-S75",
+      "journey": "J37",
+      "name": "An unpaid Solana Pay reference is read every few seconds at first and less often as it ages, up to every 30 seconds, and an idle read writes nothing back"
+    },
+    {
       "id": "OR-J38-S86",
       "journey": "J38",
       "name": "A CCBill rebill callback stamped before the windows already read, which no DataLink read lists, raises one high pull.charge.unconfirmed finding with its payment's evidence 36 hours after it was received; the payment is kept and later refreshes do not duplicate it"
@@ -4624,6 +4719,11 @@
       "name": "With no low amount set no balance.low is sent: a running charge is told only when depleted, at its exact instant"
     },
     {
+      "id": "OR-J25-S50",
+      "journey": "J25",
+      "name": "A revocation that empties a balance with a running charge still sends the host balance.depleted"
+    },
+    {
       "id": "OR-J06-S87",
       "journey": "J06",
       "name": "An unresolved undeclared account alerts its operator once: later billing passes alert it no more and its finding stays open"
@@ -4647,6 +4747,46 @@
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "An upgrade over invoices an earlier build wrote clears the expiry of every merchant invoice (open, with a pay URL, or an imported purchase) and keeps a customer purchase's and the pay URL's own"
+    },
+    {
+      "id": "OR-J15-S81",
+      "journey": "J15",
+      "name": "An imported subscription its source says ended, whose NMI schedule NMI charged after the claimed end, is read once the PSP can be read and lands live with the period NMI's charges paid; a finding tells the merchant the source was wrong; nothing is sent to NMI"
+    },
+    {
+      "id": "OR-J15-S82",
+      "journey": "J15",
+      "name": "An imported claimed end whose NMI schedule NMI still holds with no approved charge a dunning window past it becomes a proposal to delete the schedule: nothing is sent until a person approves, an API key is refused person_required, disarmed actions hold it, and approved under full writes and armed actions NMI deletes it"
+    },
+    {
+      "id": "OR-J15-S83",
+      "journey": "J15",
+      "name": "An imported claimed end whose NMI schedule NMI no longer holds needs nothing: the claim settles, the product is free, and no proposal, finding or provider write follows"
+    },
+    {
+      "id": "OR-J15-S84",
+      "journey": "J15",
+      "name": "A host book's terminated end lands expired, not provider, with an end claim keeping what the source said; a customer's cancel keeps its kind; the import queues no provider write"
+    },
+    {
+      "id": "OR-J15-S85",
+      "journey": "J15",
+      "name": "With destructive actions armed and writes full, a card wait that outlives its window while its PSP cannot be read neither ends nor queues a delete; once the PSP is connected and its gap read, the pass ends it on what the read found and queues the NMI delete"
+    },
+    {
+      "id": "OR-J15-S86",
+      "journey": "J15",
+      "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends expired, and finishes the actions that waited only for those deletes"
+    },
+    {
+      "id": "OR-J16-S73",
+      "journey": "J16",
+      "name": "An NMI schedule whose rebill NMI declined is dunned by OpenRails; when its retries fail on a fresh PSP it ends and its NMI delete is queued, held under limited writes and sent under full writes with destructive actions armed"
+    },
+    {
+      "id": "OR-J16-S74",
+      "journey": "J16",
+      "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it, as it does a schedule NMI's card updater paused; a wait that outlives its window ends the subscription and deletes the schedule"
     }
   ]
 }

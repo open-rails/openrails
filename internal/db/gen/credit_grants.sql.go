@@ -16,6 +16,7 @@ const getCreditGrant = `-- name: GetCreditGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_refunding AS refunding,
        revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
@@ -28,14 +29,14 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
 `
@@ -61,6 +62,7 @@ type GetCreditGrantRow struct {
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
+	Refunding     int64
 	RevokeReason  *string
 	Spent         int64
 	Expired       int64
@@ -87,6 +89,7 @@ func (q *Queries) GetCreditGrant(ctx context.Context, arg GetCreditGrantParams) 
 		&i.CreatedAt,
 		&i.Credited,
 		&i.Remaining,
+		&i.Refunding,
 		&i.RevokeReason,
 		&i.Spent,
 		&i.Expired,
@@ -456,6 +459,7 @@ const listCreditGrantsByIDs = `-- name: ListCreditGrantsByIDs :many
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_refunding AS refunding,
        revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
@@ -468,14 +472,14 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = ANY($2::uuid[])
 ORDER BY g.created_at DESC, g.id DESC
@@ -502,6 +506,7 @@ type ListCreditGrantsByIDsRow struct {
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
+	Refunding     int64
 	RevokeReason  *string
 	Spent         int64
 	Expired       int64
@@ -535,6 +540,7 @@ func (q *Queries) ListCreditGrantsByIDs(ctx context.Context, arg ListCreditGrant
 			&i.CreatedAt,
 			&i.Credited,
 			&i.Remaining,
+			&i.Refunding,
 			&i.RevokeReason,
 			&i.Spent,
 			&i.Expired,
@@ -799,6 +805,7 @@ WITH page AS (
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
+       g.units_refunding AS refunding,
        revocation.reason AS revoke_reason,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.revoked, 0)::bigint AS revoked, COALESCE(t.refunded, 0)::bigint AS refunded
@@ -811,14 +818,14 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
          sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC
 `
@@ -849,6 +856,7 @@ type ListCustomerCreditGrantsRow struct {
 	CreatedAt     time.Time
 	Credited      int64
 	Remaining     int64
+	Refunding     int64
 	RevokeReason  *string
 	Spent         int64
 	Expired       int64
@@ -892,6 +900,7 @@ func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomer
 			&i.CreatedAt,
 			&i.Credited,
 			&i.Remaining,
+			&i.Refunding,
 			&i.RevokeReason,
 			&i.Spent,
 			&i.Expired,

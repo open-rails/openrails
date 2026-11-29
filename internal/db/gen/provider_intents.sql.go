@@ -63,6 +63,79 @@ func (q *Queries) ArmProviderIntentResend(ctx context.Context, arg ArmProviderIn
 	return result.RowsAffected(), nil
 }
 
+const cancelProviderIntents = `-- name: CancelProviderIntents :many
+UPDATE billing.provider_intents
+SET status = 'superseded',
+    last_failure_reason = $1::text,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE provider_intents.merchant_id = $2::uuid AND id = ANY($3::uuid[])
+  AND status IN ('pending', 'failed_retryable')
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
+  AND intent_type <> 'subscription_collection'
+RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt
+`
+
+type CancelProviderIntentsParams struct {
+	Reason     string
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// An operator's cancel of intents that are not executing and never reached
+// their provider: pending or failed_retryable, no submission fence, never a
+// collection.
+func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderIntentsParams) ([]BillingProviderIntent, error) {
+	rows, err := q.db.Query(ctx, cancelProviderIntents, arg.Reason, arg.MerchantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProviderIntent
+	for rows.Next() {
+		var i BillingProviderIntent
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.Payload,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
+			&i.ExpiresAt,
+			&i.ResultEvidence,
+			&i.CreatedAt,
+			&i.ExecutedAt,
+			&i.UpdatedAt,
+			&i.PspID,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimProviderIntentByID = `-- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
@@ -1695,6 +1768,90 @@ func (q *Queries) ListProviderIntents(ctx context.Context, arg ListProviderInten
 		arg.SubscriptionID,
 		arg.PageOffset,
 		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProviderIntent
+	for rows.Next() {
+		var i BillingProviderIntent
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Rail,
+			&i.IntentType,
+			&i.SubscriptionID,
+			&i.PaymentID,
+			&i.PriceID,
+			&i.Payload,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LeaseExpiresAt,
+			&i.Origin,
+			&i.OriginReason,
+			&i.Actor,
+			&i.LastFailureReason,
+			&i.ExpiresAt,
+			&i.ResultEvidence,
+			&i.CreatedAt,
+			&i.ExecutedAt,
+			&i.UpdatedAt,
+			&i.PspID,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.CustodianID,
+			&i.Subject,
+			&i.Credential,
+			&i.DestructiveActionID,
+			&i.SentAttempt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProviderIntentsForCancel = `-- name: ListProviderIntentsForCancel :many
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, destructive_run_id, destructive_run_class, custodian_id, subject, credential, destructive_action_id, sent_attempt FROM billing.provider_intents
+WHERE provider_intents.merchant_id = $1::uuid
+  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
+  AND ($3::text IS NULL OR intent_type = $3::text)
+  AND ($4::text IS NULL OR origin_reason = $4::text)
+  AND ($5::text IS NULL OR rail = $5::text)
+  AND id > $6::uuid
+ORDER BY id
+LIMIT $7::int
+`
+
+type ListProviderIntentsForCancelParams struct {
+	MerchantID   uuid.UUID
+	Ids          []uuid.UUID
+	IntentType   *string
+	OriginReason *string
+	Rail         *string
+	AfterID      uuid.UUID
+	RowLimit     int32
+}
+
+// An operator's cancel: a page of the merchant's live intents its filter
+// names, after the id cursor. The filters combine; a null one is any.
+func (q *Queries) ListProviderIntentsForCancel(ctx context.Context, arg ListProviderIntentsForCancelParams) ([]BillingProviderIntent, error) {
+	rows, err := q.db.Query(ctx, listProviderIntentsForCancel,
+		arg.MerchantID,
+		arg.Ids,
+		arg.IntentType,
+		arg.OriginReason,
+		arg.Rail,
+		arg.AfterID,
+		arg.RowLimit,
 	)
 	if err != nil {
 		return nil, err

@@ -29,6 +29,9 @@ func TestEveryMappedReasonHasAPolicy(t *testing.T) {
 		for code, reason := range table.codes {
 			check(rail+" "+code, reason)
 		}
+		for _, rule := range table.texts {
+			check(rail+" text "+rule.pattern, rule.reason)
+		}
 	}
 	for code, reason := range issuerCodes {
 		check("issuer "+code, reason)
@@ -119,6 +122,102 @@ func TestVisaCategory(t *testing.T) {
 	for code, want := range map[string]int{"04": 1, "R0": 1, "51": 2, "59": 2, "54": 3, "N7": 3, "05": 4, "": 0} {
 		if got := VisaCategory(code); got != want {
 			t.Errorf("VisaCategory(%q) = %d, want %d", code, got, want)
+		}
+	}
+}
+
+// NMI's catch-all codes are read by their response text; every row's meaning
+// is the published one, and a processor's own filing of a text under an NMI
+// code fixes the reason the bare text gets.
+func TestNMIResponseText(t *testing.T) {
+	for _, tc := range []struct {
+		code, text string
+		reason     billing.DeclineReason
+		action     Action
+		meaning    string
+	}{
+		{"200", "Issuer Declined MCC", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "the issuer blocks the merchant's category: this card never pays this merchant, another card may; filed [204]"},
+		{"200", "[204] Issuer Declined MCC", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "the bracketed code is the code"},
+		{"200", "Blocked, first used", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "ISO 78, a card not yet activated; filed [204]"},
+		{"", "[204] Blocked, first used", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "a text with no code is read by its bracket"},
+		{"200", "Transaction not permitted by issuer", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "ISO 57; filed [204]"},
+		{"200", "Transaction not permitted by acquirer", billing.DeclineMerchantConfig, Retry, "ISO 58, not permitted to this terminal: the merchant's account"},
+		{"200", "Transaction not permitted by processor", billing.DeclineMerchantConfig, Retry, "the merchant's processor refuses it"},
+		{"300", "The cc payment type [Discover] and/or currency [USD] is not accepted REFID:3154845261", billing.DeclineBrandNotAccepted, FixPaymentMethod, "the merchant's account does not take this brand"},
+		{"300", "Invalid Credit Card Number REFID:3154845261", billing.DeclineIncorrectNumber, FixPaymentMethod, "the gateway's own number check; filed [220]"},
+		{"200", "Invalid card number", billing.DeclineIncorrectNumber, FixPaymentMethod, "ISO 14"},
+		{"200", "Pick up card - NF", billing.DeclinePickupCard, FixPaymentMethod, "pick up, no fraud: wait for a new card; filed [250]"},
+		{"200", "Pick up card - L", billing.DeclineLostCard, FixPaymentMethod, "lost: wait for the reissue; filed [251]"},
+		{"200", "Pick up card - S", billing.DeclineStolenCard, NonRecoverable, "stolen; filed [252]"},
+		{"200", "Pick up card - SF", billing.DeclineFraudulent, NonRecoverable, "suspected fraud, which the processor files [253] with fraud"},
+		{"200", "Pick up card - F", billing.DeclineFraudulent, NonRecoverable, "fraud; filed [253]"},
+		{"200", "[253] Pick up card - SF", billing.DeclineFraudulent, NonRecoverable, "the bracketed code is the code"},
+		{"200", "Non-recoverable error - [253] Pick up card - SF", billing.DeclineFraudulent, NonRecoverable, "a prefixed bracket is the code"},
+		{"200", "Daily threshold exceeded", billing.DeclineOverLimit, Retry, "ISO 61 or 65, a limit that resets"},
+		{"200", "Exceeds withdrawal limit", billing.DeclineOverLimit, Retry, "ISO 61; filed [203]"},
+		{"200", "Activity limit exceeded", billing.DeclineOverLimit, Retry, "ISO 65"},
+		{"200", "Pin tries exceeded", billing.DeclineOverLimit, Retry, "ISO 75, Visa category 2; filed [203]"},
+		{"200", "Insufficient funds", billing.DeclineInsufficientFunds, Retry, "ISO 51"},
+		{"200", "Do Not Honor", billing.DeclineDoNotHonor, Retry, "ISO 05, the issuer's discretion"},
+		{"200", "Non-recoverable error - [201] Do Not Honor", billing.DeclineDoNotHonor, Retry, "the prefix is a label, the code retries"},
+		{"200", "Expired card", billing.DeclineExpiredCard, FixPaymentMethod, "ISO 54; filed [223]"},
+		{"200", "Account Closed", billing.DeclineInvalidAccount, FixPaymentMethod, "filed [222]"},
+		{"200", "No account", billing.DeclineInvalidAccount, FixPaymentMethod, "ISO 52 or 53"},
+		{"200", "No such issuer", billing.DeclineNoSuchIssuer, FixPaymentMethod, "ISO 15"},
+		{"200", "CVV2 Mismatch", billing.DeclineIncorrectCVC, FixPaymentMethod, "ISO N7; filed [225]"},
+		{"200", "Customer requested stop of all recurring payments", billing.DeclineStopRecurring, NonRecoverable, "ISO R1; filed [261]"},
+		{"200", "Declined - Contact card issuer", billing.DeclineCallIssuer, Retry, "filed [240]"},
+		{"200", "Security violation", billing.DeclineSecurityViolation, Retry, "ISO 63"},
+		{"200", "Re-enter transaction", billing.DeclineTryAgainLater, Retry, "ISO 19"},
+		{"200", "Invalid transaction", billing.DeclineInvalidRequest, Retry, "filed [441]"},
+		{"200", "Invalid amount", billing.DeclineInvalidRequest, Retry, "ISO 13; filed [440]"},
+		{"200", "Invalid merchant ID", billing.DeclineMerchantConfig, Retry, "ISO 03"},
+		{"300", "Duplicate transaction REFID:3154845261", billing.DeclineDuplicateTransaction, Retry, "the gateway's duplicate check"},
+		{"260", "Issuer Declined MCC<br>REFID:3154845261", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "markup after the text is not the text"},
+		{"", "Issuer Declined MCC", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "no code: the text is all there is"},
+		{"299", "Issuer Declined MCC", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "an unknown code reads its text"},
+		{"200", "Issuer Declined", billing.DeclineGeneric, Retry, "no more than the code says"},
+		{"200", "DECLINE", billing.DeclineGeneric, Retry, "no more than the code says"},
+		{"200", "A card security code has never been passed for this account REFID:3154845261", billing.DeclineGeneric, Retry, "a gateway rule the table does not name"},
+		{"202", "Issuer Declined MCC", billing.DeclineInsufficientFunds, Retry, "a specific code always wins"},
+		{"223", "[253] Pick up card - SF", billing.DeclineExpiredCard, FixPaymentMethod, "a specific code wins over the bracket"},
+		{"440", "[440] Re-enter transaction", billing.DeclineInvalidRequest, Retry, "a specific code wins over the text"},
+		{"300", "[300] Issuer Declined MCC", billing.DeclineTransactionNotAllowed, FixPaymentMethod, "a generic bracket defers to the text"},
+	} {
+		r := ClassifyEvidence(Evidence{Rail: "nmi", Code: tc.code, Text: tc.text})
+		if r.Reason != tc.reason || r.Action != tc.action || r.Coverage != Mapped {
+			t.Errorf("NMI %q %q (%s): %s/%s/%s, want %s/%s", tc.code, tc.text, tc.meaning, r.Reason, r.Action, r.Coverage, tc.reason, tc.action)
+		}
+	}
+	if r := ClassifyEvidence(Evidence{Rail: "nmi", Text: "[253] Pick up card - SF"}); r.Code != "253" {
+		t.Errorf("a bracket with no code is the code: %q", r.Code)
+	}
+	if r := ClassifyEvidence(Evidence{Rail: "nmi", Code: "200", Text: "[253] Pick up card - SF"}); r.Code != "200" {
+		t.Errorf("NMI's own code is kept: %q", r.Code)
+	}
+	for _, text := range []string{"cancellation", "Admin", "Expired CCBill", "Cancelled by the user during a probationary membership", "Failed rebill", "Expiration Date: 05/25/20"} {
+		if r := ClassifyEvidence(Evidence{Rail: "nmi", Text: text}); r.Coverage != NoCode || r.Reason != billing.DeclineUnknown {
+			t.Errorf("bookkeeping %q is no decline text: %s/%s", text, r.Reason, r.Coverage)
+		}
+	}
+	// The issuer's code still refines a text that names no cause, and still
+	// forbids a reattempt.
+	if r := ClassifyEvidence(Evidence{Rail: "nmi", Code: "200", Text: "Do Not Honor", IssuerCode: "51"}); r.Reason != billing.DeclineInsufficientFunds {
+		t.Errorf("issuer 51 behind Do Not Honor: %s", r.Reason)
+	}
+	if r := ClassifyEvidence(Evidence{Rail: "nmi", Code: "200", Text: "Insufficient funds", IssuerCode: "43"}); r.Action != FixPaymentMethod || !r.NoReattempt {
+		t.Errorf("issuer 43 behind Insufficient funds: %s noReattempt=%v", r.Action, r.NoReattempt)
+	}
+}
+
+// No text rule is shadowed by an earlier one, and each is normalized.
+func TestNMITextRules(t *testing.T) {
+	for i, rule := range nmiTexts {
+		if got, _ := textReason(nmiTexts[:i], rule.pattern); got != "" {
+			t.Errorf("%q is shadowed by an earlier rule", rule.pattern)
+		}
+		if normalized, _ := normalizeText(rule.pattern); normalized != rule.pattern {
+			t.Errorf("%q is not normalized: %q", rule.pattern, normalized)
 		}
 	}
 }

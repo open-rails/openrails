@@ -548,11 +548,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             { measures: ["payments"], range: { last: "1d" } },
             signal
           )
-          return {
-            freshness: result.freshness ?? [],
-            completeThrough: result.complete_through ?? null,
-            knownThrough: result.known_through ?? null,
-          }
+          return { freshness: result.freshness ?? [] }
         },
         refetchInterval: 60_000,
         retry: false,

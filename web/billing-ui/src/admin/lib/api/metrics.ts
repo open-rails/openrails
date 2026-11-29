@@ -65,11 +65,9 @@ export interface MetricsResult {
   rows: MetricsCell[][]
   compare_range?: { from: string; to: string }
   compare_rows?: MetricsCell[][]
-  // Each PSP's known-through. Past complete_through the result is
-  // incomplete; known_through is what it is as of when every PSP with data
-  // is stale.
+  // Each PSP's known-through. When set, known_through is where the result
+  // turns incomplete: a figure's as-of, and where a series' total is null.
   freshness?: PSPKnownThrough[]
-  complete_through?: string | null
   known_through?: string | null
 }
 

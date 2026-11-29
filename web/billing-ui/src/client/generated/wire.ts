@@ -180,7 +180,7 @@ export type BalanceTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "reinstate" | "revoke" | "spend"
+  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "refund_failed" | "refund_pending" | "refund_reversed" | "reinstate" | "revoke" | "spend"
   amount: string
   credit_grant_id: string | null
   invoker: string | null
@@ -256,10 +256,32 @@ export type CancelEvidence = {
   schedule_live?: boolean
 }
 
+export type CancelProviderIntentsParams = {
+  ids?: string[]
+  type?: string
+  origin_reason?: string
+  reason?: string
+  dry_run?: boolean
+}
+
 export type CancelSubscriptionParams = {
   reason?: string
   revoke_access?: boolean
   account_deletion?: boolean
+}
+
+export type CanceledProviderIntent = {
+  id: string
+  type: string
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  status: "expired" | "failed_retryable" | "failed_terminal" | "in_flight" | "pending" | "succeeded" | "superseded" | "unknown_needs_verify"
+  psp_id: string | null
+  subscription_id: string | null
+  origin: "admin" | "provider" | "system" | "user"
+  origin_reason: string | null
+  last_failure_reason: string | null
+  created_at: string
+  was_status: "expired" | "failed_retryable" | "failed_terminal" | "in_flight" | "pending" | "succeeded" | "superseded" | "unknown_needs_verify"
 }
 
 export type Capabilities = {
@@ -578,7 +600,8 @@ export type CreditGrant = {
   revoked_amount: string
   expired_amount: string
   refunded_amount: string
-  state: "active" | "expired" | "pending" | "refunded" | "revoked" | "scheduled" | "spent"
+  refunding_amount: string
+  state: "active" | "expired" | "pending" | "refund_pending" | "refunded" | "revoked" | "scheduled" | "spent"
   funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
   paid_amount: string | null
   paid_currency: string | null
@@ -1669,7 +1692,6 @@ export type MetricsResult = {
   compare_range?: MetricsResultRange
   compare_rows?: unknown[][]
   freshness: PSPKnownThrough[]
-  complete_through: string | null
   known_through: string | null
 }
 
@@ -2289,6 +2311,25 @@ export type ProviderCatalogTerms = {
   currency: string | null
   billing_interval_hours: number | null
   billing_interval_months: number | null
+}
+
+export type ProviderIntent = {
+  id: string
+  type: string
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  status: "expired" | "failed_retryable" | "failed_terminal" | "in_flight" | "pending" | "succeeded" | "superseded" | "unknown_needs_verify"
+  psp_id: string | null
+  subscription_id: string | null
+  origin: "admin" | "provider" | "system" | "user"
+  origin_reason: string | null
+  last_failure_reason: string | null
+  created_at: string
+}
+
+export type ProviderIntentCancelResult = {
+  canceled: CanceledProviderIntent[]
+  skipped: ProviderIntent[]
+  dry_run: boolean
 }
 
 export type ProvisioningToken = {

@@ -141,6 +141,7 @@ var Tables = map[string]Table{
 	"payment_methods":            {Class: State},
 	"subscriptions":              {Class: State},
 	"subscription_verifications": {Class: State},
+	"subscription_end_claims":    {Class: State},
 	"stored_card_checks":         {Class: State},
 	"stripe_fee_reads":           {Class: State},
 	"stripe_payout_reads":        {Class: State},

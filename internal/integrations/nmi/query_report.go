@@ -289,7 +289,7 @@ func (c *NMIClient) TransactionCard(ctx context.Context, transactionID string) (
 
 // IssuerAnswer is what the Query API reports of one transaction that a
 // Direct Post answer leaves out: the issuer's raw code and text, and the
-// card's BIN.
+// card's BIN, with the gateway's response text.
 func (c *NMIClient) IssuerAnswer(ctx context.Context, transactionID string) (decline.Evidence, error) {
 	report, err := c.scoped().TransactionReport(ctx, QueryFilter{TransactionID: transactionID})
 	if err != nil {
@@ -304,7 +304,7 @@ func (c *NMIClient) IssuerAnswer(ctx context.Context, transactionID string) (dec
 		return decline.Evidence{}, fmt.Errorf("transaction %s has no authorization", transactionID)
 	}
 	e := txn.Evidence(action)
-	return decline.Evidence{IssuerCode: e.IssuerCode, IssuerText: e.IssuerText, CardBIN: e.CardBIN}, nil
+	return decline.Evidence{Text: e.Text, IssuerCode: e.IssuerCode, IssuerText: e.IssuerText, CardBIN: e.CardBIN}, nil
 }
 
 // BINOf is the leading six digits of a masked card number; empty when the

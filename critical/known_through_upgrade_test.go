@@ -97,7 +97,7 @@ func TestKnownThroughUpgrade(t *testing.T) {
 
 		database, err := db.NewWithPGXPool(slog.New(slog.DiscardHandler), pool, schema)
 		require.NoError(t, err)
-		list, complete, through, err := reconcile.KnownThroughs(ctx, database.Gen(ctx), m, now)
+		list, err := reconcile.KnownThroughs(ctx, database.Gen(ctx), m, now)
 		require.NoError(t, err)
 		known := map[string]billing.PSPKnownThrough{}
 		for _, f := range list {
@@ -121,9 +121,6 @@ func TestKnownThroughUpgrade(t *testing.T) {
 		}
 		require.Equal(t, billing.PSPImported, known["paykings"].Cause, "imported, not connected: not merely without credentials")
 		require.True(t, known["stripe"].Current, "a PSP no import brought is not dated by one")
-		require.NotNil(t, complete)
-		require.True(t, complete.Equal(paykingsAsOf), "the earliest stale PSP's: %s", complete)
-		require.Nil(t, through, "stripe is current")
 
 		// Which rule dated each: the import's own as_of, or its latest record.
 		rows, err := pool.Query(ctx, "SELECT psp_id, imported_through, imported_from, stale_since FROM "+table("psp_freshness")+" WHERE merchant_id = $1", m)
