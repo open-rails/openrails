@@ -96,12 +96,15 @@ type DeclaredPurchase struct {
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
-// DeclaredInvoiceLine is one line as sold. UnitAmount is the price it was sold
-// at, not today's catalog price; nil when the purchase's amount is unknown.
+// DeclaredInvoiceLine is one line as sold. Price is the price it was sold at;
+// a sale whose source recorded no price omits it and names the Product sold:
+// exactly one of the two is set. UnitAmount is what the line took, not
+// today's catalog price; nil when the purchase's amount is unknown.
 // AccessEndsAt ends the product's access window; nil takes the price's access
-// duration from PaidAt.
+// duration from PaidAt, and a line without a price then grants no access.
 type DeclaredInvoiceLine struct {
-	Price        PriceID    `json:"price"`
+	Price        PriceID    `json:"price,omitzero"`
+	Product      ProductID  `json:"product,omitzero"`
 	Quantity     *int       `json:"quantity,omitempty"`
 	UnitAmount   *int64     `json:"unit_amount,string,omitempty"`
 	Description  string     `json:"description,omitempty"`
@@ -212,12 +215,14 @@ const (
 )
 
 // DeclaredEnd is a subscription's end as its source recorded it. At is when
-// access ends or ended. CanceledAt is when the cancel was decided, nil when
-// the source did not record it, never after AsOf. ScheduleLive: the
+// access ends or ended, zero when the source recorded that it ended by AsOf
+// but not when: its provider's record dates it, and until then it grants no
+// access and counts in no churn. CanceledAt is when the cancel was decided,
+// nil when the source did not record it, never after AsOf. ScheduleLive: the
 // provider's schedule was not confirmed dead at AsOf, so the end is a claim a
 // read of the provider settles; nothing is stopped at the provider.
 type DeclaredEnd struct {
-	At           time.Time  `json:"at"`
+	At           time.Time  `json:"at,omitzero"`
 	Reason       EndReason  `json:"reason"`
 	CanceledAt   *time.Time `json:"canceled_at,omitempty"`
 	ScheduleLive bool       `json:"schedule_live,omitempty"`

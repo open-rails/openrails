@@ -19051,6 +19051,9 @@
           "price": {
             "type": "string"
           },
+          "product": {
+            "type": "string"
+          },
           "quantity": {
             "type": "integer"
           },

@@ -914,6 +914,7 @@ export type DeclaredHistoricalRefund = {
 
 export type DeclaredInvoiceLine = {
   price?: string
+  product?: string
   quantity?: number
   unit_amount?: string
   description?: string
