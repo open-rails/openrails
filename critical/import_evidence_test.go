@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
 )
 
@@ -81,5 +83,341 @@ func TestImportEvidence(t *testing.T) {
 
 		s.clock.Advance(30 * 24 * time.Hour)
 		require.False(t, entitled(t, s.alpha, customer, "member:access"), "and not after its recorded end")
+	})
+
+	t.Run("OR-J55-S02/a-schedule-nmi-says-it-never-held-decides-nothing-its-claim-and-access-stand", func(t *testing.T) {
+		c := newClaimWorld(t)
+		armDestructive(t, c.a, true)
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
+		// The book names a schedule this key's gateway never held: another
+		// account's, or a key that reaches another gateway.
+		claim := c.now.Add(200 * claimDay)
+		book := c.liveBook(m, claim)
+		elsewhere := "9" + m.schedule
+		book.Subscriptions[0].RailSubscriptionID, book.Transactions[0].RailSubscriptionID = elsewhere, elsewhere
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionUnverified, sub.Status)
+
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "reconciliation_findings", "finding_type = 'pull.subscription.provider_absent' AND subject_key = $2", "subscription:"+sub.ID.UUID().String()) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the merchant is told NMI does not know the schedule under this key")
+		read := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionUnverified, read.Status, "NMI's not-found is no end")
+		require.True(t, read.CurrentPeriodEndsAt.Equal(claim), "nor a refutation of the claim: %s", read.CurrentPeriodEndsAt)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "unverified keeps access")
+		require.Equal(t, 1, c.count(t, "subscription_paid_through_claims", "subscription_id = $2", sub.ID.UUID()), "the claim stands for a read that shows something")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.import.paid_through_refuted'"))
+	})
+
+	t.Run("OR-J55-S03/a-refuted-claim-ends-access-only-through-the-cancel-gate", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start.Add(14*claimDay))
+		claim := c.now.Add(200 * claimDay)
+		res := c.importBook(t, c.liveBook(m, claim))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+
+		// NMI's payments cover a week, not the claim; destructive actions
+		// are not armed, so nothing that ends access may apply.
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "reconciliation_findings", "finding_type = 'life.import.paid_through_refuted' AND (evidence->>'held')::boolean") == 1
+		}, 20*time.Second, 20*time.Millisecond, "the refutation is held by the cancel gate")
+		read := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionUnverified, read.Status)
+		require.True(t, read.CurrentPeriodEndsAt.Equal(claim), "the claim stands: %s", read.CurrentPeriodEndsAt)
+		require.Equal(t, 1, c.count(t, "subscription_paid_through_claims", "subscription_id = $2", sub.ID.UUID()))
+		c.a.clock.Advance(20 * claimDay)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "access is kept past what NMI's payments cover")
+	})
+
+	t.Run("OR-J55-S04/a-canceled-members-runway-is-a-claim-the-provider-read-settles", func(t *testing.T) {
+		c := newClaimWorld(t)
+		armDestructive(t, c.a, true)
+		decided := c.now.Add(-10 * claimDay)
+		// Legacy deleted both schedules when the members canceled. One paid
+		// a week twenty days ago and claims 200 days; one paid six days ago
+		// and claims the rest of its week.
+		long := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(-13*claimDay))
+		short := c.schedule(t, c.now.Add(-6*claimDay), c.now.Add(claimDay))
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		for _, r := range []struct {
+			m   claimed
+			end time.Time
+		}{{long, c.now.Add(200 * claimDay)}, {short, c.now.Add(claimDay)}} {
+			sale := c.p.core.AddScheduleSale(r.m.schedule, r.m.start)
+			c.p.core.DeleteSchedule(r.m.schedule)
+			end := r.end
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: r.m.customer})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "runway-" + r.m.schedule, Customer: r.m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: r.m.schedule, StartedAt: r.m.start, PaidThrough: &end, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled, CanceledAt: &decided}})
+			book.Transactions = append(book.Transactions, billing.DeclaredTransaction{RailSubscriptionID: r.m.schedule, TransactionID: sale.TransactionID, Type: "sale", Success: true,
+				Amount: 10_000_000, Currency: "USD", OccurredAt: r.m.start})
+		}
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		landed := onlySubscription(t, c.a.alpha, long.customer)
+		require.Equal(t, billing.SubscriptionCanceled, landed.Status)
+		require.True(t, entitled(t, c.a.alpha, long.customer, "nmi:member"), "access is kept while the runway is a claim")
+		require.Equal(t, 1, c.count(t, "subscription_end_claims", "subscription_id = $2", landed.ID.UUID()), "the runway is the source's claim")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND NOT period_start_known", landed.ID.UUID()), "the period's start is the import's derivation, recorded as one")
+
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+		require.Eventually(t, func() bool {
+			return c.count(t, "reconciliation_findings", "finding_type = 'life.import.runway_refuted' AND subject_key = $2", "subscription:"+landed.ID.UUID().String()) == 1
+		}, 20*time.Second, 20*time.Millisecond, "NMI's payments do not cover the runway")
+		ended := onlySubscription(t, c.a.alpha, long.customer)
+		require.NotNil(t, ended.EndedAt)
+		require.WithinDuration(t, c.a.clock.Now(), *ended.EndedAt, time.Minute, "it ends where NMI's payments cover it, never before now")
+		require.False(t, entitled(t, c.a.alpha, long.customer, "nmi:member"))
+		kept := onlySubscription(t, c.a.alpha, short.customer)
+		require.True(t, kept.EndedAt.Equal(c.now.Add(claimDay)), "a runway NMI's payment covers stands: %s", kept.EndedAt)
+		require.True(t, entitled(t, c.a.alpha, short.customer, "nmi:member"))
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.import.runway_refuted' AND subject_key = $2", "subscription:"+kept.ID.UUID().String()))
+	})
+
+	t.Run("OR-J55-S05/a-ccbill-renewal-of-a-subscription-of-unknown-price-is-recorded-and-extends-access", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
+		require.NoError(t, err)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid := now.Add(time.Hour)
+		// Legacy stored the product and the rebill date, never the price.
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: alice}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-ccbill", Customer: alice, Product: product.ID, Rail: "ccbill", RailSubscriptionID: "223344556677889900",
+				StartedAt: now.Add(-20 * 24 * time.Hour), PaidThrough: &paid}}})
+		require.NoError(t, err)
+		require.Equal(t, []string{"legacy-ccbill"}, res.Imported, "%v", res.Reasons)
+		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
+
+		next := now.Add(30 * 24 * time.Hour)
+		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778811",
+			"billedAmount": "12.34", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.EqualValues(t, 12_340_000, ccbillPayments(t, a.world, alice)["0912233445566778811"], "the renewal is the customer's payment at CCBill's amount")
+		renewed := onlySubscription(t, a.alpha, alice)
+		require.Nil(t, renewed.PriceID, "the price stays unknown")
+		require.NotNil(t, renewed.CurrentPeriodEndsAt)
+		require.True(t, renewed.CurrentPeriodEndsAt.After(paid), "CCBill's receipt extends the paid period: %s", renewed.CurrentPeriodEndsAt)
+		var lines, mrr int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoice_lines"}.Sanitize()+" WHERE merchant_id = $1 AND price_id IS NULL AND product_id = $2 AND amount = 12340000",
+			a.alpha.MerchantID().UUID(), product.ID.UUID()).Scan(&lines))
+		require.Equal(t, 1, lines, "its bill names the product at no price")
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "subscription_mrr"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2",
+			a.alpha.MerchantID().UUID(), renewed.ID.UUID()).Scan(&mrr))
+		require.Zero(t, mrr, "an unknown price adds no MRR")
+		a.clock.Advance(10 * 24 * time.Hour)
+		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"), "access runs past legacy's rebill date")
+	})
+
+	t.Run("OR-J55-S06/an-nmi-renewal-of-a-schedule-whose-plan-maps-to-no-price-is-recorded-and-extends-access", func(t *testing.T) {
+		c := newClaimWorld(t)
+		c.p.core.AddPlan(nmimock.Plan{ID: "legacy-monthly", Name: "Legacy monthly", Amount: "12.00", Days: 30})
+		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		start := c.now.Add(-29 * claimDay)
+		schedule := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "legacy-monthly", Amount: "12.00", Days: 30, Created: start, NextBilling: c.now.Add(-time.Hour), Order: "legacy-" + vault})
+		c.p.core.AddScheduleSale(schedule, start)
+		customer := billing.CustomerID(uuid.New())
+		paid := c.now.Add(time.Hour)
+		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-unmapped", Customer: customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: schedule,
+				StartedAt: start, PaidThrough: &paid, PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		// NMI renews it on its own plan, which maps to no price of the PSP.
+		renewal := c.p.core.RenewSchedule(schedule, true)
+
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "payments", "transaction_id = $2 AND amount = 12000000", renewal.TransactionID) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the verifier records NMI's renewal at NMI's amount")
+		renewed := onlySubscription(t, c.a.alpha, customer)
+		require.Nil(t, renewed.PriceID)
+		require.NotNil(t, renewed.CurrentPeriodEndsAt)
+		require.True(t, renewed.CurrentPeriodEndsAt.After(paid), "NMI's renewal extends the paid period: %s", renewed.CurrentPeriodEndsAt)
+		c.a.clock.Advance(10 * claimDay)
+		require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"))
+	})
+
+	t.Run("OR-J55-S07/on-nmi-a-members-cancel-stands-against-a-later-charge-and-any-other-end-yields-to-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		canceled := c.schedule(t, c.now.Add(-21*claimDay), c.now.Add(-14*claimDay))
+		lapsed := c.schedule(t, c.now.Add(-21*claimDay), c.now.Add(-14*claimDay))
+		// NMI went on charging both schedules after the ends the book records.
+		for _, m := range []claimed{canceled, lapsed} {
+			c.p.core.AddScheduleSale(m.schedule, m.start.Add(14*claimDay))
+			c.p.core.AddScheduleSale(m.schedule, c.now)
+		}
+		c.landEnded(t, "user_canceled", true, canceled)
+		c.landEnded(t, "payment_failed", false, lapsed)
+
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+		member := onlySubscription(t, c.a.alpha, canceled.customer)
+		require.Equal(t, billing.SubscriptionCanceled, member.Status, "the member's cancel stands")
+		require.Equal(t, "user", *member.CancelType)
+		require.False(t, entitled(t, c.a.alpha, canceled.customer, "nmi:member"), "a charge after it grants nothing")
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2", member.ID.UUID()), "each later charge is recorded on it")
+		open, err := c.a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		refunds := 0
+		for _, p := range open.Items {
+			if p.Change != nil && p.Change.Kind == billing.ChangeRefundChargeAfterCancel {
+				refunds++
+			}
+		}
+		require.Equal(t, 2, refunds, "each one's refund is a proposal a person decides")
+		require.Zero(t, c.count(t, "provider_intents", "intent_type = 'nmi_refund'"), "nothing is refunded automatically")
+		require.Equal(t, 1, c.count(t, "provider_intents", "intent_type = 'nmi_delete_subscription' AND subscription_id = $2", member.ID.UUID()), "the member's schedule is stopped")
+
+		restored := onlySubscription(t, c.a.alpha, lapsed.customer)
+		require.Equal(t, billing.SubscriptionActive, restored.Status, "a failed payment's end is refuted by a later charge on that schedule")
+		require.True(t, entitled(t, c.a.alpha, lapsed.customer, "nmi:member"))
+	})
+
+	t.Run("OR-J55-S08/on-ccbill-a-members-cancel-stands-against-a-rebill-and-a-lapse-yields-to-it", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice, bob := customerOf(a.alice), customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		due := now.Add(-time.Hour)
+		land := importLegacyCCBill(t, a.alpha, now)
+		member, sale := legacyCCBillMember(alice, price, "223344556677889900", "0812233445566778801", due)
+		member.End = declaredEnd("user_canceled", member.PaidThrough, due, false)
+		land(member, sale)
+		land(legacyCCBillMember(bob, price, "334455667788990011", "0812233445566778803", due))
+		// Bob's rebill failed and CCBill expired him.
+		status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": "0334455667788990011", "reason": "failedRB", "source": "failedRB"})
+		require.Equal(t, http.StatusOK, status, body)
+		next := now.Add(720 * time.Hour)
+		rebill := func(sub, transaction string) {
+			t.Helper()
+			status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": sub, "transactionId": transaction, "billedAmount": "10.00", "billedCurrencyCode": "840",
+				"timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		rebill("0223344556677889900", "0912233445566778801")
+		rebill("0334455667788990011", "0912233445566778803")
+
+		kept := onlySubscription(t, a.alpha, alice)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), kept.Status, "the member's own cancel stands against CCBill's rebill")
+		require.Equal(t, "user", *kept.CancelType)
+		require.False(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["0912233445566778801"], "the rebill is recorded")
+		open, err := a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		proposalOf(t, open.Items, billing.ChangeRefundChargeAfterCancel, "0912233445566778801")
+		var stops int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'ccbill_cancel_subscription' AND subscription_id = $2",
+			a.alpha.MerchantID().UUID(), kept.ID.UUID()).Scan(&stops))
+		require.Equal(t, 1, stops, "the member's CCBill schedule is stopped")
+
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "CCBill's rebill restores a lapse")
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
+	})
+
+	t.Run("OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-120 * claimDay)
+		// An earlier schedule of a member, replaced long ago: legacy's logs
+		// name it, not when it began or ended.
+		m := c.schedule(t, start, start.Add(7*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start)
+		last := c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
+		c.p.core.DeleteSchedule(m.schedule)
+		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "earlier-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: m.schedule,
+				End: &billing.DeclaredEnd{Reason: billing.EndUnknown}}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.Nil(t, sub.StartedAt, "its start is unknown")
+		require.Nil(t, sub.EndedAt, "and so is its end")
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "an undated end adds no MRR and no churn")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NULL"))
+
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.import_recovery")
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "id = $2 AND end_known AND start_known", sub.ID.UUID()) == 1
+		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start and its end")
+		dated := onlySubscription(t, c.a.alpha, m.customer)
+		require.NotNil(t, dated.EndedAt)
+		require.True(t, dated.EndedAt.Equal(last.At.Add(7*claimDay)), "it ended with the cycle its last approved charge paid: %s", dated.EndedAt)
+		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'churn'", m.customer.UUID()), "its MRR history is written once dated")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NOT NULL"))
+	})
+
+	t.Run("OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates", func(t *testing.T) {
+		c := newClaimWorld(t)
+		armDestructive(t, c.a, true)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		res := c.importBook(t, c.liveBook(m, c.now.Add(30*claimDay)))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+
+		// The next run's book: legacy voided it five days ago, decided
+		// eight days ago.
+		c.a.clock.Advance(time.Hour)
+		asOf := c.a.clock.Now()
+		ended, decided := c.now.Add(-5*claimDay), c.now.Add(-8*claimDay)
+		book := c.liveBook(m, c.now.Add(30*claimDay))
+		book.AsOf = asOf
+		book.Subscriptions[0].AcceptedSchedule = nil
+		book.Subscriptions[0].End = &billing.DeclaredEnd{At: ended, Reason: billing.EndUserCanceled, CanceledAt: &decided}
+		res = c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.Equal(t, "user", *sub.CancelType, "of the reason the book records")
+		require.True(t, sub.EndedAt.Equal(ended), "ended when the book says, not at its horizon: %s", sub.EndedAt)
+		require.NotNil(t, sub.CanceledAt)
+		require.True(t, sub.CanceledAt.Equal(decided), "decided when the book says: %s", sub.CanceledAt)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "access the old claim gave ends")
+	})
+
+	t.Run("OR-J55-S11/one-decline-before-an-end-of-unknown-reason-is-no-failed-payment-and-dates-no-cancel", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
+		c.p.core.EditVault(m.vault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
+		c.p.core.RenewSchedule(m.schedule, false)
+		c.p.core.DeleteSchedule(m.schedule)
+		c.landEnded(t, "unknown", false, m)
+
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Zero(t, c.count(t, "subscription_end_claims", "subscription_id = $2", sub.ID.UUID()), "the read settled the claim")
+		require.Equal(t, "unknown", *sub.CancelType, "one decline is no cause: the member may have canceled after it")
+		require.Nil(t, sub.CanceledAt, "no one recorded when it was decided")
+	})
+
+	t.Run("OR-J55-S12/a-book-transaction-of-a-subscription-it-does-not-declare-is-refused-not-dropped", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
+		sale := c.p.core.AddScheduleSale(m.schedule, m.start)
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Transactions: []billing.DeclaredTransaction{{SourceID: "orphan", RailSubscriptionID: m.schedule, TransactionID: sale.TransactionID, Type: "sale", Success: true,
+				Amount: 10_000_000, Currency: "USD", OccurredAt: m.start}}}
+		res := c.importBook(t, book)
+		require.Equal(t, []string{"orphan"}, res.Blocked)
+		require.Contains(t, res.Reasons["orphan"], "does not declare")
+		book.Transactions[0].SourceID = ""
+		require.NoError(t, c.p.persist(t.Context()))
+		_, err := c.a.alpha.ImportBilling(t.Context(), book)
+		require.Error(t, err, "one with no source id to answer for is refused with the book")
+		require.Contains(t, err.Error(), "does not declare")
 	})
 }

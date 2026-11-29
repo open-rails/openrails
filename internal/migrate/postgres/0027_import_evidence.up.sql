@@ -24,7 +24,7 @@ COMMENT ON COLUMN billing.subscriptions.end_known IS 'false: its source recorded
 -- or the book's as_of), not one a receipt states. Any later write of the
 -- period states it.
 ALTER TABLE billing.subscriptions ADD COLUMN period_start_known boolean NOT NULL DEFAULT true;
-COMMENT ON COLUMN billing.subscriptions.period_start_known IS 'false: current_period_starts_at is what an import derived (the paid-through less one cycle of its price, or the book''s as_of for a period the member is in), not a provider receipt''s; the API shows no period start. The next write of the period clears it.';
+COMMENT ON COLUMN billing.subscriptions.period_start_known IS 'false: current_period_starts_at is what an import derived (the paid-through less one cycle of its price, or the book''s as_of for a period the member is in), not a provider receipt''s: access runs from it, and no reader takes it for a paid cycle''s start. The next write of the period clears it.';
 
 -- A later write that states what an import left unknown clears its marker:
 -- a period start moved, an end dated or undone.

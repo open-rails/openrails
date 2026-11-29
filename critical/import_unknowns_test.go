@@ -128,6 +128,8 @@ func TestImportUnknowns(t *testing.T) {
 
 	t.Run("OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it", func(t *testing.T) {
 		c := newClaimWorld(t)
+		// A correction ends access: only an armed merchant's pass applies it.
+		armDestructive(t, c.a, true)
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(claimDay))
 		c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))

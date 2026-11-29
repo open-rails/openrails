@@ -119,8 +119,9 @@ type Subscription struct {
 	// it was live (its source recorded the end, not when).
 	EndedAt    *time.Time `json:"ended_at"`
 	EndUnknown bool       `json:"end_unknown,omitempty"`
-	// CurrentPeriodStartsAt is derived by an import, not stated by a
-	// receipt, while PeriodStartUnknown.
+	// CurrentPeriodStartsAt is an import's derivation, not a receipt's, while
+	// PeriodStartUnknown: access runs from it, and no reader takes it for a
+	// paid cycle's start.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
 	PeriodStartUnknown    bool       `json:"period_start_unknown,omitempty"`
 	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`

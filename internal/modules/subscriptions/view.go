@@ -35,20 +35,17 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 		at := sub.StartedAt
 		started = &at
 	}
-	// What an import derived or did not know is shown as unknown.
-	ended, periodStart := sub.EndedAt, sub.CurrentPeriodStartsAt
+	// An end its source did not date is shown as unknown.
+	ended := sub.EndedAt
 	if sub.EndUnknown {
 		ended = nil
-	}
-	if sub.PeriodStartUnknown {
-		periodStart = nil
 	}
 	out := billing.Subscription{
 		CollectionPolicy: string(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
 		ID: billing.SubscriptionID(sub.ID), CustomerID: billing.CustomerID(sub.CustomerID), ProductID: billing.ProductID(sub.ProductID), PriceID: priceID,
 		Quantity: CloneQuantity(sub.Quantity),
 		PSPID:    billing.PSPID(sub.PspID), Rail: billing.Rail(sub.Rail), RailSubscriptionID: normalize.OptionalString(sub.RailSubscriptionID), Status: billing.SubscriptionStatus(sub.Status),
-		StartedAt: started, EndedAt: ended, CurrentPeriodStartsAt: periodStart, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
+		StartedAt: started, EndedAt: ended, CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt,
 		CanceledAt: sub.CanceledAt, CancelFeedback: sub.CancelFeedback, CreatedAt: sub.CreatedAt, UpdatedAt: sub.UpdatedAt,
 		PaymentMethodID: (*billing.PaymentMethodID)(sub.PaymentMethodID),
 		Resumable:       Resumable(sub, now), CancelScheduled: CancelScheduled(sub, now), CancelMode: string(CancelModeFor(sub, now)),
