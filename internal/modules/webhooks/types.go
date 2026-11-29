@@ -116,19 +116,35 @@ type NMITransactionDetail struct {
 	Action          *NMIAction          `json:"action"`
 }
 
-// NMIACUEventBody is an Account Updater notice. It is a wake-up: only the
-// vault it names is read; the card comes from NMI's vault.
+// NMIACUEventBody is an Account Updater summary: the vault cards and the
+// schedules whose cards it changed, or advised about. It is a wake-up: only
+// the ids are read; each card comes from NMI's vault.
 type NMIACUEventBody struct {
-	VaultID         Stringish `json:"vault_id"`
-	CustomerVaultID Stringish `json:"customer_vault_id"`
+	VaultUpdatedCards               []NMIACUEntry `json:"vault_updated_cards"`
+	VaultUpdatedExpirationDates     []NMIACUEntry `json:"vault_updated_expiration_dates"`
+	RecurringUpdatedCards           []NMIACUEntry `json:"recurring_updated_cards"`
+	RecurringUpdatedExpirationDates []NMIACUEntry `json:"recurring_updated_expiration_dates"`
+	// VaultUpdates and RecurringUpdates are a closed-account or
+	// contact-customer summary's cards.
+	VaultUpdates     []NMIACUEntry `json:"vault_updates"`
+	RecurringUpdates []NMIACUEntry `json:"recurring_updates"`
 }
 
-// Vault is the vault the notice is about.
-func (b NMIACUEventBody) Vault() string {
-	if v := b.VaultID.Trimmed(); v != "" {
-		return v
+// NMIACUEntry is one card a summary names: a vault's billing entry, or a
+// schedule.
+type NMIACUEntry struct {
+	CustomerVaultID Stringish `json:"customer_vault_id"`
+	BillingID       Stringish `json:"billing_id"`
+	SubscriptionID  Stringish `json:"subscription_id"`
+}
+
+// Entries are every card the summary names.
+func (b NMIACUEventBody) Entries() []NMIACUEntry {
+	var out []NMIACUEntry
+	for _, list := range [][]NMIACUEntry{b.VaultUpdatedCards, b.VaultUpdatedExpirationDates, b.RecurringUpdatedCards, b.RecurringUpdatedExpirationDates, b.VaultUpdates, b.RecurringUpdates} {
+		out = append(out, list...)
 	}
-	return b.CustomerVaultID.Trimmed()
+	return out
 }
 
 // NMIChargebackBatchEventBody is NMI's chargeback.batch.complete payload. It

@@ -1379,6 +1379,21 @@
     "OR-J12-S19": [
       "TestBillingFields/OR-J12-S19/hidden-billing-fields-are-not-required-and-never-sent"
     ],
+    "OR-J12-S20": [
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card",
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card/named-by-its-vault",
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card/named-by-its-schedule"
+    ],
+    "OR-J12-S21": [
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels",
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/a-closed-account-named-by-its-vault-closes-the-card",
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/contact-customer-named-by-its-schedule-keeps-a-visa-card"
+    ],
+    "OR-J12-S22": [
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/closed-account",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/contact-customer"
+    ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
     ],
@@ -2300,6 +2315,18 @@
     ],
     "OR-J45-S15": [
       "TestDeclineCauses/OR-J45-S15/a-new-card-is-not-held-to-the-old-cards-advice"
+    ],
+    "OR-J45-S16": [
+      "TestDeclineCauses/OR-J45-S16/an-nmi-renewal-declined-200-issuer-declined-mcc-is-not-retried-on-the-card"
+    ],
+    "OR-J45-S17": [
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-lost-card-waits-for-its-reissue",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-stolen-card-is-never-charged-again",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-bracketed-code-in-the-text-is-the-code",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-daily-limit-is-retried",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/openrails-retry-reads-its-own-decline-text",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/an-engine-renewal-reads-the-direct-post-text"
     ],
     "OR-J40-S01": [
       "TestBooks/OR-J40-S01/every-account-type-has-one-book-and-class-and-the-general-ledger-holds-money"

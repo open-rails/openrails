@@ -92,6 +92,9 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 		return transition(ctx, database, lc, sub, d, now)
 
+	case TransitionAwaitMethod:
+		return applyAdvisedCard(ctx, lc, sub, d)
+
 	case TransitionCancel:
 		if book := declaredBookOf(ctx); book != nil {
 			return book.cancel(ctx, database, lc, sub, d, now)
@@ -176,10 +179,11 @@ func declineFailureID(subscription uuid.UUID, decline *RemoteTransaction) uuid.U
 // (never "now") and tells the customer. A decline already counted, or a row
 // that moved since the decision, is ignored.
 func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
-	code := normalize.Trim(d.Decline.DeclineCode)
 	// The issuer's own code (NMI's Query API) may forbid a retry the rail's
-	// catch-all code would allow.
-	action := decline.ClassifyEvidence(decline.Evidence{Rail: string(sub.Rail), Code: code, IssuerCode: d.Decline.Answer.IssuerCode}).Action
+	// catch-all code would allow, and the response text names what that code
+	// does not.
+	verdict := decline.ClassifyEvidence(d.Decline.dunningAnswer(string(sub.Rail)))
+	code, reason, action := normalize.Trim(d.Decline.DeclineCode), string(verdict.Reason), verdict.Action
 	certainty := ""
 	if action == decline.NonRecoverable {
 		// The same certainty leg OpenRails' own rebills use.
@@ -202,6 +206,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		SubscriptionID:    &sub.ID,
 		FailureID:         declineFailureID(sub.ID, d.Decline),
 		FailureCode:       normalize.OptionalString(code),
+		FailureReason:     &reason,
 		DeclinedAt:        d.Decline.OccurredAt,
 		Decline:           action,
 		AttemptRecorded:   true,
@@ -223,6 +228,32 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		return true, err
 	}
 	return true, book.finish(ctx, database, destructive.OutcomeSucceeded)
+}
+
+// applyAdvisedCard hands an NMI schedule's renewal its updater paused to
+// FailMembership as a fix-card decline of that period: the row waits for
+// another card, access kept through the dunning window, and the customer is
+// told. Nothing was charged, so nothing is counted.
+func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
+	if sub.CurrentPeriodEndsAt == nil || d.CardAdvice == "" {
+		return false, nil
+	}
+	due := sub.CurrentPeriodEndsAt.UTC()
+	reason := string(d.CardAdvice)
+	applied := false
+	err := lc.FailMembership(ctx, &subscriptions.FailMembershipParams{
+		Rail:           sub.Rail,
+		SubscriptionID: &sub.ID,
+		FailureID:      uuidutil.DerivedV7(due, sub.ID, "updater_paused:"+due.Format(time.RFC3339Nano)),
+		FailureReason:  &reason,
+		DeclinedAt:     due,
+		Decline:        decline.FixPaymentMethod,
+		Expect: func(cur *models.Subscription) bool {
+			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && cur.NextRetryAt == nil
+			return applied
+		},
+	})
+	return applied && err == nil, err
 }
 
 // transition applies one event to the locked row and carries out its

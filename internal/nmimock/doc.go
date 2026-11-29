@@ -13,7 +13,10 @@
 //     digits is a visa with those last four, and DeclineLast4 declines sales
 //     with 202. Tokens stay valid after use, except when adding a billing
 //     entry. A card's AVS and CVV letters ride every answer for it.
-//   - Declines: responsetext is always "DECLINE". A card declined "vault" is
+//   - Declines: a card's code (SetDecline), responsetext (SetDeclineText,
+//     else "DECLINE") and processor_response_code (SetIssuerCode) ride its
+//     Direct Post sales, validations and schedule renewals; a seeded or edited
+//     Sale names its own Declined, DeclineText and IssuerCode. A card declined "vault" is
 //     refused when stored; type=validate approves funds declines 202 and 203.
 //     A card stored by number must pass Luhn and carry an MMYY expiry; its
 //     brand comes from its first digits and its cvv is not checked.
@@ -42,7 +45,11 @@
 //     the schedule's next billing time (so a forced early charge can postdate
 //     the clock); a failed charge advances without retrying.
 //     rebill_subscription charges the schedule amount without moving it.
-//   - No webhooks, batching or chargebacks; Settle settles one sale. A
+//   - Automatic Card Updater: RunAccountUpdater runs it on demand (NMI's runs
+//     on its own schedule) and returns the acu.summary event NMI would post;
+//     a closed-account or contact-customer result pauses every live schedule
+//     on the card's vault, or the one schedule named.
+//   - No other webhooks, batching or chargebacks; Settle settles one sale. A
 //     settled or voided sale's report lists its settle or void action.
 //     Currency is whatever the request names (USD for schedule charges).
 //     Authentication is not checked.

@@ -52,7 +52,7 @@ type NMIWebhookService struct {
 	DeduplicationService         *DeduplicationService
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	// NMIResolver arms the account's NMI client for the reads a notice needs
-	// (the vault behind an Account Updater notice).
+	// (a refund's original sale).
 	NMIResolver railresolve.NMIClientResolver
 	// ConvergeEnqueuer: subscription-state events are wake-up signals; the
 	// handler marks the subscription dirty and the coalesced River job fetches

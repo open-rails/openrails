@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 939,
+  "scenario_count": 944,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -2234,6 +2234,21 @@
       "name": "A merchant whose billing fields hide country and postal code saves and charges a card without either, and drops either one sent before NMI or storage sees it"
     },
     {
+      "id": "OR-J12-S20",
+      "journey": "J12",
+      "name": "NMI's Account Updater summary naming a vault card or its schedule rereads the vault: a schedule awaiting a new card after an expired-card decline resumes, and its retry is collected on the reissued card"
+    },
+    {
+      "id": "OR-J12-S21",
+      "journey": "J12",
+      "name": "NMI's closed-account and contact-customer summaries close or flag the named card and ask the customer for another; the subscription is never canceled, and a redelivery changes nothing"
+    },
+    {
+      "id": "OR-J12-S22",
+      "journey": "J12",
+      "name": "An NMI schedule whose card the updater closed or flagged, and which NMI therefore paused, waits for another card once its renewal goes uncharged past NMI's rebill deadline: awaiting_method, nothing charged, the customer asked"
+    },
+    {
       "id": "OR-J06-S30",
       "journey": "J06",
       "name": "A declared or changed Stripe PSP registers its webhook endpoint at once"
@@ -3682,6 +3697,16 @@
       "id": "OR-J45-S15",
       "journey": "J45",
       "name": "A new card on a case the old card's advice deferred is not held to that advice: its plain decline keeps dunning, and the case ends as the card failed, not issuer_deferred"
+    },
+    {
+      "id": "OR-J45-S16",
+      "journey": "J45",
+      "name": "An NMI renewal declined with the catch-all 200 and the text \"Issuer Declined MCC\" waits for another card: no retry is scheduled on the card, retry-now on it is refused, and no due pass charges it"
+    },
+    {
+      "id": "OR-J45-S17",
+      "journey": "J45",
+      "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a bracketed code in the text is the code, a daily limit is retried"
     },
     {
       "id": "OR-J41-S01",

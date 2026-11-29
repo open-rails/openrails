@@ -23,7 +23,7 @@ Guides: [dunning](../client.md#subscriptions), [spend limits](../client.md#limit
 
 ## How it works
 
-**Classifying.** `decline.ClassifyEvidence` looks up the code. The issuer's own
+**Classifying.** `decline.ClassifyEvidence` looks up the code. An NMI code that names no cause (200, 260, 300), an unknown code or none is read by its response text (`internal/decline/texts.go`): a bracketed code in it (`[253] Pick up card - SF`) counts as the code, else a text rule names the reason ("Issuer Declined MCC" is `transaction_not_allowed`: the issuer refuses this merchant's category, so the card waits for another). A specific code always wins. Live answers, OpenRails' retries, schedule charges a pull reads and `openrails nmi decline-report` all pass the text. The issuer's own
 code (NMI's `processor_response_code`, which a subscription collection's
 decline reads from the Query API, or Stripe's `network_decline_code`) names the
 cause of a generic decline, but never makes it terminal. A CVV mismatch
@@ -238,10 +238,11 @@ Checks:
 Journeys:
 - OR-J16-S01 to S05 (schedule), S30 to S32, S70 to S72 (provider-seen declines, due work), S40 to S43 (do-not-retry), S50 to S53 (policy limits), S54, S55 (a failure's window is its own policy's, for its cycle).
 - OR-J26-S01 to S04, S30, S40, S50, S51, S53, S55, S59 (usage collection, delinquency); the rest of J26 is in [usage billing](usage-billing.md).
+- OR-J45-S16, S17 (NMI declines read by their response text).
 - Related: OR-J04-S42 (`access_while_renewal_held: suspend`), OR-J04-S43, S45,
-  S70, and OR-J12-S08 to S11 (expired-card refresh).
+  S70, OR-J12-S08 to S11 (expired-card refresh) and OR-J12-S20 (NMI's updater resumes a schedule).
 
-Other tests: `internal/decline`, `internal/modules/collection` and
+Other tests: `internal/decline`'s table tests (`TestNMIResponseText` maps each response text with its published meaning). `internal/modules/collection` and
 `internal/modules/delinquency` have no unit tests; `critical/` covers them
 (`TestDunning`, `TestDunningSchedule`, `TestDoNotRetry`, `TestDueWork`,
 `TestUsageBillingContracts`, `TestNMICollectionRefusal`, `TestBillingPass`).
