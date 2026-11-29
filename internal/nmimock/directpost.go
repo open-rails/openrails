@@ -33,6 +33,8 @@ func (m *Mock) directPost(form url.Values) string {
 		return m.directVoid(form)
 	case form.Get("recurring") == "update_subscription":
 		return m.updateSubscription(form)
+	case form.Get("recurring") == "delete_subscription":
+		return m.deleteSubscription(form)
 	case form.Get("recurring") == "add_subscription":
 		id, err := m.addSubscription(form)
 		if err != "" {
@@ -236,7 +238,12 @@ func (m *Mock) updateSubscription(form url.Values) string {
 		s.Vault = vault
 	}
 	if paused := form.Get("paused_subscription"); paused != "" {
-		s.Paused = paused == "true" || paused == "1"
+		was := s.Paused
+		s.Paused = paused == "true" || paused == "1" // the v5 field is "0"/"1"; Direct Post takes either
+		// Resumed, it bills from its next date to come: paused cycles are skipped.
+		for was && !s.Paused && !s.NextBilling.IsZero() && !s.NextBilling.After(m.now()) {
+			s.NextBilling = s.advance(s.NextBilling)
+		}
 	}
 	if planID := form.Get("plan_id"); planID != "" {
 		plan, ok := m.plan(planID)
@@ -256,6 +263,17 @@ func (m *Mock) updateSubscription(form url.Values) string {
 		}
 	}
 	return answer("response", "1", "responsetext", "Subscription updated", "subscription_id", s.ID, "response_code", "100")
+}
+
+// deleteSubscription is the merchant deleting a schedule: Inactive from then,
+// readable by id, absent from the recurring report.
+func (m *Mock) deleteSubscription(form url.Values) string {
+	s := m.schedules[form.Get("subscription_id")]
+	if s == nil || s.Deleted {
+		return rejected("Invalid subscription")
+	}
+	s.Deleted = true
+	return answer("response", "1", "responsetext", "Subscription deleted", "subscription_id", s.ID, "response_code", "100")
 }
 
 // validate is a no-funds verification: the issuer refuses a card it would

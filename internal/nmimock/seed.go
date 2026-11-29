@@ -244,6 +244,37 @@ func (m *Mock) renew(s *Schedule, approve bool) Sale {
 	return out
 }
 
+// CardUpdate is one Automatic Card Updater result for a vault's card.
+type CardUpdate struct {
+	// Card replaces the vault's card number or expiry (a reissue); nil keeps it.
+	Card *Card
+	// Closed is a "Closed Account" or "Contact Customer" result: the updater
+	// pauses every schedule that bills the vault.
+	Closed bool
+}
+
+// UpdateCards runs NMI's Automatic Card Updater over vaults, as the merchant's
+// monthly run does with "All Active Recurring Subscriptions" enabled. It sends
+// no webhook here.
+func (m *Mock) UpdateCards(updates map[string]CardUpdate) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for vault, u := range updates {
+		v := m.mustVault(vault)
+		if u.Card != nil {
+			v.Card = *u.Card
+		}
+		if !u.Closed {
+			continue
+		}
+		for _, s := range m.schedules {
+			if s.Vault == vault && !s.Deleted {
+				s.Paused = true
+			}
+		}
+	}
+}
+
 // SkipSchedule is NMI's recurring engine passing a schedule's billing date
 // without charging it: the date advances and no sale is made.
 func (m *Mock) SkipSchedule(id string) {

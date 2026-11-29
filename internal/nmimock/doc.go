@@ -41,10 +41,21 @@
 //   - v5 JSON carries only the fields OpenRails decodes. Cursors are decimal
 //     offsets; errors use the {"type","error_code","message"} envelope with
 //     400 or 404.
-//   - Recurring engine: schedules bill only on RenewSchedule or RunDue, dated
-//     the schedule's next billing time (so a forced early charge can postdate
-//     the clock); a failed charge advances without retrying.
-//     rebill_subscription charges the schedule amount without moving it.
+//   - Recurring engine, as NMI documents it: a live, unpaused schedule charges
+//     its vault's card once per cycle on its next charge date. A decline fails
+//     that cycle only, whatever the code (261 and 262 included): the date
+//     advances, nothing is retried, and the schedule is never stopped,
+//     paused or deleted by it. update_subscription paused_subscription
+//     (true/false or 1/0) pauses and resumes it; a paused schedule charges
+//     nothing, and resumed it bills from its next date to come (NMI does not
+//     document whether it charges the cycles it was paused through). delete_subscription and v5 DELETE make
+//     it Inactive: readable by id as a tombstone, absent from the recurring
+//     report. Differences: charges happen only on RenewSchedule or RunDue (on
+//     the mock clock), dated the schedule's next billing time, so a forced
+//     early charge can postdate the clock; a schedule more than one cycle
+//     behind charges each missed date in turn; rebill_subscription charges the
+//     schedule amount without moving it, paused or not (NMI does not document
+//     a rebill of a paused schedule).
 //   - Automatic Card Updater: RunAccountUpdater runs it on demand (NMI's runs
 //     on its own schedule) and returns the acu.summary event NMI would post;
 //     a closed-account or contact-customer result pauses every live schedule
