@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -324,7 +325,10 @@ func upgradeKeepsEveryMRRMeasure(t *testing.T) {
 
 	require.NoError(t, migrate.Apply(ctx, pool, migrate.Options{Schema: schema, Logger: logger}), "an upgrade over the rollups' book")
 
-	// The same measures from the facts.
+	// The same measures from the facts. A dimension member added since the
+	// rollups (an end of unknown reason) adds cells of its own; every cell
+	// the rollups held keeps its value.
+	introduced := []string{"dim_churn_type=unknown"}
 	for i, plan := range reads.Plans {
 		q := plan.Query
 		validated, refused := metrics.ValidateIn(&q, reads.Now, zones[plan.Zone])
@@ -333,6 +337,11 @@ func upgradeKeepsEveryMRRMeasure(t *testing.T) {
 		require.NoError(t, err)
 		after := map[string]string{}
 		metricCells(t, pool, schema, statements, after)
+		for k := range after {
+			if _, held := before[i][k]; !held && slices.ContainsFunc(introduced, func(member string) bool { return strings.Contains(k, member) }) {
+				delete(after, k)
+			}
+		}
 		if !maps.Equal(before[i], after) {
 			var differ []string
 			for k, v := range before[i] {
