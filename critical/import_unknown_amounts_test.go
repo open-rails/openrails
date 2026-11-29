@@ -149,7 +149,9 @@ func TestImportUnknownAmounts(t *testing.T) {
 			return c.count(t, "subscriptions", "id = $2 AND start_known", id) == 1
 		}, 20*time.Second, 20*time.Millisecond, "NMI states the start")
 		read := onlySubscription(t, c.a.alpha, m.customer)
-		at, err := time.Parse(time.RFC3339, wire(t, read, "started_at").(string))
+		stated, ok := wire(t, read, "started_at").(string)
+		require.True(t, ok, "the API shows the start")
+		at, err := time.Parse(time.RFC3339, stated)
 		require.NoError(t, err)
 		require.True(t, at.Equal(began), "it began when NMI says: %s", at)
 		require.True(t, c.firstNewMRR(t, m.customer).Equal(began), "its MRR history begins at its start")
