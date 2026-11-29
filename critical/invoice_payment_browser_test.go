@@ -114,4 +114,11 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
 	})
+	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")
+		require.Equal(t, 1, invoiceAttempts(t, s.world, invoice))
+		current, err := s.alpha.GetInvoice(t.Context(), invoice)
+		require.NoError(t, err)
+		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+	})
 }

@@ -1,0 +1,77 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/stretchr/testify/require"
+)
+
+// The console reads when someone acts or comes back, never on a timer, and
+// draws again only what changed.
+func TestConsoleRefresh(t *testing.T) {
+	t.Run("OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart", func(t *testing.T) {
+		a, _, _ := staleAndLive(t, true)
+		staff := consoleStaff(t, a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}},
+			map[string]consoleAction{"tick": func(context.Context) (any, error) {
+				a.clock.Advance(time.Minute)
+				return nil, nil
+			}},
+			"console-idle-dashboard-reads-and-redraws-nothing")
+		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+		require.Empty(t, writes(counts), "watching the dashboard writes nothing")
+	})
+
+	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		for _, subject := range []string{"accounts/nmi/1111111", "accounts/nmi/2222222"} {
+			require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+				_, err := (&reconcile.PGStore{DB: database, Now: a.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: "consistency.merchant_config.undeclared_account", SubjectKey: subject, Severity: reconcile.SeverityHigh,
+					RecommendedAction: subject + ": declare the account's credentials under any PSP key."})
+				return err
+			}))
+		}
+		needing := func() []billing.Finding {
+			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Status: "requires_review"})
+			require.NoError(t, err)
+			return page.Items
+		}
+		before := len(needing())
+		require.GreaterOrEqual(t, before, 2)
+		staff := consoleStaff(t, a, "console-bell", billing.MerchantMetricsRead, billing.MerchantConfigRead, billing.MerchantConfigManage)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "open": before}, nil, "console-bell-reads-when-opened-and-on-navigation")
+		resolved := 0
+		for k, n := range counts {
+			if strings.HasPrefix(k, "POST /v1/merchant/findings/") && strings.HasSuffix(k, "/resolve") {
+				resolved += n
+			}
+		}
+		require.Equal(t, 1, resolved, "one finding was resolved")
+		left := needing()
+		require.Len(t, left, before-1)
+		for _, f := range left {
+			require.NotEqual(t, "accounts/nmi/1111111", f.SubjectKey)
+		}
+	})
+
+	t.Run("OR-J38-S49/console-import-polls-a-running-pull-and-one-failed-read-stops-it-until-the-page-is-back", func(t *testing.T) {
+		iw := bootImportWorld(t, "nmi")
+		// The engine is not started: the pull stays running.
+		imp := iw.started(t, "nmi")
+		counts := consoleBrowser(t, iw.authorityWorld,
+			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "import": imp.ID.String()},
+			nil, "console-import-polls-stop-after-a-failed-read")
+		require.NotZero(t, counts["GET /v1/merchant/psp-imports/"+imp.ID.String()])
+		require.Empty(t, writes(counts), "reading the import writes nothing")
+	})
+}
