@@ -144,7 +144,6 @@ func TestImportEvidence(t *testing.T) {
 	t.Run("OR-J55-S04/a-canceled-members-runway-is-a-claim-the-provider-read-settles", func(t *testing.T) {
 		c := newClaimWorld(t)
 		armDestructive(t, c.a, true)
-		decided := c.now.Add(-10 * claimDay)
 		// Legacy deleted both schedules when the members canceled. One paid
 		// a week twenty days ago and claims 200 days; one paid six days ago
 		// and claims the rest of its week.
@@ -152,9 +151,10 @@ func TestImportEvidence(t *testing.T) {
 		short := c.schedule(t, c.now.Add(-6*claimDay), c.now.Add(claimDay))
 		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 		for _, r := range []struct {
-			m   claimed
-			end time.Time
-		}{{long, c.now.Add(200 * claimDay)}, {short, c.now.Add(claimDay)}} {
+			m        claimed
+			end, was time.Time
+		}{{long, c.now.Add(200 * claimDay), c.now.Add(-10 * claimDay)}, {short, c.now.Add(claimDay), c.now.Add(-claimDay)}} {
+			decided := r.was
 			sale := c.p.core.AddScheduleSale(r.m.schedule, r.m.start)
 			c.p.core.DeleteSchedule(r.m.schedule)
 			end := r.end
