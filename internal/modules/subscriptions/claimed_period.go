@@ -43,3 +43,42 @@ func (s *SubscriptionLifecycleService) CorrectClaimedPeriod(ctx context.Context,
 	}
 	return sub, s.EnsureRenewalGrace(ctx, d, sub)
 }
+
+// EndSubscriptionAccessAsOf ends the access a canceled subscription grants
+// after cut: what a book or its provider's record no longer covers. The
+// caller owns the transaction and the row's lock.
+func (s *SubscriptionLifecycleService) EndSubscriptionAccessAsOf(ctx context.Context, d *db.DB, sub *models.Subscription, cut time.Time) error {
+	if err := s.newLifecycleEntitlementService(d).RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, cut, models.AccessRevokeSuperseded,
+		models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+		return fmt.Errorf("end access of %s after %s: %w", sub.ID, cut.Format(time.RFC3339), err)
+	}
+	return nil
+}
+
+// CorrectClaimedEnd moves a canceled subscription's claimed end, a runway
+// its source said was paid, to what its provider's payments cover (never
+// before now): access beyond it ends. It returns the corrected row, nil when
+// the row is no longer canceled or already ends by then. The caller owns the
+// transaction.
+func (s *SubscriptionLifecycleService) CorrectClaimedEnd(ctx context.Context, d *db.DB, id uuid.UUID, covered, now time.Time) (*models.Subscription, error) {
+	repo := NewSubscriptionRepo(d)
+	sub, err := repo.GetByIDForUpdate(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	end := covered.UTC()
+	if end.Before(now) {
+		end = now.UTC()
+	}
+	if sub.Status != models.StatusCanceled || sub.EndedAt == nil || !sub.EndedAt.After(end) {
+		return nil, nil
+	}
+	n, err := d.Gen(ctx).CorrectClaimedEnd(ctx, gen.CorrectClaimedEndParams{MerchantID: sub.MerchantID, ID: sub.ID, EndedAt: end, Now: now})
+	if err != nil || n == 0 {
+		return nil, err
+	}
+	if err := s.EndSubscriptionAccessAsOf(ctx, d, sub, end); err != nil {
+		return nil, err
+	}
+	return repo.GetByIDForUpdate(ctx, id)
+}

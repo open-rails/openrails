@@ -506,7 +506,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		// landed did not know.
 		var unknown []uuid.UUID
 		for _, f := range facts {
-			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown) {
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown || f.EndUnknown) {
 				unknown = append(unknown, o.SubscriptionID)
 			}
 		}

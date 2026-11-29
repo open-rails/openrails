@@ -282,3 +282,124 @@ func (q *Queries) SettlePaidThroughClaim(ctx context.Context, arg SettlePaidThro
 	}
 	return result.RowsAffected(), nil
 }
+
+const correctClaimedEnd = `-- name: CorrectClaimedEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz,
+    current_period_ends_at = CASE WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at > $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND deleted_at IS NULL
+  AND ended_at > $1::timestamptz
+`
+
+type CorrectClaimedEndParams struct {
+	EndedAt    time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A refuted runway: the canceled subscription ends where its provider's
+// payments cover it, never before now; its period ends there too.
+func (q *Queries) CorrectClaimedEnd(ctx context.Context, arg CorrectClaimedEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, correctClaimedEnd,
+		arg.EndedAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const redateDeclaredEnd = `-- name: RedateDeclaredEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz, canceled_at = $2::timestamptz, cancel_type = $3::text,
+    end_known = NOT $4::boolean,
+    current_period_ends_at = CASE WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at > $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    lifecycle_rev = lifecycle_rev + 1, updated_at = $5::timestamptz
+WHERE merchant_id = $6::uuid AND id = $7::uuid AND status = 'canceled' AND deleted_at IS NULL
+`
+
+type RedateDeclaredEndParams struct {
+	EndedAt    time.Time
+	CanceledAt *time.Time
+	CancelType string
+	EndUnknown bool
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A book's end of a row an earlier book held live, as the book records it:
+// its end, its decision (NULL when not recorded) and its reason.
+func (q *Queries) RedateDeclaredEnd(ctx context.Context, arg RedateDeclaredEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redateDeclaredEnd,
+		arg.EndedAt,
+		arg.CanceledAt,
+		arg.CancelType,
+		arg.EndUnknown,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markSubscriptionPeriodStartDerived = `-- name: MarkSubscriptionPeriodStartDerived :exec
+UPDATE billing.subscriptions SET period_start_known = false
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND current_period_starts_at = $3::timestamptz
+`
+
+type MarkSubscriptionPeriodStartDerivedParams struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	PeriodStartsAt time.Time
+}
+
+// The import derived the period's start; a later write of it states it.
+func (q *Queries) MarkSubscriptionPeriodStartDerived(ctx context.Context, arg MarkSubscriptionPeriodStartDerivedParams) error {
+	_, err := q.db.Exec(ctx, markSubscriptionPeriodStartDerived,
+		arg.MerchantID,
+		arg.ID,
+		arg.PeriodStartsAt,
+	)
+	return err
+}
+
+const recoverSubscriptionEnd = `-- name: RecoverSubscriptionEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
+  AND ended_at <= $1::timestamptz
+`
+
+type RecoverSubscriptionEndParams struct {
+	EndedAt    time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// An end its source did not date, as its provider's record dates it: never
+// before the latest evidence the import held of it.
+func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscriptionEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverSubscriptionEnd,
+		arg.EndedAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

@@ -33,7 +33,9 @@ const (
 var ErrV5NotFound = errors.New("nmi: resource not found")
 
 // ErrV5Missing marks a 404 whose body is NMI's own answer that the resource
-// is missing (E_NOT_FOUND), not a route or proxy 404: evidence of deletion.
+// is missing (E_NOT_FOUND), not a route or proxy 404. NMI answers it for an
+// id it never held under this key, so it is no evidence of deletion: a
+// deleted schedule answers a tombstone.
 var ErrV5Missing = errors.New("nmi: resource missing")
 
 // ErrV5Refused marks any other v5 4xx: NMI answered and refused the request.
@@ -570,10 +572,11 @@ func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, pe
 }
 
 // GetSubscription fetches one subscription by id. found=false only when NMI
-// says it is gone: E_NOT_FOUND (ErrV5Missing) or a deletion tombstone (200
-// with delayed_condition=inactive; live-verified). Any other 404, such as
-// E_ROUTE_NOT_FOUND, is an error, never evidence it is gone. found means a
-// live recurring record, so absence is terminal.
+// holds no live one: E_NOT_FOUND (ErrV5Missing, sub left empty: NMI never
+// held it under this key) or a deletion tombstone (200 with
+// delayed_condition=inactive, live-verified; sub is the tombstone). Only the
+// tombstone is evidence it ended. Any other 404, such as E_ROUTE_NOT_FOUND,
+// is an error.
 func (c *NMIClient) GetSubscription(ctx context.Context, subscriptionID string) (V5Subscription, bool, error) {
 	var sub V5Subscription
 	if err := c.checkConfiguration(); err != nil {

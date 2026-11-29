@@ -60,6 +60,10 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, err
 	}
 	if sub.PriceID == uuid.Nil {
+		if sub.Status.Live() {
+			// A live one's renewal is the provider's to state (ScheduleBill).
+			return History{}, nil
+		}
 		return History{}, ErrPriceUnknown
 	}
 	at := receipt.OccurredAt.UTC().Truncate(time.Microsecond)

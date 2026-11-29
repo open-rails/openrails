@@ -817,6 +817,9 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				return errors.New("provider bill belongs to another subscription")
 			}
 			_, terminal := TerminalCancelReason(subscription)
+			// The member's own reactivation lifts their cancel: the renewal
+			// restores it.
+			terminal = terminal && !params.AllowTerminalReactivation
 			recordParams := params
 			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
 			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {

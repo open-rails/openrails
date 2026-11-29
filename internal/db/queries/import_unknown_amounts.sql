@@ -12,11 +12,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND (ended_at IS NULL OR ended_at >= sqlc.arg(started_at)::timestamptz);
 
 -- name: ListSubscriptionUnknowns :many
--- The named subscriptions whose price or start is still unknown.
-SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at
+-- The named subscriptions whose price, start or end is still unknown.
+SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at, end_known, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known)
+  AND (price_id IS NULL OR NOT start_known OR NOT end_known)
 ORDER BY id;
 
 -- name: RestateMRRHistory :exec

@@ -686,8 +686,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND deleted_at IS NULL
   AND collection_policy <> 'engine'
   AND status = 'unverified'
-  -- One without its price waits for it (RecoverUnknowns).
-  AND price_id IS NOT NULL
   AND (sqlc.narg(rail)::text IS NULL OR rail = sqlc.narg(rail)::text)
 ORDER BY current_period_ends_at ASC NULLS FIRST
 LIMIT sqlc.arg(max_rows)::int;
@@ -999,7 +997,7 @@ SELECT EXISTS (
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL;
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL;
 
 -- CROSS-MERCHANT: route due verification ids. The workers read the owning PSP
 -- and apply decisions inside each merchant's scope.
@@ -1011,7 +1009,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE COALESCE(v.last_read_at, v.unverified_at) <= sqlc.arg(read_before)::timestamptz
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
@@ -1026,7 +1024,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE v.last_read_at IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
@@ -1036,7 +1034,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: CountUnverifiedNMISubscriptionsByPSP :many
 SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 GROUP BY psp_id
 ORDER BY psp_id;
 
@@ -1044,7 +1042,7 @@ ORDER BY psp_id;
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 ORDER BY current_period_ends_at NULLS FIRST;
 
 -- name: RecordSubscriptionVerificationReads :exec

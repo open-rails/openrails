@@ -2396,7 +2396,9 @@ type BillingSubscription struct {
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
 	// false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import's as_of), its MRR history begins there, and the API shows no start; its provider's record or a later book replaces it.
-	StartKnown bool
+	StartKnown       bool
+	EndKnown         bool
+	PeriodStartKnown bool
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.

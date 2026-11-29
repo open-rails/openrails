@@ -124,15 +124,20 @@ func readNMISchedules(ctx context.Context, database *db.DB, client *nmi.NMIClien
 		if rec, ok := records[sub.RailSubscriptionID]; ok {
 			snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
 		} else {
-			// Verify report absence with the v5 read. Only E_NOT_FOUND or a
-			// deletion tombstone proves NMI ended the schedule.
+			// Verify report absence with the v5 read. Only a deletion
+			// tombstone proves NMI ended the schedule; E_NOT_FOUND says NMI
+			// never held it under this key, which proves nothing of it.
 			live, err := client.GetRecurringLiveness(ctx, sub.RailSubscriptionID)
 			if err != nil {
 				errs = errors.Join(errs, err)
 				continue
 			}
-			if live.Found {
+			switch {
+			case live.Found:
 				snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}
+			case !live.Deleted:
+				snap.Coverage.SubscriptionsExhaustive, snap.Capabilities.Subscriptions = false, false
+				errs = errors.Join(errs, recordProviderRecordAbsent(ctx, database.Gen(ctx), sub))
 			}
 		}
 		// Each sale carries the schedule's next date as its cycle evidence.
@@ -159,10 +164,12 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return err
 	}
 	// A claimed paid-through is settled before the row is decided; a row
-	// whose claim stands is decided as claimed, and adopts nothing.
-	errs := settlePaidThroughClaims(ctx, database, lc, provider, subs, snaps, now)
+	// whose claim stands is decided as claimed, and adopts nothing. A
+	// refuted claim's correction ends access: it passes the pass's cancel
+	// gate with the pass's cancels.
+	refuted, errs := planPaidThroughClaims(ctx, database, provider, subs, snaps, now)
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
-	cancels := 0
+	cancels := len(refuted)
 	for _, sub := range subs {
 		if snap := snaps[sub.ID]; snap != nil {
 			window, err := dunningWindowOf(ctx, database, sub)
@@ -175,6 +182,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
+	errs = errors.Join(errs, correctRefutedClaims(ctx, database, lc, refuted, now))
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
 		if snap == nil {

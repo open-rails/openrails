@@ -72,3 +72,39 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
   AND s.rail = 'nmi' AND s.rail_subscription_id IS NOT NULL AND s.deleted_at IS NULL
 ORDER BY s.id
 LIMIT 1000;
+
+-- name: CorrectClaimedEnd :execrows
+-- A refuted runway: the canceled subscription ends where its provider's
+-- payments cover it, never before now; its period ends there too.
+UPDATE billing.subscriptions
+SET ended_at = sqlc.arg(ended_at)::timestamptz,
+    current_period_ends_at = CASE WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at > sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL
+  AND ended_at > sqlc.arg(ended_at)::timestamptz;
+
+-- name: RedateDeclaredEnd :execrows
+-- A book's end of a row an earlier book held live, as the book records it:
+-- its end, its decision (NULL when not recorded) and its reason.
+UPDATE billing.subscriptions
+SET ended_at = sqlc.arg(ended_at)::timestamptz, canceled_at = sqlc.narg(canceled_at)::timestamptz, cancel_type = sqlc.arg(cancel_type)::text,
+    end_known = NOT sqlc.arg(end_unknown)::boolean,
+    current_period_ends_at = CASE WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at > sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL;
+
+-- name: MarkSubscriptionPeriodStartDerived :exec
+-- The import derived the period's start; a later write of it states it.
+UPDATE billing.subscriptions SET period_start_known = false
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND current_period_starts_at = sqlc.arg(period_starts_at)::timestamptz;
+
+-- name: RecoverSubscriptionEnd :execrows
+-- An end its source did not date, as its provider's record dates it: never
+-- before the latest evidence the import held of it.
+UPDATE billing.subscriptions
+SET ended_at = sqlc.arg(ended_at)::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
+  AND ended_at <= sqlc.arg(ended_at)::timestamptz;
