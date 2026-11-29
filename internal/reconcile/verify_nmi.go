@@ -106,19 +106,18 @@ func readNMISchedules(ctx context.Context, database *db.DB, client *nmi.NMIClien
 	snaps := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
 	var errs error
 	for _, sub := range subs {
+		txns := a.txns[sub.ID]
 		if a.ambiguous[sub.ID] {
-			// Another schedule in the batch shares the vault: read this one
-			// alone, by its own schedule id.
-			snap, err := (&NMISubscriptionProber{Client: client}).ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
-				PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
-			if err != nil {
+			// Another schedule in the batch shares the vault, or its vault is
+			// unknown: read this one alone, by its own schedule id, over the
+			// same window.
+			var err error
+			if txns, err = scheduleSales(ctx, client, sub, vaults, records, since); err != nil {
 				errs = errors.Join(errs, err)
 				continue
 			}
-			snaps[sub.ID] = snap
-			continue
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: a.txns[sub.ID],
+		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: txns,
 			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
 			Capabilities: Capabilities{Subscriptions: true, Transactions: !since.IsZero()}}
 		if rec, ok := records[sub.RailSubscriptionID]; ok {
@@ -203,6 +202,24 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	return errs
+}
+
+// scheduleSales are one schedule's sales since, read by its own id.
+func scheduleSales(ctx context.Context, client *nmi.NMIClient, sub *models.Subscription, vaults map[uuid.UUID]string, records map[string]nmi.ScheduleRecord, since time.Time) ([]RemoteTransaction, error) {
+	if since.IsZero() {
+		return nil, nil
+	}
+	sales, err := client.SalesForSchedules(ctx, []string{sub.RailSubscriptionID}, since)
+	if err != nil {
+		return nil, fmt.Errorf("nmi transaction query of %s: %w", sub.RailSubscriptionID, err)
+	}
+	one := newAttribution([]*models.Subscription{sub}, vaults, records)
+	for _, sale := range sales {
+		if err := one.add(sale); err != nil {
+			return nil, err
+		}
+	}
+	return one.txns[sub.ID], nil
 }
 
 func nmiRosterEntry(id string, next time.Time, now time.Time) RemoteSubscription {
