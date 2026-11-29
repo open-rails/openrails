@@ -131,9 +131,6 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	var history *reconcile.DeclaredHistory
 	var plans []plannedPurchase
 	var historical []historicalPayment
-	// outside are the book's transactions naming a subscription it does not
-	// declare: nothing checks or records them, so each is refused.
-	outside := map[string]bool{}
 	land := func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		qx := txdb.Qx(ctx)
@@ -323,12 +320,10 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		var unverified, attributed []DeclaredTransaction
 		invoiceSnapshots := map[string][]byte{}
 		for _, t := range opts.Book.Transactions {
+			// Nothing checks or records a charge of a subscription outside
+			// the book: it is refused, never dropped.
 			if _, declared := railOf[t.RailSubscriptionID]; !declared {
-				if t.SourceID == "" {
-					return apperr.Invalidf("transaction %s names subscription %q, which this book does not declare: declare the subscription in the same book, or the charge as a transaction ref", t.TransactionID, t.RailSubscriptionID).WithParam("transactions")
-				}
-				outside[t.SourceID] = true
-				continue
+				return apperr.Invalidf("transaction %s names subscription %q, which this book does not declare: declare the subscription in the same book, or the charge as a transaction ref", t.TransactionID, t.RailSubscriptionID).WithParam("transactions")
 			}
 			typ := reconcile.TransactionType(t.Type)
 			if t.Type == "" {
@@ -583,7 +578,6 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	for admitted := false; ; {
 		res = Result{Reasons: map[string]string{}}
 		plans, historical = nil, nil
-		clear(outside)
 		history = reconcile.NewDeclaredHistory()
 		if err := validateReceiptSources(opts.Book, history); err != nil {
 			return res, err
@@ -633,11 +627,6 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 
 	for _, t := range opts.Book.Transactions {
 		if t.SourceID == "" {
-			continue
-		}
-		if outside[t.SourceID] {
-			res.Blocked = append(res.Blocked, t.SourceID)
-			res.Reasons[t.SourceID] = "the transaction names a subscription this book does not declare: declare the subscription in the same book, or the charge as a transaction ref"
 			continue
 		}
 		o := history.Outcome(t.RailSubscriptionID, t.TransactionID)

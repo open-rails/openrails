@@ -410,16 +410,11 @@ func TestImportEvidence(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
 		sale := c.p.core.AddScheduleSale(m.schedule, m.start)
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			Transactions: []billing.DeclaredTransaction{{SourceID: "orphan", RailSubscriptionID: m.schedule, TransactionID: sale.TransactionID, Type: "sale", Success: true,
-				Amount: 10_000_000, Currency: "USD", OccurredAt: m.start}}}
-		res := c.importBook(t, book)
-		require.Equal(t, []string{"orphan"}, res.Blocked)
-		require.Contains(t, res.Reasons["orphan"], "does not declare")
-		book.Transactions[0].SourceID = ""
 		require.NoError(t, c.p.persist(t.Context()))
-		_, err := c.a.alpha.ImportBilling(t.Context(), book)
-		require.Error(t, err, "one with no source id to answer for is refused with the book")
+		_, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: m.schedule, TransactionID: sale.TransactionID, Type: "sale", Success: true,
+				Amount: 10_000_000, Currency: "USD", OccurredAt: m.start}}})
+		require.Error(t, err, "a charge of no subscription in the book is refused with it, not dropped")
 		require.Contains(t, err.Error(), "does not declare")
 	})
 

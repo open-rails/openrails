@@ -96,7 +96,7 @@ An end whose schedule may still bill (`schedule_live`, or a decline that spends 
 After an import, the access report (`openrails merchant access-report`, [standalone.md](../standalone.md#access-report)) reads every subscription holding access from its provider by id, as the verifier does, and gives each a verdict against what the import recorded: `current`, `ended`, `conflict` (the provider records less, and wins), `legacy_claim` (only the source's word holds the access) or `unread` (its PSP is not armed). It changes nothing: an access its provider's record does not cover, and a live subscription its provider ended, are proposals a person approves through the pending actions.
 `subscriptions_exhaustive` claims the book is whole and needs
 `expected_subscriptions` to equal the count; an omitted row is never visited.
-A transaction naming a subscription its book does not declare is refused. A live NMI schedule with no
+A transaction naming a subscription its book does not declare refuses the book. A live NMI schedule with no
 recurring anchor stays provider-collected (`life.import.no_recurring_anchor`).
 
 Tables owned: `psp_imports`, `psp_import_records`, `psp_import_basis`,
