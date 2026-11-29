@@ -118,8 +118,8 @@ func run(ctx context.Context, ref, dsn, keep string) error {
 			return fmt.Errorf("schema %s: the dumps differ", schema)
 		}
 		if schema != sqlschema.Authored {
-			if left := defaultRef.FindAll(quoted.ReplaceAll(got, nil), -1); len(left) > 0 {
-				return fmt.Errorf("schema %s: %d references to %s survive the rewriter", schema, len(left), sqlschema.Authored)
+			if left := defaultRefs(got); left > 0 {
+				return fmt.Errorf("schema %s: %d references to %s survive the rewriter", schema, left, sqlschema.Authored)
 			}
 		}
 		fmt.Printf("schema %s: identical, %d lines (%d bytes)\n", schema, bytes.Count(got, []byte("\n")), len(got))
@@ -127,12 +127,46 @@ func run(ctx context.Context, ref, dsn, keep string) error {
 	return nil
 }
 
-// A reference to the default schema left outside a string literal is one the
-// rewriter missed.
-var (
-	defaultRef = regexp.MustCompile(`\b` + sqlschema.Authored + `\.\w`)
-	quoted     = regexp.MustCompile(`'(?:[^']|'')*'`)
-)
+// defaultRefs counts references to the default schema outside string
+// literals and comments: ones the rewriter missed. It leaves comments as
+// written, a function body's included, and pg_dump prints bodies verbatim.
+func defaultRefs(dump []byte) int {
+	prefix := []byte(sqlschema.Authored + ".")
+	n := 0
+	for i := 0; i < len(dump); i++ {
+		switch {
+		case dump[i] == '\'':
+			for i++; i < len(dump); i++ {
+				if dump[i] == '\'' {
+					if i+1 < len(dump) && dump[i+1] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+		case bytes.HasPrefix(dump[i:], []byte("--")):
+			if j := bytes.IndexByte(dump[i:], '\n'); j >= 0 {
+				i += j
+			} else {
+				i = len(dump)
+			}
+		case bytes.HasPrefix(dump[i:], []byte("/*")):
+			if j := bytes.Index(dump[i+2:], []byte("*/")); j >= 0 {
+				i += j + 3
+			} else {
+				i = len(dump)
+			}
+		case bytes.HasPrefix(dump[i:], prefix) && (i == 0 || !word(dump[i-1])) && i+len(prefix) < len(dump) && word(dump[i+len(prefix)]):
+			n++
+		}
+	}
+	return n
+}
+
+func word(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
 
 // chainAt reads ref's migration files from git.
 func chainAt(ctx context.Context, ref string) (fs.FS, int, error) {
