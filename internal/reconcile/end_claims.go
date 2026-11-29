@@ -341,7 +341,7 @@ func recordEndContradicted(ctx context.Context, q *gen.Queries, sub *models.Subs
 	} else {
 		action += "its schedule is gone and that period is over, so it stays ended. Correct the source."
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
 		FindingType: FindingEndContradicted, SubjectKey: "subscription:" + sub.ID.String(),
 		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err

@@ -70,6 +70,9 @@ func (s *Store) Cancel(ctx context.Context, req CancelRequest) (CancelResult, er
 	}
 	f := req.Filter
 	f.Type, f.OriginReason, f.Rail = strings.TrimSpace(f.Type), strings.TrimSpace(f.OriginReason), strings.ToLower(strings.TrimSpace(f.Rail))
+	if len(f.IDs) == 0 {
+		f.IDs = nil // no id filter, not an empty one
+	}
 	if len(f.IDs) == 0 && f.Type == "" && f.OriginReason == "" {
 		return out, apperr.Invalidf("a cancel names intent ids, a type or an origin reason")
 	}

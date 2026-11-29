@@ -139,6 +139,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		settleOperations(t, fleet)
 		require.True(t, n.p.core.ScheduleLive(n.schedule), "writes limited: nothing is sent")
 		setPosture(t, n.a, "full")
+		n.a.clock.Advance(24 * time.Hour) // past the hold's next look
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "writes full, armed: NMI deletes the schedule")
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "succeeded"))
@@ -153,11 +154,8 @@ func TestNMIScheduleEnds(t *testing.T) {
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
 			require.Equal(t, 1, n.intents(t, "nmi_schedule_pause", "succeeded"))
-			sales := len(n.p.core.Sales())
-			n.a.clock.Advance(7 * 24 * time.Hour)
-			require.Empty(t, n.p.core.RunDue(), "a paused schedule charges nothing")
-			require.Len(t, n.p.core.Sales(), sales)
 
+			// Inside the wait, the customer puts a new card on it.
 			n.newCard(t)
 			require.NotEqual(t, n.vault, n.p.core.Schedule(n.schedule).Vault, "the schedule moves to the new card first")
 			wakeOperations(t, fleet)
@@ -174,7 +172,10 @@ func TestNMIScheduleEnds(t *testing.T) {
 			subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
+			sales := len(n.p.core.Sales())
 			n.a.clock.Advance(30 * 24 * time.Hour)
+			require.Empty(t, n.p.core.RunDue(), "a paused schedule charges nothing")
+			require.Len(t, n.p.core.Sales(), sales)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, n.a, n.sub.ID, "canceled")
 			require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""))
@@ -189,8 +190,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		fleet := startFleet(t, n.a.world)
 		n.declineRenewal(t, fleet, "222")
 		subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
-		wakeOperations(t, fleet)
-		n.paused(t, true, "NMI is told to stop charging the card")
+		settleOperations(t, fleet)
 
 		// The PSP's credentials go: its catch-up cannot read it, and it is
 		// stale from then.

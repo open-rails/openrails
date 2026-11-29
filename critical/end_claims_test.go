@@ -184,7 +184,7 @@ func TestEndClaims(t *testing.T) {
 		require.Zero(t, c.count(t, "subscription_end_claims", "subscription_id = $2", sub.ID.UUID()))
 		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND deletion_scheduled_at IS NOT NULL", sub.ID.UUID()), "nothing bills it: its product is free again")
 		require.Zero(t, c.count(t, "provider_intents", "subscription_id = $2", sub.ID.UUID()))
-		require.Zero(t, c.count(t, "reconciliation_findings", "subject_key IN ($2, $3)", sub.ID.String(), "subscription:"+sub.ID.String()), "no proposal, no finding")
+		require.Zero(t, c.count(t, "reconciliation_findings", "subject_key IN ($2, $3)", sub.ID.UUID().String(), "subscription:"+sub.ID.UUID().String()), "no proposal, no finding")
 	})
 
 	t.Run("OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim", func(t *testing.T) {

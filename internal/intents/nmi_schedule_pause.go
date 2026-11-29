@@ -62,6 +62,10 @@ func NewNMISchedulePauseHandler(d *db.DB, resolver railresolve.NMIClientResolver
 
 func (h *NMISchedulePauseHandler) Type() string { return TypeNMISchedulePause }
 
+// PrunePolicy keeps a done pause's payload: whether it paused or resumed is
+// read after it succeeds (NMISchedulePaused).
+func (h *NMISchedulePauseHandler) PrunePolicy() (keepPayload, keepEvidence bool) { return true, false }
+
 func (h *NMISchedulePauseHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
