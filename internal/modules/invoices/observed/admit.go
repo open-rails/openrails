@@ -175,8 +175,8 @@ func freezeLineOwnership(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if l.Source != "" {
 		return nil
 	}
-	if l.PriceID == nil || l.ProductID == nil {
-		return errors.New("accepted catalog line requires price and product")
+	if l.ProductID == nil {
+		return errors.New("accepted catalog line requires its product")
 	}
 	if l.Source == "" && l.Ownership == "" {
 		p, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID})
