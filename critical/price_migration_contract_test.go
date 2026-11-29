@@ -75,7 +75,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Zero(t, result.Scheduled)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, target.ID, current.PriceID)
+		require.Equal(t, target.ID, *current.PriceID)
 		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 2, "one failed push and one retry")

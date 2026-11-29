@@ -548,14 +548,14 @@ func TestPSPReconcile(t *testing.T) {
 		correct := proposalOf(t, iw.proposals(t, imp.ID), billing.ChangeCorrectSubscription, held.ID.String())
 		require.True(t, correct.Change.Effects.EndsAccess, "another product ends the old one's access")
 		iw.apply(t, imp.ID)
-		require.Equal(t, prices["basic"].ID, subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID, "Apply leaves a product change open")
+		require.Equal(t, prices["basic"].ID, *subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID, "Apply leaves a product change open")
 		require.Len(t, iw.proposals(t, imp.ID), 1)
 
 		enableLifecycleMaintenance(t, iw.authorityWorld)
 		out, err := iw.alpha.ApproveProposals(t.Context(), "move-alice", billing.ApproveProposalsParams{IDs: []billing.FindingID{correct.ID}})
 		require.NoError(t, err)
 		require.Equal(t, billing.ProposalApproved, out.Data[0].Outcome, "%+v", out.Data[0].Error)
-		require.Equal(t, prices["pro"].ID, subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID)
+		require.Equal(t, prices["pro"].ID, *subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID)
 		var grace int
 		require.NoError(t, iw.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT count(*) FROM %s a JOIN %s p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
 			WHERE a.merchant_id = $1 AND a.customer_id = $2 AND a.source_type = 'grace' AND a.revoked_at IS NULL AND a.deleted_at IS NULL AND p.key = 'basic'`,

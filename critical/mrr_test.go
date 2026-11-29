@@ -491,7 +491,7 @@ func TestMRR(t *testing.T) {
 			"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "AMEX", "last4": "0005"})
 		require.Equal(t, http.StatusOK, status, body)
 		upgraded := onlySubscription(t, a.alpha, bob)
-		require.Equal(t, plus.ID, upgraded.PriceID)
+		require.Equal(t, plus.ID, *upgraded.PriceID)
 		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillPlusMRR, Currency: "USD"}, mrrOf(t, a.alpha, upgraded.ID))
 		moves = mrrMoves(t, a.world, a.alpha, bob)
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR), mrrKind("USD", "expansion", ccbillPlusMRR-ccbillMemberMRR)}, mrrKinds(moves), "one expansion: no churn, no new")

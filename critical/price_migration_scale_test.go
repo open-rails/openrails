@@ -163,7 +163,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 			require.NoError(t, err)
 			require.Len(t, subs.Items, 1)
-			require.Equal(t, source, subs.Items[0].PriceID)
+			require.Equal(t, source, *subs.Items[0].PriceID)
 			require.Equal(t, billing.SubscriptionActive, subs.Items[0].Status)
 			require.Nil(t, subs.Items[0].CanceledAt)
 			require.Nil(t, subs.Items[0].ScheduledChange)
@@ -439,7 +439,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		// The key's next version: bob subscribes to it.
 		second, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: alice.ProductID, Key: "membership-day", UnitAmount: 11_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
 		require.NoError(t, err)
-		require.NotEqual(t, alice.PriceID, second.ID)
+		require.NotEqual(t, *alice.PriceID, second.ID)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: second.ID}}, ExpectedTotal: ptr(int64(11_000_000)), Reusable: ptr(true),
 			Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "bob-second-version"})

@@ -281,7 +281,7 @@ func TestMerchantConsole(t *testing.T) {
 			subs := iw.subscriptions(t, want.customer)
 			require.Len(t, subs, 1)
 			require.Equal(t, want.ref, *subs[0].RailSubscriptionID)
-			require.Equal(t, want.price, subs[0].PriceID)
+			require.Equal(t, want.price, *subs[0].PriceID)
 			require.Equal(t, billing.SubscriptionActive, subs[0].Status)
 		}
 		require.True(t, iw.entitled(t, billing.CustomerID(uuid.MustParse(carol.ID)), "member:gold"))
@@ -354,10 +354,10 @@ func TestMerchantConsole(t *testing.T) {
 		require.Equal(t, billing.PSPImportImported, records[m999].State)
 		subs := iw.subscriptions(t, customerOf(iw.alice))
 		require.Len(t, subs, 1)
-		require.Equal(t, premium.ID, subs[0].PriceID)
+		require.Equal(t, premium.ID, *subs[0].PriceID)
 		subs = iw.subscriptions(t, billing.CustomerID(uuid.MustParse(carol.ID)))
 		require.Len(t, subs, 1)
-		require.Equal(t, picked.ID, subs[0].PriceID, "the price picked by hand")
+		require.Equal(t, picked.ID, *subs[0].PriceID, "the price picked by hand")
 		require.Empty(t, iw.subscriptions(t, billing.CustomerID(uuid.MustParse(dave.ID))))
 	})
 

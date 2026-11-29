@@ -113,7 +113,7 @@ func TestPSPImportHistory(t *testing.T) {
 
 		a := only(t, iw, customerOf(iw.alice))
 		ended(t, a, t0, t0.Add(95*day), t0.Add(95*day), "expired")
-		require.Equal(t, prices["price_plus"].ID, a.PriceID, "it ended on the price it last billed")
+		require.Equal(t, prices["price_plus"].ID, *a.PriceID, "it ended on the price it last billed")
 		b := only(t, iw, customerOf(iw.bob))
 		ended(t, b, t0.Add(5*day), t0.Add(15*day), t0.Add(15*day), "user")
 		c := only(t, iw, customerOf(carol))
@@ -194,14 +194,14 @@ func TestPSPImportHistory(t *testing.T) {
 
 		d := only(t, iw, customerOf(dana))
 		ended(t, d, t0, dayEnd(90*day), dayOf(75*day), "user")
-		require.Equal(t, premium.ID, d.PriceID)
+		require.Equal(t, premium.ID, *d.PriceID)
 		require.Equal(t, []int64{23_000_000, 23_000_000}, paid(t, iw, customerOf(dana)), "her rebills are hers")
 		e := only(t, iw, customerOf(erin))
 		ended(t, e, t0.Add(5*day), dayEnd(65*day), time.Time{}, "provider")
 		require.Equal(t, []int64{23_000_000}, paid(t, iw, customerOf(erin)))
 		f := only(t, iw, customerOf(frank))
 		ended(t, f, t0.Add(10*day), dayEnd(12*day), dayOf(11*day), "user")
-		require.Equal(t, premium.ID, f.PriceID, "priced by the terms he signed up for")
+		require.Equal(t, premium.ID, *f.PriceID, "priced by the terms he signed up for")
 		require.Empty(t, paid(t, iw, customerOf(frank)))
 		for _, who := range []billing.CustomerID{customerOf(dana), customerOf(erin), customerOf(frank)} {
 			require.False(t, iw.entitled(t, who, "member:premium"))
