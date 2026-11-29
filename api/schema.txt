@@ -1623,7 +1623,7 @@ table billing.mrr_movement_lines
   constraint mrr_movement_lines_subscriber_delta_check CHECK ((abs(subscriber_delta) <= 1))
   constraint mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id)
-  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id)
+  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id)
   index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id)
   index CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, subscription_id)
   trigger CREATE TRIGGER immutable_mrr_movement_lines BEFORE DELETE OR UPDATE ON billing.mrr_movement_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line()

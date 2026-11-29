@@ -1,9 +1,10 @@
 -- Committed MRR joins each cancel decision to its subscription's movement
--- lines: the lines' instant index covers the subscription, so every read of
--- them stays one index-only range scan.
+-- lines, and churn per PSP reads each line's subscription, movement and
+-- cause: the lines' instant index covers them, so every read of the lines
+-- stays one index-only range scan.
 DROP INDEX billing.mrr_movement_lines_occurred_at_idx;
 CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines (merchant_id, occurred_at)
-    INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id);
+    INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id);
 
 -- A saved dashboard nobody customised takes the overview's new top row: the
 -- expected renewal revenue first, voluntary and involuntary churn for the one
