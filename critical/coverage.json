@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 953,
+  "scenario_count": 956,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -3056,12 +3056,27 @@
     {
       "id": "OR-J42-S44",
       "journey": "J42",
-      "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, MRR keeps its last known level, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is as of its known-through"
+      "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
     },
     {
       "id": "OR-J42-S45",
       "journey": "J42",
-      "name": "A stale PSP with data and no evidence reads a null known-through, never a zero instant: a metrics figure is incomplete after the other PSPs' earliest known-through and as of their latest, and with none dated it carries neither"
+      "name": "A stale PSP with data and no evidence reads a null known-through, never a zero instant: what it sums is unknown throughout and dated by no instant, a figure filtered to another PSP is known through that one's own date, and with none dated nothing is"
+    },
+    {
+      "id": "OR-J42-S46",
+      "journey": "J42",
+      "name": "With one PSP known through 24 days ago and another current, a total series is null from the stale date though the current PSP's renewal is known, MRR is never carried forward, the series filtered to the current PSP is complete with its renewal, and a figure (MRR, subscribers) is its last known value as of the stale date"
+    },
+    {
+      "id": "OR-J42-S47",
+      "journey": "J42",
+      "name": "With every PSP current, no figure is dated and no series point is missing"
+    },
+    {
+      "id": "OR-J42-S48",
+      "journey": "J42",
+      "name": "The console notes beside the range picker the one PSP that is out of date, with its known-through, cause, fix and what awaits it; charts draw its unknown part as missing, figures read as of its known-through, and no widget says incomplete"
     },
     {
       "id": "OR-J28-S09",

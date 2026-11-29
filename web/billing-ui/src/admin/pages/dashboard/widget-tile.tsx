@@ -34,7 +34,7 @@ import {
 
 import { cn } from "#orck/admin/lib/utils"
 
-import { deepLinkFor, undatedPSPs } from "./lib"
+import { deepLinkFor } from "./lib"
 import { ProgramsView } from "./programs"
 import {
   rangeDates,
@@ -314,12 +314,7 @@ function TileBody({
     )
   }
   if (!data) return null
-  const after =
-    data.complete_through &&
-    Date.parse(data.range.to) > Date.parse(data.complete_through)
-      ? data.complete_through
-      : null
-  const undated = undatedPSPs(data)
+  const asOf = staleAsOf(data)
   const view = (
     <WidgetVizView
       viz={widget.viz}
@@ -329,48 +324,29 @@ function TileBody({
       registry={registry}
     />
   )
-  if (!after && undated.length === 0) return view
-  // A stale PSP's data ends inside the range, or has no known date: the
-  // figure is what is known.
+  if (!asOf) return view
+  // A figure past its PSPs' known-through is their last known value.
   return (
     <div className="flex h-full flex-col gap-1">
       <div className="min-h-0 flex-1">{view}</div>
-      <IncompleteNote at={after} undated={undated} />
+      <span className="text-xs text-muted-foreground" data-as-of={asOf}>
+        <AdminMessage id={"As of "} />
+        {new Date(asOf).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })}
+      </span>
     </div>
   )
 }
 
-function IncompleteNote({
-  at,
-  undated,
-}: {
-  at: string | null
-  undated: string[]
-}) {
-  return (
-    <span
-      className="text-xs text-muted-foreground"
-      data-incomplete={at ?? "undated"}
-    >
-      {at ? (
-        <>
-          <AdminMessage id={"Incomplete after "} />
-          {new Date(at).toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })}
-          {undated.length > 0 ? "; " : null}
-        </>
-      ) : (
-        <AdminMessage id={"Incomplete: "} />
-      )}
-      {undated.length > 0 ? (
-        <>
-          <AdminMessage id={"undated data from "} />
-          {undated.join(", ")}
-        </>
-      ) : null}
-    </span>
-  )
+// staleAsOf is when a figure (no time) was last known, once 24 hours or more
+// old; a series draws its unknown part as missing instead.
+function staleAsOf(data: MetricsResult): string | null {
+  if (!data.known_through || data.columns.some((c) => c.kind === "time"))
+    return null
+  return Date.now() - Date.parse(data.known_through) >= 86_400_000
+    ? data.known_through
+    : null
 }

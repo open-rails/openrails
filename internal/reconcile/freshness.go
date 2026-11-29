@@ -156,45 +156,21 @@ func PSPFreshness(ctx context.Context, q *gen.Queries, mid uuid.UUID, psp *uuid.
 }
 
 // KnownThroughs is every PSP's known-through at now, in the merchant's PSP
-// order, superseded PSPs without data aside; with the earliest known-through
-// of a stale PSP with data and, when every PSP with data is stale, the latest
-// of theirs. A stale PSP with data and no known-through dates neither: it is
-// in list with a nil one.
-func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) (list []billing.PSPKnownThrough, complete, through *time.Time, err error) {
+// order, superseded PSPs without data aside.
+func KnownThroughs(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) ([]billing.PSPKnownThrough, error) {
 	fresh, rows, err := PSPFreshness(ctx, q, mid, nil, now)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	list = []billing.PSPKnownThrough{}
-	current := false
+	list := []billing.PSPKnownThrough{}
 	for _, row := range rows {
 		f := fresh[row.PspID]
 		if row.SupersededAt != nil && !f.HasData {
 			continue
 		}
 		list = append(list, billing.PSPKnownThrough{PSPID: billing.PSPID(row.PspID), Key: row.Key, Rail: billing.Rail(row.Rail), PSPFreshness: f})
-		if !f.HasData {
-			continue
-		}
-		if f.Current {
-			current = true
-			continue
-		}
-		at := f.KnownThrough
-		if at == nil {
-			continue
-		}
-		if complete == nil || at.Before(*complete) {
-			complete = at
-		}
-		if through == nil || at.After(*through) {
-			through = at
-		}
 	}
-	if current {
-		through = nil
-	}
-	return list, complete, through, nil
+	return list, nil
 }
 
 // PSPFreshnessOf is a PSP's known-through at now from its evidence.

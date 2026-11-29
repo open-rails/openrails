@@ -1692,7 +1692,6 @@ export type MetricsResult = {
   compare_range?: MetricsResultRange
   compare_rows?: unknown[][]
   freshness: PSPKnownThrough[]
-  complete_through: string | null
   known_through: string | null
 }
 

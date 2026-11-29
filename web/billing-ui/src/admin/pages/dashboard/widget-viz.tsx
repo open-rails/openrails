@@ -585,7 +585,7 @@ function TimeSeriesViz({
         series={series}
         registry={registry}
         rangeEnd={result.range.to}
-        incompleteFrom={result.complete_through}
+        incompleteFrom={result.known_through}
       />
     )
   return (
@@ -602,7 +602,7 @@ function TimeSeriesViz({
               series={group.series}
               registry={registry}
               rangeEnd={result.range.to}
-              incompleteFrom={result.complete_through}
+              incompleteFrom={result.known_through}
             />
           </div>
         </section>
@@ -626,8 +626,8 @@ function TimeSeriesChart({
   viz: "line" | "area" | "bar"
   registry: Registry
   rangeEnd?: string
-  // incompleteFrom is a stale PSP's known-through: buckets from the one
-  // holding it are hatched, not drawn as a drop.
+  // incompleteFrom is where the total turns unknown: buckets from the one
+  // holding it are hatched and their points missing, never a drop to zero.
   incompleteFrom?: string | null
 }) {
   const units = useUnits()
@@ -858,7 +858,11 @@ function TimeSeriesChart({
       />
     ) : null
   return (
-    <ChartContainer config={config} className="h-full min-h-24 w-full">
+    <ChartContainer
+      config={config}
+      className="h-full min-h-24 w-full"
+      data-unknown-from={incompleteFrom ?? undefined}
+    >
       {viz === "line" ? (
         <ComposedChart {...chartProps} data={plotted}>
           {axes}

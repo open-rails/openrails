@@ -3090,6 +3090,15 @@
     ],
     "OR-J16-S74": [
       "TestNMIScheduleEnds/OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule"
+    ],
+    "OR-J42-S46": [
+      "TestKnownThroughMetrics/OR-J42-S46/a-total-is-known-only-through-its-earliest-psp-and-a-figure-is-its-last-known-value"
+    ],
+    "OR-J42-S47": [
+      "TestKnownThroughMetrics/OR-J42-S47/with-every-psp-current-no-figure-is-dated-and-no-point-is-missing"
+    ],
+    "OR-J42-S48": [
+      "TestKnownThroughMetrics/OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing"
     ]
   }
 }

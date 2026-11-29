@@ -3025,7 +3025,6 @@ pkg openrails/billing, type MetricsResult struct
 pkg openrails/billing, type MetricsResult struct, Columns []MetricsColumn `json:"columns"`
 pkg openrails/billing, type MetricsResult struct, CompareRange *MetricsResultRange `json:"compare_range,omitempty"`
 pkg openrails/billing, type MetricsResult struct, CompareRows [][]any `json:"compare_rows,omitempty"`
-pkg openrails/billing, type MetricsResult struct, CompleteThrough *time.Time `json:"complete_through"`
 pkg openrails/billing, type MetricsResult struct, Freshness []PSPKnownThrough `json:"freshness"`
 pkg openrails/billing, type MetricsResult struct, Grain string `json:"grain,omitempty"`
 pkg openrails/billing, type MetricsResult struct, KnownThrough *time.Time `json:"known_through"`

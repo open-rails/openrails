@@ -84,26 +84,38 @@ func (s *Service) Zone(ctx context.Context) (*time.Location, error) {
 // Execute runs a validated plan and returns the merged tabular result; a
 // plan reading the MRR facts or the live revenue schedules may take its
 // figures from the cache (Cache). Every read reports the known-throughs at
-// it: they are never cached.
+// it, never cached, and what they leave unknown (freshness.go).
 func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
+	k, err := s.knownAt(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.figures(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	if plan.HasTime {
+		k.markSeries(plan, res.Rows)
+		k.markSeries(plan, res.CompareRows)
+	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
+		return nil, err
+	}
+	res.Freshness, res.KnownThrough = k.list, k.knownThrough(plan)
+	return res, nil
+}
+
+// figures is the plan's result, from the cache when it may answer: a copy
+// the caller may change.
+func (s *Service) figures(ctx context.Context, plan *Plan) (*Result, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var res *Result
 	if s.cacheable(plan, mid.UUID()) {
-		res, err = s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
-		res = clone(res)
-	} else {
-		res, err = s.execute(ctx, plan)
+		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
+		return clone(res), err
 	}
-	if err != nil {
-		return nil, err
-	}
-	if err := s.freshness(ctx, plan, res); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return s.execute(ctx, plan)
 }
 
 // clone is a copy of res whose rows the caller may change: a computation
