@@ -4371,7 +4371,7 @@
     {
       "id": "OR-J09-S77",
       "journey": "J09",
-      "name": "A card payment of a sub-cent total is refused before any charge"
+      "name": "A card payment of a sub-cent total is refused before any charge or invoice"
     },
     {
       "id": "OR-J09-S78",

@@ -187,14 +187,15 @@ Totals and line amounts are `int64` micros (`invoices.total`, `CHECK (total >= 0
 `quote` refuses overflow and mixed currencies, and `Paid` a charge whose amount or
 currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout get
 `moneyutil.NativeToRailMinorExact`, which refuses a sub-minor remainder; a card or Stripe
-Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent. An
+Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
+a one-call buy refuses it before the invoice exists. An
 off-channel payment must equal the total (`payment_exceeds_due`).
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
   pins NMI's decimals (a 0.70 sale approved for 0.30 leaves 0.40).
 - OR-J08-S01: cart and preview return literal line totals.
-- OR-J09-S77: a card payment of a sub-cent total is refused before any charge.
+- OR-J09-S77: a card payment of a sub-cent total is refused before any charge or invoice.
 - OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
 
 ### 4. Access control and tenant isolation

@@ -828,6 +828,36 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 		require.Empty(t, p.core.Attempts())
 		p.money(t, 0, 0)
+
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{
+			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
+			Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
+		}, map[string]string{"Idempotency-Key": "sub-cent-buy"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
+		bobs, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
+		require.NoError(t, err)
+		require.Empty(t, bobs.Items)
+		require.Empty(t, p.core.Attempts())
+
+		whole, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "whole", UnitAmount: 1_000_000, Currency: "USD"})
+		require.NoError(t, err)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: whole.ID}}}, nil)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var held billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &held))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{
+			Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(999)),
+			Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false),
+		}, map[string]string{"Idempotency-Key": "sub-cent-buy-held"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
+		bobs, err = a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.bob.ID))})
+		require.NoError(t, err)
+		require.Len(t, bobs.Items, 1)
+		require.Equal(t, held.ID, bobs.Items[0].ID)
+		require.Equal(t, billing.InvoiceOpen, bobs.Items[0].Status)
+		require.Empty(t, p.core.Attempts())
 	})
 	t.Run("OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
