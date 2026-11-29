@@ -1705,9 +1705,6 @@
     "OR-J42-S33": [
       "TestReportingMRR/OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once"
     ],
-    "OR-J42-S37": [
-      "TestMRRUpgrade/OR-J42-S37/an-upgrade-keeps-every-mrr-measure-of-a-populated-database"
-    ],
     "OR-J42-S38": [
       "TestMRRHistory/OR-J42-S38/an-imported-subscription-is-new-at-its-start-and-churns-at-its-end"
     ],
@@ -1716,12 +1713,6 @@
     ],
     "OR-J42-S40": [
       "TestMRRHistory/OR-J42-S40/churn-nrr-and-cohort-retention-over-imported-months-equal-the-same-history-booked-live"
-    ],
-    "OR-J42-S41": [
-      "TestMRRHistoryUpgrade/OR-J42-S41/an-upgrade-turns-openings-into-history-and-keeps-live-movements"
-    ],
-    "OR-J42-S42": [
-      "TestMRRHistoryUpgrade/OR-J42-S42/an-upgrade-turns-thousands-of-openings-into-history-without-a-lock-per-customer"
     ],
     "OR-J42-S43": [
       "TestMRRHistory/OR-J42-S43/an-ended-subscription-stops-adding-mrr-at-its-paid-through-end"
@@ -1948,9 +1939,6 @@
     ],
     "OR-J53-S14": [
       "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before"
-    ],
-    "OR-J53-S15": [
-      "TestForwardRevenue/OR-J53-S15/a-saved-layout-nobody-customised-takes-the-new-top-row-a-customised-one-is-kept"
     ],
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
@@ -3055,9 +3043,6 @@
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-usd",
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
     ],
-    "OR-J24-S91": [
-      "TestReceiptMigration/OR-J24-S91/an-old-receipts-forgiveness-is-shared-over-its-lines-by-their-amounts"
-    ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
     ],
@@ -3091,9 +3076,6 @@
     "OR-J08-S74": [
       "TestMerchantInvoicesStayOpen/OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it"
     ],
-    "OR-J08-S75": [
-      "TestInvoiceExpiryMigration/OR-J08-S75/an-upgrade-clears-every-merchant-invoices-expiry-and-keeps-a-purchases"
-    ],
     "OR-J15-S77": [
       "TestKnownThrough/OR-J15-S77/an-imported-book-without-credentials-read-24-days-on-keeps-its-subscriptions-and-reports-its-known-through"
     ],
@@ -3102,9 +3084,6 @@
     ],
     "OR-J15-S79": [
       "TestKnownThrough/OR-J15-S79/a-live-psp-whose-reads-fail-for-a-day-is-stale-then-caught-up"
-    ],
-    "OR-J15-S80": [
-      "TestKnownThroughUpgrade/OR-J15-S80/an-upgrade-dates-each-psp-an-earlier-import-brought-from-what-it-stored"
     ],
     "OR-J42-S44": [
       "TestKnownThroughMetrics/OR-J42-S44/a-stale-psps-metrics-are-the-best-data-known-marked-never-read-as-churn"
@@ -3126,9 +3105,6 @@
     ],
     "OR-J15-S85": [
       "TestNMIScheduleEnds/OR-J15-S85/an-end-on-a-stale-record-waits-for-a-read-of-the-provider"
-    ],
-    "OR-J15-S86": [
-      "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
     ],
     "OR-J15-S89": [
       "TestImportUnknowns/OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it"
@@ -3179,9 +3155,6 @@
       "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers",
       "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/nmi",
       "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/stripe"
-    ],
-    "OR-J06-S89": [
-      "TestReadonlyDefault/OR-J06-S89/the-upgrade-keeps-every-existing-merchant-as-it-was"
     ],
     "OR-J06-S90": [
       "TestReadonlyDefault/OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history"

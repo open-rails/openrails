@@ -3028,11 +3028,6 @@
       "name": "At-risk MRR follows a change of the subscription's MRR during its case: past reads give the new amount after the change, the case's episodes end at the old amount and begin at the new, and the recovery rate counts the amount recovered"
     },
     {
-      "id": "OR-J42-S37",
-      "journey": "J42",
-      "name": "Migration 0013 over a book the rollups recorded (upgrades, an add-on, cancellations at period end taken and still ahead, resumes, at-risk cases of every reason, a scheduled downgrade, two currencies) keeps every MRR measure equal, read in UTC and New York; ends still ahead become scheduled movements, card_expiring and delinquent cases end superseded, and a later write settles on the converted book"
-    },
-    {
       "id": "OR-J42-S38",
       "journey": "J42",
       "name": "An imported subscription is new at its own start and churns at its end, voluntary when the customer canceled; a live one is new at its start; nothing is booked at the import"
@@ -3046,16 +3041,6 @@
       "id": "OR-J42-S40",
       "journey": "J42",
       "name": "MRR, subscribers, churn rate, NRR, GRR, movements and cohort retention over imported months equal the same history booked live"
-    },
-    {
-      "id": "OR-J42-S41",
-      "journey": "J42",
-      "name": "An upgrade turns each opening an import wrote into its subscriptions' history from their start, gives an ended import its history to its paid-through end, and keeps the live movements after it"
-    },
-    {
-      "id": "OR-J42-S42",
-      "journey": "J42",
-      "name": "An upgrade turns the openings of more customers than PostgreSQL's default lock table holds into history without a lock per customer"
     },
     {
       "id": "OR-J42-S43",
@@ -3176,11 +3161,6 @@
       "id": "OR-J15-S79",
       "journey": "J15",
       "name": "A live PSP whose reads fail for a day is stale through its last read: the rows past its deadline keep their state, one awaiting it is not at risk, a warning past NMI's deadline is told once by event and email, and when it answers the catch-up records what the gap hid and tells it recovered"
-    },
-    {
-      "id": "OR-J15-S80",
-      "journey": "J15",
-      "name": "An upgrade dates each PSP an import brought before imports recorded their as_of from what it stored: the as_of it stamped on an accepted schedule, else its records' latest instant, and says which; such a PSP is stale from it and never reads undated, and a PSP no import brought is left current"
     },
     {
       "id": "OR-J28-S13",
@@ -3506,11 +3486,6 @@
       "id": "OR-J53-S14",
       "journey": "J53",
       "name": "Three $10 monthly subscribers two days before the three calendar months before the range: one cancels at period end (a voluntary monthly cancel rate of 1 - (2/3)^(1/3)), one renews three times, one's renewal declines and is lost (a rebill rate of 3/4); a fourth subscribes five days before and cancels: the renewals due in the next 30 days are the one renewal, expected renewal revenue is it times both rates, each rate's column names the three months it read, committed MRR leaves out the pending cancel, and the overview leads with the same query"
-    },
-    {
-      "id": "OR-J53-S15",
-      "journey": "J53",
-      "name": "A saved layout of the earlier overview (MRR first, one churn rate) that someone only moved takes the new top row exactly as the overview gives it today, once; one with a widget someone added, or with its MRR tile renamed, is kept as saved"
     },
     {
       "id": "OR-J53-S16",
@@ -4753,11 +4728,6 @@
       "name": "A posting credits an earlier period's volume fall before it spends a later period's rise, which draws the fall's lot: nothing owed in USD, nothing forgiven in a merchant's unit"
     },
     {
-      "id": "OR-J24-S91",
-      "journey": "J24",
-      "name": "An upgrade keeps every usage receipt an earlier build wrote: each line takes its receipt's period and its share of what the receipt forgave, by the amounts of its lines of that sign, to the largest remainder"
-    },
-    {
       "id": "OR-J25-S47",
       "journey": "J25",
       "name": "Usage that leaves a balance at its low amount sends balance.low once"
@@ -4808,11 +4778,6 @@
       "name": "A purchase that expired unpaid leaves the customer's own invoice list, before and after the pass writes it; read by its id it answers, and the merchant's list keeps it"
     },
     {
-      "id": "OR-J08-S75",
-      "journey": "J08",
-      "name": "An upgrade over invoices an earlier build wrote clears the expiry of every merchant invoice (open, with a pay URL, or an imported purchase) and keeps a customer purchase's and the pay URL's own"
-    },
-    {
       "id": "OR-J15-S81",
       "journey": "J15",
       "name": "An imported subscription its source says ended, whose NMI schedule NMI charged after the claimed end, is read once the PSP can be read and lands live with the period NMI's charges paid; a finding tells the merchant the source was wrong; nothing is sent to NMI"
@@ -4836,11 +4801,6 @@
       "id": "OR-J15-S85",
       "journey": "J15",
       "name": "With destructive actions armed and writes full, a card wait that outlives its window while its PSP cannot be read neither ends nor queues a delete; once the PSP is connected and its gap read, the pass ends it on what the read found and queues the NMI delete"
-    },
-    {
-      "id": "OR-J15-S86",
-      "journey": "J15",
-      "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends unknown, and finishes the actions that waited only for those deletes"
     },
     {
       "id": "OR-J15-S89",
@@ -4926,11 +4886,6 @@
       "id": "OR-J06-S88",
       "journey": "J06",
       "name": "A new merchant is readonly, its rebills held and its destructive actions disarmed, and sends nothing to its NMI or Stripe account though their credentials are armed"
-    },
-    {
-      "id": "OR-J06-S89",
-      "journey": "J06",
-      "name": "The upgrade that makes readonly the default writes each existing merchant without controls as it was, writes full and rebills released, keeps one with controls, and leaves a merchant created after it readonly"
     },
     {
       "id": "OR-J06-S90",

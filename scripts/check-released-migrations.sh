@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 dir=internal/migrate/postgres
-# 0.284.0's baseline replaced every earlier chain; older releases are not compared.
-first=v0.284.0
+# 0.287.0's baseline replaced every earlier chain; older releases are not compared.
+first=v0.287.0
 
 latest="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
 if [[ -z "$latest" || "$(printf '%s\n%s\n' "$first" "$latest" | sort -V | head -1)" != "$first" ]]; then

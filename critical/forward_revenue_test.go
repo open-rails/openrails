@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -16,8 +15,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
-	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -27,7 +24,6 @@ import (
 func TestForwardRevenue(t *testing.T) {
 	t.Run("OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant", committedMRR)
 	t.Run("OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before", expectedRenewals)
-	t.Run("OR-J53-S15/a-saved-layout-nobody-customised-takes-the-new-top-row-a-customised-one-is-kept", savedTopRow)
 }
 
 // Alice holds plans A and High, Bob plan B, $10 a month each. An hour apart:
@@ -189,114 +185,6 @@ func expectedRenewals(t *testing.T) {
 		require.NotEmpty(t, answers[id], id)
 	}
 	require.NotContains(t, answers, "kpi-mrr", "MRR is in the chain, not a tile of its own")
-}
-
-// A saved layout of the overview as it was (MRR first, one churn rate)
-// that someone only moved takes the new top row exactly: the layout today's
-// overview gives. One with a widget someone added, or with the MRR tile
-// renamed, is kept as saved.
-func savedTopRow(t *testing.T) {
-	a, _ := newPaymentWorld(t)
-	now := dashboard.DefaultWidgets(dashboard.Profile{Subscriptions: true}, billing.AccountingAccrual)
-	tile := func(id, title, measure string, slot int) billing.DashboardWidget {
-		return billing.DashboardWidget{ID: id, Title: title, Viz: "kpi", Grid: billing.DashboardGrid{X: slot % 4 * 3, Y: slot / 4 * 3, W: 3, H: 3},
-			Query: billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"}, Compare: "previous_period"}}
-	}
-	kept := map[string]billing.DashboardWidget{}
-	for _, w := range now {
-		kept[w.ID] = w
-	}
-	before := []billing.DashboardWidget{tile("kpi-mrr", "MRR", "mrr", 0)}
-	for i, id := range []string{"kpi-net-new-mrr", "kpi-subscribers", "", "kpi-nrr", "kpi-at-risk", "kpi-revenue", "kpi-first-try-rebill"} {
-		if id == "" {
-			before = append(before, tile("kpi-churn-rate", "Churn rate", "subscriber_churn_rate", i+1))
-			continue
-		}
-		w := kept[id]
-		w.Grid = billing.DashboardGrid{X: (i + 1) % 4 * 3, Y: (i + 1) / 4 * 3, W: 3, H: 3}
-		before = append(before, w)
-	}
-	for _, w := range now {
-		if w.Viz != "kpi" && w.Viz != "forecast" {
-			w.Grid.Y -= 3
-			before = append(before, w)
-		}
-	}
-	save := func(merchant billing.MerchantID, widgets []billing.DashboardWidget) {
-		t.Helper()
-		layout, err := json.Marshal(widgets)
-		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "dashboard_configs")+" (merchant_id, layout) VALUES ($1, $2)"+
-			" ON CONFLICT (merchant_id) DO UPDATE SET layout = EXCLUDED.layout", merchant.UUID(), layout)
-		require.NoError(t, err)
-	}
-	upgrade := func() {
-		t.Helper()
-		migration, err := postgresmigrations.FS.ReadFile("0024_forward_revenue.up.sql")
-		require.NoError(t, err)
-		_, err = a.pool.Exec(t.Context(), mustRewrite(t, string(migration), a.schema))
-		require.NoError(t, err)
-	}
-	read := func(merchant billing.MerchantID) any {
-		t.Helper()
-		client := a.alpha
-		if merchant == a.beta.MerchantID() {
-			client = a.beta
-		}
-		board, err := client.GetDashboard(t.Context())
-		require.NoError(t, err)
-		require.False(t, board.IsDefault)
-		return layoutOf(t, board.Widgets)
-	}
-
-	renamed := slices.Clone(before)
-	renamed[0].Title = "Monthly recurring revenue"
-	added := append(slices.Clone(before), billing.DashboardWidget{ID: "widget-mf3k2", Title: "Cash", Viz: "line", Grid: billing.DashboardGrid{X: 0, Y: 80, W: 6, H: 4},
-		Query: billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "auto", Range: &billing.MetricsRange{Last: "30d"}}})
-	save(a.alpha.MerchantID(), renamed)
-	save(a.beta.MerchantID(), added)
-	upgrade()
-	require.Equal(t, layoutOf(t, renamed), read(a.alpha.MerchantID()), "an edited MRR tile is a customised layout")
-	require.Equal(t, layoutOf(t, added), read(a.beta.MerchantID()), "an added widget is a customised layout")
-
-	moved := slices.Clone(before)
-	moved[1].Grid, moved[2].Grid = moved[2].Grid, moved[1].Grid
-	save(a.alpha.MerchantID(), moved)
-	upgrade()
-	require.Equal(t, layoutOf(t, now), read(a.alpha.MerchantID()), "the overview's layout today")
-	upgrade()
-	require.Equal(t, layoutOf(t, now), read(a.alpha.MerchantID()), "once")
-}
-
-// layoutOf is widgets as JSON values, without nulls or empty lists: the
-// dashboard reads an absent list back empty.
-func layoutOf(t *testing.T, widgets []billing.DashboardWidget) any {
-	t.Helper()
-	raw, err := json.Marshal(widgets)
-	require.NoError(t, err)
-	var v any
-	require.NoError(t, json.Unmarshal(raw, &v))
-	var prune func(any) any
-	prune = func(v any) any {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, e := range x {
-				if e = prune(e); e == nil {
-					delete(x, k)
-				} else if list, ok := e.([]any); ok && len(list) == 0 {
-					delete(x, k)
-				} else {
-					x[k] = e
-				}
-			}
-		case []any:
-			for i := range x {
-				x[i] = prune(x[i])
-			}
-		}
-		return v
-	}
-	return prune(v)
 }
 
 // buyCard is the customer signed in with token buying price with a new card

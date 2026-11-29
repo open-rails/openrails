@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,13 +21,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/migrate"
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -95,16 +91,6 @@ func refusedWrite(t *testing.T, a *authorityWorld, method, path string, body any
 	require.Contains(t, string(raw), string(billing.CodeProviderWritesDisabled))
 }
 
-// migrationNamed is the file name of the migration whose name follows its
-// number.
-func migrationNamed(t *testing.T, name string) string {
-	t.Helper()
-	names, err := fs.Glob(postgresmigrations.FS, "*_"+name+".up.sql")
-	require.NoError(t, err)
-	require.Len(t, names, 1, "one migration is named %s", name)
-	return names[0]
-}
-
 func TestReadonlyDefault(t *testing.T) {
 	t.Run("OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers", func(t *testing.T) {
 		t.Run("nmi", func(t *testing.T) {
@@ -140,49 +126,6 @@ func TestReadonlyDefault(t *testing.T) {
 			require.Empty(t, wire.writes(), "no Stripe write: no customer, intent, setup or webhook endpoint")
 			require.Empty(t, p.effects(t))
 		})
-	})
-	t.Run("OR-J06-S89/the-upgrade-keeps-every-existing-merchant-as-it-was", func(t *testing.T) {
-		ctx := t.Context()
-		readonlyDefault := migrationNamed(t, "readonly_by_default")
-		pool, schema, logger := schemaBefore(t, readonlyDefault)
-		table := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
-		without, held, deleted, later := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-		for _, m := range []struct {
-			id           uuid.UUID
-			slug, status string
-		}{{without, "upgrade-without-controls", "active"}, {held, "upgrade-held", "active"}, {deleted, "upgrade-deleted", "deleted"}} {
-			_, err := pool.Exec(ctx, "INSERT INTO "+table("merchants")+" (id, slug, status, deleted_at) VALUES ($1, $2, $3, CASE WHEN $3 = 'deleted' THEN now() END)", m.id, m.slug, m.status)
-			require.NoError(t, err)
-		}
-		_, err := pool.Exec(ctx, "INSERT INTO "+table("merchant_controls")+" (merchant_id, writes, rebills_held, destructive_armed, changed_by, reason, changed_at) VALUES ($1, 'limited', true, false, 'an operator', 'incident', now())", held)
-		require.NoError(t, err)
-
-		require.NoError(t, migrate.Apply(ctx, pool, migrate.Options{Schema: schema, Logger: logger}), "the upgrade")
-
-		database, err := db.NewWithPGXPool(logger, pool, schema)
-		require.NoError(t, err)
-		q := database.GenDirectory()
-		for _, id := range []uuid.UUID{without, deleted} {
-			c, err := controls.Load(ctx, q, id)
-			require.NoError(t, err)
-			require.Equal(t, controls.Full, c.Writes, "a merchant without controls keeps writing")
-			require.False(t, c.RebillsHeld, "and rebilling")
-			require.False(t, c.DestructiveArmed)
-			require.Equal(t, "migration readonly_by_default", c.ChangedBy, "the upgrade names itself")
-			require.NotEmpty(t, c.Reason)
-		}
-		c, err := controls.Load(ctx, q, held)
-		require.NoError(t, err)
-		require.Equal(t, controls.Limited, c.Writes, "a merchant with controls keeps them")
-		require.True(t, c.RebillsHeld)
-		require.Equal(t, "an operator", c.ChangedBy)
-		_, err = pool.Exec(ctx, "INSERT INTO "+table("merchants")+" (id, slug, status) VALUES ($1, 'upgrade-later', 'active')", later)
-		require.NoError(t, err)
-		c, err = controls.Load(ctx, q, later)
-		require.NoError(t, err)
-		require.Equal(t, controls.ReadOnly, c.Writes, "a merchant created after the upgrade is readonly")
-		require.True(t, c.RebillsHeld)
-		require.False(t, c.DestructiveArmed)
 	})
 	t.Run("OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history", func(t *testing.T) {
 		a, p := newPaymentWorld(t, asCreated)
