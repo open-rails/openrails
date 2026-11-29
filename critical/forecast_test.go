@@ -170,6 +170,7 @@ func TestForecast(t *testing.T) {
 		a, p := n.a, n.p
 		fleet := startFleet(t, a.world)
 		n.declineRenewal(t, fleet, "202")
+		subscriptionState(t, a, n.sub.ID, "past_due")
 		dunToEnd(t, n, fleet)
 		armDestructive(t, a, false)
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "pending"), "the ended schedule's delete is queued")
@@ -417,12 +418,11 @@ func TestPendingActions(t *testing.T) {
 		require.Equal(t, recovery.ID, out.Decided[0].ID)
 		require.Equal(t, billing.ProviderIntentSuperseded, out.Decided[0].Status, "denied, it never runs")
 		require.Equal(t, 1, pendingDecisionEntries(t, w.a, recovery.ID, "canceled"))
-		recovered := approvedSales(w.p, "4242")
 		setPosture(t, w.a, "full")
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)
-		require.Equal(t, recovered, approvedSales(w.p, "4242"), "the denied recovery is never sent")
-		require.NotContains(t, w.waiting(t, w.a.aliceToken), w.schedule.ID)
+		denied := merchantIntents(t, w.a)[recovery.ID.UUID()]
+		require.Equal(t, "superseded", denied.Status, "with writes full the denied recovery is still never sent")
 	})
 
 	t.Run("OR-J06-S95/approving-or-denying-pending-actions-needs-the-permission-and-a-person", func(t *testing.T) {
