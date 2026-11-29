@@ -286,7 +286,7 @@ func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.Subscr
 	if err != nil || !ok {
 		return err
 	}
-	held, err := cancelHeld(ctx, database, sub, Decision{Kind: TransitionCancel, Reason: "runway_refuted"}, now)
+	held, err := cancelHeld(subscriptions.WithProviderRead(ctx, sub.PspID, snap.FetchedAt), database, sub, Decision{Kind: TransitionCancel, Reason: "runway_refuted"}, now)
 	if err != nil {
 		return err
 	}

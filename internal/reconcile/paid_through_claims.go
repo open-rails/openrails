@@ -160,6 +160,7 @@ type refutedClaim struct {
 	sub        *models.Subscription
 	claim      gen.BillingSubscriptionPaidThroughClaim
 	start, end time.Time
+	readAt     time.Time
 }
 
 // planPaidThroughClaims settles the claims the read rows' provider confirms
@@ -200,7 +201,7 @@ func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provid
 		if start.Before(sub.StartedAt) {
 			start = sub.StartedAt.UTC()
 		}
-		refuted = append(refuted, refutedClaim{sub: sub, claim: claim, start: start, end: paid})
+		refuted = append(refuted, refutedClaim{sub: sub, claim: claim, start: start, end: paid, readAt: snap.FetchedAt})
 	}
 	return refuted, errs
 }
@@ -214,7 +215,8 @@ func correctRefutedClaims(ctx context.Context, database *db.DB, lc *subscription
 	for _, r := range refuted {
 		sub, claim := r.sub, r.claim
 		start, end := r.start, r.end
-		held, err := cancelHeld(ctx, database, sub, Decision{Kind: TransitionCancel, Reason: "paid_through_refuted"}, now)
+		read := subscriptions.WithProviderRead(ctx, sub.PspID, r.readAt)
+		held, err := cancelHeld(read, database, sub, Decision{Kind: TransitionCancel, Reason: "paid_through_refuted"}, now)
 		if err != nil {
 			errs = errors.Join(errs, err)
 			continue
