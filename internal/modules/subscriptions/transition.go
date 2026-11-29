@@ -120,6 +120,8 @@ func cancelKindOf(t models.CancelType) lifecycle.CancelKind {
 		return lifecycle.CancelProvider
 	case models.CancelTypeAbandoned:
 		return lifecycle.CancelAbandoned
+	case models.CancelTypeUnknown:
+		return lifecycle.CancelUnknown
 	default:
 		return lifecycle.CancelKind(t)
 	}

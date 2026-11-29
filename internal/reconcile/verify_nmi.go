@@ -44,10 +44,22 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 }
 
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
+	claims, err := paidThroughClaims(ctx, database.Gen(ctx), subs)
+	if err != nil {
+		return err
+	}
 	var since time.Time
 	for _, s := range subs {
 		if s.CurrentPeriodEndsAt != nil {
 			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
+			if claim, ok := claims[s.ID]; ok {
+				// A claimed paid-through is read from the claimed cycle.
+				hours, months, err := cycleOf(ctx, database, s)
+				if err != nil {
+					return err
+				}
+				at = minTime(at, claimReadSince(claim.PaidThrough, cycleSpan(hours, months), now))
+			}
 			if since.IsZero() || at.Before(since) {
 				since = at
 			}
@@ -144,6 +156,10 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
+		return err
+	}
+	// A claimed paid-through is settled before the row is decided.
+	if err := settlePaidThroughClaims(ctx, database, lc, provider, subs, snaps, now); err != nil {
 		return err
 	}
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())

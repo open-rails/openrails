@@ -114,6 +114,7 @@ var ownedTables = []string{
 	"subscription_billing_changes",
 	"subscription_cancellations",
 	"subscription_end_claims",
+	"subscription_paid_through_claims",
 	"subscription_status_transitions",
 	"subscription_verifications",
 	"stored_card_checks",

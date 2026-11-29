@@ -15841,21 +15841,6 @@
           "limit"
         ]
       },
-      "CancelEvidence": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "schedule_live": {
-            "type": "boolean"
-          }
-        }
-      },
       "CancelProviderIntentsParams": {
         "type": "object",
         "properties": {
@@ -18203,6 +18188,12 @@
               "$ref": "#/components/schemas/DeclaredTransaction"
             }
           },
+          "transaction_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredTransactionRef"
+            }
+          },
           "admin_grants": {
             "type": "array",
             "items": {
@@ -18228,6 +18219,31 @@
         "properties": {
           "customer": {
             "type": "string"
+          }
+        }
+      },
+      "DeclaredEnd": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "chargeback",
+              "payment_failed",
+              "unknown",
+              "user_canceled"
+            ]
+          },
+          "canceled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "schedule_live": {
+            "type": "boolean"
           }
         }
       },
@@ -18616,8 +18632,8 @@
             "type": "string",
             "format": "date-time"
           },
-          "cancel": {
-            "$ref": "#/components/schemas/CancelEvidence"
+          "end": {
+            "$ref": "#/components/schemas/DeclaredEnd"
           },
           "dunning": {
             "$ref": "#/components/schemas/DunningEvidence"
@@ -18669,6 +18685,23 @@
           },
           "stripe_invoice": {
             "$ref": "#/components/schemas/DeclaredStripeInvoice"
+          }
+        }
+      },
+      "DeclaredTransactionRef": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "psp": {
+            "$ref": "#/components/schemas/PSPRef"
+          },
+          "transaction_id": {
+            "type": "string"
           }
         }
       },

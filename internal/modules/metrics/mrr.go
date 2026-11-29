@@ -22,8 +22,9 @@ func (b *binder) arg(v any) string {
 	return fmt.Sprintf("$%d", len(b.args))
 }
 
-// churnTypeExpr is a churn movement's churn_type.
-const churnTypeExpr = `CASE WHEN mv.voluntary THEN 'voluntary' WHEN mv.cause = 'chargeback' THEN 'chargeback' ELSE 'involuntary' END`
+// churnTypeExpr is a churn movement's churn_type: involuntary needs failure
+// evidence (a failed payment); an end no one recorded a reason for is unknown.
+const churnTypeExpr = `CASE WHEN mv.voluntary THEN 'voluntary' WHEN mv.cause = 'chargeback' THEN 'chargeback' WHEN mv.cause = 'expired' THEN 'involuntary' ELSE 'unknown' END`
 
 // churnTypes joins every churn_type to each row (each type sees every
 // subscriber), restricted to a churn_type filter.
@@ -31,7 +32,7 @@ func churnTypes(plan *Plan, b *binder) (join string, where []string) {
 	if !slices.Contains(plan.Dims, "churn_type") && plan.Filters["churn_type"] == nil {
 		return "", nil
 	}
-	join = "\nCROSS JOIN (VALUES ('voluntary'), ('involuntary'), ('chargeback')) ct(churn_type)"
+	join = "\nCROSS JOIN (VALUES ('voluntary'), ('involuntary'), ('chargeback'), ('unknown')) ct(churn_type)"
 	if f := plan.Filters["churn_type"]; f != nil {
 		where = append(where, "ct.churn_type = ANY("+b.arg(f)+")")
 	}

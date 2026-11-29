@@ -47,7 +47,7 @@ func (s *ccbillSource) roster(ctx context.Context) ([]staged, error) {
 		} else if t, ok := ccbillDate(m.ExpiryDate); ok {
 			// Canceled with access left: it ends at its expiry.
 			end := ccbill.DayEnd(t)
-			data.NextBillingAt, data.Ended, data.EndedAt, data.EndKind = &end, true, &end, string(reconcile.DeclaredCancelUser)
+			data.NextBillingAt, data.Ended, data.EndedAt = &end, true, &end
 		}
 		remote := reconcile.CCBillRemoteSubscription(m)
 		remote.Raw = nil

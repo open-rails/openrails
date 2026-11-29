@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -267,6 +268,9 @@ type Decision struct {
 	// dunning evidence is a decline fact, and replayed history sends no
 	// customer notices.
 	Declared bool
+	// DeclaredKind is the reason a declared book recorded for the end it
+	// declares, "" for none.
+	DeclaredKind lifecycle.CancelKind
 	// ReadAt is when the provider read the decision rests on was made; zero
 	// for a declared book or first-party evidence, which rest on what
 	// OpenRails knows of the PSP.

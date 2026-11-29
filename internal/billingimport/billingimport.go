@@ -50,7 +50,7 @@ type (
 	DeclaredPaymentMethod = billing.DeclaredPaymentMethod
 	DeclaredPSPCustomer   = billing.DeclaredPSPCustomer
 	PaymentMethodRef      = billing.PaymentMethodRef
-	CancelEvidence        = billing.CancelEvidence
+	DeclaredEnd           = billing.DeclaredEnd
 	DunningEvidence       = billing.DunningEvidence
 	DeclaredTransaction   = billing.DeclaredTransaction
 	DeclaredSubscription  = billing.DeclaredSubscription
@@ -307,8 +307,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 
 		// Transactions → the declared snapshot's charge events. An NMI or
 		// CCBill charge must name the provider's own transaction: a synthetic
-		// id is evidence, never a payment. An approved one without an amount is
-		// attributed to its subscription and read from the provider later.
+		// id is evidence, never a payment. An approved one without an amount
+		// is read from the provider after the import, as is a transaction ref
+		// (one known only by its id and customer).
 		railOf := map[string]string{}
 		for _, s := range opts.Book.Subscriptions {
 			railOf[s.RailSubscriptionID] = strings.ToLower(strings.TrimSpace(string(s.Rail)))
@@ -357,15 +358,17 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			})
 		}
 
-		// The first approved sale of each NMI schedule is its customer-initiated
-		// recurring signup: the stored-credential anchor dunning retries cite.
+		// The first approved sale the book states of each NMI schedule is its
+		// customer-initiated recurring signup: the stored-credential anchor
+		// dunning retries cite.
 		firstScheduleSale := map[string]reconcile.RemoteTransaction{}
-		anchors := slices.Clone(txns)
-		for _, t := range attributed {
-			anchors = append(anchors, reconcile.RemoteTransaction{TransactionID: t.TransactionID, SubscriptionID: t.RailSubscriptionID,
-				Type: reconcile.TransactionTypeSale, Success: true, OccurredAt: t.OccurredAt.UTC()})
+		stated := map[string]bool{}
+		for _, t := range txns {
+			if t.Success && t.Type == reconcile.TransactionTypeSale {
+				stated[t.TransactionID] = true
+			}
 		}
-		for _, t := range anchors {
+		for _, t := range txns {
 			if t.SubscriptionID == "" || !t.Success || t.Type != reconcile.TransactionTypeSale || t.TransactionID == "" {
 				continue
 			}
@@ -375,7 +378,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		}
 
 		facts := make([]reconcile.DeclaredSubscriptionFact, 0, len(opts.Book.Subscriptions))
-		mandateAnchors := map[string]string{}
+		mandateAnchors, anchorCandidates := map[string]string{}, map[string]string{}
 		for _, s := range opts.Book.Subscriptions {
 			subPSP, err := psps.resolve(s.PSP, string(s.Rail), fmt.Sprintf("subscription %s", s.SourceID))
 			if err != nil {
@@ -395,9 +398,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 				PspID:              subPSP,
 				StartedAt:          s.StartedAt.UTC(),
 				PaidThrough:        s.PaidThrough,
-				CancelKind:         reconcile.DeclaredCancelKind(s.Cancel.Kind),
-				CancelAt:           s.Cancel.At,
-				CancelScheduleLive: s.Cancel.ScheduleLive,
+				End:                s.End,
 				Evidence:           s.Evidence,
 			}
 			if s.Dunning != nil {
@@ -432,12 +433,15 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 					f.PaymentMethodUnresolved = true
 				}
 			}
-			anchor, err := dunNMISchedule(ctx, q, merchantID.UUID(), &f, declaredAgreements, firstScheduleSale)
+			anchor, candidate, err := dunNMISchedule(ctx, q, merchantID.UUID(), &f, declaredAgreements, stated, firstScheduleSale)
 			if err != nil {
 				return err
 			}
 			if anchor != "" {
 				mandateAnchors[f.SourceID] = anchor
+			}
+			if candidate != "" {
+				anchorCandidates[f.SourceID] = candidate
 			}
 			facts = append(facts, f)
 		}
@@ -459,24 +463,44 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		unskipped := func(ts []DeclaredTransaction) []DeclaredTransaction {
 			return slices.DeleteFunc(ts, func(t DeclaredTransaction) bool { return skipped[t.RailSubscriptionID] })
 		}
-		declared, err := attributeCharges(ctx, q, merchantID.UUID(), facts, unskipped(attributed), unskipped(unverified), timeutil.FirstClock(opts.Clock).Now().UTC())
-		if err != nil {
+		now := timeutil.FirstClock(opts.Clock).Now().UTC()
+		if err := attributeCharges(ctx, q, merchantID.UUID(), facts, unskipped(unverified)); err != nil {
 			return err
 		}
-		if len(declared) > 0 {
+		reads := newAttributionReads(merchantID.UUID(), now)
+		if err := reads.attributed(ctx, q, facts, unskipped(attributed)); err != nil {
+			return err
+		}
+		if err := declareTransactionRefs(ctx, q, psps, opts.Book.TransactionRefs, reads, &res); err != nil {
+			return err
+		}
+		for _, f := range facts {
+			o := outcomes[f.SourceID]
+			if skipped[f.RailSubscriptionID] || o.Code != reconcile.DeclaredImported && o.Code != reconcile.DeclaredAlreadyPresent {
+				continue
+			}
+			anchor := mandateAnchors[f.SourceID]
+			if anchor == "" && !nmiScheduleOf(f) {
+				continue
+			}
+			// A stated anchor is cited now; any other agreement waits for
+			// NMI to confirm the charge it names.
+			mandate, err := importRecurringMandate(ctx, q, merchantID.UUID(), f, anchor, asOf)
+			if err != nil {
+				return err
+			}
+			if candidate := anchorCandidates[f.SourceID]; candidate != "" && mandate != nil {
+				if err := reads.candidate(ctx, q, f, *mandate, candidate); err != nil {
+					return err
+				}
+			}
+		}
+		if declared := reads.declared(); len(declared) > 0 {
 			// One job reads the attributions this import declared.
 			args := reconcile.ChargeAttributionArgs{MerchantID: merchantID.UUID(), Declared: declared}
 			jobOpts := args.InsertOpts()
 			if _, err := database.InsertRiverJobTx(ctx, tx, args, &jobOpts); err != nil {
 				return fmt.Errorf("queue the charge attribution read: %w", err)
-			}
-		}
-		for _, f := range facts {
-			o := outcomes[f.SourceID]
-			if anchor := mandateAnchors[f.SourceID]; anchor != "" && !skipped[f.RailSubscriptionID] && (o.Code == reconcile.DeclaredImported || o.Code == reconcile.DeclaredAlreadyPresent) {
-				if err := importRecurringMandate(ctx, q, merchantID.UUID(), f, anchor, asOf); err != nil {
-					return err
-				}
 			}
 		}
 		var created, ended []uuid.UUID
@@ -685,73 +709,93 @@ func importAdminGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 const FindingNoRecurringAnchor = "life.import.no_recurring_anchor"
 
 // dunNMISchedule finds the recurring anchor OpenRails dunning charges an
-// imported NMI schedule's retries against (NMI never retries): the card's
-// declared agreement, else the one the schedule's mandate already holds, else
-// the schedule's first approved sale (its recurring signup), else the card's
-// recurring lineage on the schedule's account. Without one an operator
-// finding names the schedule OpenRails cannot retry.
-func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f *reconcile.DeclaredSubscriptionFact, declared map[uuid.UUID]string, firstSale map[string]reconcile.RemoteTransaction) (string, error) {
-	if !strings.EqualFold(f.Rail, "nmi") || f.RailSubscriptionID == "" || f.CancelKind != reconcile.DeclaredCancelNone {
-		return "", nil
+// imported NMI schedule's retries against (NMI never retries): one the book
+// states, else the one the schedule's mandate already holds, else the
+// schedule's first approved sale the book states (its recurring signup),
+// else the card's recurring lineage on the schedule's account. A declared
+// agreement the book states no sale of is a candidate: the mandate cites it
+// once NMI confirms it. Without an anchor an operator finding names the
+// schedule OpenRails cannot retry.
+func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f *reconcile.DeclaredSubscriptionFact, declared map[uuid.UUID]string, stated map[string]bool, firstSale map[string]reconcile.RemoteTransaction) (anchor, candidate string, err error) {
+	if !nmiScheduleOf(*f) {
+		return "", "", nil
 	}
 	if f.PaymentMethodID != nil {
-		if anchor := declared[*f.PaymentMethodID]; anchor != "" {
-			return anchor, nil
+		if agreement := declared[*f.PaymentMethodID]; agreement != "" {
+			if stated[agreement] {
+				return agreement, "", nil
+			}
+			candidate = agreement
 		}
 		sub, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{MerchantID: merchantID, PspID: f.PspID, Rail: f.Rail, RailSubscriptionID: f.RailSubscriptionID})
 		if err == nil && sub.PaymentMethodID != nil && *sub.PaymentMethodID == *f.PaymentMethodID {
 			if lineage, err := mandates.ForSubscription(ctx, q, merchantID, f.Customer, sub.ID, *f.PaymentMethodID, f.PspID); err == nil {
-				return lineage.InitialTransactionID, nil
+				return lineage.InitialTransactionID, "", nil
 			}
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return "", fmt.Errorf("load imported schedule %s: %w", f.SourceID, err)
+			return "", "", fmt.Errorf("load imported schedule %s: %w", f.SourceID, err)
 		}
-		if sale, ok := firstSale[f.RailSubscriptionID]; ok {
-			return sale.TransactionID, nil
+		if candidate == "" {
+			if sale, ok := firstSale[f.RailSubscriptionID]; ok {
+				return sale.TransactionID, "", nil
+			}
 		}
 		lineage, err := mandates.Citable(ctx, q, merchantID, f.Customer, *f.PaymentMethodID, f.PspID, f.Rail, charge.AgreementRecurring)
 		if err != nil {
-			return "", fmt.Errorf("load recurring lineage for %s: %w", f.SourceID, err)
+			return "", "", fmt.Errorf("load recurring lineage for %s: %w", f.SourceID, err)
 		}
 		if lineage != nil {
-			return lineage.InitialTransactionID, nil
+			return lineage.InitialTransactionID, "", nil
 		}
 	}
 	evidence, _ := json.Marshal(map[string]any{"source_id": f.SourceID, "rail_subscription_id": f.RailSubscriptionID})
-	action := fmt.Sprintf("imported NMI schedule %s has no recurring card agreement (no recurring_transaction_id and no approved sale for the schedule), so OpenRails cannot retry its declines. Import the schedule's first approved sale or the card's recurring agreement", f.RailSubscriptionID)
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	action := fmt.Sprintf("imported NMI schedule %s has no confirmed recurring card agreement (none the book states a sale of, and no approved sale for the schedule), so OpenRails cannot retry its declines. A declared agreement is cited once NMI confirms it; otherwise import the schedule's first approved sale or the card's recurring agreement", f.RailSubscriptionID)
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 		MerchantID: merchantID, FindingType: FindingNoRecurringAnchor, SubjectKey: f.RailSubscriptionID,
 		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
-	return "", err
+	return "", candidate, err
+}
+
+// nmiScheduleOf reports a live imported NMI schedule OpenRails duns.
+func nmiScheduleOf(f reconcile.DeclaredSubscriptionFact) bool {
+	return strings.EqualFold(f.Rail, "nmi") && f.RailSubscriptionID != "" && f.End == nil
 }
 
 // importRecurringMandate gives an imported schedule the recurring mandate that
-// cites its anchor. A reimport never replaces an accepted agreement.
-func importRecurringMandate(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f reconcile.DeclaredSubscriptionFact, anchor string, at time.Time) error {
+// cites its anchor, or cites nothing until NMI confirms one ("" anchor). A
+// reimport never replaces an accepted agreement. It returns the schedule's
+// live mandate, nil when its card is not the book's.
+func importRecurringMandate(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f reconcile.DeclaredSubscriptionFact, anchor string, at time.Time) (*gen.BillingMandate, error) {
 	sub, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{MerchantID: merchantID, PspID: f.PspID, Rail: f.Rail, RailSubscriptionID: f.RailSubscriptionID})
 	if err != nil {
-		return fmt.Errorf("load imported schedule %s: %w", f.SourceID, err)
+		return nil, fmt.Errorf("load imported schedule %s: %w", f.SourceID, err)
 	}
 	if sub.PaymentMethodID == nil || f.PaymentMethodID == nil || *sub.PaymentMethodID != *f.PaymentMethodID {
-		return nil
+		return nil, nil
+	}
+	var lineage *charge.Mandate
+	if anchor != "" {
+		lineage = &charge.Mandate{InitialTransactionID: anchor}
 	}
 	live, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: merchantID, SubscriptionID: sub.ID})
 	switch {
 	case err == nil:
-		if live.InitialTransactionID == nil {
-			return mandates.SetLineage(ctx, q, merchantID, live.ID, charge.Mandate{InitialTransactionID: anchor})
+		switch {
+		case live.InitialTransactionID == nil && lineage != nil:
+			if err := mandates.SetLineage(ctx, q, merchantID, live.ID, *lineage); err != nil {
+				return nil, err
+			}
+		case live.InitialTransactionID != nil && lineage != nil && *live.InitialTransactionID != anchor:
+			return nil, apperr.Conflictf("schedule %s already has a different recurring agreement", f.SourceID)
 		}
-		if *live.InitialTransactionID != anchor {
-			return apperr.Conflictf("schedule %s already has a different recurring agreement", f.SourceID)
-		}
-		return nil
+		return &live, nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		return err
+		return nil, err
 	}
-	_, err = mandates.Create(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: sub.CustomerID, PaymentMethodID: *sub.PaymentMethodID, PSPID: sub.PspID, Rail: sub.Rail,
-		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: &charge.Mandate{InitialTransactionID: anchor}, AcceptedAt: at})
-	return err
+	m, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: sub.CustomerID, PaymentMethodID: *sub.PaymentMethodID, PSPID: sub.PspID, Rail: sub.Rail,
+		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: at})
+	return &m, err
 }
 
 type landedVault struct {

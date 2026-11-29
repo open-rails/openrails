@@ -251,12 +251,6 @@ export type BudgetWindow = {
   currency?: string
 }
 
-export type CancelEvidence = {
-  kind?: string
-  at?: string
-  schedule_live?: boolean
-}
-
 export type CancelProviderIntentsParams = {
   ids?: string[]
   type?: string
@@ -801,6 +795,7 @@ export type DeclaredBilling = {
   psp_customers?: DeclaredPSPCustomer[]
   subscriptions?: DeclaredSubscription[]
   transactions?: DeclaredTransaction[]
+  transaction_refs?: DeclaredTransactionRef[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
   historical_payments?: DeclaredHistoricalPayment[]
@@ -808,6 +803,13 @@ export type DeclaredBilling = {
 
 export type DeclaredCustomer = {
   customer?: string
+}
+
+export type DeclaredEnd = {
+  at?: string
+  reason?: "chargeback" | "payment_failed" | "unknown" | "user_canceled"
+  canceled_at?: string
+  schedule_live?: boolean
 }
 
 export type DeclaredHistoricalPayment = {
@@ -931,7 +933,7 @@ export type DeclaredSubscription = {
   psp?: PSPRef
   started_at?: string
   paid_through?: string
-  cancel?: CancelEvidence
+  end?: DeclaredEnd
   dunning?: DunningEvidence
   payment_method?: PaymentMethodRef
   accepted_schedule?: DeclaredProviderSchedule
@@ -950,6 +952,13 @@ export type DeclaredTransaction = {
   occurred_at?: string
   next_billing_at?: string
   stripe_invoice?: DeclaredStripeInvoice
+}
+
+export type DeclaredTransactionRef = {
+  source_id?: string
+  customer?: string
+  psp?: PSPRef
+  transaction_id?: string
 }
 
 export type DefaultPaymentMethod = {

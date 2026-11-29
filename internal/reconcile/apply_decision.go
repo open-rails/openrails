@@ -95,6 +95,11 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if sub.Status != models.StatusUnverified {
 			return false, nil
 		}
+		// A live schedule confirms no paid-through its source only claimed:
+		// the claim's settlement reads the provider's payments.
+		if claimed, err := claimedPaidThrough(ctx, database.Gen(ctx), sub); err != nil || claimed {
+			return false, err
+		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionAwaitMethod:
@@ -149,8 +154,8 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		switch {
 		case d.RemoteGone && d.Declared:
 			// A host's book saying it ended is no provider's word: a lapse,
-			// which a later charge restores.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: true}
+			// which a later charge restores, of the reason the book recorded.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: true, Kind: d.DeclaredKind}
 			if d.KeepsPaidTime && d.PaidThrough != nil {
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
