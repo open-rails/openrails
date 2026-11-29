@@ -189,7 +189,7 @@ func (s *Store) cancelPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, 
 			// A canceled NMI delete leaves its subscription's end a claim:
 			// a read of the schedule settles it, as an import's does.
 			if row.IntentType == TypeNMIDeleteSubscription && row.SubscriptionID != nil {
-				if _, err := q.ClaimEndOfCanceledStop(ctx, gen.ClaimEndOfCanceledStopParams{MerchantID: mid, SubscriptionID: *row.SubscriptionID, Now: time.Now().UTC()}); err != nil {
+				if _, err := q.ClaimEndOfCanceledStop(ctx, gen.ClaimEndOfCanceledStopParams{MerchantID: mid, SubscriptionID: *row.SubscriptionID}); err != nil {
 					return fmt.Errorf("intents: claim the end of %s: %w", *row.SubscriptionID, err)
 				}
 			}

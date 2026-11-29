@@ -17,23 +17,22 @@ INSERT INTO billing.subscription_end_claims (merchant_id, subscription_id, psp_i
 SELECT s.merchant_id, s.id, s.psp_id,
        CASE s.cancel_type WHEN 'user' THEN 'user_canceled' WHEN 'merchant' THEN 'user_canceled' WHEN 'chargeback' THEN 'chargeback'
                           WHEN 'provider' THEN 'provider_terminated' ELSE 'dunning_exhausted' END,
-       COALESCE(s.ended_at, s.canceled_at, $1::timestamptz), $1::timestamptz, $1::timestamptz
+       COALESCE(s.ended_at, s.canceled_at, now()), now(), now()
 FROM billing.subscriptions s
-WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
+WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
   AND s.status = 'canceled' AND s.deletion_scheduled_at IS NOT NULL AND s.deleted_at IS NULL AND s.rail = 'nmi'
 ON CONFLICT (merchant_id, subscription_id) DO NOTHING
 `
 
 type ClaimEndOfCanceledStopParams struct {
-	Now            time.Time
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
 }
 
 // An operator canceled the stop a canceled subscription waited for: its end
-// is a claim, read before anything else is sent.
+// is a claim, due now by the database's clock, as the cancel's history entry.
 func (q *Queries) ClaimEndOfCanceledStop(ctx context.Context, arg ClaimEndOfCanceledStopParams) (int64, error) {
-	result, err := q.db.Exec(ctx, claimEndOfCanceledStop, arg.Now, arg.MerchantID, arg.SubscriptionID)
+	result, err := q.db.Exec(ctx, claimEndOfCanceledStop, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}
