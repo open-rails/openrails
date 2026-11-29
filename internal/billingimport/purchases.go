@@ -347,6 +347,9 @@ func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plann
 			}
 			if description == "" {
 				description = "Purchase"
+				if l.price != nil {
+					description += " " + l.price.PublicID
+				}
 			}
 		}
 		product := l.product.ID

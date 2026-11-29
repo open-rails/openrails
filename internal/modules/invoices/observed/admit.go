@@ -133,7 +133,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 }
 
 func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *uuid.UUID, position int, l Line, now time.Time) error {
-	if l.Source == "" {
+	if l.Source == "" && l.PriceID != nil {
 		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: o.MerchantID, ID: *l.PriceID})
 		if err != nil {
 			return err
