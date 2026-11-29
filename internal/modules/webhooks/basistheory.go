@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // BasisTheoryWebhookHandler folds Basis Theory custody events into instrument
@@ -117,11 +118,10 @@ func (s *basisTheoryWebhookService) btClient(ctx context.Context) (*basistheory.
 	if err != nil {
 		return nil, err
 	}
-	return basistheory.New(basistheory.Config{
+	return railresolve.BasisTheoryClient(ctx, controls.View{DB: s.d.DB}, mid, basistheory.Config{
 		APIKey:        cc.APIKey,
 		BaseURL:       cc.APIBaseURL,
 		WebhookKeyURL: cc.WebhookKeyURL,
-		ReadOnly:      controls.View{DB: s.d.DB}.Posture(ctx, mid.UUID()).ReadOnly(),
 	})
 }
 

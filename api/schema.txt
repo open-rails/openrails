@@ -21,6 +21,7 @@ migration 0017_known_through.up.sql sha256:d480fa70ea1a83b9654f4011f6434f5b8f96a
 migration 0018_imported_known_through.up.sql sha256:7c0547c340bbe151baf5562ebbffca5dc8fb681351ae40d84a7b63554339ff3f
 migration 0019_operation_log_delete_guard.up.sql sha256:0c5ee5e3aba04f3b347a4d6f794e22274770aaca40fe46807c57a4407ea9ebf4
 migration 0020_no_blind_deletes.up.sql sha256:c35376b634d23cab768722e6f50ce10598a8a2ec489f352625a18af81aa2f749
+migration 0021_readonly_by_default.up.sql sha256:4511c10d3b5b34f785e289614afdec315e08de2677fac1c2d20f2d1513d53ea2
 
 table billing.balance_watches
   column merchant_id uuid NOT NULL
@@ -519,7 +520,7 @@ table billing.customer_messages
   constraint customer_messages_pkey PRIMARY KEY (merchant_id, id)
   constraint customer_messages_recipient_check CHECK (((octet_length(recipient) >= 3) AND (octet_length(recipient) <= 320)))
   constraint customer_messages_sent_check CHECK (((status = 'sent'::text) = (sent_at IS NOT NULL)))
-  constraint customer_messages_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'disabled'::text, 'test_environment'::text, 'no_contact'::text, 'rate_limited'::text, 'failed'::text])))
+  constraint customer_messages_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'disabled'::text, 'readonly'::text, 'test_environment'::text, 'no_contact'::text, 'rate_limited'::text, 'failed'::text])))
   index CREATE INDEX customer_messages_created_at_idx ON billing.customer_messages USING btree (merchant_id, created_at, id)
   index CREATE INDEX customer_messages_customer_idx ON billing.customer_messages USING btree (merchant_id, customer_id, created_at, id)
   index CREATE UNIQUE INDEX customer_messages_event_id_channel_key ON billing.customer_messages USING btree (merchant_id, event_id, channel)

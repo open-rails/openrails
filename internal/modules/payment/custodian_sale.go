@@ -98,11 +98,10 @@ func (s *CustodianSaleService) btClient(ctx context.Context, cfg *custodialPSP) 
 	if s.BasisTheoryTransport != nil && cfg.Custody.Environment != config.ClassTest {
 		return nil, errors.New("live custody cannot use a test wire")
 	}
-	return basistheory.New(basistheory.Config{
+	return railresolve.BasisTheoryClient(ctx, controls.View{DB: s.DB}, cfg.MerchantID, basistheory.Config{
 		APIKey:        cfg.Custody.APIKey,
 		BaseURL:       cfg.Custody.APIBaseURL,
 		WebhookKeyURL: cfg.Custody.WebhookKeyURL,
-		ReadOnly:      controls.View{DB: s.DB}.Posture(ctx, cfg.MerchantID.UUID()).ReadOnly(),
 		Transport:     s.BasisTheoryTransport,
 	})
 }

@@ -397,11 +397,12 @@ func TestBillingArchive(t *testing.T) {
 		require.Eventually(t, func() bool {
 			var reason string
 			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+intents+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", retryAt).Scan(&reason)
-			return err == nil && strings.Contains(reason, "readonly (billing restore)")
+			return err == nil && strings.Contains(reason, "writes are readonly")
 		}, 20*time.Second, 20*time.Millisecond, "the due pull is parked while the restored merchant is read-only")
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
+		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		advanceTo(target, retryAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))

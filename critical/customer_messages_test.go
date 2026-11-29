@@ -68,6 +68,8 @@ func TestCustomerMessages(t *testing.T) {
 		source := newWorld(t)
 		target, _ := archiveTarget(t, source)
 		merchantID := source.alpha.MerchantID()
+		// A readonly merchant's messages end readonly with no job: this one writes.
+		setWritePosture(t, target, "limited", merchantID)
 		database := embedded.Graph(target.engine).Runtime.DB
 		jobs := pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()
 		// written records a fact about a new customer in one transaction,
@@ -327,7 +329,7 @@ func TestCustomerMessages(t *testing.T) {
 		})
 		t.Run("provider-reported-refund", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail })
+			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
 			price := ccbillMemberPrice(t, a.alpha)
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			const ref, sale = "556677889900112244", "0812233445566778822"
@@ -671,7 +673,7 @@ func TestCustomerMessages(t *testing.T) {
 		}
 		t.Run("off-by-default", func(t *testing.T) {
 			mail := &alertMailbox{}
-			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail })
+			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
 			decline(t, a, "0912233445566778801")
 			liveMoney(t, a.world)
 			startFleet(t, a.world)
@@ -685,6 +687,7 @@ func TestCustomerMessages(t *testing.T) {
 			on := true
 			a := ccbillWebhookWorld(t, func(w *world) {
 				w.deps.Email = mail
+				w.posture = "limited"
 				declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{"payment_method_failed": {Enabled: &on}}})
 			})
 			decline(t, a, "0912233445566778802")
@@ -754,7 +757,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S23/a-void-is-confirmed-as-a-canceled-charge", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail })
+		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112255", "0812233445566778833"

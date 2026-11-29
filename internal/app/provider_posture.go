@@ -38,9 +38,10 @@ import (
 // it (followPSPPosture), or at its first mutation.
 //
 // Every NMI account proves its environment (SEC-33): an account left in test
-// mode approves without moving money, so it never arms as live. A merchant
-// whose write posture is readonly is skipped: it writes nothing, and once
-// armed each PSP is verified before its first write.
+// mode approves without moving money, so it never arms as live. A readonly
+// merchant, as every new one is, is proven by reads alone, so its armed state
+// is known before an operator turns writes on; a PSP whose check writes (an
+// NMI sandbox's authorization and void) is proven at its first write instead.
 func (r *Runtime) StartProviderPosture(declared ...billing.MerchantID) {
 	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil {
 		if r != nil {
@@ -89,13 +90,11 @@ func (r *Runtime) verifyProviderPosture(ctx context.Context, declared []billing.
 			continue
 		}
 		seen[mid] = true
-		if r.Posture().Posture(merchant.WithID(ctx, mid), mid.UUID()).ReadOnly() {
-			continue
-		}
+		readonly := r.Posture().Posture(merchant.WithID(ctx, mid), mid.UUID()).ReadOnly()
 		var ids []uuid.UUID
 		scopes, err := r.Merchants.LivePSPScopes(merchant.WithID(ctx, mid), mid)
 		for _, scope := range scopes {
-			if verifiesPosture(scope) {
+			if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
 				ids = append(ids, scope.ID)
 			}
 		}
@@ -169,6 +168,12 @@ func verifiesPosture(scope merchants.PSPScope) bool {
 	return scope.Rail == string(models.RailNMI) || scope.Rail == string(models.RailStripe) || scope.Rail == string(models.RailSolana) || !config.LiveEnvironment(scope.Rail, scope.Environment)
 }
 
+// probeWrites reports a PSP whose posture check writes to the provider: an
+// NMI sandbox account proves itself with an authorization and its void.
+func probeWrites(scope merchants.PSPScope) bool {
+	return scope.Rail == string(models.RailNMI) && scope.Environment == config.EnvironmentSandbox
+}
+
 // verifyPSPPosture reports whether the PSP's verdict is now known.
 func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, pspID uuid.UUID) bool {
 	svc := r.Merchants
@@ -235,7 +240,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 // configuration as this replica loads it: a PSP no longer live is forgotten,
 // and one whose document changed is verified again, so purchase on every
 // replica serves the current credentials without a restart. A readonly
-// merchant's changed PSPs are not verified (StartProviderPosture).
+// merchant's are proven by reads alone (StartProviderPosture).
 func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current merchantdocs.Set) {
 	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil {
 		return
@@ -264,19 +269,17 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 			}
 			return
 		}
+		readonly := r.Posture().Posture(ctx, mid.UUID()).ReadOnly()
 		verify := map[uuid.UUID]bool{}
 		unchanged := map[uuid.UUID]bool{}
 		for _, scope := range scopes {
 			if !changed[strings.ToLower(scope.Key)] {
 				unchanged[scope.ID] = true
-			} else if verifiesPosture(scope) {
+			} else if verifiesPosture(scope) && !(readonly && probeWrites(scope)) {
 				verify[scope.ID] = true
 			}
 		}
 		r.providerPosture.ForgetPSPs(mid.UUID(), func(id uuid.UUID) bool { return unchanged[id] })
-		if r.Posture().Posture(ctx, mid.UUID()).ReadOnly() {
-			return
-		}
 		for id := range verify {
 			vctx, cancel := context.WithTimeout(ctx, postureCheckTimeout)
 			r.verifyPSPPosture(vctx, mid, id)

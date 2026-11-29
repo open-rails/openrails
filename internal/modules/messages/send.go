@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
@@ -24,8 +25,9 @@ import (
 )
 
 // Send settles args' message on the job's attempt. A message already settled
-// or erased is done. Each attempt resolves, in order, whether the merchant
-// sends its event type, whether the fact's PSP moves real money, the
+// or erased is done. Each attempt resolves, in order, whether the merchant's
+// provider writes are readonly, whether the merchant sends its event type,
+// whether the fact's PSP moves real money, the
 // customer's address and the hourly cap; each that stops it is where it
 // ends. Otherwise it renders and sends it. On the last attempt an error
 // fails it.
@@ -60,6 +62,13 @@ type sendError struct{ error }
 func (s *Service) send(ctx context.Context, m gen.GetCustomerMessageRow, last bool) error {
 	end := func(status, code string) error {
 		return s.settle(ctx, m, settled{status: status, attempts: m.Attempts, code: code})
+	}
+	posture, err := (controls.View{DB: s.DB}).Read(ctx, m.MerchantID)
+	if err != nil {
+		return err
+	}
+	if posture.ReadOnly() {
+		return end(statusReadOnly, "")
 	}
 	settings, err := s.Profiles.Messages(ctx)
 	if err != nil {

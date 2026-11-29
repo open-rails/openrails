@@ -1146,4 +1146,40 @@ export const billingAdminMessages = {
   "webhooks silent while reads succeed": "webhooks silent while reads succeed",
   "Register its webhook endpoint again.":
     "Register its webhook endpoint again.",
+  "Provider writes": "Provider writes",
+  "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.":
+    "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.",
+  "Writes: ": "Writes: ",
+  "Renewals: ": "Renewals: ",
+  "Destructive actions: ": "Destructive actions: ",
+  "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.":
+    "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.",
+  "Last changed ": "Last changed ",
+  "Change provider writes": "Change provider writes",
+  "Each change is recorded in the configuration history with who made it and why.":
+    "Each change is recorded in the configuration history with who made it and why.",
+  Writes: "Writes",
+  "Read-only: nothing reaches a provider":
+    "Read-only: nothing reaches a provider",
+  "Limited: what a person asks for runs; renewals and retries wait":
+    "Limited: what a person asks for runs; renewals and retries wait",
+  "Full: OpenRails charges, refunds and cancels":
+    "Full: OpenRails charges, refunds and cancels",
+  "Release renewals: renewals, retries and scheduled usage charges run":
+    "Release renewals: renewals, retries and scheduled usage charges run",
+  "Arm destructive actions: cancellations, revocations and provider deletes run":
+    "Arm destructive actions: cancellations, revocations and provider deletes run",
+  "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
+    "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
+  "Turn on full writes": "Turn on full writes",
+  Save: "Save",
+  "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not.":
+    "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not.",
+  "Turn on provider writes to take payments":
+    "Turn on provider writes to take payments",
+  "This merchant is read-only: OpenRails reads its providers and sends them nothing, so no customer can pay yet.":
+    "This merchant is read-only: OpenRails reads its providers and sends them nothing, so no customer can pay yet.",
+  "Review provider writes": "Review provider writes",
+  "Controls changed": "Controls changed",
+  "Load the merchant's controls": "Load the merchant's controls",
 } as const

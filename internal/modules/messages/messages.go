@@ -40,6 +40,7 @@ const (
 	statusSending         = string(billing.MessageSending)
 	statusSent            = string(billing.MessageSent)
 	statusDisabled        = string(billing.MessageDisabled)
+	statusReadOnly        = string(billing.MessageReadOnly)
 	statusTestEnvironment = string(billing.MessageTestEnvironment)
 	statusNoContact       = string(billing.MessageNoContact)
 	statusRateLimited     = string(billing.MessageRateLimited)

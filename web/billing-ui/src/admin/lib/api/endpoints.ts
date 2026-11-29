@@ -18,6 +18,7 @@ import type {
   FindingResolution,
   ListPage,
   MerchantConfigurationState,
+  MerchantControls,
   Meter,
   PSP,
   Payment,
@@ -34,6 +35,7 @@ import type {
   UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
+  UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdatePriceParams,
   UpdateProductParams,
@@ -619,6 +621,14 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
+  // The operator controls: provider writes, the rebill brake and
+  // destructive arming. A change needs a person and a reason.
+  const getMerchantControls = (signal?: AbortSignal) =>
+    api<MerchantControls>("/merchant/controls", { signal })
+
+  const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
+    api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
+
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
     api<ListPage<PSP>>("/merchant/psps?limit=500", { signal })
@@ -751,6 +761,8 @@ export function createEndpoints(client: AdminClient) {
     clearDestructiveHold,
     getMerchantConfiguration,
     updateMerchantConfiguration,
+    getMerchantControls,
+    updateMerchantControls,
     listPSPs,
     listRails,
     createPSP,
