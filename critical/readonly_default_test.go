@@ -112,10 +112,9 @@ func TestReadonlyDefault(t *testing.T) {
 			requireNewMerchantControls(t, a.alpha)
 			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
-			invoice := nmiCheckoutInvoice(t, a, "readonly-sale", false)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
-			refusedWrite(t, a, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay",
-				billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}, "readonly-nmi-pay")
+			refusedWrite(t, a, http.MethodPost, "/v1/me/invoices", billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
+				ExpectedTotal: ptr(int64(5_000_000)), Payment: &billing.InvoicePaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}, "readonly-nmi-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
 				billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111"}), BillingDetails: billedTo("US", "10001")})
 			require.NotEqual(t, http.StatusCreated, status, string(raw))
@@ -227,24 +226,30 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 2)
 
+		// The CLI stamps the wall clock, the engine the world's: find each by
+		// its reason.
 		entries := controlsHistory(t, a.alpha)
 		require.Len(t, entries, 3, "one entry per change")
-		for i, want := range []struct {
+		byReason := map[string]billing.LogEntry{}
+		for _, entry := range entries {
+			byReason[*entry.Reason] = entry
+		}
+		for reason, want := range map[string]struct {
 			source        billing.LogSource
-			reason        string
 			before, after string
 		}{
-			{billing.LogSourceAPI, "host setup: the PSP is reviewed", "readonly", "full"},
-			{billing.LogSourceCLI, "incident", "full", "readonly"},
-			{billing.LogSourceAPI, "incident resolved", "readonly", "full"},
+			"host setup: the PSP is reviewed": {billing.LogSourceAPI, "readonly", "full"},
+			"incident":                        {billing.LogSourceCLI, "full", "readonly"},
+			"incident resolved":               {billing.LogSourceConsole, "readonly", "full"},
 		} {
-			require.Equal(t, want.source, entries[i].Source, "entry %d", i)
-			require.Equal(t, want.reason, *entries[i].Reason)
-			before, after := changedField(t, entries[i], "writes")
-			require.Equal(t, want.before, before)
-			require.Equal(t, want.after, after)
+			entry, ok := byReason[reason]
+			require.True(t, ok, "a change recorded for %q", reason)
+			require.Equal(t, want.source, entry.Source, reason)
+			before, after := changedField(t, entry, "writes")
+			require.Equal(t, want.before, before, reason)
+			require.Equal(t, want.after, after, reason)
 		}
-		heldBefore, heldAfter := changedField(t, entries[2], "rebills_held")
+		heldBefore, heldAfter := changedField(t, byReason["incident resolved"], "rebills_held")
 		require.Equal(t, true, heldBefore)
 		require.Equal(t, false, heldAfter)
 	})
@@ -401,14 +406,26 @@ func TestReadonlyMessages(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
+		// Readonly takes no new bill, so each is opened while the merchant writes.
+		bills := map[string]billing.InvoiceID{}
+		for _, key := range []string{"queued-then-readonly", "recorded-readonly", "after-writes"} {
+			invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: alice, Lines: lines})
+			require.NoError(t, err)
+			bills[key] = invoice.ID
+		}
+		paid := func(key string) {
+			t.Helper()
+			_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: bills[key], Amount: 10_000_000, TransactionID: "bank-" + key})
+			require.NoError(t, err)
+		}
 		fleet, held := heldFleet(t, a.world)
 
 		// Queued while the merchant wrote, sent after it turned readonly.
-		paidExternally(t, a, alice, lines, "queued-then-readonly")
+		paid("queued-then-readonly")
 		operator(t, a.world, "writes", "readonly", "alpha", "legacy system still emails")
 		held.send(t, fleet)
 		// Recorded while readonly: it ends at once, with no job.
-		paidExternally(t, a, alice, lines, "recorded-readonly")
+		paid("recorded-readonly")
 		messagesSettled(t, fleet)
 		log := settledMessages(t, a.world, alice, 2)
 		for _, m := range log {
@@ -419,7 +436,7 @@ func TestReadonlyMessages(t *testing.T) {
 		// Turning writes on sends none of them later.
 		operator(t, a.world, "writes", "full", "alpha", "cut over")
 		held.send(t, fleet)
-		paidExternally(t, a, alice, lines, "after-writes")
+		paid("after-writes")
 		held.send(t, fleet)
 		log = settledMessages(t, a.world, alice, 3)
 		statuses := map[billing.MessageStatus]int{}

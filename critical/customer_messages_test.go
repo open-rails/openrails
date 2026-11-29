@@ -757,7 +757,7 @@ func TestCustomerMessages(t *testing.T) {
 	})
 	t.Run("OR-J39-S23/a-void-is-confirmed-as-a-canceled-charge", func(t *testing.T) {
 		mail := &alertMailbox{}
-		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail })
+		a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112255", "0812233445566778833"
