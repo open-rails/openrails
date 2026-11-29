@@ -159,6 +159,41 @@ func TestImportUnknownAmounts(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.start_unknown' AND subject_key = $2 AND resolved_at IS NOT NULL", "subscription:"+id.String()))
 	})
 
+	t.Run("OR-J15-S97/a-member-the-source-canceled-with-a-paid-runway-ahead-is-entitled-to-its-end-and-not-after", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, start.Add(7*claimDay))
+		sale := c.p.core.AddScheduleSale(m.schedule, start)
+		vault := c.p.core.Vault(m.vault)
+		require.NoError(t, c.p.persist(t.Context()))
+		// The member canceled ten days ago and keeps access 200 days on: the
+		// runway ends many weekly cycles past the book's horizon.
+		end, decided := c.now.Add(200*claimDay), c.now.Add(-10*claimDay)
+		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
+			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
+			"customers": []any{map[string]any{"customer": m.customer}},
+			"payment_methods": []any{map[string]any{"customer": m.customer, "rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID,
+				"created_at": start}},
+			"subscriptions": []any{map[string]any{"source_id": "runway", "customer": m.customer, "price": c.price, "rail": "nmi",
+				"rail_subscription_id": m.schedule, "started_at": start, "paid_through": end,
+				"end":            map[string]any{"at": end, "reason": "user_canceled", "canceled_at": decided},
+				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID}}},
+			"transactions": []any{map[string]any{"rail_subscription_id": m.schedule, "transaction_id": sale.TransactionID, "type": "sale", "success": true,
+				"amount": "10000000", "currency": "USD", "occurred_at": start}},
+		}))
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		require.True(t, sub.EndedAt.Equal(end), "its access runs to the book's end: %s", sub.EndedAt)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "a paid runway keeps access when the call returns")
+
+		c.a.clock.Advance(end.Add(-claimDay).Sub(c.now))
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "until its end")
+		c.a.clock.Advance(2 * claimDay)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "and not after it")
+	})
+
 	t.Run("OR-J15-S96/a-sale-the-source-recorded-no-amount-for-grants-its-access-and-no-money-until-a-later-book-states-it", func(t *testing.T) {
 		begin := time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC)
 		a, _ := newPaymentWorld(t, atClock(begin))

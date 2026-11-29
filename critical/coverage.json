@@ -4863,6 +4863,11 @@
       "name": "An imported sale whose source recorded no amount grants the access its lines bought and records no payment, bill or ledger entry, with a finding; the same book again changes nothing, a line amount on a sale of unknown amount is refused, and a later book stating the amount records the sale and its payment once"
     },
     {
+      "id": "OR-J15-S97",
+      "journey": "J15",
+      "name": "A member an imported book canceled with a paid runway ending many billing cycles past its horizon is entitled when the import returns and until the runway's end, and not after it: the imported paid period starts by the book's as_of"
+    },
+    {
       "id": "OR-J16-S73",
       "journey": "J16",
       "name": "An NMI schedule whose rebill NMI declined is dunned by OpenRails; when its retries fail on a fresh PSP it ends and its NMI delete is queued, held under limited writes and sent under full writes with destructive actions armed"

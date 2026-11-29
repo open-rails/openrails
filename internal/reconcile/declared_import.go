@@ -355,7 +355,9 @@ func ImportDeclaredSubscriptions(
 
 		// Period pair from facts + catalog: the paid period is one billing cycle
 		// wide, its start clamped to signup. This derivation lives HERE (next to
-		// the catalog), not in each host's importer.
+		// the catalog), not in each host's importer. A period the source holds
+		// the member in at AsOf starts by then, however far ahead it ends (a
+		// canceled member's runway): its access runs now.
 		var periodStart, periodEnd *time.Time
 		if f.PaidThrough != nil && !f.PaidThrough.IsZero() {
 			end := f.PaidThrough.UTC()
@@ -364,6 +366,9 @@ func ImportDeclaredSubscriptions(
 				if s := end.Add(-time.Duration(*price.BillingIntervalHours) * time.Hour); s.After(start) {
 					start = s
 				}
+			}
+			if at := asOf.UTC(); end.After(at) && start.After(at) {
+				start = maxTime(f.StartedAt.UTC(), at)
 			}
 			if end.After(start) {
 				periodStart, periodEnd = &start, &end
