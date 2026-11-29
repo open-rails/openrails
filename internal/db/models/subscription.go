@@ -46,6 +46,26 @@ const (
 	CancelTypeAbandoned  CancelType = "abandoned"  // Its first payment never completed
 )
 
+// CancelFinal reports a canceled subscription no resume undoes: a merchant's
+// cancel (account deletion included), a chargeback's, one its provider
+// confirmed, a start that never paid, or one OpenRails ended at its provider.
+func (s *Subscription) CancelFinal() bool {
+	if s == nil || s.Status != StatusCanceled {
+		return false
+	}
+	if s.ProviderEndedAt != nil {
+		return true
+	}
+	if s.CancelType == nil {
+		return false
+	}
+	switch *s.CancelType {
+	case CancelTypeMerchant, CancelTypeChargeback, CancelTypeProvider, CancelTypeAbandoned:
+		return true
+	}
+	return false
+}
+
 // Terminal reports whether a cancel of this kind is final: no renewal
 // revives it. A lapse (expired) and an upgrade are not.
 func (c CancelType) Terminal() bool {

@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +52,170 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S16/a-report-on-an-unknown-charge-is-answered", disputeUnknownCharge)
 	t.Run("OR-J46-S17/an-unmatched-nmi-chargeback-is-attached-by-the-operator", disputeNMIAttach)
 	t.Run("OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it", disputeNMIRefunded)
+	t.Run("OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final", disputeOtherScheduleFinal)
+	t.Run("OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable", disputeStripeChargebackFinal)
+}
+
+// finality is what a chargeback-canceled subscription's reads and resumes
+// answer.
+type finality struct {
+	Resumable      bool
+	CancelMode     string
+	CustomerResume int
+	MerchantResume billing.ErrorCode
+	Status         billing.SubscriptionStatus
+}
+
+// finalityOf reads the subscription, then resumes it as its customer and as
+// the merchant.
+func finalityOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) finality {
+	t.Helper()
+	read, err := a.alpha.GetSubscription(t.Context(), id)
+	require.NoError(t, err)
+	out := finality{Resumable: read.Resumable, CancelMode: read.CancelMode}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+id.String()+"/resume", a.aliceToken, map[string]any{})
+	out.CustomerResume = status
+	if status == http.StatusBadRequest {
+		require.Contains(t, string(raw), "subscription can no longer be resumed")
+	}
+	_, err = a.alpha.ResumeSubscription(t.Context(), id)
+	var refused *billing.StatusError
+	if errors.As(err, &refused) {
+		out.MerchantResume = refused.Code
+	} else if err != nil {
+		out.MerchantResume = billing.ErrorCode(err.Error())
+	}
+	after, err := a.alpha.GetSubscription(t.Context(), id)
+	require.NoError(t, err)
+	out.Status = after.Status
+	return out
+}
+
+var chargebackFinal = finality{Resumable: false, CancelMode: "destructive", CustomerResume: http.StatusBadRequest, MerchantResume: billing.CodeInvalidParam, Status: billing.SubscriptionCanceled}
+
+// A chargeback on one charge cancels the customer's NMI schedule billing the
+// same card. OpenRails cannot keep NMI from charging the card while the
+// schedule lives, so that cancel is final: no resume brings the schedule
+// back while its NMI delete waits (here NMI answers 429).
+func disputeOtherScheduleFinal(t *testing.T) {
+	a, p, charged := nmiEngineMembership(t)
+	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: charged.ID})
+	require.NoError(t, err)
+	require.Len(t, paid.Items, 1)
+	payment := paid.Items[0]
+	// The engine charge names its card, in alice's NMI vault.
+	var card uuid.UUID
+	var vault, billingID string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT m.id, m.rail_customer_ref, m.rail_method_ref FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+" p JOIN "+
+		pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" m ON m.merchant_id = p.merchant_id AND m.id = p.payment_method_id WHERE p.merchant_id = $1 AND p.id = $2",
+		a.alpha.MerchantID().UUID(), payment.ID.UUID()).Scan(&card, &vault, &billingID))
+
+	// Alice's legacy NMI schedule bills the same card.
+	p.core.AddPlan(nmimock.Plan{ID: "monthly-other", Name: "Monthly", Amount: "15.00", Days: 30})
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-other-schedule", DisplayName: "NMI schedule", Entitlements: []string{"nmi:other"}})
+	require.NoError(t, err)
+	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-other-monthly", PSP: "nmi", PlanID: "monthly-other", Currency: "USD"})
+	require.NoError(t, err)
+	started, due := a.clock.Now(), a.clock.Now().Add(30*24*time.Hour)
+	schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly-other", Amount: "15.00", Days: 30, Created: started, NextBilling: due, Order: "legacy-other-schedule"})
+	initial := p.core.AddScheduleSale(schedule, started)
+	require.NoError(t, p.persist(t.Context()))
+	customer := charged.CustomerID
+	imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
+		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: billingID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-other-schedule", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule, StartedAt: started, PaidThrough: &due,
+			PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vault, RailMethodRef: billingID},
+			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 15_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: due}}},
+		Transactions: []billing.DeclaredTransaction{{SourceID: "legacy-other-initial", RailSubscriptionID: schedule, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 15_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+	require.NoError(t, err)
+	i := slices.IndexFunc(subs.Items, func(s billing.Subscription) bool {
+		return s.RailSubscriptionID != nil && *s.RailSubscriptionID == schedule
+	})
+	require.GreaterOrEqual(t, i, 0)
+	other := subs.Items[i]
+	require.Equal(t, "nmi_schedule", other.CollectionPolicy)
+	require.NotNil(t, other.PaymentMethodID)
+	require.Equal(t, card, other.PaymentMethodID.UUID(), "the schedule bills the charged card")
+
+	// NMI answers every request about the schedule 429, so its delete waits.
+	about := func(r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		return bytes.Contains(body, []byte(schedule)) || strings.Contains(r.URL.RawQuery, schedule)
+	}
+	p.core.TooManyRequests(about, 1000, time.Hour)
+	armDestructive(t, a, true)
+	startFleet(t, a.world)
+	status, raw := nmiSignedDelivery(t, a, map[string]any{"event_id": "other-schedule-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+		"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+		"chargebacks": []map[string]string{{"id": "cb-other-schedule", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "other-schedule-chargeback")
+	require.Equal(t, http.StatusOK, status, raw)
+	waitDisputeJobs(t, a)
+	subscriptionState(t, a, charged.ID, "canceled")
+	canceled := subscriptionState(t, a, other.ID, "canceled")
+	require.NotNil(t, canceled.CancelType)
+	require.Equal(t, "chargeback", *canceled.CancelType, "the response cancels the other schedule on the card")
+
+	got := finalityOf(t, a, other.ID)
+	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"nmi:other"}})
+	require.NoError(t, err)
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_delete_subscription' ORDER BY created_at", a.alpha.MerchantID().UUID(), other.ID.UUID())
+	require.NoError(t, err)
+	deletes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.NotEmpty(t, deletes, "the cancel queues the schedule's NMI delete")
+	type outcome struct {
+		finality
+		Entitled         bool
+		DeleteSuperseded bool
+	}
+	require.Equal(t, outcome{finality: chargebackFinal}, outcome{finality: got, Entitled: access.Entitlements["nmi:other"], DeleteSuperseded: deletes[len(deletes)-1] == "superseded"},
+		"a resume must neither give access back nor withdraw the delete that stops NMI charging the disputed card (deletes: %v)", deletes)
+}
+
+// A Stripe subscription its provider ended for a chargeback, its paid period
+// still ahead, is final: nothing of it is resumable.
+func disputeStripeChargebackFinal(t *testing.T) {
+	var accounts *stripeAccounts
+	a := newAuthorityWorld(t, func(w *world) {
+		accounts = newStripeAccounts(t, w, "sk_test_old")
+		w.posture = "full"
+		m := cfgMerchant(w.cfg, "alpha")
+		m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	stripe := accounts.accounts["sk_test_old"].core
+	stripe.AddProduct("prod_disputed", "Disputed membership")
+	stripe.AddPrice(stripemock.Price{ID: "price_disputed_monthly", Product: "prod_disputed", Amount: 1000, Interval: "month"})
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-disputed", DisplayName: "Stripe membership", Entitlements: []string{"stripe:disputed"}})
+	require.NoError(t, err)
+	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-disputed-monthly", PSP: "old", PriceID: "price_disputed_monthly"})
+	require.NoError(t, err)
+	asOf := a.clock.Now().Truncate(time.Second)
+	start, end := asOf.Add(-48*time.Hour), asOf.Add(28*24*time.Hour)
+	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+	remote := stripe.AddSubscription(stripe.AddCustomer(a.alice.Email, "Disputed member", nil), "pm_disputed", "price_disputed_monthly", 1000, start, end)
+	imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "disputed-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote, StartedAt: start, PaidThrough: &end,
+			Cancel: billing.CancelEvidence{Kind: "chargeback", At: asOf.Add(-time.Hour)}}}})
+	require.NoError(t, err)
+	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+	require.NoError(t, err)
+	require.Len(t, subs.Items, 1)
+	sub := subs.Items[0]
+	require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+	require.NotNil(t, sub.CancelType)
+	require.Equal(t, "chargeback", *sub.CancelType)
+	require.True(t, sub.CurrentPeriodEndsAt.After(a.clock.Now()), "its paid period is ahead")
+	require.Equal(t, chargebackFinal, finalityOf(t, a, sub.ID))
+	require.Empty(t, stripe.Mutations(""), "no resume reaches Stripe")
 }
 
 // disputedMembership is alice's engine-renewed $10 Stripe membership with the

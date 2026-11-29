@@ -884,25 +884,6 @@ func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rail
 	return out, nil
 }
 
-// GetLatestResumableCanceled returns the customer's most recent canceled
-// subscription whose paid period has not elapsed (resume candidate), or
-// pgx.ErrNoRows.
-func (r *SubscriptionRepo) GetLatestResumableCanceled(ctx context.Context, tenantSubjectID uuid.UUID, now time.Time) (*models.Subscription, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetLatestResumableCanceledSubscription(ctx, gen.GetLatestResumableCanceledSubscriptionParams{
-		MerchantID: scopeMerchantID.UUID(),
-		CustomerID: tenantSubjectID,
-		Now:        now,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return r.oneWithDetails(ctx, row, false)
-}
-
 func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscriptionDecidedParams {
 	return gen.UpdateSubscriptionDecidedParams{
 		ID: p.ID, PriceID: p.PriceID, ProductID: p.ProductID, AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot, Status: p.Status,
