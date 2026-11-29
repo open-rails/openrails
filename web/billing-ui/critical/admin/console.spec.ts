@@ -776,6 +776,28 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
 
 test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   const fx = await fixture<{ import: string }>(page)
+  // Each toast shown, by its text: one dismisses itself after 4 s.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __toasts: string[] }
+    w.__toasts = []
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof Element)
+            for (const toast of node.matches("[data-sonner-toast]")
+              ? [node]
+              : node.querySelectorAll("[data-sonner-toast]"))
+              w.__toasts.push(toast.textContent ?? "")
+    }).observe(document, { subtree: true, childList: true })
+  })
+  const toasts = (text: string) =>
+    page.evaluate(
+      (text) =>
+        (window as unknown as { __toasts: string[] }).__toasts.filter((t) =>
+          t.includes(text)
+        ).length,
+      text
+    )
   let reads = 0
   let failing = false
   await page.route(`**/v1/merchant/psp-imports/${fx.import}`, (route) => {
@@ -795,7 +817,10 @@ test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
   const stopped = reads
   await page.waitForTimeout(10_000)
   soft(reads, "reads after the failed one").toBe(stopped)
-  await soft(failed, "messages for the failed read").toHaveCount(1)
+  soft(
+    await toasts("Couldn't load PSP import"),
+    "messages for the failed read"
+  ).toBe(1)
   // Coming back to the page reads it again, and polling resumes.
   failing = false
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
