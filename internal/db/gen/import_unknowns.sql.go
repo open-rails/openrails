@@ -82,49 +82,6 @@ func (q *Queries) ListCustomerNMISchedules(ctx context.Context, arg ListCustomer
 	return items, nil
 }
 
-const listCustomerSubscriptionsOnVault = `-- name: ListCustomerSubscriptionsOnVault :many
-SELECT s.id
-FROM billing.subscriptions s
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
-WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid AND s.psp_id = $3::uuid
-  AND s.rail = 'nmi' AND s.deleted_at IS NULL AND pm.rail_customer_ref = $4::text
-ORDER BY s.id
-LIMIT 2
-`
-
-type ListCustomerSubscriptionsOnVaultParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	PspID      uuid.UUID
-	Vault      string
-}
-
-// The customer's NMI subscriptions on the PSP whose card is in the vault.
-func (q *Queries) ListCustomerSubscriptionsOnVault(ctx context.Context, arg ListCustomerSubscriptionsOnVaultParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listCustomerSubscriptionsOnVault,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.PspID,
-		arg.Vault,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPaidThroughClaims = `-- name: ListPaidThroughClaims :many
 SELECT merchant_id, subscription_id, paid_through, claimed_at, created_at, updated_at FROM billing.subscription_paid_through_claims
 WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[])

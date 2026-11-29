@@ -54,16 +54,6 @@ SET cause = sqlc.arg(cause)::text, voluntary = CASE WHEN v.kind = 'churn' THEN s
 WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.cause = 'unknown'
   AND v.id IN (SELECT l.movement_id FROM lines l WHERE l.movement_id IS NOT NULL);
 
--- name: ListCustomerSubscriptionsOnVault :many
--- The customer's NMI subscriptions on the PSP whose card is in the vault.
-SELECT s.id
-FROM billing.subscriptions s
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
-  AND s.rail = 'nmi' AND s.deleted_at IS NULL AND pm.rail_customer_ref = sqlc.arg(vault)::text
-ORDER BY s.id
-LIMIT 2;
-
 -- name: ListCustomerNMISchedules :many
 -- The customer's NMI subscriptions on the PSP, by their schedule ids.
 SELECT s.id, s.rail_subscription_id

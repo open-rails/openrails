@@ -119,9 +119,10 @@ func (r *attributionReads) declared() []reconcile.DeclaredAttributions {
 const FindingTransactionRefRefused = "life.import.transaction_ref_refused"
 
 // declareTransactionRefs declares the book's transactions known only by id:
-// each the customer's until NMI's record names its subscription. A ref of
-// another customer's transaction is refused alone, under its source_id (its
-// transaction id when it has none); the rest land.
+// each of the subscription the ref names, else the customer's, until NMI's
+// record ties it to a schedule. A ref of another customer's transaction, or
+// naming a subscription that is not the customer's, is refused alone, under
+// its source_id (its transaction id when it has none); the rest land.
 func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolver, refs []billing.DeclaredTransactionRef, reads *attributionReads, res *Result) error {
 	seen := map[string]bool{}
 	for _, ref := range refs {
@@ -148,17 +149,54 @@ func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolv
 			}
 			continue
 		}
+		sub, reason, err := refSubscription(ctx, q, reads.merchant, psp, ref)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, psp, ref, reason, res); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := db.EnsureCustomerRowQ(ctx, q, reads.merchant, ref.Customer.UUID()); err != nil {
 			return err
 		}
-		if _, err := reads.add(ctx, q, psp, ref.Customer.UUID(), nil, nil, id, nil); err != nil {
+		row, err := reads.add(ctx, q, psp, ref.Customer.UUID(), sub, nil, id, nil)
+		if err != nil {
 			return err
+		}
+		if sub != nil && row.Status != "resolved" && row.SubscriptionID != nil && *row.SubscriptionID != *sub {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, psp, ref, "the transaction is already declared on another subscription", res); err != nil {
+				return err
+			}
+			continue
 		}
 		if ref.SourceID != "" {
 			res.Imported = append(res.Imported, ref.SourceID)
 		}
 	}
 	return nil
+}
+
+// refSubscription is the subscription a ref names: the customer's NMI
+// subscription on the PSP with its rail_subscription_id, nil when it names
+// none; reason says why the one it names cannot hold it.
+func refSubscription(ctx context.Context, q *gen.Queries, merchant, psp uuid.UUID, ref billing.DeclaredTransactionRef) (*uuid.UUID, string, error) {
+	named := strings.TrimSpace(ref.RailSubscriptionID)
+	if named == "" {
+		return nil, "", nil
+	}
+	sub, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{MerchantID: merchant, PspID: psp, Rail: string(models.RailNMI), RailSubscriptionID: named})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, "rail_subscription_id names no NMI subscription of this PSP: declare the subscription", nil
+	case err != nil:
+		return nil, "", err
+	case sub.CustomerID != ref.Customer.UUID():
+		return nil, "rail_subscription_id names another customer's subscription", nil
+	}
+	return &sub.ID, "", nil
 }
 
 // heldByAnother reports whether the ref's transaction is already declared

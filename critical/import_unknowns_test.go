@@ -152,13 +152,13 @@ func TestImportUnknowns(t *testing.T) {
 		require.Len(t, c.findings(t, "life.import.paid_through_refuted"), 1, "the merchant is told the source claimed more")
 	})
 
-	t.Run("OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-its-order-names", func(t *testing.T) {
+	t.Run("OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-nmi-ties-it-to", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(claimDay))
 		renewal := c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
-		other := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
-		elsewhere := c.p.core.AddSale(nmimock.Sale{Vault: other, Amount: "5.00", At: start.Add(3 * claimDay)})
+		// A sale on the member's card that NMI ties to no schedule.
+		elsewhere := c.p.core.AddSale(nmimock.Sale{Vault: m.vault, Amount: "5.00", At: start.Add(3 * claimDay)})
 		book := c.liveBook(m, start.Add(7*claimDay))
 		// The book knows the member's charges by id alone.
 		book.TransactionRefs = []billing.DeclaredTransactionRef{
@@ -173,10 +173,10 @@ func TestImportUnknowns(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.charge_attributions")
 		require.Eventually(t, func() bool { return c.count(t, "provider_charge_attributions", "status = 'pending'") == 0 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 1, c.count(t, "provider_charge_attributions", "transaction_id = $2 AND status = 'resolved' AND subscription_id = $3", renewal.TransactionID, sub.ID.UUID()),
-			"NMI's record carries the order id its schedule was signed up with")
+			"NMI's record ties it to the schedule")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND amount = 10000000", renewal.TransactionID), "its amount is NMI's")
 		require.Equal(t, 1, c.count(t, "provider_charge_attributions", "transaction_id = $2 AND status = 'resolved' AND subscription_id IS NULL", elsewhere.TransactionID),
-			"no subscription holds it")
+			"no schedule holds it, though it charged the schedule's card")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND amount = 5000000 AND customer_id = $3", elsewhere.TransactionID, m.customer.UUID()),
 			"it is the customer's payment, at NMI's amount")
 
