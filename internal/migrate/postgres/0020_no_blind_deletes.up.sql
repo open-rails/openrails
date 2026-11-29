@@ -243,3 +243,10 @@ $_$;
 DROP INDEX billing.provider_intents_updated_at_idx;
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
     WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND destructive_run_id IS NULL AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
+
+-- An operator's cancel of an intent that never ran is an operations-history
+-- entry of its own.
+ALTER TABLE billing.operation_log DROP CONSTRAINT operation_log_action_check;
+ALTER TABLE billing.operation_log ADD CONSTRAINT operation_log_action_check
+    CHECK (action IN ('attempting', 'succeeded', 'failed', 'unknown', 'parked', 'canceled'));
+COMMENT ON TABLE billing.operation_log IS 'Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator''s cancel of one that never ran; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold or a cancel commits with the intent''s transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.';

@@ -1278,6 +1278,20 @@ func (c *Client) GetFinding(ctx context.Context, id billing.FindingID) (*billing
 	return &out, nil
 }
 
+// CancelProviderIntents cancels the merchant's queued provider operations
+// that never ran: those IDs, Type and OriginReason name together (at least
+// one), pending or waiting to retry. One in flight, unknown or past its
+// submission is left and reported as skipped. Each cancel records who and
+// why in the operations history; DryRun reports what would be canceled and
+// changes nothing. Only a person signed in, or the in-process host, cancels.
+func (c *Client) CancelProviderIntents(ctx context.Context, params billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error) {
+	var out billing.ProviderIntentCancelResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provider-intents/cancel", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListProposals lists the merchant's proposals: open pull.* findings unless
 // Status is set, most severe first. Pull names the PSP import whose pull
 // raised them.

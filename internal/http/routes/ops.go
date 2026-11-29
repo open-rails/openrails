@@ -59,6 +59,13 @@ var opsRoutes = []Route{
 		Args:      []any{billing.FindingID{}},
 		Doc:       "GetFinding returns one finding with its evidence and recommendation.",
 		Responses: []Reply{{200, billing.Finding{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminGetFinding)},
+	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
+		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
+			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
+			"past its submission is left and reported as skipped. Each cancel records who and why in the operations " +
+			"history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the " +
+			"in-process host, cancels.",
+		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	// Proposals: pull.* findings a person approves or dismisses.
 	{Method: GET, Path: "/v1/merchant/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead,
 		Doc: "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe " +

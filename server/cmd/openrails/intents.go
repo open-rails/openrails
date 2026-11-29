@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -19,13 +20,14 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
-// newIntentsCmd wires the read-only provider-intent-ledger CLI:
+// newIntentsCmd wires the provider-intent-ledger CLI:
 //
 //	openrails intents [--status=pending|all|...] [--rail=...] [--type=...] [--merchant=...]
 //
@@ -44,10 +46,10 @@ func newIntentsCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "intents",
-		Short: "List the provider intent ledger: queued outbound provider mutations and which mode executes them (read-only)",
+		Short: "List the provider intent ledger: queued outbound provider mutations and which mode executes them",
 		Long: `Every outbound provider mutation is first a row in billing.provider_intents,
 executed by its own River job. This command lists them for one merchant and
-writes nothing.
+writes nothing; "openrails intents cancel" cancels queued ones that never ran.
 
 EXECUTES UNDER is the lowest merchant writes control that runs a row: limited
 for user- and admin-origin rows, full for system-origin ones; nothing runs
@@ -78,8 +80,101 @@ shows each attempt. A healthy deployment shows few active rows.`,
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().IntVar(&limit, "limit", 500, "Maximum rows to list")
 
-	cmd.AddCommand(newIntentsResolveCmd())
+	cmd.AddCommand(newIntentsResolveCmd(), newIntentsCancelCmd())
 	return cmd
+}
+
+// newIntentsCancelCmd cancels a merchant's queued provider intents that
+// never ran, by id, type or origin reason, each recorded in the operations
+// history with who and why.
+func newIntentsCancelCmd() *cobra.Command {
+	var (
+		merchantSlug, intentType, originReason, by, reason, format string
+		ids                                                        []string
+		dryRun                                                     bool
+	)
+	cmd := &cobra.Command{
+		Use:   "cancel",
+		Short: "Cancel a merchant's queued provider intents that never ran, by id, type or origin reason",
+		Long: `Cancels the merchant's pending and retry-waiting provider intents that
+--intent, --type and --origin-reason name together (at least one): each becomes
+superseded, never sent, and the operations history records who canceled it and
+why ("openrails intents-log --phase canceled"). An intent in flight, unknown or
+past its submission may have reached its provider: it is left and reported as
+skipped. A later producer of the same intent may queue it again.
+
+--dry-run reports what would be canceled and writes nothing.`,
+		Args: cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if strings.TrimSpace(by) == "" {
+				return fmt.Errorf("--by is required")
+			}
+			if strings.TrimSpace(reason) == "" {
+				return fmt.Errorf("--reason is required")
+			}
+			filter := intents.CancelFilter{Type: intentType, OriginReason: originReason}
+			for _, raw := range ids {
+				id, err := uuid.Parse(strings.TrimPrefix(strings.TrimSpace(raw), "pin_"))
+				if err != nil {
+					return fmt.Errorf("--intent %q: %w", raw, err)
+				}
+				filter.IDs = append(filter.IDs, id)
+			}
+			format = strings.ToLower(strings.TrimSpace(format))
+			if format != "table" && format != "json" {
+				return fmt.Errorf("invalid --format %q", format)
+			}
+			return withIntentsListDB(c, merchantSlug, func(ctx context.Context, database *db.DB) error {
+				ctx = history.WithSource(destructive.BindAdmissions(ctx, destructive.NewAdmissions(database, nil, nil)), billing.LogSourceCLI)
+				out, err := intents.NewStore(database).Cancel(ctx, intents.CancelRequest{Filter: filter, By: by, Reason: reason, DryRun: dryRun})
+				if err != nil {
+					return err
+				}
+				return printIntentsCancel(c.OutOrStdout(), out.View(dryRun), format)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
+	cmd.Flags().StringArrayVar(&ids, "intent", nil, "Intent id to cancel; repeat for several")
+	cmd.Flags().StringVar(&intentType, "type", "", "Intent type, e.g. nmi_delete_subscription")
+	cmd.Flags().StringVar(&originReason, "origin-reason", "", "Origin reason, exactly as \"openrails intents --format json\" shows it")
+	cmd.Flags().StringVar(&by, "by", "", "Who cancels (required)")
+	cmd.Flags().StringVar(&reason, "reason", "", "Why (required)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be canceled; write nothing")
+	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
+	return cmd
+}
+
+func printIntentsCancel(out io.Writer, res billing.ProviderIntentCancelResult, format string) error {
+	if format == "json" {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	verb := "Canceled"
+	if res.DryRun {
+		verb = "Would cancel"
+	}
+	fmt.Fprintf(out, "%s %d provider intents; %d skipped (in flight, unknown or past submission)\n\n", verb, len(res.Canceled), len(res.Skipped))
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "INTENT\tTYPE\tWAS\tNOW\tSUBSCRIPTION\tORIGIN REASON")
+	row := func(in billing.ProviderIntent, was billing.ProviderIntentStatus) {
+		sub, origin := "", ""
+		if in.SubscriptionID != nil {
+			sub = in.SubscriptionID.String()
+		}
+		if in.OriginReason != nil {
+			origin = *in.OriginReason
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", in.ID, in.Type, was, in.Status, sub, origin)
+	}
+	for _, c := range res.Canceled {
+		row(c.ProviderIntent, c.WasStatus)
+	}
+	for _, s := range res.Skipped {
+		row(s, s.Status)
+	}
+	return w.Flush()
 }
 
 // newIntentsResolveCmd applies operator evidence to one unknown provider
@@ -210,7 +305,7 @@ func newIntentsLogCmd() *cobra.Command {
 	cmd.Flags().StringVar(&provider, "rail", "", "Rail filter (e.g. nmi, stripe)")
 	cmd.Flags().StringVar(&intent, "intent", "", "Provider intent id filter")
 	cmd.Flags().StringVar(&psp, "psp", "", "PSP id filter")
-	cmd.Flags().StringVar(&phase, "phase", "", "Phase filter: attempting, succeeded, failed, unknown, parked")
+	cmd.Flags().StringVar(&phase, "phase", "", "Phase filter: attempting, succeeded, failed, unknown, parked, canceled")
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
 	cmd.Flags().StringVar(&merchant, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().IntVar(&limit, "limit", 500, "Maximum rows to list")
