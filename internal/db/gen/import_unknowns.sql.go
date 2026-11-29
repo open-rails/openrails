@@ -244,8 +244,8 @@ func (q *Queries) SettlePaidThroughClaim(ctx context.Context, arg SettlePaidThro
 const correctClaimedEnd = `-- name: CorrectClaimedEnd :execrows
 UPDATE billing.subscriptions
 SET ended_at = $1::timestamptz,
-    current_period_ends_at = CASE WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
-    current_period_starts_at = CASE WHEN current_period_starts_at > $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND deleted_at IS NULL
   AND ended_at > $1::timestamptz
@@ -277,8 +277,8 @@ const redateDeclaredEnd = `-- name: RedateDeclaredEnd :execrows
 UPDATE billing.subscriptions
 SET ended_at = $1::timestamptz, canceled_at = $2::timestamptz, cancel_type = $3::text,
     end_known = NOT $4::boolean,
-    current_period_ends_at = CASE WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
-    current_period_starts_at = CASE WHEN current_period_starts_at > $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = $5::timestamptz
 WHERE merchant_id = $6::uuid AND id = $7::uuid AND status = 'canceled' AND deleted_at IS NULL
 `

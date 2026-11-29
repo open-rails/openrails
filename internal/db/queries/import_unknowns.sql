@@ -69,8 +69,8 @@ LIMIT 1000;
 -- payments cover it, never before now; its period ends there too.
 UPDATE billing.subscriptions
 SET ended_at = sqlc.arg(ended_at)::timestamptz,
-    current_period_ends_at = CASE WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
-    current_period_starts_at = CASE WHEN current_period_starts_at > sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL
   AND ended_at > sqlc.arg(ended_at)::timestamptz;
@@ -81,8 +81,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 UPDATE billing.subscriptions
 SET ended_at = sqlc.arg(ended_at)::timestamptz, canceled_at = sqlc.narg(canceled_at)::timestamptz, cancel_type = sqlc.arg(cancel_type)::text,
     end_known = NOT sqlc.arg(end_unknown)::boolean,
-    current_period_ends_at = CASE WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
-    current_period_starts_at = CASE WHEN current_period_starts_at > sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL;
 

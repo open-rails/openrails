@@ -247,10 +247,18 @@ func TestImportEvidence(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "payments", "transaction_id = $2 AND amount = 12000000", renewal.TransactionID) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the verifier records NMI's renewal at NMI's amount")
-		renewed := onlySubscription(t, c.a.alpha, customer)
+		var renewed billing.Subscription
+		extended := assert.Eventually(t, func() bool {
+			renewed = onlySubscription(t, c.a.alpha, customer)
+			return renewed.CurrentPeriodEndsAt != nil && renewed.CurrentPeriodEndsAt.After(paid)
+		}, 20*time.Second, 20*time.Millisecond)
+		var open []string
+		rows, err := c.a.pool.Query(t.Context(), "SELECT finding_type || ': ' || COALESCE(recommended_action, '') FROM "+pgx.Identifier{c.a.schema, "reconciliation_findings"}.Sanitize()+" WHERE merchant_id = $1 AND resolved_at IS NULL", c.a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		open, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.True(t, extended, "NMI's renewal extends the paid period: %s %v (open findings: %v)", renewed.Status, renewed.CurrentPeriodEndsAt, open)
 		require.Nil(t, renewed.PriceID)
-		require.NotNil(t, renewed.CurrentPeriodEndsAt)
-		require.True(t, renewed.CurrentPeriodEndsAt.After(paid), "NMI's renewal extends the paid period: %s", renewed.CurrentPeriodEndsAt)
 		c.a.clock.Advance(10 * claimDay)
 		require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"))
 	})
