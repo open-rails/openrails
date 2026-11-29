@@ -115,6 +115,13 @@ func (p *nmiJournal) persist(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
+// charges are the Payment API requests that may charge: a schedule pause or
+// resume, which a decline awaiting a new card queues at any time, charges
+// nothing.
+func (p *nmiJournal) charges() []nmimock.Call {
+	return p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") != "update_subscription" })
+}
+
 func (p *nmiJournal) money(t *testing.T, transactions int, net int64) {
 	t.Helper()
 	var count int

@@ -334,7 +334,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		// checkout working.
 		v.writePlatform(t, map[string]any{"account_updater": "true", "account_updater_lookahead_days": 200})
 		renewing := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
-		v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, renewing)
+		daily := v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, renewing)
 		v.saveCard(t, v.aliceToken, "4000056655665556", "visa", "5556")
 		waiting := v.saveCard(t, v.bobToken, "4012888888881881", "visa", "1881")
 		declined := v.subscribe(t, v.bobToken, "bob-daily", 24, 17_000_000, waiting)
@@ -351,6 +351,12 @@ func TestStoredCardRefresh(t *testing.T) {
 		require.Eventually(t, func() bool { return noticeCount(t, v.authorityWorld, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"))
 		require.Empty(t, v.vendor.updaterAsked())
+		// Alice's renewal is paced behind Bob's on the one NMI account, so it
+		// may land after his decline.
+		require.Eventually(t, func() bool {
+			current, err := v.alpha.GetSubscription(t.Context(), daily.ID)
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*daily.CurrentPeriodEndsAt)
+		}, 20*time.Second, 20*time.Millisecond, "alice's renewal is collected")
 		v.journal.money(t, 3, 6300)
 
 		v.armPlatform(t, true)
