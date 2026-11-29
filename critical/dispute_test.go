@@ -203,7 +203,7 @@ func disputeStripeChargebackFinal(t *testing.T) {
 	remote := stripe.AddSubscription(stripe.AddCustomer(a.alice.Email, "Disputed member", nil), "pm_disputed", "price_disputed_monthly", 1000, start, end)
 	imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
 		Subscriptions: []billing.DeclaredSubscription{{SourceID: "disputed-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote, StartedAt: start, PaidThrough: &end,
-			Cancel: billing.CancelEvidence{Kind: "chargeback", At: asOf.Add(-time.Hour)}}}})
+			End: declaredEnd("chargeback", &end, asOf.Add(-time.Hour), false)}}})
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
