@@ -183,7 +183,7 @@ Journeys:
 - OR-J14-S01–S07, OR-J14-S70: boundary, concurrency, restart, frozen terms,
   process death, one agreement, calendar anchor, missed renewal.
 - OR-J17-S01–S15: cancel and resume (a Stripe resume a `stripe_resume_subscription` operation, refused with provider writes off, sent after the cancel before it, ordered by commit, and superseded by a later cancel; a cancel Stripe has not heard survives a converge), renewal custody, held delete, callbacks, customers' own cancels unheld while disarmed and outside the card-removal budget, and a staff one held.
-- OR-J17-S22: a customer's cancel of a past-due Stripe subscription ends it at Stripe and is final; its resume is refused before and after Stripe ends it.
+- OR-J17-S22, S23: a customer's cancel of a past-due Stripe subscription ends it at Stripe and is final, its resume refused before and after Stripe ends it; a cancel that finds the subscription delinquent at Stripe is made final before Stripe ends it.
 - OR-J18-S01–S06: preview, stale preview, customer action, fences, seats.
 - Related: OR-J04-S42, OR-J04-S70, OR-J34-S05/S06, OR-J27-S08, OR-J37-S64–S68.
 

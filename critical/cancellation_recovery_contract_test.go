@@ -508,4 +508,40 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.Equal(t, sample.allowed, access.Entitlements["member:basic"], "access runs to the period end, at %s", sample.at)
 		}
 	})
+	t.Run("OR-J17-S23/a-stripe-cancel-that-finds-the-subscription-delinquent-makes-it-final-before-ending-it", func(t *testing.T) {
+		a, accounts, sub := stripeMembership(t)
+		stripe := accounts.accounts["sk_test_old"].core
+		remote := *sub.RailSubscriptionID
+		armDestructive(t, a, true)
+		fleet := startFleet(t, a.world)
+		// Stripe failed a payment OpenRails has not heard of: the row is active.
+		stripe.SetSubscriptionStatus(remote, "past_due", true)
+		path := "/v1/me/subscriptions/" + sub.ID.String()
+		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Taking a break from it"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var canceled billing.Subscription
+		require.NoError(t, json.Unmarshal(raw, &canceled))
+		require.True(t, canceled.Resumable, "decided on what OpenRails knew: paid up")
+		require.Eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return stripe.Subscription(remote)["status"] == "canceled"
+		}, 20*time.Second, 100*time.Millisecond, "the cancel finds it delinquent at Stripe and ends it")
+		writes := stripe.Mutations("")
+		require.Len(t, writes, 1, "%+v", writes)
+		require.Equal(t, http.MethodDelete, writes[0].Method)
+		require.Equal(t, "/v1/subscriptions/"+remote, writes[0].Path)
+		// The cancel was made final before Stripe ended it.
+		current := subscriptionState(t, a, sub.ID, "canceled")
+		require.False(t, current.Resumable)
+		require.Equal(t, "destructive", current.CancelMode)
+		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), "subscription can no longer be resumed")
+		subscriptionState(t, a, sub.ID, "canceled")
+		var resumes int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&resumes))
+		require.Zero(t, resumes, "a refused resume commits nothing")
+		require.Len(t, stripe.Mutations(""), 1)
+	})
 }

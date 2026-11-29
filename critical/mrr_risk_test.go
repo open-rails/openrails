@@ -388,6 +388,16 @@ func TestMRRRisk(t *testing.T) {
 		}, stripemock.HoldRequest)
 		t.Cleanup(ending.Release)
 		customerCancel(t, tw.authorityWorld, sub)
+		// Its operation waits for its due instant on the world's clock: run it.
+		require.Eventually(t, func() bool {
+			wakeJobs(t, tw.fleet, "openrails.provider_operation")
+			select {
+			case <-ending.Arrived():
+				return true
+			default:
+				return false
+			}
+		}, 20*time.Second, 100*time.Millisecond, "the cancel reaches Stripe")
 		atRisk := func(why string) {
 			t.Helper()
 			risk := mrrRiskOf(t, tw.alpha, sub)
@@ -401,11 +411,6 @@ func TestMRRRisk(t *testing.T) {
 			require.True(t, *voluntary, "the customer's cancel is voluntary churn: %s", why)
 			require.Equal(t, map[string]int64{"USD": 9_000_000}, atRiskMRR(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), why)
 			require.Empty(t, recoveryRate(t, tw.alpha, riskWindow(began, tw.clock.Now().Add(time.Second))), "no case has closed yet: %s", why)
-		}
-		select {
-		case <-ending.Arrived():
-		case <-time.After(20 * time.Second):
-			t.Fatal("the cancel never reached Stripe")
 		}
 		atRisk("as the cancel wrote it")
 

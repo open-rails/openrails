@@ -418,6 +418,9 @@
     "OR-J17-S22": [
       "TestCancellationRecoveryContracts/OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable"
     ],
+    "OR-J17-S23": [
+      "TestCancellationRecoveryContracts/OR-J17-S23/a-stripe-cancel-that-finds-the-subscription-delinquent-makes-it-final-before-ending-it"
+    ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"
     ],
