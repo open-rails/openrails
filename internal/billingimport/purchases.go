@@ -558,7 +558,10 @@ func queueSaleRecovery(ctx context.Context, database *db.DB, merchantID uuid.UUI
 	}
 	args := reconcile.ImportRecoveryArgs{MerchantID: merchantID, Purchases: ids}
 	opts := args.InsertOpts()
-	if _, err := database.InsertRiverJob(ctx, args, &opts); err != nil {
+	if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := database.InsertRiverJobTx(ctx, tx, args, &opts)
+		return err
+	}); err != nil {
 		return fmt.Errorf("queue the sales' recovery read: %w", err)
 	}
 	return nil
