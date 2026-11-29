@@ -157,9 +157,9 @@ type Measure struct {
 	// SnapshotAtPeriodStart: snapshot evaluated at bucket/range START instead of
 	// bucket start/range END (used by churn's denominator).
 	SnapshotAtPeriodStart bool
-	// ByProduct is a FamMRR measure's Expr over the movement lines, read when
-	// a query groups or filters by product_id.
-	ByProduct string
+	// ByLine is a FamMRR measure's Expr over the movement lines, read when a
+	// query groups or filters by product_id or psp: per subscription.
+	ByLine string
 	// ByCustomer is a FamMRR measure's Expr over the movements read when a
 	// query neither groups nor filters by currency: each customer once.
 	ByCustomer string
@@ -440,7 +440,7 @@ var families = map[Family]familySpec{
 	FamMRR: {
 		Kind:     "mrr",
 		From:     `billing.mrr_movements m`,
-		DimExprs: map[string]string{"currency": `m.currency`, "churn_type": `ct.churn_type`, "product_id": `'prod_' || l.product_id::text`},
+		DimExprs: map[string]string{"currency": `m.currency`, "churn_type": `ct.churn_type`, "product_id": `'prod_' || l.product_id::text`, "psp": `'psp_' || s.psp_id::text`},
 	},
 	FamMRRFlows: {
 		Kind:     "flow",
@@ -451,12 +451,13 @@ var families = map[Family]familySpec{
 	},
 	// A period's opening base is the customers whose run of MRR began before
 	// it: a movement is the base's unless its customer gained MRR from none
-	// earlier in the period.
+	// earlier in the period. By psp, the subscriptions on each PSP from the
+	// movement lines.
 	FamMRRBase: {
 		Kind:     "mrr_base",
 		From:     `billing.mrr_movements m`,
 		TimeExpr: `m.occurred_at`,
-		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`},
+		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`, "psp": `mv.psp`},
 	},
 	// Each window is the three months ending at a bucket's end, labelled by
 	// the bucket.
@@ -1159,17 +1160,17 @@ var declared = []Measure{
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",
 		Formula:     "SUM(MRR movements before t); by product, SUM(its movement lines before t)",
-		Expr:        `m.delta`, ByProduct: `l.delta`,
+		Expr:        `m.delta`, ByLine: `l.delta`,
 		Dims: []string{"currency", "product_id"}},
 	{Name: "subscribers", Class: ClassSnapshot, Family: FamMRR, Unit: "count", Direction: UpIsGood,
 		Description: "customers with MRR at t: without a currency each customer once, by currency those with MRR in it; by product_id, the product's subscriptions adding MRR",
 		Formula:     "SUM(customers gaining MRR from none - customers losing all of it, before t)",
-		Expr:        `m.logo_delta`, ByProduct: `l.subscriber_delta`, ByCustomer: `m.customer_logo_delta`,
+		Expr:        `m.logo_delta`, ByLine: `l.subscriber_delta`, ByCustomer: `m.customer_logo_delta`,
 		Dims: []string{"currency", "product_id"}},
 	{Name: "mrr_at_period_start", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Internal: true,
 		SnapshotAtPeriodStart: true, Expr: `m.delta`, Dims: []string{"currency"}},
 	{Name: "subscribers_at_period_start", Class: ClassSnapshot, Family: FamMRR, Unit: "count", Internal: true,
-		SnapshotAtPeriodStart: true, Expr: `m.logo_delta`, Dims: []string{"currency", "churn_type"}},
+		SnapshotAtPeriodStart: true, Expr: `m.logo_delta`, ByLine: `l.subscriber_delta`, Dims: []string{"currency", "churn_type", "psp"}},
 	{Name: "mrr_movements", Class: ClassAdditive, Family: FamMRRFlows, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "MRR change in the bucket by movement: new, expansion, contraction, churn, reactivation, correction (a prune or its undo); its total is net new MRR",
 		Formula:     "SUM(MRR movements)",
@@ -1222,15 +1223,15 @@ var declared = []Measure{
 		Expr:        `COUNT(*)`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "price_id", "cancel_type", "reversed"}},
 	{Name: "churned_subscribers", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,
-		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'churn' @churn_type), 0)::bigint`, Dims: []string{"currency", "churn_type"}},
+		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'churn' @churn_type), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp"}},
 	{Name: "base_pruned", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,
-		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'correction'), 0)::bigint`, Dims: []string{"currency", "churn_type"}},
+		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'correction'), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp"}},
 	{Name: "churn_base", Class: ClassDifference, Unit: "count", Internal: true,
-		Num: "subscribers_at_period_start", Den: "base_pruned", Dims: []string{"currency", "churn_type"}},
+		Num: "subscribers_at_period_start", Den: "base_pruned", Dims: []string{"currency", "churn_type", "psp"}},
 	{Name: "subscriber_churn_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood, Num: "churned_subscribers", Den: "churn_base", PerMonth: true,
-		Description: "the period's own churn as a monthly rate: of the customers with MRR at its start, less those a prune took out in it (neither churned nor retained), the share whose MRR went to none in it; a period of m months in the accounting timezone with rate p reads 1 - (1 - p)^(1/m), a calendar month as counted; by churn_type, each type alone",
-		Formula:     "1 - (1 - churned customers of the opening base / (customers with MRR at period start - those pruned in it))^(1 / months in the period)",
-		Dims:        []string{"currency", "churn_type"}},
+		Description: "the period's own churn as a monthly rate: of the customers with MRR at its start, less those a prune took out in it (neither churned nor retained), the share whose MRR went to none in it; a period of m months in the accounting timezone with rate p reads 1 - (1 - p)^(1/m), a calendar month as counted; by churn_type, each type alone. By psp it counts subscriptions: of those with MRR on the PSP at the period's start, the share whose MRR there went to none in it, a cancel its movement replaces (on any PSP) being churn on neither; so the PSPs' rates do not sum to the overall rate, which counts customers",
+		Formula:     "1 - (1 - churned customers of the opening base / (customers with MRR at period start - those pruned in it))^(1 / months in the period); by psp, subscriptions on the PSP for customers",
+		Dims:        []string{"currency", "churn_type", "psp"}},
 	{Name: "trailing_base", Class: ClassSnapshot, Family: FamMRRTrailing, Unit: "count", Internal: true,
 		Expr: trailingBase, Dims: []string{"currency"}},
 	{Name: "trailing_churned", Class: ClassSnapshot, Family: FamMRRTrailing, Unit: "count", Internal: true,

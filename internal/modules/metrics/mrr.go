@@ -110,11 +110,15 @@ var (
 		dims: map[string]string{"currency": "m.currency"}}
 	linesSource = snapshotSource{from: "billing.mrr_movement_lines l", merchant: "l.merchant_id", at: "l.occurred_at",
 		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text"}}
+	// pspLinesSource is the lines with their subscription's PSP.
+	pspLinesSource = snapshotSource{from: "billing.mrr_movement_lines l\n  JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id",
+		merchant: "l.merchant_id", at: "l.occurred_at",
+		dims: map[string]string{"currency": "l.currency", "product_id": "'prod_' || l.product_id::text", "psp": "'psp_' || s.psp_id::text"}}
 )
 
 // compileMRR is MRR, its customers and their values at a period's start: the
-// movements before each edge; by product the lines; without a currency a
-// count of customers counts each once.
+// movements before each edge; by product or PSP the lines, per
+// subscription; without a currency a count of customers counts each once.
 func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, error) {
 	edges := snapshotEdges(plan, leaves)
 	one := func(src snapshotSource, ls []*Measure, exprOf func(*Measure) string) (stmt, error) {
@@ -122,8 +126,12 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 		sql, err := snapshotSQL(plan, b, b.arg(merchantID), src, ls, exprOf, edges)
 		return stmt{family: FamMRR, sql: sql, args: b.args, leaves: ls, hasTime: true, snapshot: true}, err
 	}
-	if byProduct(plan) {
-		st, err := one(linesSource, leaves, func(m *Measure) string { return m.ByProduct })
+	if byLines(plan) {
+		src := linesSource
+		if byPSP(plan) {
+			src = pspLinesSource
+		}
+		st, err := one(src, leaves, func(m *Measure) string { return m.ByLine })
 		return []stmt{st}, err
 	}
 	perCurrency, distinct := leaves, []*Measure(nil)
@@ -159,21 +167,42 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 // customers whose run of MRR began before the period, a movement being the
 // base's unless its customer gained MRR from none earlier in the period. A
 // period is a bucket, or the range without time; the read starts at the
-// first bucket's start so a gain there is seen.
+// first bucket's start so a gain there is seen. By PSP the base is each
+// PSP's subscriptions, from the lines: a line is the base's unless its
+// subscription gained MRR from none earlier in the period, and a loss is
+// churn unless its movement replaced it (on any PSP).
 func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	m := b.arg(merchantID)
-	period, partition, start := "", "m.customer_id, m.currency", plan.From
+	a, unit, gain := "m", "m.customer_id", "m.logo_delta = 1"
+	cols, source := "m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ", "billing.mrr_movements m"
+	if byPSP(plan) {
+		a, unit, gain = "l", "l.subscription_id", "l.subscriber_delta = 1"
+		cols = `l.currency, CASE WHEN l.cause IN ('prune', 'undo') THEN 'correction'
+           WHEN l.subscriber_delta = -1 AND l.movement_id IS NOT NULL
+            AND NOT bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id) THEN 'churn' END AS kind,
+         l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,
+         'psp_' || s.psp_id::text AS psp, `
+		source = pspLinesSource.from
+	}
+	spec := families[FamMRRBase]
+	spec.TimeExpr = a + ".occurred_at"
+	period, partition, start := "", unit+", "+a+".currency", plan.From
 	if plan.HasTime {
-		period = bucketExpr(families[FamMRRBase], b.arg(plan.Grain), b.arg(plan.zone().String()))
+		period = bucketExpr(spec, b.arg(plan.Grain), b.arg(plan.zone().String()))
 		partition, start = partition+", "+period, plan.Buckets[0]
 	}
-	where := []string{"m.merchant_id = " + m, "m.occurred_at >= " + b.arg(start), "m.occurred_at < " + b.arg(plan.To), "m.occurred_at <= " + b.arg(plan.AsOf)}
+	where := []string{a + ".merchant_id = " + m, a + ".occurred_at >= " + b.arg(start), a + ".occurred_at < " + b.arg(plan.To), a + ".occurred_at <= " + b.arg(plan.AsOf)}
 	if f := plan.Filters["currency"]; f != nil {
-		where = append(where, "m.currency = ANY("+b.arg(f)+")")
+		where = append(where, a+".currency = ANY("+b.arg(f)+")")
 	}
 	from := b.arg(plan.From)
 	join, ctWhere := churnTypes(plan, b)
+	// A PSP filter applies past the movements' window: a replacement on
+	// another PSP still clears a loss.
+	if f := plan.Filters["psp"]; f != nil {
+		ctWhere = append(ctWhere, "mv.psp = ANY("+b.arg(f)+")")
+	}
 	sel, group := []string{}, []string{}
 	if plan.HasTime {
 		sel, group = append(sel, "mv.b AS bucket"), append(group, "mv.b")
@@ -197,10 +226,10 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		bucket = period + " AS b, "
 	}
 	sql := `WITH mv AS (
-  SELECT m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ` + bucket + `m.occurred_at >= ` + from + ` AS inr,
-         bool_or(m.logo_delta = 1) OVER (PARTITION BY ` + partition + `
-           ORDER BY m.occurred_at, m.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fresh
-  FROM billing.mrr_movements m
+  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr,
+         bool_or(` + gain + `) OVER (PARTITION BY ` + partition + `
+           ORDER BY ` + a + `.occurred_at, ` + a + `.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fresh
+  FROM ` + source + `
   WHERE ` + strings.Join(where, " AND ") + `
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `

@@ -486,3 +486,17 @@ export function otherChurn(
   }
   return out
 }
+
+// pspNarrowable is a widget the PSP picker narrows: every measure takes psp
+// and its own query neither groups nor filters by it.
+export function pspNarrowable(
+  query: QueryMetricsParams,
+  dims: (measures: string[]) => string[]
+): boolean {
+  return (
+    query.measures.length > 0 &&
+    dims(query.measures).includes("psp") &&
+    !query.by?.includes("psp") &&
+    !query.filters?.psp
+  )
+}

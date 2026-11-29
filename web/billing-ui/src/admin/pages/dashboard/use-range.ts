@@ -46,3 +46,22 @@ export function useDashboardView(): [
     },
   ]
 }
+
+// useWidgetPSP is the PSP one widget is narrowed to (?psp.<widget>=psp_…),
+// kept in the URL beside the page's view: a drill-down, never the saved
+// layout.
+export function useWidgetPSP(
+  widget: string
+): [string | undefined, (psp: string | undefined) => void] {
+  const [params, setParams] = useSearchParams()
+  const key = `psp.${widget}`
+  return [
+    params.get(key) ?? undefined,
+    (psp) => {
+      const next = new URLSearchParams(params)
+      if (psp) next.set(key, psp)
+      else next.delete(key)
+      setParams(next, { replace: true })
+    },
+  ]
+}
