@@ -24,6 +24,7 @@ migration 0020_no_blind_deletes.up.sql sha256:c35376b634d23cab768722e6f50ce10598
 migration 0021_readonly_by_default.up.sql sha256:4511c10d3b5b34f785e289614afdec315e08de2677fac1c2d20f2d1513d53ea2
 migration 0022_pending_action_approvals.up.sql sha256:1a15a87f3dc0232994e6b9bea0296f5f5e9e420968bbbabb0a5585299b9731d5
 migration 0023_provider_ended.up.sql sha256:7d1f5495a223698847449e86b7ef04e2c6526189de901800b84c1de89806df3e
+migration 0024_forward_revenue.up.sql sha256:062afcfa77afdf034008862b92bf87fe2167749ee81a845660956dc891549398
 
 table billing.balance_watches
   column merchant_id uuid NOT NULL
@@ -1622,7 +1623,7 @@ table billing.mrr_movement_lines
   constraint mrr_movement_lines_subscriber_delta_check CHECK ((abs(subscriber_delta) <= 1))
   constraint mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id)
-  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta)
+  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id)
   index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id)
   index CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, subscription_id)
   trigger CREATE TRIGGER immutable_mrr_movement_lines BEFORE DELETE OR UPDATE ON billing.mrr_movement_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line()

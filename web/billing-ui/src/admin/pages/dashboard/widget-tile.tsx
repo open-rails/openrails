@@ -34,7 +34,7 @@ import {
 
 import { cn } from "#orck/admin/lib/utils"
 
-import { deepLinkFor } from "./lib"
+import { churnSplitQuery, deepLinkFor, formatMeasure, otherChurn } from "./lib"
 import { ProgramsView } from "./programs"
 import {
   rangeDates,
@@ -95,6 +95,12 @@ function ProgramsTile({
   )
 }
 
+// CHURN_WORDS name the churn types a churn tile's caption counts.
+const CHURN_WORDS: Record<string, string> = {
+  unknown: "with an unknown cause",
+  chargeback: "chargebacks",
+}
+
 // isTile: a widget drawn as one figure (a kpi or a stat).
 export const isTile = (widget: Widget) =>
   widget.viz === "kpi" || widget.viz === "stat"
@@ -144,6 +150,18 @@ function QueryTile({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
     enabled: !empty && widget.viz === "kpi",
   })
+  // A churn tile names the churn of the types it and its twin leave out.
+  const split = churnSplitQuery(widget.viz, query)
+  const others = useQuery({
+    ...adminQueries.widgetMetrics(split ?? query),
+    enabled: !empty && split !== null,
+  })
+  const caption = otherChurn(split ? others.data : undefined)
+    .map(
+      (c) =>
+        `${formatMeasure(c.rate, "ratio")} ${adminText(CHURN_WORDS[c.type] ?? c.type.replaceAll("_", " "))}`
+    )
+    .join(` ${adminText("and")} `)
   const link = deepLinkFor(widget.query, widget.viz)
 
   return (
@@ -166,7 +184,7 @@ function QueryTile({
         <span
           className={cn(
             "line-clamp-2",
-            isTile(widget)
+            isTile(widget) || widget.viz === "forecast"
               ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
               : "text-sm font-medium"
           )}
@@ -189,6 +207,16 @@ function QueryTile({
             />
           )}
         </div>
+        {caption ? (
+          <span
+            className="truncate text-[0.6875rem] text-muted-foreground"
+            data-churn-caption
+            title={caption}
+          >
+            <AdminMessage id={"plus "} />
+            {caption}
+          </span>
+        ) : null}
       </CardContent>
     </Card>
   )

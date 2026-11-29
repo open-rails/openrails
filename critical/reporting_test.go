@@ -291,8 +291,8 @@ func healthOverview(t *testing.T) {
 	}
 	require.Equal(t, map[string]bool{"Revenue and cash": true, "Recurring": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
-	require.Equal(t, "kpi", board.Widgets[0].Viz)
-	require.Equal(t, []string{"mrr"}, board.Widgets[0].Query.Measures, "a subscription business leads with MRR")
+	require.Equal(t, dashboard.Forecast, board.Widgets[0].Viz)
+	require.Equal(t, "expected_renewal_revenue", board.Widgets[0].Query.Measures[0], "a subscription business leads with the renewals it expects")
 
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.
@@ -321,7 +321,7 @@ func healthOverview(t *testing.T) {
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &billing.DashboardProfile{}, empty.Profile)
 	for _, w := range empty.Widgets {
-		require.Equal(t, "kpi", w.Viz, w.ID)
+		require.Contains(t, []string{"kpi", dashboard.Forecast}, w.Viz, w.ID)
 	}
 	overviewAnswers(t, a.beta, empty.Widgets, "")
 

@@ -1257,4 +1257,17 @@ export const billingAdminMessages = {
   "Nothing was decided": "Nothing was decided",
   "Approvals and denials need a signed-in person: an API key or service token cannot decide them.":
     "Approvals and denials need a signed-in person: an API key or service token cannot decide them.",
+  MRR: "MRR",
+  "after scheduled cancels (CMRR)": "after scheduled cancels (CMRR)",
+  "due by": "due by",
+  "after expected cancels": "after expected cancels",
+  "and failed payments": "and failed payments",
+  "Not enough history for the rates in ":
+    "Not enough history for the rates in ",
+  "Cancel rate per month and renewals paid after retries, ":
+    "Cancel rate per month and renewals paid after retries, ",
+  "plus ": "plus ",
+  "with an unknown cause": "with an unknown cause",
+  chargebacks: "chargebacks",
+  and: "and",
 } as const

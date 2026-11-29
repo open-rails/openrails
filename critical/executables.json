@@ -1943,6 +1943,15 @@
     "OR-J53-S12": [
       "TestRevenueBases/OR-J53-S12/the-accounting-basis-leads-the-overview-and-a-balance-names-its-account"
     ],
+    "OR-J53-S13": [
+      "TestForwardRevenue/OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant"
+    ],
+    "OR-J53-S14": [
+      "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before"
+    ],
+    "OR-J53-S15": [
+      "TestForwardRevenue/OR-J53-S15/a-saved-layout-nobody-customised-takes-the-new-top-row-a-customised-one-is-kept"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],

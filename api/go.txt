@@ -3057,6 +3057,7 @@ pkg openrails/billing, type MetricsClass string
 pkg openrails/billing, type MetricsColumn struct
 pkg openrails/billing, type MetricsColumn struct, Kind string `json:"kind"`
 pkg openrails/billing, type MetricsColumn struct, Name string `json:"name"`
+pkg openrails/billing, type MetricsColumn struct, Period *MetricsResultRange `json:"period,omitempty"`
 pkg openrails/billing, type MetricsColumn struct, Unit string `json:"unit,omitempty"`
 pkg openrails/billing, type MetricsDimension struct
 pkg openrails/billing, type MetricsDimension struct, Description string `json:"description"`

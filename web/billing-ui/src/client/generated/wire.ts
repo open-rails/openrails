@@ -1692,6 +1692,7 @@ export type MetricsColumn = {
   name: string
   kind: string
   unit?: string
+  period?: MetricsResultRange
 }
 
 export type MetricsDimension = {
