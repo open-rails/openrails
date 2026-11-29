@@ -154,8 +154,10 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		if a.run == uuid.Nil {
 			return errNeedRun
 		}
-		if d := rec.Change.Apply.Decide; d != nil && d.Decision.Kind == reconcile.TransitionCancel {
-			command, err := a.cancellationCommand(ctx, id, d.SubscriptionID, rec.Change.Basis.RowVersion)
+		// A cancel, and a provider schedule's stop, is the approver's admitted
+		// command.
+		if target, cancels := cancelTarget(rec.Change); cancels {
+			command, err := a.cancellationCommand(ctx, id, target, rec.Change.Basis.RowVersion)
 			if err != nil {
 				result.Outcome = billing.ProposalHeld
 				result.Error = &billing.ProposalError{Code: billing.CodeDestructiveActionsHeld, Message: err.Error()}
@@ -248,6 +250,18 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		return apply(ctx, tx, a.e.DB.NewWithPgxTx(tx))
 	})
 	return result, err
+}
+
+// cancelTarget is the subscription a change cancels, or whose provider
+// schedule it stops.
+func cancelTarget(c *reconcile.Change) (uuid.UUID, bool) {
+	if d := c.Apply.Decide; d != nil && d.Decision.Kind == reconcile.TransitionCancel {
+		return d.SubscriptionID, true
+	}
+	if stop := c.Apply.CancelSchedule; stop != nil {
+		return stop.SubscriptionID, true
+	}
+	return uuid.Nil, false
 }
 
 func (a *approval) cancellationCommand(ctx context.Context, proposal, subscription uuid.UUID, version *int64) (destructive.Command, error) {
