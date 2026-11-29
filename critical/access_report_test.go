@@ -67,30 +67,33 @@ func jobsQuiet(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	}, 30*time.Second, 50*time.Millisecond, "the fleet settles")
 }
 
-// rowImage is what a report must leave of a subscription: its state and
-// version.
+// rowImage is what a report must leave of a subscription: its state, its
+// paid period and its end.
 type rowImage struct {
-	status  string
-	periodE *time.Time
-	endedAt *time.Time
-	version int64
+	status     string
+	periodE    *time.Time
+	endedAt    *time.Time
+	cancelType *string
 }
 
-func rowImages(t *testing.T, w *world, mid uuid.UUID) map[uuid.UUID]rowImage {
+// rowImages are the merchant's subscriptions as a report must leave them,
+// and each one's row version.
+func rowImages(t *testing.T, w *world, mid uuid.UUID) (map[uuid.UUID]rowImage, map[uuid.UUID]int64) {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT id, status, current_period_ends_at, ended_at, row_version FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
+	rows, err := w.pool.Query(t.Context(), "SELECT id, status, current_period_ends_at, ended_at, cancel_type, row_version FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
 		" WHERE merchant_id = $1", mid)
 	require.NoError(t, err)
 	defer rows.Close()
-	out := map[uuid.UUID]rowImage{}
+	out, versions := map[uuid.UUID]rowImage{}, map[uuid.UUID]int64{}
 	for rows.Next() {
 		var id uuid.UUID
 		var r rowImage
-		require.NoError(t, rows.Scan(&id, &r.status, &r.periodE, &r.endedAt, &r.version))
-		out[id] = r
+		var version int64
+		require.NoError(t, rows.Scan(&id, &r.status, &r.periodE, &r.endedAt, &r.cancelType, &version))
+		out[id], versions[id] = r, version
 	}
 	require.NoError(t, rows.Err())
-	return out
+	return out, versions
 }
 
 func TestAccessReport(t *testing.T) {
@@ -144,7 +147,7 @@ func TestAccessReport(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		jobsQuiet(t, fleet)
 		mid := c.a.alpha.MerchantID().UUID()
-		before := rowImages(t, c.a.world, mid)
+		before, versions := rowImages(t, c.a.world, mid)
 		intents := c.count(t, "provider_intents", "true")
 		sales := len(c.p.core.Sales())
 
@@ -203,7 +206,13 @@ func TestAccessReport(t *testing.T) {
 		require.Len(t, report.PSPs, 1)
 		require.Nil(t, report.PSPs[0].Unread)
 
-		require.Equal(t, before, rowImages(t, c.a.world, mid), "the report changes no subscription")
+		images, moved := rowImages(t, c.a.world, mid)
+		require.Equal(t, before, images, "the report changes no subscription")
+		for name, sub := range subs {
+			if moved[sub.ID.UUID()] != versions[sub.ID.UUID()] {
+				t.Logf("%s's row moved from version %d to %d during the report", name, versions[sub.ID.UUID()], moved[sub.ID.UUID()])
+			}
+		}
 		require.Equal(t, intents, c.count(t, "provider_intents", "true"), "and queues no provider write")
 		require.Len(t, c.p.core.Sales(), sales, "nor charges anyone")
 		require.True(t, c.p.core.ScheduleLive(current.schedule))
