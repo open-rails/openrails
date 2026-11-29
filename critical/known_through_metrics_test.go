@@ -46,15 +46,18 @@ func freshnessOf(t *testing.T, res *billing.MetricsResult, key string) billing.P
 }
 
 // undatedReads queries a tile's and a chart's figures over window, under
-// filters.
+// filters; MRR, which no psp filters, only without.
 func undatedReads(t *testing.T, client *openrails.Client, window *billing.MetricsRange, filters map[string][]string) []*billing.MetricsResult {
 	t.Helper()
-	var out []*billing.MetricsResult
-	for _, q := range []billing.QueryMetricsParams{
-		{Measures: []string{"mrr"}, Range: window, Filters: filters},
+	queries := []billing.QueryMetricsParams{
 		{Measures: []string{"cash"}, Range: window, Filters: filters},
 		{Measures: []string{"cash", "payments"}, By: []string{"time"}, Grain: "day", Range: window, Filters: filters},
-	} {
+	}
+	if filters == nil {
+		queries = append(queries, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: window})
+	}
+	var out []*billing.MetricsResult
+	for _, q := range queries {
 		res, err := client.QueryMetrics(t.Context(), q)
 		require.NoError(t, err)
 		out = append(out, res)
@@ -89,14 +92,21 @@ func pspIDOf(t *testing.T, client *openrails.Client, key string) billing.PSPID {
 	return billing.PSPID{}
 }
 
-// staleAndLive is alpha with two NMI PSPs, each with an imported book: nmi
-// without credentials, read 24 days after its as_of, and live connected and
-// read through now, NMI having renewed every member of both meanwhile.
+// staleAndLive is alpha with an imported book on a connected NMI PSP, read
+// through now; with stale, a second book on nmi, without credentials and read
+// 24 days after its as_of (the connected one is then live). NMI renewed every
+// member meanwhile.
 func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacyNMIBook) {
 	t.Helper()
+	// The world's card vault names nmi: without a stale book, nmi is the
+	// connected PSP.
+	liveKey := "nmi"
+	if stale {
+		liveKey = "live"
+	}
 	a, p := newNMIWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"live": openrails.NMIPSP{GatewayID: "critical-live", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+		m.PSPs = billing.PSPs{liveKey: openrails.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		if stale {
 			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest}.PSPConfig()
@@ -106,7 +116,7 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 	if stale {
 		nmi = importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour, 10*24*time.Hour)
 	}
-	live = importNMIBookAs(t, a, p, "live", 3*24*time.Hour)
+	live = importNMIBookAs(t, a, p, liveKey, 3*24*time.Hour)
 	fleet := quietFleet(t, a.world)
 	if stale {
 		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
@@ -122,7 +132,7 @@ func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacy
 		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.After(live.dues[0])
 	}, 20*time.Second, 20*time.Millisecond, "live's renewal is read")
 	catchUpsSettled(t, fleet)
-	require.True(t, pspFreshness(t, a.alpha, "live").Current)
+	require.True(t, pspFreshness(t, a.alpha, liveKey).Current)
 	return a, nmi, live
 }
 
