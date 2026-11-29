@@ -1427,7 +1427,7 @@
       "TestMerchantConsole/OR-J38-S85/console-dashboard-shows-merchant-units-at-their-scale"
     ],
     "OR-J38-S75": [
-      "TestCCBillIdentity/OR-J38-S75/an-end-the-provider-confirmed-is-not-revived-by-a-later-renewal"
+      "TestCCBillIdentity/OR-J38-S75/a-host-books-terminated-end-is-a-lapse-a-later-renewal-revives"
     ],
     "OR-J38-S79": [
       "TestCCBillIdentity/OR-J38-S79/a-ccbill-cancel-the-pull-lands-is-restored-by-its-rebill"
@@ -2048,6 +2048,9 @@
     ],
     "OR-J43-S14": [
       "TestOperationsHistory/OR-J43-S14/the-operations-history-refuses-a-delete-retention-did-not-make"
+    ],
+    "OR-J43-S15": [
+      "TestIntentsCancel/OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran"
     ],
     "OR-J43-S13": [
       "TestOperationsHistory/OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent"
@@ -2994,7 +2997,7 @@
       "TestPSPImport/OR-J38-S98/nmi-plan-declared-terms-stand-in-until-nmi-answers"
     ],
     "OR-J34-S44": [
-      "TestDestructiveSafeguards/OR-J34-S44/an-owed-provider-stop-of-a-customer-holding-the-product-blocks-its-row-not-the-book"
+      "TestDestructiveSafeguards/OR-J34-S44/a-claimed-end-of-a-customer-holding-the-product-blocks-its-row-not-the-book"
     ],
     "OR-J25-S45": [
       "TestDailyPosting/OR-J25-S45/a-running-charge-posts-at-the-accounting-zones-midnight-on-the-days-receipt"
@@ -3063,6 +3066,30 @@
     ],
     "OR-J42-S45": [
       "TestKnownThroughMetrics/OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure"
+    ],
+    "OR-J15-S81": [
+      "TestEndClaims/OR-J15-S81/a-claimed-end-nmi-still-charges-lands-live"
+    ],
+    "OR-J15-S82": [
+      "TestEndClaims/OR-J15-S82/a-claimed-end-nmi-holds-without-a-charge-is-a-proposal-a-person-approves"
+    ],
+    "OR-J15-S83": [
+      "TestEndClaims/OR-J15-S83/a-claimed-end-nmi-no-longer-holds-needs-nothing"
+    ],
+    "OR-J15-S84": [
+      "TestEndClaims/OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim"
+    ],
+    "OR-J15-S85": [
+      "TestNMIScheduleEnds/OR-J15-S85/an-end-on-a-stale-record-waits-for-a-read-of-the-provider"
+    ],
+    "OR-J15-S86": [
+      "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
+    ],
+    "OR-J16-S73": [
+      "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
+    ],
+    "OR-J16-S74": [
+      "TestNMIScheduleEnds/OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule"
     ]
   }
 }

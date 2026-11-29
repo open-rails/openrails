@@ -42,12 +42,16 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			return RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, ErrPSPNotArmed)
 		}
 		_, rows, err := PSPFreshness(ctx, v.DB.Gen(ctx), mid.UUID(), &psp, now)
-		if err != nil || len(rows) != 1 || rows[0].StaleSince == nil {
+		if err != nil || len(rows) != 1 {
 			return err
+		}
+		lc := v.lifecycle()
+		if rows[0].StaleSince == nil {
+			// A current PSP: only its due end claims wait for a read.
+			return v.settleClaims(ctx, mid, lc, armed, provider, psp, now)
 		}
 		episode := *rows[0].StaleSince
 		from, _ := latestEvidence(rows[0])
-		lc := v.lifecycle()
 		nmiBefore, otherBefore := now.Add(-NMIRebillDeadline), now.Add(-PeriodGrace)
 		afterAt, afterID := time.Time{}, uuid.Nil
 		for {
@@ -79,6 +83,10 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			if len(page) < catchUpPage {
 				break
 			}
+		}
+		// What an import claimed ended is part of the gap.
+		if err := v.settleClaims(ctx, mid, lc, armed, provider, psp, now); err != nil {
+			return err
 		}
 		start := episode
 		if from != nil {
@@ -141,4 +149,12 @@ func loadSubscriptions(ctx context.Context, database *db.DB, page []gen.ListCatc
 		out = append(out, sub)
 	}
 	return out, nil
+}
+
+// settleClaims reads the PSP's due end claims; a failed read is the PSP's.
+func (v *Verifier) settleClaims(ctx context.Context, mid billing.MerchantID, lc *subscriptions.SubscriptionLifecycleService, armed MerchantPullClients, provider Provider, psp uuid.UUID, now time.Time) error {
+	if err := settleEndClaims(ctx, v.DB, lc, armed, provider, psp, now); err != nil {
+		return errors.Join(err, RecordPSPRead(ctx, v.DB, mid.UUID(), psp, now, err))
+	}
+	return nil
 }

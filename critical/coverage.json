@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 944,
+  "scenario_count": 953,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -2011,7 +2011,7 @@
     {
       "id": "OR-J38-S75",
       "journey": "J38",
-      "name": "A subscription end the provider confirmed is stored as the provider's: read back, a later renewal is kept for refund review and does not reopen it"
+      "name": "A host book's terminated end is no provider's word: it lands expired, and a later renewal the provider reports makes it live again"
     },
     {
       "id": "OR-J38-S79",
@@ -2026,7 +2026,7 @@
     {
       "id": "OR-J38-S81",
       "journey": "J38",
-      "name": "A failed-rebill cancel on a provider's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
+      "name": "A failed-rebill cancel on a customer's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
     },
     {
       "id": "OR-J22-S06",
@@ -2096,7 +2096,7 @@
     {
       "id": "OR-J34-S44",
       "journey": "J34",
-      "name": "A declared canceled row whose NMI schedule is owed a stop, for a customer already holding the product, is blocked as a lifecycle conflict with no stop scheduled; the rest of the book lands"
+      "name": "A declared canceled row whose NMI schedule may still bill is an end claim holding its product; for a customer already holding the product it is blocked as a lifecycle conflict with no claim, the rest of the book lands and no provider write is queued"
     },
     {
       "id": "OR-J34-S34",
@@ -2106,7 +2106,7 @@
     {
       "id": "OR-J34-S35",
       "journey": "J34",
-      "name": "A declined charge that spends dunning in a billing import is an admitted cancel, held while the switch is off"
+      "name": "A declined charge that spends dunning in a billing import is an admitted cancel, held while the switch is off; its end is a claim, never a provider write"
     },
     {
       "id": "OR-J34-S36",
@@ -3634,6 +3634,11 @@
       "name": "The operations history refuses a delete retention or a merchant purge did not make"
     },
     {
+      "id": "OR-J43-S15",
+      "journey": "J43",
+      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded with who and why, each with a canceled operations-history entry; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
+    },
+    {
       "id": "OR-J45-S01",
       "journey": "J45",
       "name": "Each refusal is stored with its outcome, cause and the PSP's and network's advice, approvals with neither, and the attempt list filters by outcome and cause"
@@ -4722,6 +4727,46 @@
       "id": "OR-J08-S75",
       "journey": "J08",
       "name": "An upgrade over invoices an earlier build wrote clears the expiry of every merchant invoice (open, with a pay URL, or an imported purchase) and keeps a customer purchase's and the pay URL's own"
+    },
+    {
+      "id": "OR-J15-S81",
+      "journey": "J15",
+      "name": "An imported subscription its source says ended, whose NMI schedule NMI charged after the claimed end, is read once the PSP can be read and lands live with the period NMI's charges paid; a finding tells the merchant the source was wrong; nothing is sent to NMI"
+    },
+    {
+      "id": "OR-J15-S82",
+      "journey": "J15",
+      "name": "An imported claimed end whose NMI schedule NMI still holds with no approved charge a dunning window past it becomes a proposal to delete the schedule: nothing is sent until a person approves, an API key is refused person_required, disarmed actions hold it, and approved under full writes and armed actions NMI deletes it"
+    },
+    {
+      "id": "OR-J15-S83",
+      "journey": "J15",
+      "name": "An imported claimed end whose NMI schedule NMI no longer holds needs nothing: the claim settles, the product is free, and no proposal, finding or provider write follows"
+    },
+    {
+      "id": "OR-J15-S84",
+      "journey": "J15",
+      "name": "A host book's terminated end lands expired, not provider, with an end claim keeping what the source said; a customer's cancel keeps its kind; the import queues no provider write"
+    },
+    {
+      "id": "OR-J15-S85",
+      "journey": "J15",
+      "name": "With destructive actions armed and writes full, a card wait that outlives its window while its PSP cannot be read neither ends nor queues a delete; once the PSP is connected and its gap read, the pass ends it on what the read found and queues the NMI delete"
+    },
+    {
+      "id": "OR-J15-S86",
+      "journey": "J15",
+      "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends expired, and finishes the actions that waited only for those deletes"
+    },
+    {
+      "id": "OR-J16-S73",
+      "journey": "J16",
+      "name": "An NMI schedule whose rebill NMI declined is dunned by OpenRails; when its retries fail on a fresh PSP it ends and its NMI delete is queued, held under limited writes and sent under full writes with destructive actions armed"
+    },
+    {
+      "id": "OR-J16-S74",
+      "journey": "J16",
+      "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it, as it does a schedule NMI's card updater paused; a wait that outlives its window ends the subscription and deletes the schedule"
     }
   ]
 }

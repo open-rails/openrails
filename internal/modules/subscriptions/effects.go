@@ -37,7 +37,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 	for _, effect := range effects {
 		switch effect.(type) {
 		case lifecycle.EndAccess, lifecycle.QueueProviderCancel:
-			if err := s.CheckCancellationWritePosture(ctx, d, sub); err != nil {
+			if err := s.CheckEnding(ctx, d, sub, now); err != nil {
 				return nil, err
 			}
 		}
@@ -218,14 +218,14 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 
 var ErrCancellationWriteDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "provider writes are disabled for this merchant")
 
-// CheckCancellationWritePosture respects the merchant's readonly write posture.
-// Unrelated findings and provider observation age never hold a cancellation.
-func (s *SubscriptionLifecycleService) CheckCancellationWritePosture(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	if sub.Rail != models.RailNMI && sub.Rail != models.RailStripe {
-		return nil
+// CheckEnding refuses ending sub at at under the merchant's readonly write
+// posture, or on a record of its PSP that stops short of at (ErrRecordStale).
+// Unrelated findings never hold an end.
+func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
+	if sub.Rail == models.RailNMI || sub.Rail == models.RailStripe {
+		if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
+			return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
+		}
 	}
-	if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
-		return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
-	}
-	return nil
+	return checkRecordKnown(ctx, d, sub, at)
 }

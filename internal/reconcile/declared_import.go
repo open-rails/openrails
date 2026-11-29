@@ -64,7 +64,7 @@ type DeclaredSubscriptionFact struct {
 	PaidThrough        *time.Time // last paid-through evidence (legacy expiration)
 	CancelKind         DeclaredCancelKind
 	CancelAt           time.Time // required when CancelKind != none
-	CancelScheduleLive bool      // provider-side recurring schedule NOT confirmed dead at AsOf
+	CancelScheduleLive bool      // provider-side recurring schedule NOT confirmed dead at AsOf: its end is a claim a read settles
 	DunningLive        bool      // legacy dunning schedule still live at AsOf
 	DunningRetries     int       // legacy retry count → retry_attempts (forensics)
 	DunningLastRetryAt *time.Time
@@ -155,7 +155,7 @@ func ImportDeclaredSubscriptions(
 	ctx context.Context, logger *slog.Logger,
 	database *db.DB,
 	lc *subscriptions.SubscriptionLifecycleService,
-	deferDelete subscriptions.ProviderCancelScheduler,
+	claims *EndClaims,
 	merchantID uuid.UUID,
 	facts []DeclaredSubscriptionFact,
 	txns []RemoteTransaction,
@@ -171,8 +171,8 @@ func ImportDeclaredSubscriptions(
 	if history != nil {
 		ctx = context.WithValue(ctx, declaredHistoryKey{}, history)
 	}
-	if database == nil || lc == nil || book == nil {
-		return nil, fmt.Errorf("declared import: db, lifecycle and book are required")
+	if database == nil || lc == nil || book == nil || claims == nil {
+		return nil, fmt.Errorf("declared import: db, lifecycle, end claims and book are required")
 	}
 	// Its cancels and provider stops are the book's admitted effects.
 	book.begin()
@@ -333,14 +333,16 @@ func ImportDeclaredSubscriptions(
 			}
 		}
 
-		// A canceled row whose provider schedule may still be live owes a
-		// remote delete on a rail that deletes remotely.
-		owesStop := f.CancelKind != DeclaredCancelNone && f.CancelScheduleLive && deferDelete != nil && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail))
+		// A canceled row whose provider schedule may still be live is the
+		// source's claim on a rail that deletes remotely: read before
+		// anything is sent.
+		claimed := f.CancelKind != DeclaredCancelNone && f.CancelScheduleLive && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail))
 		existing, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{MerchantID: merchantID, PspID: f.PspID,
 			Rail:               f.Rail,
 			RailSubscriptionID: f.RailSubscriptionID,
 		})
 		exists := err == nil
+		wasCanceled := exists && existing.Status == string(models.StatusCanceled)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, fmt.Errorf("declared import: lookup %s/%s: %w", f.Rail, f.RailSubscriptionID, err)
 		}
@@ -386,12 +388,12 @@ func ImportDeclaredSubscriptions(
 				var err error
 				txq := db.NewWithPgxTx(logger, tx).Gen(ctx)
 				if f.CancelKind != DeclaredCancelNone {
-					if subID, err = insertDeclaredCanceled(ctx, txq, merchantID, f, price, periodStart, periodEnd, authority); err != nil || !owesStop {
+					if subID, err = insertDeclaredCanceled(ctx, txq, merchantID, f, price, periodStart, periodEnd, authority); err != nil || !claimed {
 						return err
 					}
-					// A row owed a provider stop holds the customer's product
-					// until the stop lands: taken with the insert, a product
-					// the customer already holds blocks the row, not the book.
+					// A claimed end holds the customer's product until a read
+					// settles it: taken with the insert, a product the
+					// customer already holds blocks the row, not the book.
 					return txq.MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: subID, MerchantID: merchantID, At: asOf})
 				} else {
 					subID, err = materializeDeclaredUnknown(ctx, txq, merchantID, f, periodStart, periodEnd, authority)
@@ -462,18 +464,12 @@ func ImportDeclaredSubscriptions(
 			}); err != nil {
 				return out, fmt.Errorf("declared import: backfill %s: %w", f.SourceID, err)
 			}
-			// Declared canceled but the provider-side schedule was not confirmed
-			// dead at AsOf: record the owed remote delete exactly like the runtime
-			// producers. Its DeletionScheduledAt marker was taken with the insert;
-			// marker and nmi_delete intent commit in the book's one transaction
-			// (no crash window, no out-of-band healing needed).
-			if owesStop {
-				if err := book.stopProvider(ctx, database, sub, func(ctx context.Context) error {
-					return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-						return deferDelete.WithTx(tx).ScheduleNMIDelete(ctx, f.Customer.String(), subID, asOf)
-					})
-				}); err != nil {
-					return out, fmt.Errorf("declared import: schedule remote delete for %s: %w", f.SourceID, err)
+			// Declared canceled but the provider-side schedule was not
+			// confirmed dead at AsOf: the source's claim, with the marker
+			// taken at the insert, in the book's one transaction.
+			if claimed {
+				if err := claims.Record(ctx, sub, string(f.CancelKind), f.ServiceEnd()); err != nil {
+					return out, fmt.Errorf("declared import: record the end claim of %s: %w", f.SourceID, err)
 				}
 			}
 		} else {
@@ -523,6 +519,13 @@ func ImportDeclaredSubscriptions(
 					continue
 				}
 				return out, fmt.Errorf("declared import: converge %s: %w", f.SourceID, err)
+			}
+			// A row the book ends while its schedule may still bill is the
+			// source's claim too.
+			if claimed && !wasCanceled {
+				if err := claimDeclaredEnd(ctx, database, claims, f, subID, asOf); err != nil {
+					return out, fmt.Errorf("declared import: record the end claim of %s: %w", f.SourceID, err)
+				}
 			}
 		}
 		out[f.SourceID] = DeclaredOutcome{Code: outcome}
@@ -577,7 +580,12 @@ func insertDeclaredCanceled(
 	case DeclaredCancelChargeback:
 		cancelType = string(models.CancelTypeChargeback)
 	case DeclaredCancelProviderTerminated:
-		cancelType = string(models.CancelTypeProvider)
+		// Only a PSP import read the provider; a host's book saying it ended
+		// is a failed rebill, an expired end its provider read refines.
+		cancelType = string(models.CancelTypeExpired)
+		if authority == ProviderFacts {
+			cancelType = string(models.CancelTypeProvider)
+		}
 	default:
 		return uuid.Nil, fmt.Errorf("unsupported cancel kind %q", f.CancelKind)
 	}
@@ -667,6 +675,19 @@ func materializeDeclaredUnknown(
 		return existing.ID, nil
 	}
 	return rows[0].ID, nil
+}
+
+// claimDeclaredEnd records the source's claim of a row the book ended, its
+// slot held while its schedule may still bill.
+func claimDeclaredEnd(ctx context.Context, database *db.DB, claims *EndClaims, f *DeclaredSubscriptionFact, subID uuid.UUID, asOf time.Time) error {
+	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+	if err != nil || sub.Status != models.StatusCanceled {
+		return err
+	}
+	if err := database.Gen(ctx).MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: asOf}); err != nil {
+		return err
+	}
+	return claims.Record(ctx, sub, string(f.CancelKind), f.ServiceEnd())
 }
 
 func nilIfEmptyBytes(b []byte) []byte {

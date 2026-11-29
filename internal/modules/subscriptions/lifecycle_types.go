@@ -254,9 +254,12 @@ type FailMembershipParams struct {
 }
 
 // TerminalHold is why a terminal outcome waits, and what lets it apply.
+// Stale is a record that stops short of the decision: the row awaits its
+// provider, and the PSP's known-through, not a finding, reports it.
 type TerminalHold struct {
 	Reason string
 	Remedy string
+	Stale  bool
 }
 
 // SwitchRemedy lets an outcome the destructive switch holds apply.

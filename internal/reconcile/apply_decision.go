@@ -35,6 +35,11 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if d.Kind == TransitionNone || d.stale(sub) {
 		return false, nil
 	}
+	// A decision on a read of the provider rests on it; a declared book or
+	// first-party evidence on what OpenRails knows of the PSP.
+	if !d.ReadAt.IsZero() {
+		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
+	}
 	if sub.Rail == models.RailSolana && (d.Kind == TransitionRenew || d.Kind == TransitionAdoptPeriodEnd) {
 		// Only the specialized accepted-intent/positive-receipt settlement may
 		// grant or confirm a paid Solana period. A generic account clock or
@@ -99,7 +104,11 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if book := declaredBookOf(ctx); book != nil {
 			return book.cancel(ctx, database, lc, sub, d, now)
 		}
-		if cancelHeld(ctx, database, sub, d) {
+		held, err := cancelHeld(ctx, database, sub, d, now)
+		if err != nil {
+			return false, err
+		}
+		if held {
 			if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 				return false, nil
 			}
@@ -138,6 +147,14 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			at = now
 		}
 		switch {
+		case d.RemoteGone && d.Declared:
+			// A host's book saying it ended is no provider's word: a lapse,
+			// which a later charge restores.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: true}
+			if d.KeepsPaidTime && d.PaidThrough != nil {
+				ev.PaidThrough = d.PaidThrough.UTC()
+			}
+			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
 			// CCBill's own end is a lapse, as its cancel and expiration
 			// webhooks read it: its reactivation or next rebill restores it.

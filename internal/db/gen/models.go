@@ -1283,7 +1283,7 @@ type BillingNotificationIssueRevision struct {
 	SourceEvent *uuid.UUID
 }
 
-// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
+// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator's cancel of one that never ran; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold or a cancel commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
 type BillingOperationLog struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -2379,6 +2379,25 @@ type BillingSubscriptionCancellation struct {
 	CancelType     *string
 	DecidedAt      time.Time
 	ReversedAt     *time.Time
+}
+
+// A source's claim that a subscription ended while its provider schedule may still bill: an import's terminal fact, never a provider's word. A read of the provider settles it and deletes the row: approved charges after the claimed end make the subscription live again with a finding; a schedule with no approved charge a dunning window past the claimed end becomes a proposal to delete it; a schedule the provider no longer holds needs nothing.
+type BillingSubscriptionEndClaim struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PspID          uuid.UUID
+	// What the source said: user_canceled, chargeback, provider_terminated (the source's word, not the provider's) or dunning_exhausted (its declines spent dunning).
+	Kind string
+	// When the source says the subscription's paid service ended.
+	EndedAt time.Time
+	// The source's evidence instant (an import's as_of).
+	ClaimedAt time.Time
+	// When the claim is next read: at once, or a dunning window past its end while the schedule could still be charged.
+	DueAt time.Time
+	// The last read of the provider that left it open.
+	ReadAt    *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.

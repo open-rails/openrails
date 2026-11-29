@@ -203,6 +203,7 @@ func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLif
 	lifecycle.SetProviderCancelScheduler(h.DeferDelete)
 	return lifecycle
 }
+
 func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, receipt CollectedReceipt) Outcome {
 	ctx = pinIntentAddress(ctx, in)
 	retained, err := NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)

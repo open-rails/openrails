@@ -169,9 +169,10 @@ func (x *execution) decide(ctx context.Context, d *reconcile.DecideAction) (map[
 		if err != nil {
 			return nil, err
 		}
-		// Approval already checked the switch and reserved the cancel budget.
+		// Approval already checked the switch and reserved the cancel budget;
+		// the person decides on the evidence it showed them.
 		if d.Decision.Kind == reconcile.TransitionCancel {
-			ctx = reconcile.WithAdmittedCancels(ctx)
+			ctx = subscriptions.WithProviderRead(reconcile.WithAdmittedCancels(ctx), sub.PspID, x.now)
 		}
 		applied, err := reconcile.ApplyDecision(ctx, x.d, x.lifecycle(), sub, d.Decision, x.now)
 		if err != nil {

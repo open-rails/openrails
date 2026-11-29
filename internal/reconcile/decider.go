@@ -267,6 +267,10 @@ type Decision struct {
 	// dunning evidence is a decline fact, and replayed history sends no
 	// customer notices.
 	Declared bool
+	// ReadAt is when the provider read the decision rests on was made; zero
+	// for a declared book or first-party evidence, which rest on what
+	// OpenRails knows of the PSP.
+	ReadAt time.Time
 }
 
 // DunsDecline reports that OpenRails' dunning owns the retries after this
@@ -301,6 +305,9 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWindow time.Duration) Decision {
 	d := awaitAdvisedCard(sub, decide(sub, ev, now, dunningWindow), now)
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
+	if snap := ev.Snapshot; snap != nil && snap.Provider != ProviderDeclared {
+		d.ReadAt = snap.FetchedAt
+	}
 	return d
 }
 
