@@ -254,9 +254,11 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			id, owner, existingRail := existing.ID, existing.CustomerID, existing.Rail
 			if errors.Is(err, pgx.ErrNoRows) {
 				id = uuidutil.NewV7()
+				// A card the source did not date is dated when OpenRails
+				// recorded it, never by the book's as_of.
 				created := pm.CreatedAt.UTC()
 				if created.IsZero() {
-					created = asOf
+					created = timeutil.FirstClock(opts.Clock).Now().UTC()
 				}
 				brand, last4, month, year := models.CardFromDetails(pm.Card).Columns()
 				if _, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{

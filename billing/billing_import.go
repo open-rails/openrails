@@ -168,8 +168,10 @@ type DeclaredPaymentMethod struct {
 	// never replaces an already captured reference.
 	RecurringTransactionID string `json:"recurring_transaction_id,omitempty"`
 	// Card is the stored card's display facts, as the provider reported them.
-	Card      *CardDetails `json:"card,omitempty"`
-	CreatedAt time.Time    `json:"created_at,omitempty"`
+	Card *CardDetails `json:"card,omitempty"`
+	// CreatedAt is when the source stored the card; omitted, the card is
+	// dated when OpenRails recorded it.
+	CreatedAt time.Time `json:"created_at,omitempty"`
 }
 
 // DeclaredPSPCustomer is a customer's customer object at one PSP (a Stripe
@@ -216,7 +218,9 @@ type DeclaredEnd struct {
 	ScheduleLive bool       `json:"schedule_live,omitempty"`
 }
 
-// DunningEvidence is the host's dunning state at AsOf.
+// DunningEvidence is the host's dunning state at AsOf. NextRetryAt is the
+// source's planned retry and is not read: OpenRails schedules the next
+// attempt by the merchant's dunning policy from Retries and LastRetryAt.
 type DunningEvidence struct {
 	Retries      int        `json:"retries"`
 	LastRetryAt  *time.Time `json:"last_retry_at,omitempty"`

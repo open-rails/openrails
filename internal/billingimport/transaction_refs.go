@@ -1,7 +1,9 @@
 package billingimport
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -112,9 +114,14 @@ func (r *attributionReads) declared() []reconcile.DeclaredAttributions {
 	return out
 }
 
+// FindingTransactionRefRefused is a book's transaction ref OpenRails did
+// not declare: another customer's transaction.
+const FindingTransactionRefRefused = "life.import.transaction_ref_refused"
+
 // declareTransactionRefs declares the book's transactions known only by id:
 // each the customer's until NMI's record names its subscription. A ref of
-// another customer's transaction refuses the book.
+// another customer's transaction is refused alone, under its source_id (its
+// transaction id when it has none); the rest land.
 func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolver, refs []billing.DeclaredTransactionRef, reads *attributionReads, res *Result) error {
 	seen := map[string]bool{}
 	for _, ref := range refs {
@@ -131,19 +138,60 @@ func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolv
 		} else {
 			seen[key] = true
 		}
-		if err := db.EnsureCustomerRowQ(ctx, q, reads.merchant, ref.Customer.UUID()); err != nil {
-			return err
-		}
-		row, err := reads.add(ctx, q, psp, ref.Customer.UUID(), nil, nil, id, nil)
+		held, err := heldByAnother(ctx, q, reads.merchant, psp, ref)
 		if err != nil {
 			return err
 		}
-		if row.CustomerID != ref.Customer.UUID() {
-			return apperr.Conflictf("transaction %s is already declared for another customer", id).WithParam("transaction_refs")
+		if held {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, psp, ref, "the transaction is already another customer's", res); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := db.EnsureCustomerRowQ(ctx, q, reads.merchant, ref.Customer.UUID()); err != nil {
+			return err
+		}
+		if _, err := reads.add(ctx, q, psp, ref.Customer.UUID(), nil, nil, id, nil); err != nil {
+			return err
 		}
 		if ref.SourceID != "" {
 			res.Imported = append(res.Imported, ref.SourceID)
 		}
 	}
 	return nil
+}
+
+// heldByAnother reports whether the ref's transaction is already declared
+// for, or recorded as a payment of, another customer.
+func heldByAnother(ctx context.Context, q *gen.Queries, merchant, psp uuid.UUID, ref billing.DeclaredTransactionRef) (bool, error) {
+	declared, err := q.GetChargeAttribution(ctx, gen.GetChargeAttributionParams{MerchantID: merchant, PspID: psp, TransactionID: ref.TransactionID})
+	switch {
+	case err == nil:
+		return declared.CustomerID != ref.Customer.UUID(), nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, err
+	}
+	rail := string(models.RailNMI)
+	paid, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: merchant, PspID: &psp, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: ref.TransactionID})
+	switch {
+	case err == nil:
+		return paid.CustomerID != ref.Customer.UUID(), nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	}
+	return false, err
+}
+
+// refuseTransactionRef blocks one ref and keeps it as a finding.
+func refuseTransactionRef(ctx context.Context, q *gen.Queries, merchant, psp uuid.UUID, ref billing.DeclaredTransactionRef, reason string, res *Result) error {
+	key := cmp.Or(ref.SourceID, ref.TransactionID)
+	res.Blocked = append(res.Blocked, key)
+	res.Reasons[key] = reason
+	evidence, _ := json.Marshal(map[string]any{"source_id": ref.SourceID, "psp_id": billing.PSPID(psp).String(), "transaction_id": ref.TransactionID,
+		"customer_id": ref.Customer.String(), "reason": reason})
+	action := "Transaction ref " + key + " was not declared (" + reason + "). Fix the declared customer and import it again."
+	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant,
+		FindingType: FindingTransactionRefRefused, SubjectKey: "transaction:" + ref.TransactionID, Severity: "high", Status: "requires_review",
+		RecommendedAction: &action, Evidence: evidence})
+	return err
 }

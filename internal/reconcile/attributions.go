@@ -383,6 +383,10 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 			}
 		case err != nil:
 			return err
+		case payment.CustomerID != r.CustomerID:
+			if err := unresolvableAttribution(ctx, q, r, "the provider transaction is another customer's payment", now, res); err != nil {
+				return err
+			}
 		default:
 			if _, err := q.ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: r.MerchantID, PspID: r.PspID, TransactionID: r.TransactionID,
 				PaymentID: payment.ID, SubscriptionID: placed, Now: now}); err != nil {
