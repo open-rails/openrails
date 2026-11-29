@@ -22,6 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -87,6 +89,15 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	if err := addWorker(workers, &riverjobs.StoredCardRefreshWorker{DB: r.DB, Clock: clock, Updaters: updaters, Intents: r.intentRunner(intentRegistry, clock), Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}); err != nil {
 		return fmt.Errorf("add stored card refresh worker: %w", err)
+	}
+	// Vaults an NMI Account Updater summary named, each read for its cards'
+	// new details.
+	var nmiClients railresolve.NMIClientResolver
+	if r.CollectionResolver != nil {
+		nmiClients = r.CollectionResolver
+	}
+	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
+		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
 	// A balance's look, queued by the change that crossed one of its lines
 	// and for the instant its last look named.

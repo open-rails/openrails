@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 941,
+  "scenario_count": 943,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -2232,6 +2232,16 @@
       "id": "OR-J12-S19",
       "journey": "J12",
       "name": "A merchant whose billing fields hide country and postal code saves and charges a card without either, and drops either one sent before NMI or storage sees it"
+    },
+    {
+      "id": "OR-J12-S20",
+      "journey": "J12",
+      "name": "NMI's Account Updater summary naming a vault card or its schedule rereads the vault: a schedule awaiting a new card after an expired-card decline resumes, and its retry is collected on the reissued card"
+    },
+    {
+      "id": "OR-J12-S21",
+      "journey": "J12",
+      "name": "NMI's closed-account and contact-customer summaries close or flag the named card and ask the customer for another; the subscription is never canceled, and a redelivery changes nothing"
     },
     {
       "id": "OR-J06-S30",

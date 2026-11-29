@@ -67,6 +67,8 @@ is a version, deduplicated by `payment_method_versions_event_key`.
 - A closed account closes the card and ends its mandates; its memberships wait
   for another card and are never canceled.
 
+NMI's Automatic Card Updater replaces vault and schedule cards on its own schedule (monthly by default), never on a decline, and sends a summary (`acu.summary.automaticallyupdated`, `.closedaccount`, `.contactcustomer`) naming each card by vault and billing id or by schedule. A schedule is the card it charges. An updated card's vault is read in an `openrails.nmi_card_update` job, so the stored card takes what NMI holds and a reissue wakes the subscription waiting on it; closed-account and contact-customer advice apply in the webhook. A card NMI holds is not reread on a decline: until the updater runs, the vault holds the declined card.
+
 Basis Theory's Account Updater is asked about due cards only: triggers mark
 `stored_card_checks`, the hourly `openrails.stored_card_refresh_due` scan (and
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
@@ -130,6 +132,7 @@ own customer.
 Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
 - OR-J12-S08, S10: an updater answer becomes a version; a throttled vault marks nothing checked.
+- OR-J12-S20, S21: NMI's updater summaries, by vault or schedule: a reissue resumes a schedule waiting after an expired-card decline; closed-account and contact-customer advice ask for a card and never cancel.
 - OR-J12-S06: changing new-card custody keeps existing mandates, and the renewal uses the original vault and mandate.
 
 ### 3. Exact money
@@ -206,7 +209,7 @@ Checks:
 
 ## Tests
 
-- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`).
+- J12: OR-J12-S01 to S04, S15 (`TestPaymentMethodContracts`), S05 (`TestFinancialFailures`), S06 (`TestMerchantOwnedBasisTheoryCardLifecycle`), S07, S71 (`TestMerchantCardRemoval`), S08 to S11, S30 (`TestStoredCardRefresh`), S20, S21 (`TestNMIAccountUpdater`), S12, S14, S16 (`TestCardGuard`), S13 (`TestStripeCustomerPerAccount`), S70 (`TestInvoiceExpiryClock`).
 - Custody and imports: OR-J06-S06 (`TestMerchantCustodyConfiguration`), OR-J38-S36 (`TestCardGuard`).
 - Agreements: OR-J14-S06 (`TestRenewalAgreements`), OR-J17-S04 (`TestCancellationRecoveryContracts`), OR-J26-S58 (`TestUsageBillingContracts`), OR-J16-S02 (`TestDunning`: a healthy card does not revive a terminal decline).
 
@@ -214,6 +217,6 @@ The only package tests are `internal/integrations/basistheory/accountupdater_tes
 
 Gaps:
 
-- No scenario covers a HyperSwitch capture or charge, `card_entry: server` (`nmi_card_vault`), NMI Account Updater notices, Stripe card-updater events, re-consent after a brand change, or card edits.
+- No scenario covers a HyperSwitch capture or charge, `card_entry: server` (`nmi_card_vault`), Stripe card-updater events, re-consent after a brand change, or card edits.
 - No test asserts the stored-credential fields NMI receives (`initiated_by`, `stored_credential_indicator`, `initial_transaction_id`), though `nmimock` records them.
 - The `payment` bucket and the customer-action budget have no scenario here.
