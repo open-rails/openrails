@@ -181,7 +181,7 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 		switch {
 		case sub.Status != models.StatusCanceled:
 			r.ErrorCode(billing.CodeInvalidParam, "subscription is not canceled")
-		case sub.ProviderEndedAt != nil:
+		case sub.CancelFinal():
 			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
 		case subscriptions.CancelModeFor(sub, now) != subscriptions.CancelModeReversible:
 			r.ErrorCode(billing.CodeInvalidParam, "resume unsupported for rail")

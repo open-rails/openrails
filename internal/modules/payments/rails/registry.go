@@ -168,7 +168,7 @@ func nmiCancelMode(sub *models.Subscription, now time.Time) CancelMode {
 // cancel_at_period_end, which a resume undoes; any other's ends it at Stripe
 // now, stopping the retries of its open invoice, and nothing undoes that.
 func stripeCancelMode(sub *models.Subscription, _ time.Time) CancelMode {
-	if sub.ProviderEndedAt != nil || sub.Status != models.StatusActive && sub.Status != models.StatusCanceled {
+	if sub.Status != models.StatusActive && sub.Status != models.StatusCanceled {
 		return CancelModeDestructive
 	}
 	return CancelModeReversible
@@ -436,10 +436,11 @@ func RemoteDeleteOnTerminalCancel(rail models.Rail) bool {
 	return ok && d.RemoteDeleteOnTerminalCancel
 }
 
-// CancelModeFor returns the cancellation capability for a subscription. Nil
-// subscriptions and unknown rails yield the safe default: destructive.
+// CancelModeFor returns the cancellation capability for a subscription. A
+// final cancel (models.Subscription.CancelFinal), a nil subscription and an
+// unknown rail yield destructive.
 func CancelModeFor(sub *models.Subscription, now time.Time) CancelMode {
-	if sub == nil {
+	if sub == nil || sub.CancelFinal() {
 		return CancelModeDestructive
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {

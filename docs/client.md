@@ -548,7 +548,7 @@ provider's state; it keeps access until evidence arrives.
 | `ListSubscriptions`, `GetSubscription` | read them, with price, access, scheduled change, card and recovery; `Dunning: true` lists open renewal cases |
 | `GetSubscriptionHistory` | its status and billing changes |
 | `CancelSubscription` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop |
-| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot, nor Stripe once a cancel ended the subscription there: one not paid up when canceled) |
+| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot); a merchant's or a chargeback's cancel, or one that ended the subscription at its provider, is final |
 | `ListSubscriptionChangeOptions`, `PreviewSubscriptionChange` | the tiers it can move to, priced |
 | `ChangeSubscription` | change tier or seats; takes `idempotencyKey`; staff changes never charge and take effect at the next renewal |
 | `SetSubscriptionPaymentMethod` | its own card, or none to follow the customer's default |
