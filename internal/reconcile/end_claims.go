@@ -319,7 +319,8 @@ func reviveClaimed(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 
 // recoverClaimedReason gives a claimed end of unknown reason the failed
 // payment its schedule's declines before the end show. Without them it stays
-// unknown.
+// unknown. sub is reloaded as recovered: whatever the same read goes on to
+// propose is computed on the row it left.
 func recoverClaimedReason(ctx context.Context, database *db.DB, sub *models.Subscription, claim gen.ListDueEndClaimsRow, snap *RemoteSnapshot) error {
 	hours, err := cycleHours(ctx, database, sub)
 	if err != nil || hours <= 0 {
@@ -332,7 +333,16 @@ func recoverClaimedReason(ctx context.Context, database *db.DB, sub *models.Subs
 	if !failedBeforeEnd(snap.Transactions, claim.EndedAt, time.Duration(hours)*time.Hour, window) {
 		return nil
 	}
-	return recoverEndReason(ctx, database.Gen(ctx), sub, models.CancelTypeExpired, nil)
+	changed, err := recoverEndReason(ctx, database.Gen(ctx), sub, models.CancelTypeExpired, nil)
+	if err != nil || !changed {
+		return err
+	}
+	recovered, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID)
+	if err != nil {
+		return err
+	}
+	*sub = *recovered
+	return nil
 }
 
 // reasonLookback is how far before its end a claim's read reaches for the

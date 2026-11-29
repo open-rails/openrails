@@ -10,16 +10,17 @@ import (
 
 // recoverEndReason gives an end of unknown reason the one its provider's
 // records show: the subscription, its cancellation and the MRR its end
-// wrote. canceledAt dates the cancel's decision when the records do.
-func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time) error {
+// wrote. canceledAt dates the cancel's decision when the records do. It
+// reports whether the row changed.
+func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time) (bool, error) {
 	n, err := q.RecoverEndReason(ctx, gen.RecoverEndReasonParams{CancelType: string(kind), CanceledAt: canceledAt, MerchantID: sub.MerchantID, ID: sub.ID})
 	if err != nil || n == 0 {
-		return err
+		return false, err
 	}
 	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err != nil {
-		return err
+		return false, err
 	}
-	return q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: mrrCancelCause(kind), MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	return true, q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: mrrCancelCause(kind), MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 }
 
 // mrrCancelCause is billing.mrr_cancel_cause.
