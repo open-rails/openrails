@@ -134,7 +134,7 @@ func fillDeclaredUnknowns(ctx context.Context, database *db.DB, existing gen.Bil
 // FillSubscriptionUnknowns sets a subscription's price, start or end where
 // its source left them unknown, in d's transaction, and restates its MRR
 // history from its start. A price of another product is refused with the
-// reason, as is an end before the latest evidence the import held.
+// reason, as is an end before its start or its cancel's decision.
 func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start, end *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
@@ -178,7 +178,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 			return "", err
 		}
 		if n == 0 {
-			return fmt.Sprintf("the end %s is before the latest evidence the import held of it", end.UTC().Format(time.RFC3339)), nil
+			return fmt.Sprintf("the end %s is before the subscription's start or its cancel's decision", end.UTC().Format(time.RFC3339)), nil
 		}
 		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingEndUnknown, SubjectKey: unknownSubject(sub.ID)}); err != nil {
 			return "", err

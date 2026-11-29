@@ -94,8 +94,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
 
 -- name: RecoverSubscriptionEnd :execrows
 -- An end its source did not date, as its provider's record dates it: never
--- before the latest evidence the import held of it.
+-- before its start or its cancel's decision.
 UPDATE billing.subscriptions
 SET ended_at = sqlc.arg(ended_at)::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
-  AND ended_at <= sqlc.arg(ended_at)::timestamptz;
+  AND started_at <= sqlc.arg(ended_at)::timestamptz AND (canceled_at IS NULL OR canceled_at <= sqlc.arg(ended_at)::timestamptz);

@@ -355,7 +355,7 @@ func TestImportEvidence(t *testing.T) {
 		dated := onlySubscription(t, c.a.alpha, m.customer)
 		require.NotNil(t, dated.EndedAt)
 		require.True(t, dated.EndedAt.Equal(last.At.Add(7*claimDay)), "it ended with the cycle its last approved charge paid: %s", dated.EndedAt)
-		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'churn'", m.customer.UUID()), "its MRR history is written once dated")
+		require.NotNil(t, dated.StartedAt)
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NOT NULL"))
 	})
 

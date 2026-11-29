@@ -337,7 +337,7 @@ const recoverSubscriptionEnd = `-- name: RecoverSubscriptionEnd :execrows
 UPDATE billing.subscriptions
 SET ended_at = $1::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
-  AND ended_at <= $1::timestamptz
+  AND started_at <= $1::timestamptz AND (canceled_at IS NULL OR canceled_at <= $1::timestamptz)
 `
 
 type RecoverSubscriptionEndParams struct {
@@ -348,7 +348,7 @@ type RecoverSubscriptionEndParams struct {
 }
 
 // An end its source did not date, as its provider's record dates it: never
-// before the latest evidence the import held of it.
+// before its start or its cancel's decision.
 func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscriptionEndParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recoverSubscriptionEnd,
 		arg.EndedAt,
