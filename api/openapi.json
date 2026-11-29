@@ -14047,7 +14047,7 @@
           "merchant_config"
         ],
         "operationId": "ApprovePendingActions",
-        "description": "ApprovePendingActions makes each waiting system operation the params name the approver's request, recorded with its reason in the operations history: it runs under limited writes at once, is no longer held by held rebills, and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, approves.",
+        "description": "ApprovePendingActions makes each waiting system operation the params name the approver's request, recorded with its reason in the operations history: it runs under limited writes at once, is no longer held by held rebills, and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, needing what that route and each change's own route need.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -14096,7 +14096,9 @@
         "x-openrails-person": true,
         "x-openrails-errors": [
           "expected_count_mismatch",
+          "finding_not_actionable",
           "invalid_param",
+          "permission_required",
           "person_required",
           "resource_not_found",
           "service_unavailable"
@@ -14113,7 +14115,7 @@
           "merchant_config"
         ],
         "operationId": "DenyPendingActions",
-        "description": "DenyPendingActions cancels each operation the params name that never reached its provider, recorded with its reason in the operations history, as CancelProviderIntents does; one in flight, unknown, past its submission or a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, denies.",
+        "description": "DenyPendingActions cancels each operation the params name that never reached its provider, recorded with its reason in the operations history, as CancelProviderIntents does; one in flight, unknown, past its submission or a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun reports it and changes nothing. Proposals it names are dismissed with the reason, as DismissProposals does. Only a person signed in, or the in-process host, denies.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -14163,7 +14165,218 @@
         "x-openrails-errors": [
           "expected_count_mismatch",
           "invalid_param",
+          "permission_required",
           "person_required",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/access-report": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "StartAccessReport",
+        "description": "StartAccessReport replaces the merchant's access report with a new one, read in the background: every subscription live, unverified or canceled with access ahead, its provider read by id with the verifier's paced reads (an NMI schedule and its payments, a CCBill status read, a Stripe subscription; a Solana or OpenRails-charged one from the payments on chain or recorded). It writes nothing to a provider and changes no subscription: each end, and each access its provider's record does not cover, becomes a proposal the pending actions approve or deny.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:manage",
+          "root": "root:pending-actions:manage"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetAccessReport",
+        "description": "GetAccessReport is the merchant's access report as far as it has read: its status, each PSP's subscriptions and why a PSP went unread, and totals per verdict, the MRR its providers confirm and the MRR they do not, and the ends and access changes its proposals would make.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:read",
+          "root": "root:pending-actions:read"
+        },
+        "x-openrails-errors": [
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/merchant/access-report/lines": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ListAccessReportLines",
+        "description": "ListAccessReportLines pages the report's subscriptions in id order, each with what OpenRails records, what its provider says, the verdict and why, and the change its proposal would make; params narrow them to a verdict or a PSP.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "psp_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verdict",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "conflict",
+                "current",
+                "ended",
+                "legacy_claim",
+                "unread"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AccessReportLine"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:pending-actions:read",
+          "root": "root:pending-actions:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -14373,6 +14586,496 @@
   },
   "components": {
     "schemas": {
+      "AccessAmount": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ]
+      },
+      "AccessCharge": {
+        "type": "object",
+        "properties": {
+          "transaction_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "transaction_id",
+          "at",
+          "amount",
+          "currency"
+        ]
+      },
+      "AccessProvider": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "ccbill_status",
+              "nmi_schedule",
+              "none",
+              "recorded_charges",
+              "solana_chain",
+              "stripe_subscription"
+            ]
+          },
+          "object_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "read_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ended",
+              "live",
+              "unknown"
+            ]
+          },
+          "raw_status": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_charge_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paid_through": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_charge": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessCharge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "object_id",
+          "read_at",
+          "status",
+          "raw_status",
+          "next_charge_at",
+          "paid_through",
+          "last_charge"
+        ]
+      },
+      "AccessRecorded": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "awaiting_method",
+              "canceled",
+              "past_due",
+              "pending",
+              "unverified"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "import",
+              "provider"
+            ]
+          },
+          "access_through": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paid_through_claim": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end_claim": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider_ended_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_charge": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AccessCharge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "source",
+          "access_through",
+          "paid_through_claim",
+          "end_claim",
+          "provider_ended_at",
+          "last_charge"
+        ]
+      },
+      "AccessReport": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "running"
+            ]
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lines": {
+            "type": "integer"
+          },
+          "psps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessReportPSP"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/AccessReportTotals"
+          }
+        },
+        "required": [
+          "status",
+          "requested_by",
+          "started_at",
+          "completed_at",
+          "failure",
+          "lines",
+          "psps",
+          "totals"
+        ]
+      },
+      "AccessReportLine": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "psp_id": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "conflict",
+              "current",
+              "ended",
+              "legacy_claim",
+              "unread"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded": {
+            "$ref": "#/components/schemas/AccessRecorded"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AccessProvider"
+          },
+          "mrr": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "change": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "end",
+                  "shorten"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "access_ends_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "subscription_id",
+          "customer_id",
+          "psp_id",
+          "rail",
+          "verdict",
+          "reason",
+          "recorded",
+          "provider",
+          "mrr",
+          "currency",
+          "change",
+          "access_ends_at",
+          "proposal"
+        ]
+      },
+      "AccessReportPSP": {
+        "type": "object",
+        "properties": {
+          "psp_id": {
+            "type": "string"
+          },
+          "rail": {
+            "type": "string",
+            "enum": [
+              "ccbill",
+              "nmi",
+              "solana",
+              "stripe"
+            ]
+          },
+          "subscriptions": {
+            "type": "integer"
+          },
+          "unread": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "psp_id",
+          "rail",
+          "subscriptions",
+          "unread"
+        ]
+      },
+      "AccessReportTotals": {
+        "type": "object",
+        "properties": {
+          "verdicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessVerdictTotal"
+            }
+          },
+          "confirmed_mrr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAmount"
+            }
+          },
+          "unconfirmed_mrr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAmount"
+            }
+          },
+          "ends": {
+            "type": "integer"
+          },
+          "shortened": {
+            "type": "integer"
+          },
+          "access_lost_now": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "verdicts",
+          "confirmed_mrr",
+          "unconfirmed_mrr",
+          "ends",
+          "shortened",
+          "access_lost_now"
+        ]
+      },
       "AccessTenure": {
         "type": "object",
         "properties": {
@@ -14397,6 +15100,35 @@
         "required": [
           "as_of",
           "seconds"
+        ]
+      },
+      "AccessVerdictTotal": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "conflict",
+              "current",
+              "ended",
+              "legacy_claim",
+              "unread"
+            ]
+          },
+          "count": {
+            "type": "integer"
+          },
+          "mrr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessAmount"
+            }
+          }
+        },
+        "required": [
+          "verdict",
+          "count",
+          "mrr"
         ]
       },
       "AccountingSettings": {
@@ -25642,11 +26374,18 @@
             "items": {
               "$ref": "#/components/schemas/PendingAction"
             }
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProposalResult"
+            }
           }
         },
         "required": [
           "decided",
-          "skipped"
+          "skipped",
+          "proposals"
         ]
       },
       "PendingActionDecisionParams": {
@@ -25677,6 +26416,12 @@
                 "type": "null"
               }
             ]
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "reason": {
             "type": "string"

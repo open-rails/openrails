@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -60,12 +61,26 @@ func ListPendingActions(r *httprequest.Request) {
 }
 
 // ApprovePendingActions handles POST /v1/merchant/pending-actions/approve.
-func ApprovePendingActions(r *httprequest.Request) { decidePendingActions(r, forecast.Approve) }
+// Proposals it approves need what ApproveProposals and each change's own
+// route need, asked of can before anything runs.
+func ApprovePendingActions(can StaffCan) func(r *httprequest.Request) {
+	return func(r *httprequest.Request) { decidePendingActions(r, forecast.Approve, can) }
+}
 
 // DenyPendingActions handles POST /v1/merchant/pending-actions/deny.
-func DenyPendingActions(r *httprequest.Request) { decidePendingActions(r, forecast.Deny) }
+// Proposals it denies are dismissed, needing what DismissProposals needs.
+func DenyPendingActions(can StaffCan) func(r *httprequest.Request) {
+	return func(r *httprequest.Request) { decidePendingActions(r, forecast.Deny, can) }
+}
 
-func decidePendingActions(r *httprequest.Request, decision forecast.Decision) {
+// The proposal routes whose guard a pending-actions decision of proposals
+// meets.
+const (
+	approveProposalsRoute = "POST /v1/merchant/proposals/approve"
+	dismissProposalsRoute = "POST /v1/merchant/proposals/dismiss"
+)
+
+func decidePendingActions(r *httprequest.Request, decision forecast.Decision, can StaffCan) {
 	f, ok := forecaster(r)
 	if !ok {
 		return
@@ -74,9 +89,28 @@ func decidePendingActions(r *httprequest.Request, decision forecast.Decision) {
 	if !r.BindJSON(&params) {
 		return
 	}
+	by := forecast.Decider{Actor: personActor(r)}
+	if len(params.Proposals) > 0 && !params.DryRun {
+		route := approveProposalsRoute
+		if decision == forecast.Deny {
+			route = dismissProposalsRoute
+		}
+		if err := can(r, route, 1); err != nil {
+			refuseStaffCan(r, err)
+			return
+		}
+		if decision == forecast.Approve {
+			by.Authorize = changeAuthorizer(r, can)
+		}
+	}
 	ctx := destructive.BindAdmissions(r.Request.Context(), r.State.DestructiveAdmissions)
-	out, err := f.Decide(ctx, decision, params)
+	out, err := f.Decide(ctx, decision, params, by)
 	if err != nil {
+		var refused staffCanRefusal
+		if errors.As(err, &refused) {
+			refuseStaffCan(r, refused.err)
+			return
+		}
 		writeRefusal(r, err, "decide pending actions failed")
 		return
 	}

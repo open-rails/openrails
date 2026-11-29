@@ -252,14 +252,17 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 	return result, err
 }
 
-// cancelTarget is the subscription a change cancels, or whose provider
-// schedule it stops.
+// cancelTarget is the subscription a change cancels (a correction ending
+// it included), or whose provider schedule it stops.
 func cancelTarget(c *reconcile.Change) (uuid.UUID, bool) {
 	if d := c.Apply.Decide; d != nil && d.Decision.Kind == reconcile.TransitionCancel {
 		return d.SubscriptionID, true
 	}
 	if stop := c.Apply.CancelSchedule; stop != nil {
 		return stop.SubscriptionID, true
+	}
+	if co := c.Apply.Correct; co != nil && co.End != nil && co.End.Kind == reconcile.TransitionCancel {
+		return co.SubscriptionID, true
 	}
 	return uuid.Nil, false
 }

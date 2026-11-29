@@ -11,6 +11,45 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// The merchant's access reconcile report: one read of its live and unverified subscriptions' providers, page by page from (after_psp_id, after_subscription_id). A new report replaces it.
+type BillingAccessReport struct {
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	Status      string
+	RequestedBy string
+	// The instant the report considers: subscriptions live then, or canceled with access ahead of it.
+	StartedAt   time.Time
+	CompletedAt *time.Time
+	Failure     *string
+	AfterPspID  *uuid.UUID
+	// The last subscription read, in (psp_id, id) order; NULL before the first page.
+	AfterSubscriptionID *uuid.UUID
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// One subscription of an access report: what OpenRails records (recorded), what its provider's read says (provider, read at read_at; NULL when none was made), the verdict, and the change a person would approve (end the subscription, or shorten its access to access_ends_at) with its proposal. Deleted with its report.
+type BillingAccessReportLine struct {
+	MerchantID     uuid.UUID
+	ReportID       uuid.UUID
+	SubscriptionID uuid.UUID
+	CustomerID     uuid.UUID
+	PspID          uuid.UUID
+	Rail           string
+	// current: the provider confirms its access now; ended: the provider ended it; conflict: the provider records less than OpenRails does, and wins; legacy_claim: only OpenRails' record (an import's) holds its access; unread: its PSP was not read.
+	Verdict  string
+	Reason   string
+	Recorded []byte
+	Provider []byte
+	// What the subscription adds to MRR, in currency, when the report read it; NULL when it adds none.
+	Mrr          *int64
+	Currency     *string
+	Change       *string
+	AccessEndsAt *time.Time
+	ProposalID   *uuid.UUID
+	ReadAt       *time.Time
+}
+
 // One row per prepaid customer balance and per customer and currency with a running charge: when its balance is next looked at (a low line, the run-out, a credit lot lapse or the next 00:00 UTC, whichever is first) and what the last look found, including the lines a change is judged against. Its look job is queued by the change that crosses a line and for next_check_at; the billing pass looks at one whose job failed. Derived from the balance, the running charges and the billing mode; an arrears customer with no running charge has none.
 type BillingBalanceWatch struct {
 	MerchantID uuid.UUID

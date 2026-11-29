@@ -1184,8 +1184,16 @@ export const billingAdminMessages = {
   "Controls changed": "Controls changed",
   "Load the merchant's controls": "Load the merchant's controls",
   "Pending actions": "Pending actions",
-  "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.":
-    "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.",
+  "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
+    "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
+  "Access report": "Access report",
+  "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.":
+    "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.",
+  "No access report has run for this merchant.":
+    "No access report has run for this merchant.",
+  "Proposed changes": "Proposed changes",
+  "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.":
+    "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",

@@ -100,6 +100,11 @@ export const coreNav: AdminNavItem[] = [
         path: "/ops/pending-actions",
         useVisible: usePendingActions,
       },
+      {
+        title: "Access report",
+        path: "/ops/access-report",
+        useVisible: usePendingActions,
+      },
       { title: "Signals", path: "/ops/signals", useVisible: useMetrics },
       {
         title: "Proposals",
