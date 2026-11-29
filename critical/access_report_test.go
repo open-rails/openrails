@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -52,6 +54,17 @@ func verdictCount(r *billing.AccessReport, v billing.AccessVerdict) int {
 		}
 	}
 	return 0
+}
+
+// jobsQuiet waits until no job is due or running: what the import and the
+// fleet's start queued has run.
+func jobsQuiet(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+			rivertype.JobStateRetryable, rivertype.JobStateRunning))
+		return err == nil && len(jobs.Jobs) == 0
+	}, 30*time.Second, 50*time.Millisecond, "the fleet settles")
 }
 
 // rowImage is what a report must leave of a subscription: its state and
@@ -129,6 +142,7 @@ func TestAccessReport(t *testing.T) {
 
 		fleet := quietFleet(t, c.a.world)
 		catchUpsSettled(t, fleet)
+		jobsQuiet(t, fleet)
 		mid := c.a.alpha.MerchantID().UUID()
 		before := rowImages(t, c.a.world, mid)
 		intents := c.count(t, "provider_intents", "true")
