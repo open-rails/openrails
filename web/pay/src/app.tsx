@@ -175,7 +175,7 @@ function Shell({
       </header>
       {children}
       <footer>
-        <a href="https://openrails.dev" target="_blank" rel="noreferrer">
+        <a href="https://openrails.app" target="_blank" rel="noreferrer">
           Powered by OpenRails
         </a>
       </footer>
