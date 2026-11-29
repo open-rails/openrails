@@ -35,6 +35,7 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 	if sub.CancelType != nil {
 		s.CancelKind = cancelKindOf(*sub.CancelType)
 	}
+	s.ProviderEnded = sub.ProviderEndedAt != nil
 	return s
 }
 
@@ -120,6 +121,8 @@ func cancelKindOf(t models.CancelType) lifecycle.CancelKind {
 		return lifecycle.CancelProvider
 	case models.CancelTypeAbandoned:
 		return lifecycle.CancelAbandoned
+	case models.CancelTypeUnknown:
+		return lifecycle.CancelUnknown
 	default:
 		return lifecycle.CancelKind(t)
 	}

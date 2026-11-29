@@ -33,6 +33,9 @@ type DeclaredBilling struct {
 	PSPCustomers  []DeclaredPSPCustomer  `json:"psp_customers,omitempty"`
 	Subscriptions []DeclaredSubscription `json:"subscriptions,omitempty"`
 	Transactions  []DeclaredTransaction  `json:"transactions,omitempty"`
+	// TransactionRefs are provider transactions known only by id, read from
+	// the provider after the import.
+	TransactionRefs []DeclaredTransactionRef `json:"transaction_refs,omitempty"`
 	// AdminGrants are comped access windows with no payment behind them.
 	// Re-declarations reconcile imported grants at AsOf; removal is explicit.
 	AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
@@ -158,14 +161,17 @@ type DeclaredPaymentMethod struct {
 	PSP             PSPRef `json:"psp,omitzero"`
 	RailCustomerRef string `json:"rail_customer_ref"`
 	RailMethodRef   string `json:"rail_method_ref"`
-	// RecurringTransactionID is the account-scoped NMI transaction reference
-	// for an existing recurring stored-card agreement. When omitted, import
-	// takes the first approved sale of the method's NMI schedule (its
-	// recurring signup). It never replaces an already captured reference.
+	// RecurringTransactionID is the NMI transaction the source says stored
+	// the card for its recurring agreement; when omitted, the first approved
+	// sale of the method's NMI schedule. A mandate cites it only once NMI's
+	// record shows an approved customer-initiated charge on this vault. It
+	// never replaces an already captured reference.
 	RecurringTransactionID string `json:"recurring_transaction_id,omitempty"`
 	// Card is the stored card's display facts, as the provider reported them.
-	Card      *CardDetails `json:"card,omitempty"`
-	CreatedAt time.Time    `json:"created_at,omitempty"`
+	Card *CardDetails `json:"card,omitempty"`
+	// CreatedAt is when the source stored the card; omitted, the card is
+	// dated when OpenRails recorded it.
+	CreatedAt time.Time `json:"created_at,omitempty"`
 }
 
 // DeclaredPSPCustomer is a customer's customer object at one PSP (a Stripe
@@ -188,19 +194,33 @@ type PaymentMethodRef struct {
 	RailMethodRef   string `json:"rail_method_ref"`
 }
 
-// CancelEvidence is explicit, settled cancel history. Kind is "" (none),
-// "user_canceled", "chargeback" or "provider_terminated". The subscription's
-// MRR ends at its PaidThrough, though At came later; a chargeback's or a
-// provider's termination at At when that came first; without PaidThrough, at At.
-type CancelEvidence struct {
-	Kind string    `json:"kind,omitempty"`
-	At   time.Time `json:"at,omitempty"`
-	// ScheduleLive means the provider-side recurring schedule was not confirmed
-	// dead at AsOf; rails that delete remotely schedule the deferred delete.
-	ScheduleLive bool `json:"schedule_live,omitempty"`
+// EndReason is why a declared subscription ended, as its source recorded it.
+type EndReason string
+
+const (
+	EndUserCanceled  EndReason = "user_canceled"
+	EndChargeback    EndReason = "chargeback"
+	EndPaymentFailed EndReason = "payment_failed"
+	// EndUnknown: the source recorded the end, not why. The provider's
+	// records refine it where they can.
+	EndUnknown EndReason = "unknown"
+)
+
+// DeclaredEnd is a subscription's end as its source recorded it. At is when
+// access ends or ended. CanceledAt is when the cancel was decided, nil when
+// the source did not record it, never after AsOf. ScheduleLive: the
+// provider's schedule was not confirmed dead at AsOf, so the end is a claim a
+// read of the provider settles; nothing is stopped at the provider.
+type DeclaredEnd struct {
+	At           time.Time  `json:"at"`
+	Reason       EndReason  `json:"reason"`
+	CanceledAt   *time.Time `json:"canceled_at,omitempty"`
+	ScheduleLive bool       `json:"schedule_live,omitempty"`
 }
 
-// DunningEvidence is the host's dunning state at AsOf.
+// DunningEvidence is the host's dunning state at AsOf. NextRetryAt is the
+// source's planned retry and is not read: OpenRails schedules the next
+// attempt by the merchant's dunning policy from Retries and LastRetryAt.
 type DunningEvidence struct {
 	Retries      int        `json:"retries"`
 	LastRetryAt  *time.Time `json:"last_retry_at,omitempty"`
@@ -208,11 +228,11 @@ type DunningEvidence struct {
 	ScheduleLive bool       `json:"schedule_live"`
 }
 
-// DeclaredTransaction is one provider receipt, including charges and refunds.
-// Amount is in the currency's native units (micros for USD), and must be a
-// whole number of the provider's minor unit. An approved NMI or CCBill charge
-// names the provider's own transaction id (digits only); one with no amount
-// is looked up at the provider by that id after the import.
+// DeclaredTransaction is one provider receipt whose facts the source holds,
+// including charges and refunds. Amount is in the currency's native units
+// (micros for USD), and must be a whole number of the provider's minor unit.
+// An NMI or CCBill charge names the provider's own transaction id (digits
+// only). A charge known only by its id is a DeclaredTransactionRef.
 type DeclaredTransaction struct {
 	// SourceID requests a receipt outcome independently of the subscription (NMI).
 	SourceID string `json:"source_id,omitempty"`
@@ -240,10 +260,15 @@ type DeclaredSubscription struct {
 	RailSubscriptionID string     `json:"rail_subscription_id"`
 	// PSP is the merchant account owning this subscription at the provider;
 	// falls back to DefaultPSP.
-	PSP           PSPRef            `json:"psp,omitzero"`
-	StartedAt     time.Time         `json:"started_at"`
-	PaidThrough   *time.Time        `json:"paid_through,omitempty"`
-	Cancel        CancelEvidence    `json:"cancel,omitempty"`
+	PSP       PSPRef    `json:"psp,omitzero"`
+	StartedAt time.Time `json:"started_at"`
+	// PaidThrough is when the paid period ends. Unless a declared approved
+	// charge paid the cycle before it, it is the source's claim: the
+	// subscription lands unverified, its access kept, until a read of its
+	// provider confirms or corrects it.
+	PaidThrough *time.Time `json:"paid_through,omitempty"`
+	// End is the subscription's end, when the source recorded one.
+	End           *DeclaredEnd      `json:"end,omitempty"`
 	Dunning       *DunningEvidence  `json:"dunning,omitempty"`
 	PaymentMethod *PaymentMethodRef `json:"payment_method,omitempty"`
 	// AcceptedSchedule is required for a live imported NMI/CCBill schedule.
@@ -252,6 +277,18 @@ type DeclaredSubscription struct {
 	AcceptedSchedule *DeclaredProviderSchedule `json:"accepted_schedule,omitempty"`
 	// Evidence is the host's verbatim legacy payload, stored for forensics.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
+}
+
+// DeclaredTransactionRef is a provider transaction the source knows only by
+// its id and customer. Its provider's record gives its amount, date, outcome
+// and the subscription it belongs to; an approved charge no imported
+// subscription holds is recorded as the customer's payment, with no access.
+// NMI only.
+type DeclaredTransactionRef struct {
+	SourceID      string     `json:"source_id,omitempty"`
+	Customer      CustomerID `json:"customer"`
+	PSP           PSPRef     `json:"psp,omitzero"`
+	TransactionID string     `json:"transaction_id"`
 }
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider

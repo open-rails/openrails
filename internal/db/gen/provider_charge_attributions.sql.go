@@ -43,7 +43,7 @@ func (q *Queries) DeferChargeAttribution(ctx context.Context, arg DeferChargeAtt
 }
 
 const getChargeAttribution = `-- name: GetChargeAttribution :one
-SELECT merchant_id, psp_id, transaction_id, customer_id, subscription_id, declared_at, status, attempts, next_attempt_at, payment_id, resolved_at, reason, created_at, updated_at FROM billing.provider_charge_attributions
+SELECT merchant_id, psp_id, transaction_id, customer_id, subscription_id, declared_at, status, attempts, next_attempt_at, payment_id, resolved_at, reason, created_at, updated_at, mandate_id FROM billing.provider_charge_attributions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND transaction_id = $3::text
 `
 
@@ -71,17 +71,20 @@ func (q *Queries) GetChargeAttribution(ctx context.Context, arg GetChargeAttribu
 		&i.Reason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MandateID,
 	)
 	return i, err
 }
 
 const insertChargeAttribution = `-- name: InsertChargeAttribution :execrows
-INSERT INTO billing.provider_charge_attributions (merchant_id, psp_id, transaction_id, customer_id, subscription_id, declared_at,
+INSERT INTO billing.provider_charge_attributions (merchant_id, psp_id, transaction_id, customer_id, subscription_id, mandate_id, declared_at,
     status, attempts, next_attempt_at, created_at, updated_at)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid,
-    $5::uuid, $6::timestamptz, 'pending', 0, $7::timestamptz,
-    $7::timestamptz, $7::timestamptz)
-ON CONFLICT (merchant_id, psp_id, transaction_id) DO NOTHING
+    $5::uuid, $6::uuid, $7::timestamptz, 'pending', 0, $8::timestamptz,
+    $8::timestamptz, $8::timestamptz)
+ON CONFLICT (merchant_id, psp_id, transaction_id) DO UPDATE
+SET mandate_id = EXCLUDED.mandate_id, updated_at = EXCLUDED.updated_at
+WHERE provider_charge_attributions.status = 'pending' AND provider_charge_attributions.mandate_id IS NULL AND EXCLUDED.mandate_id IS NOT NULL
 `
 
 type InsertChargeAttributionParams struct {
@@ -89,13 +92,16 @@ type InsertChargeAttributionParams struct {
 	PspID          uuid.UUID
 	TransactionID  string
 	CustomerID     uuid.UUID
-	SubscriptionID uuid.UUID
+	SubscriptionID *uuid.UUID
+	MandateID      *uuid.UUID
 	DeclaredAt     *time.Time
 	Now            time.Time
 }
 
-// A declared provider charge the import could not record, once per provider
-// transaction. A replay changes nothing.
+// A declared provider transaction to read, once per provider transaction:
+// of its declared subscription, or of the customer alone until its
+// provider's record names one. A replay changes nothing but naming the
+// mandate a pending one may anchor.
 func (q *Queries) InsertChargeAttribution(ctx context.Context, arg InsertChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertChargeAttribution,
 		arg.MerchantID,
@@ -103,6 +109,7 @@ func (q *Queries) InsertChargeAttribution(ctx context.Context, arg InsertChargeA
 		arg.TransactionID,
 		arg.CustomerID,
 		arg.SubscriptionID,
+		arg.MandateID,
 		arg.DeclaredAt,
 		arg.Now,
 	)
@@ -113,7 +120,7 @@ func (q *Queries) InsertChargeAttribution(ctx context.Context, arg InsertChargeA
 }
 
 const listChargeAttributionsByTransaction = `-- name: ListChargeAttributionsByTransaction :many
-SELECT merchant_id, psp_id, transaction_id, customer_id, subscription_id, declared_at, status, attempts, next_attempt_at, payment_id, resolved_at, reason, created_at, updated_at FROM billing.provider_charge_attributions
+SELECT merchant_id, psp_id, transaction_id, customer_id, subscription_id, declared_at, status, attempts, next_attempt_at, payment_id, resolved_at, reason, created_at, updated_at, mandate_id FROM billing.provider_charge_attributions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND transaction_id = ANY($3::text[])
 ORDER BY transaction_id
@@ -157,6 +164,7 @@ func (q *Queries) ListChargeAttributionsByTransaction(ctx context.Context, arg L
 			&i.Reason,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MandateID,
 		); err != nil {
 			return nil, err
 		}
@@ -201,25 +209,28 @@ func (q *Queries) MarkChargeAttributionUnresolvable(ctx context.Context, arg Mar
 
 const resolveChargeAttribution = `-- name: ResolveChargeAttribution :execrows
 UPDATE billing.provider_charge_attributions
-SET status = 'resolved', payment_id = $1::uuid, next_attempt_at = NULL, resolved_at = $2::timestamptz,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND psp_id = $4::uuid AND transaction_id = $5::text
+SET status = 'resolved', payment_id = $1::uuid, subscription_id = COALESCE(subscription_id, $2::uuid),
+    next_attempt_at = NULL, resolved_at = $3::timestamptz, updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND psp_id = $5::uuid AND transaction_id = $6::text
   AND status IN ('pending', 'unresolvable')
 `
 
 type ResolveChargeAttributionParams struct {
-	PaymentID     uuid.UUID
-	Now           time.Time
-	MerchantID    uuid.UUID
-	PspID         uuid.UUID
-	TransactionID string
+	PaymentID      uuid.UUID
+	SubscriptionID *uuid.UUID
+	Now            time.Time
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	TransactionID  string
 }
 
 // The attributed charge is recorded as this payment, even one already given up
-// as unresolvable (a provider pull read it after all).
+// as unresolvable (a provider pull read it after all), on the subscription its
+// provider's record names when it was declared by id.
 func (q *Queries) ResolveChargeAttribution(ctx context.Context, arg ResolveChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveChargeAttribution,
 		arg.PaymentID,
+		arg.SubscriptionID,
 		arg.Now,
 		arg.MerchantID,
 		arg.PspID,

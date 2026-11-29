@@ -95,6 +95,11 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if sub.Status != models.StatusUnverified {
 			return false, nil
 		}
+		// A live schedule confirms no paid-through its source only claimed:
+		// the claim's settlement reads the provider's payments.
+		if claimed, err := claimedPaidThrough(ctx, database.Gen(ctx), sub); err != nil || claimed {
+			return false, err
+		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionAwaitMethod:
@@ -149,8 +154,8 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		switch {
 		case d.RemoteGone && d.Declared:
 			// A host's book saying it ended is no provider's word: a lapse,
-			// which a later charge restores.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: true}
+			// which a later charge restores, of the reason the book recorded.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: true, Kind: d.DeclaredKind}
 			if d.KeepsPaidTime && d.PaidThrough != nil {
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
@@ -166,8 +171,9 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		case d.RemoteGone:
 			// The schedule ended (NMI), or only its rebilling (a CCBill
 			// cancellation): paid time is kept, through the provider's own
-			// paid-through when it states one. A stopped rebill is a lapse.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime}
+			// paid-through when it states one. A stopped rebill is a lapse
+			// unless the provider says whose cancel it was.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime, Kind: d.ProviderKind}
 			if d.KeepsPaidTime && d.PaidThrough != nil {
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
@@ -316,6 +322,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
 			feedback := "provider-confirmed: " + d.Reason
 			cur.CancelFeedback = &feedback
+			// The cancel was decided when the provider says, not when it was read.
+			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
+				decided := at.UTC()
+				cur.CanceledAt = &decided
+			}
 		}
 		if err := repo.UpdateAt(ctx, cur, now); err != nil {
 			if errors.Is(err, subscriptions.ErrSubscriptionMoved) {

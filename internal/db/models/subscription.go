@@ -44,6 +44,7 @@ const (
 	CancelTypeUpgrade    CancelType = "upgrade"    // Superseded by a tier upgrade
 	CancelTypeProvider   CancelType = "provider"   // The provider confirmed it ended
 	CancelTypeAbandoned  CancelType = "abandoned"  // Its first payment never completed
+	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
 // CancelFinal reports a canceled subscription no resume undoes: a merchant's
@@ -67,13 +68,25 @@ func (s *Subscription) CancelFinal() bool {
 }
 
 // Terminal reports whether a cancel of this kind is final: no renewal
-// revives it. A lapse (expired) and an upgrade are not.
+// revives it. A lapse (expired), an end of unknown reason and an upgrade are
+// not.
 func (c CancelType) Terminal() bool {
 	switch c {
 	case CancelTypeChargeback, CancelTypeUser, CancelTypeMerchant, CancelTypeProvider, CancelTypeAbandoned:
 		return true
 	}
 	return false
+}
+
+// TerminalUnder is Terminal for a subscription collected under policy: a
+// member's cancel on a schedule the provider charges (Stripe, CCBill) is the
+// provider's to undo, and its later charge restores it, unless OpenRails
+// ended it there (ProviderEndedAt).
+func (c CancelType) TerminalUnder(policy CollectionPolicy) bool {
+	if c == CancelTypeUser && policy == CollectionPolicyProvider {
+		return false
+	}
+	return c.Terminal()
 }
 
 type Subscription struct {

@@ -49,7 +49,7 @@ func churnByPSP(t *testing.T) {
 		}
 		end := to
 		return billing.DeclaredSubscription{SourceID: fmt.Sprintf("stint-%d", n), Customer: customer, Price: price, Rail: rail, RailSubscriptionID: ref,
-			StartedAt: from, PaidThrough: &end, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: to}}
+			StartedAt: from, PaidThrough: &end, End: declaredEnd("user_canceled", &end, end, false)}
 	}
 	pass := func(psp string, customers []billing.CustomerID, subs ...billing.DeclaredSubscription) {
 		t.Helper()

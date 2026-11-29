@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -232,6 +233,11 @@ type Decision struct {
 	// PaidThrough when the provider states it.
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
+	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
+	// provider states and its decision's date: a CCBill cancellation is its
+	// member's. "" and nil when it states none.
+	ProviderKind       lifecycle.CancelKind
+	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
 	// at or after the lapsed period end: successes become missing payments,
 	// declines are attempts. Populated whenever a snapshot was consulted,
@@ -267,6 +273,9 @@ type Decision struct {
 	// dunning evidence is a decline fact, and replayed history sends no
 	// customer notices.
 	Declared bool
+	// DeclaredKind is the reason a declared book recorded for the end it
+	// declares, "" for none.
+	DeclaredKind lifecycle.CancelKind
 	// ReadAt is when the provider read the decision rests on was made; zero
 	// for a declared book or first-party evidence, which rest on what
 	// OpenRails knows of the PSP.
@@ -624,7 +633,8 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 					paid = end
 				}
 			}
-			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling"})
+			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
+				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
 		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
 	}

@@ -20,7 +20,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // FindingTransactionUnverified is a declared provider charge OpenRails
@@ -71,7 +76,9 @@ func chargeAttributions(ctx context.Context, q *gen.Queries, merchantID, pspID u
 			return nil, err
 		}
 		for _, r := range rows {
-			out[r.TransactionID] = r.SubscriptionID
+			if r.SubscriptionID != nil {
+				out[r.TransactionID] = *r.SubscriptionID
+			}
 		}
 		ids = ids[n:]
 	}
@@ -171,6 +178,7 @@ func ResolveChargeAttributions(ctx context.Context, database *db.DB, merchantID 
 			}
 			continue
 		}
+		schedules := cachedSchedules(client)
 		for len(pending) > 0 {
 			n := min(len(pending), nmi.MaxQueryIDs)
 			ids := make([]string, n)
@@ -185,7 +193,7 @@ func ResolveChargeAttributions(ctx context.Context, database *db.DB, merchantID 
 				}
 				break
 			}
-			if err := resolveAttributions(ctx, database, pending[:n], report, now, &res); err != nil {
+			if err := resolveAttributions(ctx, database, pending[:n], report, schedules, now, &res); err != nil {
 				return res, err
 			}
 			pending = pending[n:]
@@ -253,7 +261,7 @@ func unresolvableAttribution(ctx context.Context, q *gen.Queries, r gen.BillingP
 		return err
 	}
 	res.Unresolvable++
-	return RecordUnverifiedTransaction(ctx, q, r.MerchantID, r.PspID, r.TransactionID, &r.SubscriptionID, reason)
+	return RecordUnverifiedTransaction(ctx, q, r.MerchantID, r.PspID, r.TransactionID, r.SubscriptionID, reason)
 }
 
 func deferAttributions(ctx context.Context, q *gen.Queries, rows []gen.BillingProviderChargeAttribution, next, now time.Time, res *AttributionResult) error {
@@ -266,18 +274,29 @@ func deferAttributions(ctx context.Context, q *gen.Queries, rows []gen.BillingPr
 	return nil
 }
 
-// resolveAttributions records one read's transactions.
-func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.BillingProviderChargeAttribution, report nmi.TransactionReport, now time.Time, res *AttributionResult) error {
+// resolveAttributions records one read's transactions: each approved
+// charge on the subscription its book declared, else the one NMI's record
+// names, else as the customer's payment with no access; and each mandate a
+// charge would anchor, once NMI's record shows it stored the card.
+func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.BillingProviderChargeAttribution, report nmi.TransactionReport, schedules scheduleReader, now time.Time, res *AttributionResult) error {
 	found := map[string]nmi.QueryTransaction{}
 	for _, t := range report.Transactions {
 		found[strings.TrimSpace(t.TransactionID)] = t
 	}
 	q := database.Gen(ctx)
 	for _, r := range rows {
-		unresolvable := func(reason string) error { return unresolvableAttribution(ctx, q, r, reason, now, res) }
+		anchorSettled := false
+		unresolvable := func(reason string) error {
+			if r.MandateID != nil && !anchorSettled {
+				if err := refuseMandateAnchor(ctx, q, r, reason); err != nil {
+					return err
+				}
+			}
+			return unresolvableAttribution(ctx, q, r, reason, now, res)
+		}
 		t, ok := found[r.TransactionID]
 		if !ok {
-			if r.DeclaredAt != nil && now.Sub(*r.DeclaredAt) < attributionIndexLag {
+			if r.DeclaredAt != nil && now.Sub(*r.DeclaredAt) < attributionIndexLag || r.DeclaredAt == nil && now.Sub(r.CreatedAt) < attributionIndexLag {
 				if err := deferAttributions(ctx, q, []gen.BillingProviderChargeAttribution{r}, now.Add(time.Hour), now, res); err != nil {
 					return err
 				}
@@ -294,16 +313,16 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 			}
 			continue
 		}
-		charge := chargeAction(t)
+		sale := chargeAction(t)
 		reason := ""
 		switch {
-		case charge == nil:
+		case sale == nil:
 			reason = "the provider's transaction is not a sale"
-		case charge.Type == TransactionTypeVoid:
+		case sale.Type == TransactionTypeVoid:
 			reason = "the provider voided this sale"
-		case !charge.Success:
+		case !sale.Success:
 			reason = "the provider declined this charge"
-		case !charge.positive():
+		case !sale.positive():
 			reason = "the provider's sale has no amount"
 		}
 		if reason != "" {
@@ -312,39 +331,65 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 			}
 			continue
 		}
-		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, r.SubscriptionID)
+		sub, why, err := attributedSubscription(ctx, database, r, t, schedules)
 		if err != nil {
 			return err
 		}
-		if sub.PspID != r.PspID || sub.CustomerID != r.CustomerID {
-			if err := unresolvable("the declared subscription belongs to another account"); err != nil {
+		if why != "" {
+			if err := unresolvable(why); err != nil {
 				return err
 			}
 			continue
 		}
-		charge.SubscriptionID = sub.RailSubscriptionID
-		_, err = backfillSubscriptionPayments(ctx, database, sub, []RemoteTransaction{*charge}, now, declaredImportLookback)
-		var unplaced *UnresolvedReceiptError
-		if errors.As(err, &unplaced) {
-			if err := unresolvable("no accepted bill holds it: " + unplaced.Err.Error()); err != nil {
+		if r.MandateID != nil {
+			if err := settleMandateAnchor(ctx, q, r, t, sale); err != nil {
 				return err
 			}
-			continue
+			anchorSettled = true
 		}
-		if err != nil {
-			return fmt.Errorf("record attributed charge %s: %w", r.TransactionID, err)
+		var placed *uuid.UUID
+		if sub == nil {
+			// No imported subscription holds it: the customer's payment.
+			if err := recordCustomerPayment(ctx, database, r, sale, now); err != nil {
+				if errors.Is(err, observed.ErrConflict) || db.IsUniqueViolation(err) {
+					if err := unresolvable("the provider transaction is already recorded with other facts"); err != nil {
+						return err
+					}
+					continue
+				}
+				return fmt.Errorf("record the customer's charge %s: %w", r.TransactionID, err)
+			}
+		} else {
+			sale.SubscriptionID = sub.RailSubscriptionID
+			_, err = backfillSubscriptionPayments(ctx, database, sub, []RemoteTransaction{*sale}, now, declaredImportLookback)
+			var unplaced *UnresolvedReceiptError
+			if errors.As(err, &unplaced) {
+				if err := unresolvable("no accepted bill holds it: " + unplaced.Err.Error()); err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("record attributed charge %s: %w", r.TransactionID, err)
+			}
+			placed = &sub.ID
 		}
-		rail := string(sub.Rail)
+		rail := string(models.RailNMI)
 		payment, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: r.MerchantID, PspID: &r.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: r.TransactionID})
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			if err := unresolvable("no payment could be recorded for it"); err != nil {
+			if err := unresolvableAttribution(ctx, q, r, "no payment could be recorded for it", now, res); err != nil {
 				return err
 			}
 		case err != nil:
 			return err
+		case payment.CustomerID != r.CustomerID:
+			if err := unresolvableAttribution(ctx, q, r, "the provider transaction is another customer's payment", now, res); err != nil {
+				return err
+			}
 		default:
-			if _, err := q.ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: r.MerchantID, PspID: r.PspID, TransactionID: r.TransactionID, PaymentID: payment.ID, Now: now}); err != nil {
+			if _, err := q.ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: r.MerchantID, PspID: r.PspID, TransactionID: r.TransactionID,
+				PaymentID: payment.ID, SubscriptionID: placed, Now: now}); err != nil {
 				return err
 			}
 			res.Resolved++
@@ -352,3 +397,201 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 	}
 	return nil
 }
+
+// scheduleReader reads NMI's recurring record of schedules by id.
+type scheduleReader func(ctx context.Context, ids []string) (map[string]nmi.ScheduleRecord, error)
+
+// cachedSchedules reads each schedule once per pass, nmi.MaxQueryIDs a
+// request.
+func cachedSchedules(client *nmi.NMIClient) scheduleReader {
+	seen := map[string]nmi.ScheduleRecord{}
+	read := map[string]bool{}
+	return func(ctx context.Context, ids []string) (map[string]nmi.ScheduleRecord, error) {
+		var missing []string
+		for _, id := range ids {
+			if !read[id] {
+				missing = append(missing, id)
+			}
+		}
+		for len(missing) > 0 {
+			n := min(len(missing), nmi.MaxQueryIDs)
+			records, err := client.ReadSchedules(ctx, missing[:n])
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range missing[:n] {
+				read[id] = true
+				if rec, ok := records[id]; ok {
+					seen[id] = rec
+				}
+			}
+			missing = missing[n:]
+		}
+		out := make(map[string]nmi.ScheduleRecord, len(ids))
+		for _, id := range ids {
+			if rec, ok := seen[id]; ok {
+				out[id] = rec
+			}
+		}
+		return out, nil
+	}
+}
+
+// attributedSubscription is the subscription a charge belongs to: among the
+// customer's on the PSP, the schedule whose order id the charge carries (NMI
+// names no schedule on a charge; a rebill inherits the order id its schedule
+// was signed up with), which wins over the book's; else the one its book
+// declared; else the customer's one subscription billing its vault; nil for
+// none. why says a declared subscription of another account.
+func attributedSubscription(ctx context.Context, database *db.DB, r gen.BillingProviderChargeAttribution, t nmi.QueryTransaction, schedules scheduleReader) (*models.Subscription, string, error) {
+	repo := subscriptions.NewSubscriptionRepo(database)
+	var declared *models.Subscription
+	if r.SubscriptionID != nil {
+		sub, err := repo.GetByID(ctx, *r.SubscriptionID)
+		if err != nil {
+			return nil, "", err
+		}
+		if sub.PspID != r.PspID || sub.CustomerID != r.CustomerID {
+			return nil, "the declared subscription belongs to another account", nil
+		}
+		declared = sub
+	}
+	q := database.Gen(ctx)
+	if order := strings.TrimSpace(t.OrderID); order != "" {
+		rows, err := q.ListCustomerNMISchedules(ctx, gen.ListCustomerNMISchedulesParams{MerchantID: r.MerchantID, CustomerID: r.CustomerID, PspID: r.PspID})
+		if err != nil {
+			return nil, "", err
+		}
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.ID.String() == order {
+				sub, err := repo.GetByID(ctx, row.ID)
+				return sub, "", err
+			}
+			if row.RailSubscriptionID != nil {
+				ids = append(ids, *row.RailSubscriptionID)
+			}
+		}
+		if len(ids) > 0 && schedules != nil {
+			records, err := schedules(ctx, ids)
+			if err != nil {
+				return nil, "", err
+			}
+			var match *uuid.UUID
+			for _, row := range rows {
+				if row.RailSubscriptionID == nil || strings.TrimSpace(records[*row.RailSubscriptionID].OrderID) != order {
+					continue
+				}
+				if match != nil {
+					match = nil
+					break
+				}
+				id := row.ID
+				match = &id
+			}
+			if match != nil {
+				sub, err := repo.GetByID(ctx, *match)
+				return sub, "", err
+			}
+		}
+	}
+	// The provider names none: the book's attachment stands.
+	if declared != nil {
+		return declared, "", nil
+	}
+	vault := t.Vault()
+	if vault == "" {
+		return nil, "", nil
+	}
+	ids, err := q.ListCustomerSubscriptionsOnVault(ctx, gen.ListCustomerSubscriptionsOnVaultParams{MerchantID: r.MerchantID, CustomerID: r.CustomerID, PspID: r.PspID, Vault: vault})
+	if err != nil || len(ids) != 1 {
+		return nil, "", err
+	}
+	sub, err := repo.GetByID(ctx, ids[0])
+	return sub, "", err
+}
+
+// customerPaymentSource is a charge known by id that no subscription holds:
+// the import's historical payment of its customer.
+const customerPaymentSource = "import_payment"
+
+// recordCustomerPayment records an approved charge as its customer's
+// payment, with no subscription and no access, as a historical payment is:
+// one transaction, taking the import's locks in its order.
+func recordCustomerPayment(ctx context.Context, database *db.DB, r gen.BillingProviderChargeAttribution, sale *RemoteTransaction, now time.Time) error {
+	currency := moneyutil.NormalizeCurrency(sale.Currency)
+	amount, err := sale.nativeIn(currency)
+	if err != nil {
+		return err
+	}
+	at := sale.OccurredAt.UTC()
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := database.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: r.MerchantID, ID: r.CustomerID}); err != nil {
+			return err
+		}
+		if err := q.LockProviderBillIdentity(ctx, gen.LockProviderBillIdentityParams{MerchantID: r.MerchantID.String(), PspID: r.PspID.String(), SourceKind: customerPaymentSource, SourceKey: r.TransactionID}); err != nil {
+			return err
+		}
+		rail := string(models.RailNMI)
+		if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: r.MerchantID, PspID: &r.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: r.TransactionID}); err == nil {
+			return nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		_, err := observed.Record(ctx, d, observed.Bill{
+			PSPID: r.PspID, CustomerID: r.CustomerID, Owner: observed.OwnerProvider, Kind: "purchase",
+			SourceKind: customerPaymentSource, SourceKey: r.TransactionID, ProviderReference: r.TransactionID,
+			Currency: currency, Total: amount, DueAt: at,
+			Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
+			Payment: &models.Payment{CustomerID: r.CustomerID, Channel: models.ChannelRail, Rail: models.RailNMI,
+				TransactionID: r.TransactionID, Amount: amount, ListAmount: amount, Currency: currency,
+				Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: at, CreatedAt: at},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+		return err
+	})
+}
+
+// settleMandateAnchor lets a mandate cite the charge the source says stored
+// its card once NMI's record shows it did: an approved sale on the card's
+// vault that NMI's recurring engine did not make.
+func settleMandateAnchor(ctx context.Context, q *gen.Queries, r gen.BillingProviderChargeAttribution, t nmi.QueryTransaction, sale *RemoteTransaction) error {
+	m, err := q.GetMandate(ctx, gen.GetMandateParams{MerchantID: r.MerchantID, ID: *r.MandateID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || m.InitialTransactionID != nil {
+		return err
+	}
+	vault := ""
+	if m.PaymentMethodID != nil {
+		pm, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: r.MerchantID, ID: *m.PaymentMethodID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		vault = models.DerefStr(pm.RailCustomerRef)
+	}
+	switch {
+	case vault == "" || t.Vault() != vault:
+		return refuseMandateAnchor(ctx, q, r, "the provider's record of it charged another card")
+	case nmiRecurringTransaction(sale):
+		return refuseMandateAnchor(ctx, q, r, "NMI's recurring engine made it: a renewal, not the customer's signup")
+	}
+	return mandates.SetLineage(ctx, q, r.MerchantID, m.ID, charge.Mandate{InitialTransactionID: r.TransactionID})
+}
+
+// refuseMandateAnchor keeps a mandate the provider did not confirm uncited:
+// its schedule cannot be retried until a confirmed agreement is declared.
+func refuseMandateAnchor(ctx context.Context, q *gen.Queries, r gen.BillingProviderChargeAttribution, reason string) error {
+	evidence, _ := json.Marshal(map[string]any{"psp_id": billing.PSPID(r.PspID).String(), "transaction_id": r.TransactionID, "reason": reason})
+	action := fmt.Sprintf("the import named NMI transaction %s as the card's recurring agreement, but %s; OpenRails cannot retry the schedule's declines until a confirmed agreement is declared", r.TransactionID, reason)
+	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: r.MerchantID, FindingType: FindingAnchorUnconfirmed,
+		SubjectKey: "mandate:" + r.MandateID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	return err
+}
+
+// FindingAnchorUnconfirmed is an imported recurring agreement NMI did not
+// confirm: the charge named as its storing sale is not one.
+const FindingAnchorUnconfirmed = "life.import.anchor_unconfirmed"

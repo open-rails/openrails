@@ -818,6 +818,16 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			_, terminal := TerminalCancelReason(subscription)
 			recordParams := params
+			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
+			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
+				// The renewal restores the canceled row: its charge is no
+				// charge after cancellation.
+				restoring := *bill
+				restoring.Restores = true
+				copy := *params
+				copy.ProviderBill = &restoring
+				recordParams = &copy
+			}
 			if terminal && bill.Payment != nil {
 				// A charge on a canceled membership is kept for refund review.
 				reviewed, payment := *bill, *bill.Payment

@@ -108,7 +108,7 @@ func TestEndClaimsUpgrade(t *testing.T) {
 			claims[sub] = kind
 		}
 		require.NoError(t, rows.Err())
-		require.Equal(t, map[uuid.UUID]string{voided: "provider_terminated", canceled: "user_canceled"}, claims, "each superseded delete's end is a claim a read settles")
+		require.Equal(t, map[uuid.UUID]string{voided: "unknown", canceled: "user_canceled"}, claims, "each superseded delete's end is a claim a read settles; a host's terminated end is of unknown reason")
 
 		cancelType := func(id uuid.UUID) string {
 			t.Helper()
@@ -117,7 +117,7 @@ func TestEndClaimsUpgrade(t *testing.T) {
 			return c
 		}
 		for _, id := range []uuid.UUID{voided, running, history} {
-			require.Equal(t, "expired", cancelType(id), "a host book's terminated end is a failed rebill, not the provider's word")
+			require.Equal(t, "unknown", cancelType(id), "a host book's terminated end records no reason: unknown, not the provider's word")
 		}
 		require.Equal(t, "user", cancelType(canceled))
 		var state string

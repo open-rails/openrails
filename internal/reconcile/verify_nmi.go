@@ -44,10 +44,22 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 }
 
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
+	claims, err := paidThroughClaims(ctx, database.Gen(ctx), subs)
+	if err != nil {
+		return err
+	}
 	var since time.Time
 	for _, s := range subs {
 		if s.CurrentPeriodEndsAt != nil {
 			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
+			if claim, ok := claims[s.ID]; ok {
+				// A claimed paid-through is read from the claimed cycle.
+				hours, months, err := cycleOf(ctx, database, s)
+				if err != nil {
+					return err
+				}
+				at = minTime(at, claimReadSince(claim.PaidThrough, cycleSpan(hours, months), now))
+			}
 			if since.IsZero() || at.Before(since) {
 				since = at
 			}
@@ -146,6 +158,9 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil {
 		return err
 	}
+	// A claimed paid-through is settled before the row is decided; a row
+	// whose claim stands is decided as claimed, and adopts nothing.
+	errs := settlePaidThroughClaims(ctx, database, lc, provider, subs, snaps, now)
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
 	cancels := 0
 	for _, sub := range subs {
@@ -160,7 +175,6 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
-	var errs error
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
 		if snap == nil {

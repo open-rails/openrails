@@ -65,12 +65,19 @@ func stripeSeatMembership(t *testing.T) *stripeSeats {
 	}
 	s.gold, s.silver = prices["gold"], prices["silver"]
 	s.start = a.clock.Now().Truncate(time.Second)
-	s.end = s.start.Add(30 * 24 * time.Hour)
+	s.end = s.start.AddDate(0, 1, 0)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := s.stripe.AddSubscription(s.stripe.AddCustomer(a.alice.Email, "Seat member", nil), "pm_seats", "price_gold", 6000, s.start, s.end)
+	stripeCustomer := s.stripe.AddCustomer(a.alice.Email, "Seat member", nil)
+	remote := s.stripe.AddSubscription(stripeCustomer, "pm_seats", "price_gold", 6000, s.start, s.end)
 	s.stripe.SetQuantity(remote, 3)
+	// The book recorded the member's card and the charge that paid the period.
+	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats"}
 	book := billing.DeclaredBilling{AsOf: s.start, DefaultPSP: billing.PSPRef{Key: "seats"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote, StartedAt: s.start, PaidThrough: &s.end}}}
+		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats", CreatedAt: s.start,
+			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote,
+			StartedAt: s.start, PaidThrough: &s.end, PaymentMethod: &card}},
+		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, s.stripe, remote)}}
 	imported, err := a.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)

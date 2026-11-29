@@ -165,6 +165,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	}
 	d := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 	d.Declared = snap.Provider == ProviderDeclared
+	d.DeclaredKind = declaredKind(snap, string(sub.Rail), sub.RailSubscriptionID)
 	if d.EvidenceFloored {
 		recordEvidenceStaleFinding(ctx, logger, database.Gen(ctx), billing.MerchantID(sub.MerchantID), snap.Provider, sub.ID.String(), d.Reason)
 	}
@@ -200,6 +201,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			}
 			d = Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 			d.Declared, d.Backfill = snap.Provider == ProviderDeclared, snapshotChargesFor(sub, snap)
+			d.DeclaredKind = declaredKind(snap, string(sub.Rail), sub.RailSubscriptionID)
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {
 				return out, err
@@ -216,7 +218,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	if applied && d.Reason == reasonRenewedBeforeDecline {
 		// The renewed row now ends where the later decline's period begins.
 		next := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
-		next.Declared = d.Declared
+		next.Declared, next.DeclaredKind = d.Declared, d.DeclaredKind
 		if next.Kind == TransitionPastDue {
 			if _, err := ApplyDecision(ctx, database, lc, sub, next, now); err != nil {
 				return out, err

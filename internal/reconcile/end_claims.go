@@ -31,12 +31,14 @@ import (
 // with none a dunning window past it becomes a proposal to delete it a person
 // approves, and a schedule the provider no longer holds needs nothing.
 
-// End claim kinds: what the source said.
+// End claim kinds: what the source said, a declared end's reason or its
+// declines spending dunning.
 const (
-	EndClaimUserCanceled       = "user_canceled"
-	EndClaimChargeback         = "chargeback"
-	EndClaimProviderTerminated = "provider_terminated"
-	EndClaimDunningExhausted   = "dunning_exhausted"
+	EndClaimUserCanceled     = string(billing.EndUserCanceled)
+	EndClaimChargeback       = string(billing.EndChargeback)
+	EndClaimPaymentFailed    = string(billing.EndPaymentFailed)
+	EndClaimUnknown          = string(billing.EndUnknown)
+	EndClaimDunningExhausted = "dunning_exhausted"
 )
 
 // FindingEndContradicted is a subscription a source said ended that its
@@ -114,8 +116,8 @@ func endClaimKind(sub *models.Subscription) string {
 			return EndClaimUserCanceled
 		case models.CancelTypeChargeback:
 			return EndClaimChargeback
-		case models.CancelTypeProvider:
-			return EndClaimProviderTerminated
+		case models.CancelTypeProvider, models.CancelTypeUnknown:
+			return EndClaimUnknown
 		}
 	}
 	return EndClaimDunningExhausted
@@ -187,8 +189,17 @@ func settleClaimPage(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		}
 		claims[sub.ID] = claim
 		subs = append(subs, sub)
-		if since.IsZero() || claim.EndedAt.Before(since) {
-			since = claim.EndedAt
+		from := claim.EndedAt
+		if claim.Kind == EndClaimUnknown {
+			// Its reason is read from the declines before its end.
+			lookback, err := reasonLookback(ctx, database, sub)
+			if err != nil {
+				return err
+			}
+			from = from.Add(-lookback)
+		}
+		if since.IsZero() || from.Before(since) {
+			since = from
 		}
 	}
 	if len(subs) == 0 {
@@ -223,6 +234,11 @@ func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 	settle := func() error {
 		_, err := q.SettleEndClaim(ctx, gen.SettleEndClaimParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 		return err
+	}
+	if claim.Kind == EndClaimUnknown && len(paid) == 0 {
+		if err := recoverClaimedReason(ctx, database, sub, claim, snap); err != nil {
+			return err
+		}
 	}
 	switch {
 	case len(paid) > 0:
@@ -299,6 +315,45 @@ func reviveClaimed(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return false, nil
 	}
 	return revived, err
+}
+
+// recoverClaimedReason gives a claimed end of unknown reason the failed
+// payment its schedule's declines before the end show. Without them it stays
+// unknown. sub is reloaded as recovered: whatever the same read goes on to
+// propose is computed on the row it left.
+func recoverClaimedReason(ctx context.Context, database *db.DB, sub *models.Subscription, claim gen.ListDueEndClaimsRow, snap *RemoteSnapshot) error {
+	hours, err := cycleHours(ctx, database, sub)
+	if err != nil || hours <= 0 {
+		return err
+	}
+	window, err := dunningWindowOf(ctx, database, sub)
+	if err != nil {
+		return err
+	}
+	if !failedBeforeEnd(snap.Transactions, claim.EndedAt, time.Duration(hours)*time.Hour, window) {
+		return nil
+	}
+	changed, err := recoverEndReason(ctx, database.Gen(ctx), sub, models.CancelTypeExpired, nil)
+	if err != nil || !changed {
+		return err
+	}
+	recovered, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID)
+	if err != nil {
+		return err
+	}
+	*sub = *recovered
+	return nil
+}
+
+// reasonLookback is how far before its end a claim's read reaches for the
+// declines that would explain it: a cycle and a dunning window.
+func reasonLookback(ctx context.Context, database *db.DB, sub *models.Subscription) (time.Duration, error) {
+	hours, err := cycleHours(ctx, database, sub)
+	if err != nil {
+		return 0, err
+	}
+	window, err := dunningWindowOf(ctx, database, sub)
+	return time.Duration(hours)*time.Hour + window, err
 }
 
 // cycleHours is the subscription's billing cycle: its period's, else its

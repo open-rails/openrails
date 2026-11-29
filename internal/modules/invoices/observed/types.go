@@ -51,6 +51,9 @@ type Bill struct {
 	SettlementSource string
 	// NonCashAmount is the verified amount settled without gateway money.
 	NonCashAmount int64
+	// Restores: the caller restores the canceled subscription with this
+	// charge, so it is no charge after cancellation. Never snapshotted.
+	Restores bool `json:"-"`
 }
 
 // Line retains the accepted terms. ProviderReference is the provider line
