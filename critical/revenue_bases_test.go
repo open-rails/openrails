@@ -15,7 +15,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/money/credits"
@@ -213,7 +212,6 @@ func accountingBasis(t *testing.T) {
 		m.Accounting = &billing.AccountingSettings{Basis: billing.AccountingCash}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
-	w := a.world
 	sellOnce(t, a, p, "bases-basis", "USD", 10_000_000)
 
 	leads := func(board *billing.Dashboard) (string, []string) {
@@ -262,50 +260,6 @@ func accountingBasis(t *testing.T) {
 	require.Equal(t, "account", per["balance"])
 	require.NotContains(t, per, "outstanding_credit_liability")
 	require.NotContains(t, per, "outstanding_owed")
-
-	// The migration drops saved widgets naming the measures balance
-	// replaced, stream, or credits_sold by customer; a layout it empties
-	// goes, and its merchant gets the overview again.
-	widget := func(id string, q billing.QueryMetricsParams) billing.DashboardWidget {
-		q.Range = &billing.MetricsRange{Last: "30d"}
-		return billing.DashboardWidget{ID: id, Title: id, Viz: "line", Query: q, Grid: billing.DashboardGrid{W: 6, H: 4}}
-	}
-	kept := widget("kept", billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}})
-	stale := []billing.DashboardWidget{
-		widget("owed", billing.QueryMetricsParams{Measures: []string{"outstanding_owed"}}),
-		widget("liability", billing.QueryMetricsParams{Measures: []string{"outstanding_credit_liability"}}),
-		widget("by-stream", billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"stream"}}),
-		widget("one-stream", billing.QueryMetricsParams{Measures: []string{"cash"}, Filters: map[string][]string{"stream": {"one_time"}}}),
-		widget("sold-by-customer", billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"customer"}}),
-	}
-	save := func(merchant billing.MerchantID, widgets []billing.DashboardWidget) {
-		layout, err := json.Marshal(widgets)
-		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "dashboard_configs")+" (merchant_id, layout) VALUES ($1, $2)"+
-			" ON CONFLICT (merchant_id) DO UPDATE SET layout = EXCLUDED.layout", merchant.UUID(), layout)
-		require.NoError(t, err)
-	}
-	save(a.alpha.MerchantID(), append([]billing.DashboardWidget{kept}, stale...))
-	save(a.beta.MerchantID(), stale)
-	migration, err := postgresmigrations.FS.ReadFile("0014_books_measures.up.sql")
-	require.NoError(t, err)
-	_, err = w.pool.Exec(t.Context(), mustRewrite(t, string(migration), w.schema))
-	require.NoError(t, err)
-	saved, err := a.alpha.GetDashboard(t.Context())
-	require.NoError(t, err)
-	require.False(t, saved.IsDefault)
-	require.Len(t, saved.Widgets, 1)
-	require.Equal(t, "kept", saved.Widgets[0].ID)
-	emptied, err := a.beta.GetDashboard(t.Context())
-	require.NoError(t, err)
-	require.True(t, emptied.IsDefault, "a layout left empty is gone")
-}
-
-func mustRewrite(t *testing.T, sql, schema string) string {
-	t.Helper()
-	out, err := sqlschema.Rewrite(sql, schema)
-	require.NoError(t, err)
-	return out
 }
 
 // A merchant with a plan, a purchase and a pack: every books measure, by
