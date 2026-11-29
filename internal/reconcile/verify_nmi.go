@@ -158,10 +158,9 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil {
 		return err
 	}
-	// A claimed paid-through is settled before the row is decided.
-	if err := settlePaidThroughClaims(ctx, database, lc, provider, subs, snaps, now); err != nil {
-		return err
-	}
+	// A claimed paid-through is settled before the row is decided; a row
+	// whose claim stands is decided as claimed, and adopts nothing.
+	errs := settlePaidThroughClaims(ctx, database, lc, provider, subs, snaps, now)
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
 	cancels := 0
 	for _, sub := range subs {
@@ -176,7 +175,6 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
-	var errs error
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
 		if snap == nil {

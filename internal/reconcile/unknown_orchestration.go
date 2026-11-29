@@ -428,7 +428,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			}
 			if result.Payment != nil {
 				n, err := d.Gen(ctx).ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: sub.MerchantID, PspID: sub.PspID,
-					TransactionID: t.TransactionID, PaymentID: result.Payment.ID, Now: now})
+					TransactionID: t.TransactionID, PaymentID: result.Payment.ID, SubscriptionID: &sub.ID, Now: now})
 				if err != nil || n == 0 {
 					return err
 				}

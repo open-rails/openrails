@@ -224,7 +224,7 @@ func recordPaidThroughRefuted(ctx context.Context, q *gen.Queries, sub *models.S
 	}
 	action := fmt.Sprintf("the import said subscription %s is paid through %s, but its provider's payments cover only through %s; its period and access follow the provider. Correct the source.",
 		billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), covered)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
 		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
 		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err

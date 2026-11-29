@@ -512,35 +512,42 @@ func attributedSubscription(ctx context.Context, database *db.DB, r gen.BillingP
 const customerPaymentSource = "import_payment"
 
 // recordCustomerPayment records an approved charge as its customer's
-// payment, with no subscription and no access, as a historical payment is.
+// payment, with no subscription and no access, as a historical payment is:
+// one transaction, taking the import's locks in its order.
 func recordCustomerPayment(ctx context.Context, database *db.DB, r gen.BillingProviderChargeAttribution, sale *RemoteTransaction, now time.Time) error {
-	q := database.Gen(ctx)
-	if err := q.LockProviderBillIdentity(ctx, gen.LockProviderBillIdentityParams{MerchantID: r.MerchantID.String(), PspID: r.PspID.String(), SourceKind: customerPaymentSource, SourceKey: r.TransactionID}); err != nil {
-		return err
-	}
-	rail := string(models.RailNMI)
-	if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: r.MerchantID, PspID: &r.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: r.TransactionID}); err == nil {
-		return nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
 	currency := moneyutil.NormalizeCurrency(sale.Currency)
 	amount, err := sale.nativeIn(currency)
 	if err != nil {
 		return err
 	}
 	at := sale.OccurredAt.UTC()
-	_, err = observed.Record(ctx, database, observed.Bill{
-		PSPID: r.PspID, CustomerID: r.CustomerID, Owner: observed.OwnerProvider, Kind: "purchase",
-		SourceKind: customerPaymentSource, SourceKey: r.TransactionID, ProviderReference: r.TransactionID,
-		Currency: currency, Total: amount, DueAt: at,
-		Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
-		Payment: &models.Payment{CustomerID: r.CustomerID, Channel: models.ChannelRail, Rail: models.RailNMI,
-			TransactionID: r.TransactionID, Amount: amount, ListAmount: amount, Currency: currency,
-			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: at, CreatedAt: at},
-		Settled: true, SettlementSource: "cash",
-	}, now)
-	return err
+	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := database.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: r.MerchantID, ID: r.CustomerID}); err != nil {
+			return err
+		}
+		if err := q.LockProviderBillIdentity(ctx, gen.LockProviderBillIdentityParams{MerchantID: r.MerchantID.String(), PspID: r.PspID.String(), SourceKind: customerPaymentSource, SourceKey: r.TransactionID}); err != nil {
+			return err
+		}
+		rail := string(models.RailNMI)
+		if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: r.MerchantID, PspID: &r.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: r.TransactionID}); err == nil {
+			return nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		_, err := observed.Record(ctx, d, observed.Bill{
+			PSPID: r.PspID, CustomerID: r.CustomerID, Owner: observed.OwnerProvider, Kind: "purchase",
+			SourceKind: customerPaymentSource, SourceKey: r.TransactionID, ProviderReference: r.TransactionID,
+			Currency: currency, Total: amount, DueAt: at,
+			Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
+			Payment: &models.Payment{CustomerID: r.CustomerID, Channel: models.ChannelRail, Rail: models.RailNMI,
+				TransactionID: r.TransactionID, Amount: amount, ListAmount: amount, Currency: currency,
+				Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail, PurchasedAt: at, CreatedAt: at},
+			Settled: true, SettlementSource: "cash",
+		}, now)
+		return err
+	})
 }
 
 // settleMandateAnchor lets a mandate cite the charge the source says stored
