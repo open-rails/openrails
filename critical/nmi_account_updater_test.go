@@ -18,13 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nmiACUNotice posts NMI's documented Account Updater summary from testdata,
-// naming vars in place of its placeholders.
+// nmiACUNotice posts NMI's documented Account Updater summary from testdata
+// to the gateway account's webhook, naming vars in place of its placeholders;
+// the summary's merchant is the account, as on every NMI event.
 func nmiACUNotice(t *testing.T, a *authorityWorld, fixture string, vars map[string]string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", fixture))
 	require.NoError(t, err)
-	body := string(raw)
+	body := strings.ReplaceAll(string(raw), "{{account}}", "critical-gateway")
 	for key, value := range vars {
 		body = strings.ReplaceAll(body, "{{"+key+"}}", value)
 	}

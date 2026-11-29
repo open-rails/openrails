@@ -4,7 +4,7 @@
   "event_body": {
     "updated_date": "2022-08-22",
     "merchant": {
-      "id": 123456,
+      "id": "{{account}}",
       "name": "Test Account"
     },
     "cards_checked": {
