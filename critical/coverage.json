@@ -4981,6 +4981,26 @@
       "id": "OR-J26-S66",
       "journey": "J26",
       "name": "An NMI renewal sale answered with the Payment API rate limit (code 301) completes as not dispatched, never a decline or an attempt, opens no dunning, and the next send waits out the account's backoff"
+    },
+    {
+      "id": "OR-J42-S49",
+      "journey": "J42",
+      "name": "An idle dashboard makes no metrics read, no React commit and no chart change for over a minute while OpenRails' clock moves (a current PSP is known through each read's instant); back on the page every widget reads again and, its figures the same, no chart is drawn again, the note beside the range still naming the PSP out of date"
+    },
+    {
+      "id": "OR-J38-S50",
+      "journey": "J38",
+      "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
+    },
+    {
+      "id": "OR-J38-S49",
+      "journey": "J38",
+      "name": "A PSP import's page reads a running pull every 2 s at first; a read that fails, its retries spent, stops the polling with one message and no further reads; back on the page it reads again and polling resumes"
+    },
+    {
+      "id": "OR-J04-S97",
+      "journey": "J04",
+      "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
     }
   ]
 }

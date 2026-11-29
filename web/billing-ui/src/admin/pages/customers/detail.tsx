@@ -84,7 +84,7 @@ import { MissingRecord } from "#orck/admin/components/missing-record"
 export function CustomerDetailPage() {
   const { text: adminText } = useAdminUI()
 
-  const { props: host } = useAdminContext()
+  const { host } = useAdminContext()
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()

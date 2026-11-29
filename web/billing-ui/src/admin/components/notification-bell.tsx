@@ -7,8 +7,8 @@ import {
   Notification01Icon,
 } from "@hugeicons/core-free-icons"
 import * as React from "react"
-import { useNavigate } from "#orck/admin/router"
-import { useQuery } from "@tanstack/react-query"
+import { useLocation, useNavigate } from "#orck/admin/router"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { Button } from "#orck/admin/components/ui/button"
 import {
@@ -22,13 +22,17 @@ import { useMerchantConfig, useMetrics } from "#orck/admin/lib/capabilities"
 
 // The bell is the findings queue: the open findings that need a person. A
 // finding leaves it when it is resolved, by an operator or by itself. Its
-// count is a metrics query, shown only to staff holding Metrics.
+// count is a metrics query, shown only to staff holding Metrics. It is read
+// when the bell opens, on return to the page and on navigation, never on a
+// timer.
 export function NotificationBell() {
   const { text: adminText } = useAdminUI()
 
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, queryKeys } = useAdminServices()
+  const queryClient = useQueryClient()
 
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const [open, setOpen] = React.useState(false)
   const metrics = useMetrics()
   const merchantConfig = useMerchantConfig()
@@ -39,6 +43,20 @@ export function NotificationBell() {
   const { data, isFetching: loading } = useQuery(
     adminQueries.notifications(merchantConfig && open)
   )
+  const reread = React.useCallback(
+    () =>
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.notifications(),
+      }),
+    [queryClient, queryKeys]
+  )
+  // The page it mounted on read it already.
+  const read = React.useRef(pathname)
+  React.useEffect(() => {
+    if (read.current === pathname) return
+    read.current = pathname
+    reread()
+  }, [pathname, reread])
   const items = data?.data ?? []
   if (!merchantConfig) return null
 
@@ -48,7 +66,13 @@ export function NotificationBell() {
   }
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        if (next) reread()
+        setOpen(next)
+      }}
+    >
       <DropdownMenuTrigger
         render={
           <Button

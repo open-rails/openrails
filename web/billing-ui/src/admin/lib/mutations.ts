@@ -204,6 +204,7 @@ export function createMutations(
           ),
       })
     },
+    // A resolved finding leaves the findings and the bell.
     resolveFinding: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       const opsKey = keys.ops()
@@ -218,7 +219,12 @@ export function createMutations(
           outcome: "approve" | "ignore"
           notes: string
         }) => resolveFinding(id, outcome, notes),
-        onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
+        onSuccess: () =>
+          Promise.all(
+            [opsKey, keys.notifications()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey })
+            )
+          ),
       })
     },
     clearDestructiveHold: (queryClient: QueryClient) => {

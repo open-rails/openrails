@@ -581,3 +581,250 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
   await expect(psp).toContainText("MRR awaiting nmi")
   await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
 })
+
+// Soft: a run reports every property it breaks, not only the first.
+const soft = expect.configure({ soft: true })
+
+// Idle watches what a page does while nobody touches it: its metrics reads
+// and the bell's count reads, its React commits (a DevTools hook installed
+// before it loads; React calls one in production builds too) and changes to
+// its charts' DOM.
+async function idle(page: Page) {
+  const seen = { inflight: 0, metrics: 0, bell: 0 }
+  page.on("request", (request) => {
+    seen.inflight++
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/metrics/query"
+    ) {
+      seen.metrics++
+      if (request.postData()?.includes('"finding_status"')) seen.bell++
+    }
+  })
+  const done = () => seen.inflight--
+  page.on("requestfinished", done)
+  page.on("requestfailed", done)
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __commits: number
+      __lastCommit: number
+      __chartChanges: number
+    }
+    w.__commits = 0
+    w.__lastCommit = performance.now()
+    w.__chartChanges = 0
+    Object.assign(window, {
+      __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+        supportsFiber: true,
+        isDisabled: false,
+        renderers: new Map(),
+        inject: () => 1,
+        checkDCE: () => {},
+        onCommitFiberRoot: () => {
+          w.__commits++
+          w.__lastCommit = performance.now()
+        },
+        onCommitFiberUnmount: () => {},
+        onPostCommitFiberRoot: () => {},
+      },
+    })
+    const inChart = (node: Node | null) =>
+      !!(node instanceof Element ? node : node?.parentElement)?.closest(
+        '[data-slot="chart"]'
+      )
+    const holdsChart = (node: Node) =>
+      node instanceof Element &&
+      (node.matches('[data-slot="chart"]') ||
+        !!node.querySelector('[data-slot="chart"]'))
+    new MutationObserver((records) => {
+      for (const r of records)
+        if (
+          inChart(r.target) ||
+          [...r.addedNodes, ...r.removedNodes].some(holdsChart)
+        )
+          w.__chartChanges++
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    })
+  })
+  const page_ = page
+  return {
+    seen,
+    commits: () =>
+      page_.evaluate(
+        () => (window as unknown as { __commits: number }).__commits
+      ),
+    chartChanges: () =>
+      page_.evaluate(
+        () => (window as unknown as { __chartChanges: number }).__chartChanges
+      ),
+    // settled: nothing in flight and nothing committed for 3 s, so every
+    // chart has drawn and animated.
+    settled: () =>
+      expect
+        .poll(
+          async () =>
+            seen.inflight === 0 &&
+            (await page_.evaluate(
+              () =>
+                performance.now() -
+                (window as unknown as { __lastCommit: number }).__lastCommit
+            )) > 3_000,
+          { timeout: 90_000, intervals: [500] }
+        )
+        .toBe(true),
+  }
+}
+
+test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
+  test.setTimeout(300_000)
+  const watch = await idle(page)
+  await open(page, "/")
+  // The note beside the range comes from the widgets' own reads.
+  const note = page.locator("[data-freshness-note]")
+  await expect(note).toContainText("Out of date: nmi")
+  const charts = page.locator('[data-slot="chart"]')
+  await expect(charts.first()).toBeVisible()
+  await watch.settled()
+  expect(await charts.count()).toBeGreaterThan(1)
+  // A minute passes at OpenRails too: a current PSP is known through each
+  // read's own instant, so every read from now on tells a moved freshness.
+  await act(page, "tick")
+  const metrics = watch.seen.metrics
+  const commits = await watch.commits()
+  const changes = await watch.chartChanges()
+  await page.waitForTimeout(65_000)
+  soft(watch.seen.metrics - metrics, "metrics reads while idle").toBe(0)
+  soft((await watch.commits()) - commits, "React commits while idle").toBe(0)
+  soft((await watch.chartChanges()) - changes, "chart changes while idle").toBe(
+    0
+  )
+
+  // Back on the page, every widget reads again: the same figures, so no chart
+  // is drawn again, and the note still names nmi.
+  const before = await watch.chartChanges()
+  const read = watch.seen.metrics
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await expect.poll(() => watch.seen.metrics - read).toBeGreaterThan(3)
+  await watch.settled()
+  soft(
+    (await watch.chartChanges()) - before,
+    "chart changes after reading the same figures again"
+  ).toBe(0)
+  await expect(note).toContainText("Out of date: nmi")
+})
+
+test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
+  // open: the findings that need a person, two of them raised for this case.
+  const fx = await fixture<{ open: number }>(page)
+  const watch = await idle(page)
+  await open(page, "/ops")
+  const bell = page.getByRole("button", { name: "Notifications" })
+  await expect(bell).toHaveText(String(fx.open))
+  await watch.settled()
+  // Opening the bell reads its count and list.
+  let reads = watch.seen.bell
+  await bell.click()
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on open",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  await expect(page.getByRole("menu")).toContainText(
+    "consistency.merchant_config.undeclared_account"
+  )
+  await page.keyboard.press("Escape")
+  // So does a navigation, there and back.
+  reads = watch.seen.bell
+  await page
+    .getByRole("link", { name: "Settings", exact: true })
+    .first()
+    .click()
+  await expect(page).toHaveURL(/\/console\/settings/)
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on navigation",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  reads = watch.seen.bell
+  await page.goBack()
+  await expect(page).toHaveURL(/\/console\/ops$/)
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on navigation back",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  // A finding resolved here leaves the bell at once.
+  await page
+    .getByRole("row", { name: /accounts\/nmi\/1111111/ })
+    .getByRole("button", { name: "Resolve" })
+    .click()
+  const resolve = page.getByRole("dialog")
+  await resolve.getByRole("textbox").fill("Declared elsewhere")
+  await resolve.getByRole("button", { name: "Ignore", exact: true }).click()
+  await expect(page.getByText("Finding ignored")).toBeVisible()
+  await soft(bell, "the bell after a resolve").toHaveText(String(fx.open - 1), {
+    timeout: 3_000,
+  })
+})
+
+test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
+  const fx = await fixture<{ import: string }>(page)
+  // Each toast shown, by its text: one dismisses itself after 4 s.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __toasts: string[] }
+    w.__toasts = []
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof Element)
+            for (const toast of node.matches("[data-sonner-toast]")
+              ? [node]
+              : node.querySelectorAll("[data-sonner-toast]"))
+              w.__toasts.push(toast.textContent ?? "")
+    }).observe(document, { subtree: true, childList: true })
+  })
+  const toasts = (text: string) =>
+    page.evaluate(
+      (text) =>
+        (window as unknown as { __toasts: string[] }).__toasts.filter((t) =>
+          t.includes(text)
+        ).length,
+      text
+    )
+  let reads = 0
+  let failing = false
+  await page.route(`**/v1/merchant/psp-imports/${fx.import}`, (route) => {
+    reads++
+    return failing ? route.abort("failed") : route.continue()
+  })
+  await open(page, `/ops/imports/${fx.import}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Import of nmi"
+  )
+  // A pull that runs is read again every 2 s at first.
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThanOrEqual(3)
+  // A read that fails, its retries spent, stops the polling: one message.
+  failing = true
+  const failed = page.getByText("Couldn't load PSP import")
+  await expect(failed).toBeVisible()
+  const stopped = reads
+  await page.waitForTimeout(10_000)
+  soft(reads, "reads after the failed one").toBe(stopped)
+  soft(
+    await toasts("Couldn't load PSP import"),
+    "messages for the failed read"
+  ).toBe(1)
+  // Coming back to the page reads it again, and polling resumes.
+  failing = false
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await expect.poll(() => reads).toBeGreaterThan(stopped)
+  const resumed = reads
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(resumed)
+})

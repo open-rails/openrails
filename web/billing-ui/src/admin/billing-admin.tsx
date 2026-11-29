@@ -1,6 +1,7 @@
 import { AdminUIContext } from "./ui-context"
 import {
   Component,
+  memo,
   useId,
   useMemo,
   useRef,
@@ -11,7 +12,11 @@ import {
 } from "react"
 import { QueryClientProvider } from "@tanstack/react-query"
 import { appearanceStyle } from "../appearance"
-import { AdminContext, createAdminServices } from "./context"
+import {
+  AdminContext,
+  createAdminServices,
+  type AdminContextValue,
+} from "./context"
 import { AdminRouter, useLocation } from "./router"
 import { AdminPages } from "./routes"
 import { AppLayout } from "./layouts/app-layout"
@@ -108,19 +113,59 @@ function BillingAdminInstance({
       activeMerchant,
     ]
   )
-  const value = {
-    props,
-    services,
-    merchants,
-    activeMerchant,
-    portal,
-    selectMerchant(slug: string) {
+  // A host's render that changes nothing here (a token refresh) re-renders no
+  // page: the contexts keep their values and the pages are memoized.
+  const {
+    newMerchantHref,
+    emptyState,
+    settingsTabs,
+    customerPanels,
+    userHref,
+    onMerchantChange,
+  } = props
+  const hostTheme = props.appearance?.theme
+  const host = useMemo(
+    () => ({
+      newMerchantHref,
+      emptyState,
+      settingsTabs,
+      customerPanels,
+      userHref,
+      theme: hostTheme,
+    }),
+    [
+      newMerchantHref,
+      emptyState,
+      settingsTabs,
+      customerPanels,
+      userHref,
+      hostTheme,
+    ]
+  )
+  const selectMerchant = useCallback(
+    (slug: string) => {
       const merchant = merchants.find((m) => m.slug === slug || m.id === slug)
       if (!merchant) return
       onSelected(merchant.id)
-      props.onMerchantChange?.(merchant)
+      onMerchantChange?.(merchant)
     },
-  }
+    [merchants, onSelected, onMerchantChange]
+  )
+  const value = useMemo<AdminContextValue>(
+    () => ({
+      host,
+      services,
+      merchants,
+      activeMerchant,
+      portal,
+      selectMerchant,
+    }),
+    [host, services, merchants, activeMerchant, portal, selectMerchant]
+  )
+  const ui = useMemo(
+    () => ({ namespace, messages: props.messages }),
+    [namespace, props.messages]
+  )
   return (
     <div
       lang={props.language ?? "en"}
@@ -128,21 +173,14 @@ function BillingAdminInstance({
       data-orba-theme={theme}
       style={{ ...appearanceStyle(props.appearance, "orba"), ...props.style }}
     >
-      <AdminUIContext.Provider value={{ namespace, messages: props.messages }}>
+      <AdminUIContext.Provider value={ui}>
         <AdminContext.Provider value={value}>
           <QueryClientProvider client={queryClient}>
             <AdminRouter
               basePath={props.basePath}
               navigation={props.navigation}
             >
-              <ConfirmProvider>
-                <AppLayout>
-                  <PageBoundary>
-                    <AdminPages />
-                  </PageBoundary>
-                </AppLayout>
-              </ConfirmProvider>
-              <Toaster />
+              <Pages />
             </AdminRouter>
           </QueryClientProvider>
           <div ref={setPortal} />
@@ -151,6 +189,21 @@ function BillingAdminInstance({
     </div>
   )
 }
+
+const Pages = memo(function Pages() {
+  return (
+    <>
+      <ConfirmProvider>
+        <AppLayout>
+          <PageBoundary>
+            <AdminPages />
+          </PageBoundary>
+        </AppLayout>
+      </ConfirmProvider>
+      <Toaster />
+    </>
+  )
+})
 
 class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
   state: { error?: unknown } = {}

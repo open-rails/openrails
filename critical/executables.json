@@ -3224,6 +3224,18 @@
     ],
     "OR-J26-S66": [
       "TestNMIPacing/OR-J26-S66/a-renewal-sale-nmi-rate-limits-is-not-a-decline-and-waits-out-the-backoff"
+    ],
+    "OR-J42-S49": [
+      "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
+    ],
+    "OR-J38-S50": [
+      "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
+    ],
+    "OR-J38-S49": [
+      "TestConsoleRefresh/OR-J38-S49/console-import-polls-a-running-pull-and-one-failed-read-stops-it-until-the-page-is-back"
+    ],
+    "OR-J04-S97": [
+      "TestInvoicePaymentBrowser/OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait"
     ]
   }
 }

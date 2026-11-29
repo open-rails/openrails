@@ -147,6 +147,8 @@ import "@openrails/billing-ui/admin.css"
   holds its permission (`GET /v1/admin/access`); the API checks every request.
 - `merchant` fixes the merchant (`merchants` and `onMerchantChange` add a
   switcher); `settingsTabs`, `customerPanels` and `userHref` add your content.
+- Keep each prop the same object while it holds (memoize `navigation` and your
+  callbacks): a new one re-renders every billing page.
 - `useBillingAdminAccess` reads the staff member's access for your navigation;
   `BillingCustomerSummary` previews a customer's billing on your page;
   `billingConfirmWarnings` words a ban or deletion warning (neither cancels
