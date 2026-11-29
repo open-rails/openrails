@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 944,
+  "scenario_count": 945,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -3632,6 +3632,11 @@
       "id": "OR-J43-S14",
       "journey": "J43",
       "name": "The operations history refuses a delete retention or a merchant purge did not make"
+    },
+    {
+      "id": "OR-J43-S15",
+      "journey": "J43",
+      "name": "An operator cancels a merchant's queued provider intents that never ran, by id over HTTP as a person and by origin reason through the CLI: pending and retry-waiting ones become superseded with who and why, each with a canceled operations-history entry; in-flight and unknown ones are left and reported skipped; a dry run writes nothing; another merchant's and another reason's stay; an API key is refused person_required and a person outside the merchant is refused"
     },
     {
       "id": "OR-J45-S01",
