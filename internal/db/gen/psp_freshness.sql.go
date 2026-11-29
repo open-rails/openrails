@@ -504,12 +504,11 @@ func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryPa
 }
 
 const recordPSPImported = `-- name: RecordPSPImported :exec
-INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from, stale_since)
-VALUES ($1::uuid, $2::uuid, $3::timestamptz, 'as_of', $3::timestamptz)
+INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz, 'as_of')
 ON CONFLICT (merchant_id, psp_id) DO UPDATE SET
     imported_through = greatest(psp_freshness.imported_through, EXCLUDED.imported_through),
     imported_from = CASE WHEN psp_freshness.imported_through > EXCLUDED.imported_through THEN psp_freshness.imported_from ELSE 'as_of' END,
-    stale_since = COALESCE(psp_freshness.stale_since, EXCLUDED.stale_since),
     updated_at = now()
 `
 
@@ -520,8 +519,6 @@ type RecordPSPImportedParams struct {
 }
 
 // A declared book naming the PSP landed what it held as of imported_through.
-// Nothing read what happened after it: a stale episode opens at it, unless
-// one is open, and the catch-up reads the gap.
 func (q *Queries) RecordPSPImported(ctx context.Context, arg RecordPSPImportedParams) error {
 	_, err := q.db.Exec(ctx, recordPSPImported, arg.MerchantID, arg.PspID, arg.ImportedThrough)
 	return err

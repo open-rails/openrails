@@ -45,15 +45,12 @@ ON CONFLICT (merchant_id, psp_id) DO UPDATE SET
 RETURNING stale_since;
 
 -- A declared book naming the PSP landed what it held as of imported_through.
--- Nothing read what happened after it: a stale episode opens at it, unless
--- one is open, and the catch-up reads the gap.
 -- name: RecordPSPImported :exec
-INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from, stale_since)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(imported_through)::timestamptz, 'as_of', sqlc.arg(imported_through)::timestamptz)
+INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(imported_through)::timestamptz, 'as_of')
 ON CONFLICT (merchant_id, psp_id) DO UPDATE SET
     imported_through = greatest(psp_freshness.imported_through, EXCLUDED.imported_through),
     imported_from = CASE WHEN psp_freshness.imported_through > EXCLUDED.imported_through THEN psp_freshness.imported_from ELSE 'as_of' END,
-    stale_since = COALESCE(psp_freshness.stale_since, EXCLUDED.stale_since),
     updated_at = now();
 
 -- A restored archive's PSPs an import brought are stale from it: the
