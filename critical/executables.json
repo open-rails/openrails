@@ -415,6 +415,9 @@
       "TestCanceledUnknownRenewal/OR-J17-S21/replacement-membership-refunds-a-late-paid-renewal/canceled-replacement",
       "TestCanceledUnknownRenewal/OR-J17-S21/replacement-membership-refunds-a-late-paid-renewal/unpaid-replacement-invoice"
     ],
+    "OR-J17-S22": [
+      "TestCancellationRecoveryContracts/OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable"
+    ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"
     ],
@@ -1676,7 +1679,7 @@
       "TestMRRRisk/OR-J42-S15/usage-delinquency-puts-the-customers-mrr-at-risk-now-from-state-and-paying-clears-it"
     ],
     "OR-J42-S17": [
-      "TestMRRRisk/OR-J42-S17/a-cancel-at-period-end-while-at-risk-closes-the-case-churned-at-its-end-when-written-a-resume-reopens-it"
+      "TestMRRRisk/OR-J42-S17/a-cancel-while-past-due-ends-stripe-now-keeps-its-mrr-at-risk-to-the-end-and-closes-the-case-churned-there"
     ],
     "OR-J42-S18": [
       "TestMRRRisk/OR-J42-S18/a-new-default-card-expiring-before-renewal-puts-a-subscription-following-it-at-risk-at-once-never-an-nmi-schedule"

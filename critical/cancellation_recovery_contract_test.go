@@ -465,4 +465,47 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "Stripe ends resumed, as the member last asked")
 		subscriptionState(t, a, sub.ID, "active")
 	})
+	t.Run("OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable", func(t *testing.T) {
+		tw, sub, remote, end, _ := pastDueStripeMember(t)
+		path := "/v1/me/subscriptions/" + sub.String()
+		status, raw := tw.request(t, http.MethodPost, path+"/cancel", tw.aliceToken, map[string]any{"reason": "Customer stops renewing"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var canceled billing.Subscription
+		require.NoError(t, json.Unmarshal(raw, &canceled))
+		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		require.False(t, canceled.Resumable, "Stripe ends a subscription that is not paid up: nothing is left to resume")
+		require.Equal(t, "destructive", canceled.CancelMode)
+		require.NotNil(t, canceled.EndedAt)
+		require.True(t, canceled.EndedAt.Equal(end), "access runs to the period end: %s", canceled.EndedAt)
+		refused := func(why string) {
+			t.Helper()
+			status, raw := tw.request(t, http.MethodPost, path+"/resume", tw.aliceToken, map[string]any{})
+			require.Equal(t, http.StatusBadRequest, status, "%s: %s", why, raw)
+			require.Contains(t, string(raw), string(billing.CodeInvalidParam), why)
+			require.Contains(t, string(raw), "subscription can no longer be resumed", why)
+			_, err := tw.alpha.ResumeSubscription(t.Context(), sub)
+			requireCode(t, err, billing.CodeInvalidParam)
+			current, err := tw.alpha.GetSubscription(t.Context(), sub)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionCanceled, current.Status, why)
+			require.False(t, current.Resumable, why)
+			require.Equal(t, "destructive", current.CancelMode, why)
+		}
+		// Refused before Stripe hears of the cancel and after Stripe ended it.
+		refused("before the end reaches Stripe")
+		endedAtStripe(t, tw, remote)
+		refused("once Stripe ended it")
+		var resumes int
+		require.NoError(t, tw.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{tw.schema, "provider_intents"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'stripe_resume_subscription'", tw.alpha.MerchantID().UUID(), sub.UUID()).Scan(&resumes))
+		require.Zero(t, resumes, "a refused resume commits nothing")
+		for _, sample := range []struct {
+			at      time.Time
+			allowed bool
+		}{{tw.clock.Now(), true}, {end.Add(-time.Minute), true}, {end.Add(time.Minute), false}} {
+			access, err := tw.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(tw.alice), Entitlements: []string{"member:basic"}, At: sample.at})
+			require.NoError(t, err)
+			require.Equal(t, sample.allowed, access.Entitlements["member:basic"], "access runs to the period end, at %s", sample.at)
+		}
+	})
 }

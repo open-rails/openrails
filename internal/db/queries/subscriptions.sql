@@ -59,6 +59,8 @@ UPDATE billing.subscriptions SET
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
@@ -98,6 +100,8 @@ UPDATE billing.subscriptions SET
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
@@ -717,6 +721,15 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
 UPDATE billing.subscriptions SET payment_method_id = sqlc.arg(payment_method_id)::uuid
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id IS NULL
   AND deleted_at IS NULL;
+
+-- A cancel about to end the subscription at its provider is made final first,
+-- under the row lock, so no resume is answered for an ended subscription. No
+-- row: it is no longer canceled.
+-- name: MarkSubscriptionProviderEnded :execrows
+UPDATE billing.subscriptions
+SET provider_ended_at = COALESCE(provider_ended_at, sqlc.arg(at)::timestamptz), updated_at = sqlc.arg(at)::timestamptz
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status = 'canceled' AND deleted_at IS NULL;
 
 -- A queued provider stop holds the customer's slot until it is verified. A row
 -- not yet canceled in the database takes the marker from its own full-row write.

@@ -179,13 +179,14 @@ func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Ori
 	now := r.Clock.Now().UTC()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
-
 		case sub.Status != models.StatusCanceled:
 			r.ErrorCode(billing.CodeInvalidParam, "subscription is not canceled")
+		case sub.ProviderEndedAt != nil:
+			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
 		case subscriptions.CancelModeFor(sub, now) != subscriptions.CancelModeReversible:
 			r.ErrorCode(billing.CodeInvalidParam, "resume unsupported for rail")
 		default:
-			r.ErrorCode(billing.CodeInvalidParam, "subscription can no longer be resumed")
+			r.ErrorCode(billing.CodeInvalidParam, subscriptions.ErrNotResumable.Error())
 		}
 		return false
 	}

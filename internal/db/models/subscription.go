@@ -121,6 +121,10 @@ type Subscription struct {
 	// the cancellation is reversible; the River finalizer clears it after
 	// DeleteRecurringSubscription.
 	DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
+	// ProviderEndedAt is when OpenRails ended the subscription at its provider
+	// ahead of its paid period's end: set, the cancel is final. Written only by
+	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
 	// decision advances it by one against this value.
@@ -171,6 +175,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.EndedAt = nil
 	s.CancelType = nil
 	s.CanceledAt = nil
+	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.CancelFeedback = nil

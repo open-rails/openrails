@@ -107,6 +107,9 @@ func CancelScheduled(sub *models.Subscription, now time.Time) bool {
 	return periodEndsInFuture(sub, now)
 }
 
+// ErrNotResumable refuses a resume of a cancel that can no longer be undone.
+var ErrNotResumable = apperr.New(http.StatusBadRequest, billing.CodeInvalidParam, "subscription can no longer be resumed")
+
 // Resumable is the one resume gate (handler, worker, DTO and facade): the
 // cancel is reversible on this rail, the subscription is canceled, and its
 // paid period is still in the future.
@@ -120,8 +123,9 @@ func Resumable(sub *models.Subscription, now time.Time) bool {
 	if sub.CancelType != nil && *sub.CancelType == models.CancelTypeMerchant {
 		return false
 	}
-	// The provider ended it, or it never started: nothing is left to resume.
-	if sub.CancelType != nil && (*sub.CancelType == models.CancelTypeProvider || *sub.CancelType == models.CancelTypeAbandoned) {
+	// The provider ended it, OpenRails ended it there, or it never started:
+	// nothing is left to resume.
+	if sub.ProviderEndedAt != nil || sub.CancelType != nil && (*sub.CancelType == models.CancelTypeProvider || *sub.CancelType == models.CancelTypeAbandoned) {
 		return false
 	}
 	// A renewal OpenRails collects (engine, Solana pulls) resumes only from an
