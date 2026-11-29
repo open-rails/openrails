@@ -30,12 +30,27 @@ func (s *SubscriptionLifecycleService) Decide(ctx context.Context, d *db.DB, id 
 		if err != nil {
 			return fmt.Errorf("decide %s: lock %s: %w", lifecycle.Name(ev), id, err)
 		}
+		was := *sub
 		if ok, err := premise(ctx, txdb, sub); err != nil || !ok {
 			return err
 		}
 		effects, err := Transition(sub, ev, now)
 		if err != nil {
 			return fmt.Errorf("decide %s on %s: %w", lifecycle.Name(ev), id, err)
+		}
+		// An end its PSP's record does not reach waits for the provider's
+		// read: the row is asked of its provider instead, access kept.
+		if sub.Status == models.StatusCanceled && was.Status != models.StatusCanceled && inferredEnd(sub) {
+			hold, err := StaleRecord(ctx, txdb.Gen(ctx), &was, now)
+			if err != nil {
+				return err
+			}
+			if hold.Reason != "" {
+				*sub = was
+				if effects, err = Transition(sub, lifecycle.TerminalHeld{}, now); err != nil {
+					return fmt.Errorf("decide %s on %s: hold: %w", lifecycle.Name(ev), id, err)
+				}
+			}
 		}
 		if !sub.LifecycleChanged() && len(effects) == 0 {
 			return nil

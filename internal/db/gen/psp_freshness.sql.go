@@ -71,12 +71,42 @@ func (q *Queries) EnqueuePSPHostEvent(ctx context.Context, arg EnqueuePSPHostEve
 	return err
 }
 
+const getPSPKnownThrough = `-- name: GetPSPKnownThrough :one
+SELECT (f.stale_since IS NULL)::boolean AS current,
+       (GREATEST(f.imported_through, f.read_at, w.last_accepted_at, w.last_pull_at) IS NOT NULL)::boolean AS has_evidence,
+       COALESCE(GREATEST(f.imported_through, f.read_at, w.last_accepted_at, w.last_pull_at), 'epoch'::timestamptz)::timestamptz AS evidence_at
+FROM billing.psps p
+LEFT JOIN billing.psp_freshness f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
+LEFT JOIN billing.webhook_health w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
+WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
+`
+
+type GetPSPKnownThroughParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+type GetPSPKnownThroughRow struct {
+	Current     bool
+	HasEvidence bool
+	EvidenceAt  time.Time
+}
+
+// What OpenRails knows of a PSP's record: complete through now with no stale
+// episode, else through its latest evidence, when it has any.
+func (q *Queries) GetPSPKnownThrough(ctx context.Context, arg GetPSPKnownThroughParams) (GetPSPKnownThroughRow, error) {
+	row := q.db.QueryRow(ctx, getPSPKnownThrough, arg.MerchantID, arg.PspID)
+	var i GetPSPKnownThroughRow
+	err := row.Scan(&i.Current, &i.HasEvidence, &i.EvidenceAt)
+	return i, err
+}
+
 const listCatchUpSubscriptions = `-- name: ListCatchUpSubscriptions :many
 SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.status = 'unverified'
+  AND (s.status IN ('unverified', 'past_due', 'awaiting_method')
        OR (s.status = 'active'
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
                 OR (s.rail <> 'nmi' AND s.current_period_ends_at < $4::timestamptz))
@@ -107,8 +137,8 @@ type ListCatchUpSubscriptionsRow struct {
 
 // What a catch-up reads: the PSP's provider-billed subscriptions the overdue
 // detector skipped while it was stale (a renewal past its rail's deadline with
-// no payment since) and its unverified ones, oldest period first, a page
-// after the (period end, id) cursor.
+// no payment since), its unverified ones and those in dunning, whose ends wait
+// for it, oldest period first, a page after the (period end, id) cursor.
 func (q *Queries) ListCatchUpSubscriptions(ctx context.Context, arg ListCatchUpSubscriptionsParams) ([]ListCatchUpSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listCatchUpSubscriptions,
 		arg.MerchantID,
@@ -474,11 +504,12 @@ func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryPa
 }
 
 const recordPSPImported = `-- name: RecordPSPImported :exec
-INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from)
-VALUES ($1::uuid, $2::uuid, $3::timestamptz, 'as_of')
+INSERT INTO billing.psp_freshness (merchant_id, psp_id, imported_through, imported_from, stale_since)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz, 'as_of', $3::timestamptz)
 ON CONFLICT (merchant_id, psp_id) DO UPDATE SET
     imported_through = greatest(psp_freshness.imported_through, EXCLUDED.imported_through),
     imported_from = CASE WHEN psp_freshness.imported_through > EXCLUDED.imported_through THEN psp_freshness.imported_from ELSE 'as_of' END,
+    stale_since = COALESCE(psp_freshness.stale_since, EXCLUDED.stale_since),
     updated_at = now()
 `
 
@@ -489,6 +520,8 @@ type RecordPSPImportedParams struct {
 }
 
 // A declared book naming the PSP landed what it held as of imported_through.
+// Nothing read what happened after it: a stale episode opens at it, unless
+// one is open, and the catch-up reads the gap.
 func (q *Queries) RecordPSPImported(ctx context.Context, arg RecordPSPImportedParams) error {
 	_, err := q.db.Exec(ctx, recordPSPImported, arg.MerchantID, arg.PspID, arg.ImportedThrough)
 	return err

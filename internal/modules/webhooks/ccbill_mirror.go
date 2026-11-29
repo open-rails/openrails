@@ -53,6 +53,8 @@ func (s *CCBillWebhookService) ccbillMirrorTransition(ctx context.Context, d *db
 			access = append(access, e)
 		}
 	}
+	// CCBill's own notice is the evidence this end rests on.
+	ctx = subscriptions.WithProviderRead(ctx, sub.PspID, now)
 	if _, err := s.lifecycleIn(d).ApplyEffects(ctx, d, sub, access, now, subscriptions.EffectOptions{RevokeReason: notice.revoke}); err != nil {
 		return false, err
 	}
