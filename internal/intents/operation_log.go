@@ -29,9 +29,9 @@ const (
 )
 
 // OperationPhases are the phases, in the order an attempt reaches them, then
-// an operator's cancel.
+// an operator's cancel and a person's approval.
 func OperationPhases() []OperationPhase {
-	return []OperationPhase{OperationAttempting, OperationSucceeded, OperationFailed, OperationUnknown, OperationParked, OperationCanceled}
+	return []OperationPhase{OperationAttempting, OperationSucceeded, OperationFailed, OperationUnknown, OperationParked, OperationCanceled, OperationApproved}
 }
 
 var (

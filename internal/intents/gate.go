@@ -12,12 +12,21 @@ import (
 
 // RebillHold is why a charge waits under its merchant's rebill brake: one
 // OpenRails initiates (system origin) waits while the merchant's rebills are
-// held; one its customer started never does.
+// held; one its customer started, or a person approved, never does.
 func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderIntent) string {
-	if Origin(in.Origin) != OriginSystem {
+	if ActingOrigin(in) != OriginSystem {
 		return ""
 	}
 	return view.RebillHold(ctx, in.MerchantID)
+}
+
+// ActingOrigin is the origin an intent's gates read: a person's approval of a
+// waiting system intent makes it that person's request.
+func ActingOrigin(in gen.BillingProviderIntent) Origin {
+	if Origin(in.Origin) == OriginSystem && in.ApprovedAt != nil {
+		return OriginAdmin
+	}
+	return Origin(in.Origin)
 }
 
 // ModeView is a merchant's effective writes: its stored control, readonly in

@@ -122,7 +122,7 @@ func (h *InitialMembershipIntentHandler) executeStripeInitialDecline(ctx context
 	if h.Purchases.Config == nil {
 		return intents.Parked("Stripe execution mode unavailable")
 	}
-	if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, current.MerchantID, intents.Origin(current.Origin)); blocked {
+	if blocked, reason := intents.GateExecution(ctx, h.Purchases.Posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
 	service, err := h.stripeEngineService(ctx, current)
