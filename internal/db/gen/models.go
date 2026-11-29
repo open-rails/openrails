@@ -2292,7 +2292,8 @@ type BillingStripePayoutRead struct {
 
 // Core subscription records tracking user billing relationships
 type BillingSubscription struct {
-	ID      uuid.UUID
+	ID uuid.UUID
+	// What the subscription bills. NULL on a provider-run subscription its source did not know the price of: it adds no MRR until its provider's record or a later book states the price.
 	PriceID *uuid.UUID
 	// Denormalized product ID for efficient user+product lookups without joining prices
 	ProductID uuid.UUID
@@ -2353,6 +2354,8 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
+	// false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import's as_of), its MRR history begins there, and the API shows no start; its provider's record or a later book replaces it.
+	StartKnown bool
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
@@ -2482,6 +2485,29 @@ type BillingSubscriptionVerification struct {
 	Reads          int32
 	LastReadAt     *time.Time
 	LastError      *string
+}
+
+// A one-off sale an import declared without its amount: what was bought, when, from whom and by which rail transaction, and the access it granted (an import grant per product). No invoice, payment or ledger entry records it, so revenue and cash leave it out; the unpriced_purchases measure counts it. A later book stating the amount records the sale and its payment once (payment_id, priced_at). Retention: permanent, never pruned.
+type BillingUnpricedPurchase struct {
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+	SourceID      string
+	CustomerID    uuid.UUID
+	PspID         uuid.UUID
+	Rail          string
+	TransactionID string
+	Currency      string
+	PaidAt        time.Time
+	// The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}].
+	Lines []byte
+	// How the rail settled the sale as its record shows (a Solana transfer's asset, base-unit quantity and wallets), when the source stated it. A token quantity is no fiat amount.
+	Settlement []byte
+	Evidence   []byte
+	// The payment that records the sale once a later book stated its amount.
+	PaymentID *uuid.UUID
+	PricedAt  *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // A rate card's terms as usage was priced under them, by print (a hash of the terms), written when usage first names it: the event store's charges name the print, and a period's price is taken card by card in the order the prints were first written. Retention: permanent, never pruned.

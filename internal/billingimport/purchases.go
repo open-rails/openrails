@@ -35,6 +35,11 @@ type (
 // do not add up to a settled sale it can record.
 const FindingPurchaseRefused = "life.import.purchase_refused"
 
+// FindingPurchaseAmountUnknown is an imported sale whose amount its source did
+// not record: its access is granted and no money is: revenue and cash leave
+// it out until a later book states the amount.
+const FindingPurchaseAmountUnknown = "life.import.purchase_amount_unknown"
+
 // purchaseSource is a declared purchase's bill identity, keyed by its source id.
 const purchaseSource = "import_purchase"
 
@@ -43,11 +48,14 @@ const (
 	maxPurchaseEvidence = 64 << 10
 )
 
-// plannedPurchase is a declared purchase whose facts add up.
+// plannedPurchase is a declared purchase whose facts add up. unpriced: its
+// source did not record the amount.
 type plannedPurchase struct {
 	decl       DeclaredPurchase
 	psp        uuid.UUID
 	currency   string
+	amount     int64
+	unpriced   bool
 	listAmount int64
 	lines      []plannedLine
 }
@@ -134,8 +142,10 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 		return plan, "transaction_id is required", nil
 	case !providerTransactionID(string(p.Rail), p.TransactionID):
 		return plan, string("transaction_id is not a " + p.Rail + " transaction id"), nil
-	case moneyutil.RequireFiatCurrency(plan.currency) != nil || p.Amount <= 0:
-		return plan, "no fiat amount: the sale has no recorded USD (or other fiat) value", nil
+	case moneyutil.RequireFiatCurrency(plan.currency) != nil:
+		return plan, "the sale is in no fiat currency: a token quantity is no amount; omit amount when the source recorded none", nil
+	case p.Amount != nil && *p.Amount <= 0:
+		return plan, "amount must be positive; omit it when the source recorded none", nil
 	case p.PaidAt.IsZero() || p.PaidAt.After(asOf):
 		return plan, "paid_at is required and cannot be after as_of", nil
 	case len(p.Lines) == 0 || len(p.Lines) > maxPurchaseLines:
@@ -145,11 +155,25 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 	case p.Settlement != nil && (strings.TrimSpace(p.Settlement.Asset) == "" || !digits(p.Settlement.Quantity)):
 		return plan, "settlement requires its asset and its quantity in base units", nil
 	}
-	if _, err := moneyutil.NativeToRailMinorExact(plan.currency, p.Amount); err != nil {
-		return plan, "amount: " + err.Error(), nil
+	plan.unpriced = p.Amount == nil
+	if !plan.unpriced {
+		plan.amount = *p.Amount
+		if _, err := moneyutil.NativeToRailMinorExact(plan.currency, plan.amount); err != nil {
+			return plan, "amount: " + err.Error(), nil
+		}
 	}
 	var total int64
 	for i, l := range p.Lines {
+		switch {
+		case plan.unpriced && l.UnitAmount != nil:
+			return plan, fmt.Sprintf("line %d: a sale of unknown amount states no unit_amount", i), nil
+		case !plan.unpriced && l.UnitAmount == nil:
+			return plan, fmt.Sprintf("line %d: unit_amount is required with amount", i), nil
+		}
+		var unit int64
+		if l.UnitAmount != nil {
+			unit = *l.UnitAmount
+		}
 		priceID, err := q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: merchantID, PublicID: l.Price.String()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return plan, fmt.Sprintf("line %d: price %s not found", i, l.Price), nil
@@ -174,23 +198,23 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 		switch {
 		case price.Currency != plan.currency:
 			return plan, fmt.Sprintf("line %d: price %s is in %s, not %s", i, l.Price, price.Currency, plan.currency), nil
-		case l.UnitAmount < 0 || l.UnitAmount > math.MaxInt64/seats:
+		case unit < 0 || unit > math.MaxInt64/seats:
 			return plan, fmt.Sprintf("line %d: unit_amount is out of range", i), nil
 		case l.AccessEndsAt != nil && !l.AccessEndsAt.After(p.PaidAt):
 			return plan, fmt.Sprintf("line %d: access_ends_at must be after paid_at", i), nil
 		}
-		amount := l.UnitAmount * seats
-		next, paid := mulAdd(total, l.UnitAmount, seats)
+		amount := unit * seats
+		next, paid := mulAdd(total, unit, seats)
 		list, listed := mulAdd(plan.listAmount, price.Amount, seats)
 		if !paid || !listed {
 			return plan, fmt.Sprintf("line %d: the line total overflows", i), nil
 		}
 		total, plan.listAmount = next, list
 		description := strings.TrimSpace(l.Description)
-		plan.lines = append(plan.lines, plannedLine{price: price, product: product, quantity: l.Quantity, unit: l.UnitAmount, amount: amount, description: description, accessEnds: l.AccessEndsAt})
+		plan.lines = append(plan.lines, plannedLine{price: price, product: product, quantity: l.Quantity, unit: unit, amount: amount, description: description, accessEnds: l.AccessEndsAt})
 	}
-	if total != p.Amount {
-		return plan, fmt.Sprintf("amount %s differs from the line total %s", moneyutil.FormatAmount(p.Amount, plan.currency), moneyutil.FormatAmount(total, plan.currency)), nil
+	if !plan.unpriced && total != plan.amount {
+		return plan, fmt.Sprintf("amount %s differs from the line total %s", moneyutil.FormatAmount(plan.amount, plan.currency), moneyutil.FormatAmount(total, plan.currency)), nil
 	}
 	return plan, "", nil
 }
@@ -232,13 +256,18 @@ func refusePurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UU
 
 // recordPurchases records each planned purchase in its own transaction: a
 // complete engine-owned invoice with frozen lines, its succeeded rail payment
-// and the access its lines grant. No provider is called.
+// and the access its lines grant; a sale of unknown amount, its record and
+// access alone. No provider is called.
 func recordPurchases(ctx context.Context, database *db.DB, merchantID uuid.UUID, plans []plannedPurchase, now time.Time, res *Result) error {
 	for _, p := range plans {
 		created := false
 		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			created, err = recordPurchase(ctx, database.NewWithPgxTx(tx), merchantID, p, now)
+			if p.unpriced {
+				created, err = recordUnpricedPurchase(ctx, database.NewWithPgxTx(tx), merchantID, p, now)
+			} else {
+				created, err = recordPurchase(ctx, database.NewWithPgxTx(tx), merchantID, p, now)
+			}
 			return err
 		})
 		switch {
@@ -260,6 +289,14 @@ func recordPurchases(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 
 func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plannedPurchase, now time.Time) (bool, error) {
 	q := d.Gen(ctx)
+	unpriced, err := q.GetUnpricedPurchase(ctx, gen.GetUnpricedPurchaseParams{MerchantID: merchantID, SourceID: p.decl.SourceID, PspID: p.psp, TransactionID: p.decl.TransactionID})
+	switch {
+	case db.IsNotFound(err):
+	case err != nil:
+		return false, err
+	case unpriced.SourceID != p.decl.SourceID || unpriced.TransactionID != p.decl.TransactionID || unpriced.PspID != p.psp || unpriced.CustomerID != p.decl.Customer.UUID():
+		return false, observed.ErrConflict
+	}
 	// A replay keeps the accepted lines' frozen names.
 	var accepted observed.Bill
 	if prior, err := q.GetProviderBill(ctx, gen.GetProviderBillParams{MerchantID: merchantID, PspID: p.psp, SourceKind: purchaseSource, SourceKey: p.decl.SourceID}); err == nil {
@@ -292,9 +329,9 @@ func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plann
 		metadata["evidence"] = p.decl.Evidence
 	}
 	result, err := observed.Record(ctx, d, observed.Bill{PSPID: p.psp, CustomerID: p.decl.Customer.UUID(), Owner: observed.OwnerEngine, Kind: "purchase",
-		SourceKind: purchaseSource, SourceKey: p.decl.SourceID, ProviderReference: p.decl.TransactionID, Currency: p.currency, Total: p.decl.Amount, Lines: lines,
+		SourceKind: purchaseSource, SourceKey: p.decl.SourceID, ProviderReference: p.decl.TransactionID, Currency: p.currency, Total: p.amount, Lines: lines,
 		Payment: &models.Payment{CustomerID: p.decl.Customer.UUID(), Channel: models.ChannelRail, Rail: models.Rail(strings.ToLower(strings.TrimSpace(string(p.decl.Rail)))),
-			TransactionID: p.decl.TransactionID, Amount: p.decl.Amount, ListAmount: p.listAmount, Currency: p.currency, Status: payments.PaymentStatusSucceededValue,
+			TransactionID: p.decl.TransactionID, Amount: p.amount, ListAmount: p.listAmount, Currency: p.currency, Status: payments.PaymentStatusSucceededValue,
 			MoneyMovement: models.MoneyMovementRail, PurchasedAt: p.decl.PaidAt.UTC(), CreatedAt: now, Metadata: metadata},
 		Settled: true, SettlementSource: "cash"}, now)
 	if err != nil {
@@ -303,22 +340,129 @@ func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plann
 	if err := grantPurchaseAccess(ctx, q, merchantID, p, result.Payment.ID); err != nil {
 		return false, err
 	}
+	// A sale an earlier book declared without its amount: the payment is its
+	// record now, and its access is the purchase's.
+	if unpriced.PaymentID == nil && unpriced.ID != uuid.Nil {
+		if err := priceUnpricedPurchase(ctx, q, merchantID, p, unpriced, result.Payment.ID, now); err != nil {
+			return false, err
+		}
+	}
 	// A timed line's revenue is recognised over the access it was granted.
 	return result.Created, books.ApplyInvoice(ctx, d, result.Invoice.ID, nil)
 }
 
-// grantPurchaseAccess grants each product its lines bought, from paid_at to
-// the latest of its lines' ends (a line without access_ends_at takes its
-// price's access duration). A credit pack's credits are not deposited: an
-// imported sale does not know what was spent.
-func grantPurchaseAccess(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p plannedPurchase, paymentID uuid.UUID) error {
-	start := p.decl.PaidAt.UTC().Truncate(time.Microsecond)
-	type window struct {
-		end        *time.Time
-		indefinite bool
+// unpricedLine is one line of a sale of unknown amount, as kept.
+type unpricedLine struct {
+	PriceID      uuid.UUID  `json:"price_id"`
+	ProductID    uuid.UUID  `json:"product_id"`
+	Quantity     *int       `json:"quantity,omitempty"`
+	Description  string     `json:"description,omitempty"`
+	AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
+}
+
+// recordUnpricedPurchase records a sale whose amount its source did not
+// record: the sale and the access its lines grant (an import grant per
+// product), with a finding. No invoice, payment or ledger entry: money is
+// never invented. A sale already recorded with its amount is left as it is.
+func recordUnpricedPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plannedPurchase, now time.Time) (bool, error) {
+	q := d.Gen(ctx)
+	if _, err := q.GetProviderBill(ctx, gen.GetProviderBillParams{MerchantID: merchantID, PspID: p.psp, SourceKind: purchaseSource, SourceKey: p.decl.SourceID}); err == nil {
+		return false, nil
+	} else if !db.IsNotFound(err) {
+		return false, err
 	}
-	ends := map[uuid.UUID]*window{}
-	var order []uuid.UUID
+	lines := make([]unpricedLine, len(p.lines))
+	for i, l := range p.lines {
+		lines[i] = unpricedLine{PriceID: l.price.ID, ProductID: l.product.ID, Quantity: l.quantity, Description: l.description, AccessEndsAt: l.accessEnds}
+	}
+	encoded, err := json.Marshal(lines)
+	if err != nil {
+		return false, err
+	}
+	var settlement []byte
+	if s := p.decl.Settlement; s != nil {
+		if settlement, err = json.Marshal(s); err != nil {
+			return false, err
+		}
+	}
+	row, err := q.InsertUnpricedPurchase(ctx, gen.InsertUnpricedPurchaseParams{MerchantID: merchantID, SourceID: p.decl.SourceID, CustomerID: p.decl.Customer.UUID(),
+		PspID: p.psp, Rail: strings.ToLower(strings.TrimSpace(string(p.decl.Rail))), TransactionID: p.decl.TransactionID, Currency: p.currency,
+		PaidAt: p.decl.PaidAt.UTC(), Lines: encoded, Settlement: settlement, Evidence: []byte(p.decl.Evidence)})
+	if db.IsNotFound(err) {
+		prior, err := q.GetUnpricedPurchase(ctx, gen.GetUnpricedPurchaseParams{MerchantID: merchantID, SourceID: p.decl.SourceID, PspID: p.psp, TransactionID: p.decl.TransactionID})
+		if err != nil {
+			return false, err
+		}
+		if prior.SourceID != p.decl.SourceID || prior.TransactionID != p.decl.TransactionID || prior.PspID != p.psp || prior.CustomerID != p.decl.Customer.UUID() {
+			return false, observed.ErrConflict
+		}
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	ledger := grants.New(q, merchantID)
+	ledger.SetClock(func() time.Time { return now.UTC() })
+	for _, w := range purchaseWindows(p) {
+		_, refused, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), w.start, w.end, false, now)
+		if err != nil {
+			return false, err
+		}
+		if refused != "" {
+			return false, fmt.Errorf("grant the access of unpriced sale %s: %s", p.decl.SourceID, refused)
+		}
+	}
+	evidence, _ := json.Marshal(map[string]any{"source_id": p.decl.SourceID, "psp_id": billing.PSPID(p.psp).String(), "rail": row.Rail,
+		"transaction_id": p.decl.TransactionID, "currency": p.currency, "paid_at": p.decl.PaidAt.UTC().Format(time.RFC3339), "settlement": p.decl.Settlement})
+	action := "Declared sale " + p.decl.SourceID + " has no recorded amount: its access is granted, and revenue and cash leave it out. A later import stating its amount records it."
+	if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
+		FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + p.decl.SourceID, Severity: "medium", Status: "requires_review",
+		RecommendedAction: &action, Evidence: evidence}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// priceUnpricedPurchase links an unpriced sale to the payment that now
+// records it, and ends its import grants: the purchase's own grant holds its
+// access from paid_at.
+func priceUnpricedPurchase(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p plannedPurchase, row gen.BillingUnpricedPurchase, payment uuid.UUID, now time.Time) error {
+	ledger := grants.New(q, merchantID)
+	ledger.SetClock(func() time.Time { return now.UTC() })
+	for _, w := range purchaseWindows(p) {
+		// A book at the first one's horizon cannot end its grant; the
+		// windows agree, so access is the same either way.
+		if _, _, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), w.start, w.end, true, now); err != nil {
+			return err
+		}
+	}
+	if _, err := q.PriceUnpricedPurchase(ctx, gen.PriceUnpricedPurchaseParams{MerchantID: merchantID, ID: row.ID, PaymentID: payment, Now: now}); err != nil {
+		return err
+	}
+	_, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + p.decl.SourceID})
+	return err
+}
+
+// unpricedGrantSource keys the import grant an unpriced sale gave a product.
+func unpricedGrantSource(sale, product uuid.UUID) string {
+	return "unpriced_purchase:" + sale.String() + ":" + product.String()
+}
+
+// purchaseWindow is the access a purchase's lines give one product: from
+// paid_at to the latest of its lines' ends (a line without access_ends_at
+// takes its price's access duration), nil when indefinite.
+type purchaseWindow struct {
+	product uuid.UUID
+	start   time.Time
+	end     *time.Time
+}
+
+// purchaseWindows are a purchase's access windows by product, in line
+// order. A credit pack's lines grant no access.
+func purchaseWindows(p plannedPurchase) []purchaseWindow {
+	start := p.decl.PaidAt.UTC().Truncate(time.Microsecond)
+	var out []purchaseWindow
+	at := map[uuid.UUID]int{}
+	indefinite := map[uuid.UUID]bool{}
 	for _, l := range p.lines {
 		if len(l.product.CreditGrant) > 0 && string(l.product.CreditGrant) != "null" {
 			continue
@@ -327,25 +471,32 @@ func grantPurchaseAccess(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		if end == nil {
 			end = grants.AccessWindow(models.DerefIntPtr(l.price.AccessDurationHours), start).End
 		}
-		w, ok := ends[l.product.ID]
+		i, ok := at[l.product.ID]
 		if !ok {
-			w = &window{}
-			ends[l.product.ID] = w
-			order = append(order, l.product.ID)
+			i = len(out)
+			at[l.product.ID] = i
+			out = append(out, purchaseWindow{product: l.product.ID, start: start})
 		}
-		switch {
+		switch w := &out[i]; {
 		case end == nil:
-			w.indefinite, w.end = true, nil
-		case !w.indefinite && (w.end == nil || end.After(*w.end)):
+			indefinite[l.product.ID], w.end = true, nil
+		case !indefinite[l.product.ID] && (w.end == nil || end.After(*w.end)):
 			e := end.UTC().Truncate(time.Microsecond)
 			w.end = &e
 		}
 	}
+	return out
+}
+
+// grantPurchaseAccess grants each product its lines bought (purchaseWindows).
+// A credit pack's credits are not deposited: an imported sale does not know
+// what was spent.
+func grantPurchaseAccess(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p plannedPurchase, paymentID uuid.UUID) error {
 	ledger := grants.New(q, merchantID)
-	for _, product := range order {
-		w := ends[product]
+	for _, w := range purchaseWindows(p) {
+		product := w.product
 		g, created, err := ledger.GrantAccessOnce(ctx, grants.GrantInput{Customer: p.decl.Customer.UUID(), Product: &product, Kind: grants.Access,
-			Source: grants.Purchase, SourceID: paymentID.String(), Payment: &paymentID, StartsAt: start, EndsAt: w.end})
+			Source: grants.Purchase, SourceID: paymentID.String(), Payment: &paymentID, StartsAt: w.start, EndsAt: w.end})
 		if err != nil {
 			return err
 		}

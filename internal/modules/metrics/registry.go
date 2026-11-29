@@ -92,6 +92,7 @@ const (
 	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
 	FamCancellations  Family = "cancellations"   // flow over subscription_cancellations (decided_at)
 	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' next charges still ahead (current_period_ends_at)
+	FamUnpriced       Family = "unpriced"        // flow over unpriced_purchases still without an amount (paid_at)
 )
 
 // familySpec describes how a family's single statement is assembled.
@@ -592,6 +593,18 @@ var families = map[Family]familySpec{
 			"outcome":        `d.status`,
 		},
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "outcome": {"open", "won", "lost", "closed", "unreported"}},
+	},
+	// Imported sales whose source recorded no amount, still without one.
+	FamUnpriced: {
+		Kind:      "flow",
+		From:      `billing.unpriced_purchases up`,
+		TimeExpr:  `up.paid_at`,
+		BaseWhere: `up.payment_id IS NULL`,
+		DimExprs: map[string]string{
+			"currency": `up.currency`,
+			"rail":     `up.rail`,
+			"psp":      `'psp_' || up.psp_id::text`,
+		},
 	},
 	FamFraudReports: {
 		Kind:     "flow",
@@ -1158,7 +1171,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",
+		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's. A subscription whose price is unknown adds none: unpriced_subscriptions counts them",
 		Formula:     "SUM(MRR movements before t); by product, SUM(its movement lines before t)",
 		Expr:        `m.delta`, ByLine: `l.delta`,
 		Dims: []string{"currency", "product_id"}},
@@ -1389,6 +1402,16 @@ var declared = []Measure{
 		Formula:     "COUNT(findings open at t)",
 		Expr:        `COUNT(f.id)`,
 		Dims:        []string{"finding_type", "finding_group", "severity", "finding_status"}},
+	{Name: "unpriced_subscriptions", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Direction: DownIsGood,
+		Description: "subscriptions at t whose price their source (an import) did not record: mrr leaves them out, never at zero, until their provider's record or a later import states the price",
+		Formula:     "COUNT(subscriptions at t with no price)",
+		Expr:        `COUNT(s.id) FILTER (WHERE s.price_id IS NULL AND s.deleted_at IS NULL)`,
+		Dims:        []string{"rail", "psp", "product_id"}},
+	{Name: "unpriced_purchases", Class: ClassAdditive, Family: FamUnpriced, Unit: "count", Direction: DownIsGood,
+		Description: "imported one-off sales in the bucket whose source recorded no amount, dated when paid: their access is granted, and cash and recognized revenue leave them out until a later import states the amount",
+		Formula:     "COUNT(imported sales without an amount)",
+		Agg:         count(""),
+		Dims:        []string{"currency", "rail", "psp"}},
 	{Name: "verification_pressure", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "subscriptions awaiting provider verification past their paid-through date at t; its age trending up means verification (pull, probe, converge) is down",
 		Formula:     "COUNT(unverified subscriptions past paid-through at t)",

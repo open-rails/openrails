@@ -976,6 +976,7 @@ export const billingAdminMessages = {
   "Past due": "Past due",
   Grace: "Grace",
   Unknown: "Unknown",
+  "Price unknown": "Price unknown",
   "Requires review": "Requires review",
   Delinquent: "Delinquent",
   Lost: "Lost",

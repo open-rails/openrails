@@ -18609,6 +18609,9 @@
           "price": {
             "type": "string"
           },
+          "product": {
+            "type": "string"
+          },
           "rail": {
             "type": "string",
             "enum": [
@@ -28544,7 +28547,14 @@
             "type": "string"
           },
           "price_id": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "quantity": {
             "oneOf": [
@@ -28654,8 +28664,15 @@
             ]
           },
           "started_at": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ended_at": {
             "oneOf": [

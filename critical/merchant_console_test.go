@@ -441,7 +441,7 @@ func TestMerchantConsole(t *testing.T) {
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, sub, *subs[0].RailSubscriptionID)
-		price, err := tw.alpha.GetPrice(t.Context(), subs[0].PriceID)
+		price, err := tw.alpha.GetPrice(t.Context(), *subs[0].PriceID)
 		require.NoError(t, err)
 		require.Equal(t, product, price.ProductID)
 		require.True(t, price.Archived)

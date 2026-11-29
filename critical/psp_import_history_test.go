@@ -25,7 +25,7 @@ func TestPSPImportHistory(t *testing.T) {
 	ended := func(t *testing.T, sub billing.Subscription, started, end, canceled time.Time, kind string) {
 		t.Helper()
 		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
-		require.True(t, started.Equal(sub.StartedAt), "started %s, want %s", sub.StartedAt, started)
+		require.True(t, started.Equal(*sub.StartedAt), "started %s, want %s", sub.StartedAt, started)
 		require.NotNil(t, sub.EndedAt)
 		require.True(t, end.Equal(*sub.EndedAt), "ended %s, want %s", *sub.EndedAt, end)
 		if canceled.IsZero() {

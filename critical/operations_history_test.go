@@ -391,7 +391,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			a.alpha.MerchantID().UUID()).Scan(&revision))
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.alphaRemote.CreatePriceMigration(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+			_, err := a.alphaRemote.CreatePriceMigration(context.Background(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 			done <- err
 		}()
 		select {
@@ -399,7 +399,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 			t.Fatalf("the migration archived its source under another writer's catalog lock: %v", err)
 		case <-time.After(2 * time.Second):
 		}
-		source, err := a.alpha.GetPrice(t.Context(), sub.PriceID)
+		source, err := a.alpha.GetPrice(t.Context(), *sub.PriceID)
 		require.NoError(t, err)
 		require.False(t, source.Archived, "the source sells until the lock is free")
 		require.NoError(t, holder.Rollback(t.Context()))
@@ -409,7 +409,7 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		case <-time.After(20 * time.Second):
 			t.Fatal("the migration never finished once the lock was free")
 		}
-		source, err = a.alpha.GetPrice(t.Context(), sub.PriceID)
+		source, err = a.alpha.GetPrice(t.Context(), *sub.PriceID)
 		require.NoError(t, err)
 		require.True(t, source.Archived)
 

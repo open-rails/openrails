@@ -3133,6 +3133,15 @@
     "OR-J15-S93": [
       "TestImportUnknowns/OR-J15-S93/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment"
     ],
+    "OR-J15-S94": [
+      "TestImportUnknownAmounts/OR-J15-S94/a-subscription-whose-price-the-source-did-not-record-lands-unverified-without-mrr-until-nmi-states-it"
+    ],
+    "OR-J15-S95": [
+      "TestImportUnknownAmounts/OR-J15-S95/a-start-the-source-did-not-record-counts-from-the-earliest-evidence-until-nmi-states-it"
+    ],
+    "OR-J15-S96": [
+      "TestImportUnknownAmounts/OR-J15-S96/a-sale-the-source-recorded-no-amount-for-grants-its-access-and-no-money-until-a-later-book-states-it"
+    ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
     ],

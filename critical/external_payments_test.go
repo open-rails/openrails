@@ -119,7 +119,7 @@ func TestImportedReceipt(t *testing.T) {
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
-		book := billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}, Purchases: []billing.DeclaredPurchase{{SourceID: "known-settled-receipt", Customer: customer, Rail: "stripe", TransactionID: receipt.Charge, Currency: "USD", Amount: 30_000_000, PaidAt: time.Unix(receipt.Created, 0).UTC(), Lines: []billing.DeclaredInvoiceLine{{Price: input.Lines[0].PriceID, Quantity: ptr(1), UnitAmount: 30_000_000}}}}}
+		book := billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}, Purchases: []billing.DeclaredPurchase{{SourceID: "known-settled-receipt", Customer: customer, Rail: "stripe", TransactionID: receipt.Charge, Currency: "USD", Amount: ptr[int64](30_000_000), PaidAt: time.Unix(receipt.Created, 0).UTC(), Lines: []billing.DeclaredInvoiceLine{{Price: input.Lines[0].PriceID, Quantity: ptr(1), UnitAmount: ptr[int64](30_000_000)}}}}}
 		imported, err := a.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked)

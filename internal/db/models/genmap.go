@@ -220,6 +220,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		Quantity:              DerefIntPtr(s.Quantity),
 		Status:                SubscriptionStatus(s.Status),
 		StartedAt:             s.StartedAt,
+		StartUnknown:          !s.StartKnown,
 		EndedAt:               s.EndedAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,

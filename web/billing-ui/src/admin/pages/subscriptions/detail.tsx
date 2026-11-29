@@ -187,7 +187,9 @@ export function SubscriptionDetailPage() {
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Started")}>{formatDate(sub.started_at)}</Fact>
+        <Fact label={adminText("Started")}>
+          {sub.started_at ? formatDate(sub.started_at) : adminText("Unknown")}
+        </Fact>
         <Fact label={adminText("Current period")}>
           {formatDate(sub.current_period_starts_at)} →{" "}
           {formatDate(sub.current_period_ends_at)}
@@ -195,7 +197,11 @@ export function SubscriptionDetailPage() {
         <Fact label={adminText("Price")}>
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-2">
-              {sub.price?.unit_amount !== undefined && sub.price?.currency ? (
+              {!sub.price_id ? (
+                <span className="text-muted-foreground">
+                  <AdminMessage id={"Price unknown"} />
+                </span>
+              ) : sub.price?.unit_amount !== undefined && sub.price?.currency ? (
                 <Link
                   className="underline-offset-2 hover:underline"
                   to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
@@ -210,7 +216,7 @@ export function SubscriptionDetailPage() {
                   className="text-xs underline-offset-2 hover:underline"
                   to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
                 >
-                  {shortId(sub.price_id ?? "—", 13)}
+                  {shortId(sub.price_id, 13)}
                 </Link>
               )}
               {sub.price?.archived && (

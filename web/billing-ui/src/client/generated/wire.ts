@@ -928,6 +928,7 @@ export type DeclaredSubscription = {
   source_id?: string
   customer?: string
   price?: string
+  product?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id?: string
   psp?: PSPRef
@@ -2745,7 +2746,7 @@ export type Subscription = {
   customer_id: string
   customer_contact?: CustomerContact
   product_id: string
-  price_id: string
+  price_id: string | null
   quantity: number | null
   mrr: SubscriptionMRR | null
   mrr_risk: MRRRisk | null
@@ -2757,7 +2758,7 @@ export type Subscription = {
   scheduled_change: ScheduledChange | null
   payment_method_id: string | null
   mandate_id: string | null
-  started_at: string
+  started_at: string | null
   ended_at: string | null
   current_period_starts_at: string | null
   current_period_ends_at: string | null

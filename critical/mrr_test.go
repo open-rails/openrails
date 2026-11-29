@@ -387,7 +387,7 @@ func TestMRR(t *testing.T) {
 		require.True(t, mrr.Scheduled.EffectiveAt.Equal(due), "the renewal it applies at, %s", mrr.Scheduled.EffectiveAt)
 
 		// Changing back to the current plan cancels the change.
-		_, err = a.alpha.ChangeSubscription(t.Context(), "mrr-keep", sub.ID, billing.ChangeSubscriptionParams{PriceID: &sub.PriceID, Reason: "Customer kept the plan"})
+		_, err = a.alpha.ChangeSubscription(t.Context(), "mrr-keep", sub.ID, billing.ChangeSubscriptionParams{PriceID: sub.PriceID, Reason: "Customer kept the plan"})
 		require.NoError(t, err)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -402,7 +402,7 @@ func TestMRR(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-			return err == nil && current.PriceID == smaller.ID && current.CurrentPeriodStartsAt.Equal(due)
+			return err == nil && *current.PriceID == smaller.ID && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal bills the smaller plan")
 		applied := mrrOf(t, a.alpha, sub.ID)
 		require.Equal(t, billing.SubscriptionMRR{Amount: dailyFiveMRR, Currency: "USD"}, applied, "the change applied schedules nothing more")

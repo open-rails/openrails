@@ -87,7 +87,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		sub := membershipAtPrice(t, a, p, basic.ID, a.aliceToken, "documented-membership")
 		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: products.Items[0].ID, Key: "basic-v2", UnitAmount: 12_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
 		require.NoError(t, err)
-		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Scheduled)
 		source, err := a.alpha.GetPrice(t.Context(), basic.ID)
@@ -192,10 +192,10 @@ func TestPriceMigrationScale(t *testing.T) {
 				a, p, alice := purchasedMembershipWith(t, 24, func(w *world) {
 					w.limits = func(l *destructive.Limits) { l.ActorPerHour = c.ceiling }
 				})
-				bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "ceiling-bob")
+				bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "ceiling-bob")
 				target := migrationPrice(t, a, alice, "ceiling-target", 30_000_000)
-				migration, err := a.alphaRemote.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
-				source, readErr := a.alpha.GetPrice(t.Context(), alice.PriceID)
+				migration, err := a.alphaRemote.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+				source, readErr := a.alpha.GetPrice(t.Context(), *alice.PriceID)
 				require.NoError(t, readErr)
 				migrations, listErr := a.alpha.ListPriceMigrations(t.Context(), billing.PriceMigrationListParams{})
 				require.NoError(t, listErr)
@@ -260,7 +260,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S17/concurrent-identical-creates-answer-one-migration", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
-		membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "concurrent-bob")
+		membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "concurrent-bob")
 		target := migrationPrice(t, a, alice, "concurrent-target", 30_000_000)
 		// Another catalog writer holds the catalog lock: both requests are
 		// admitted and wait to archive the source, then record at once.
@@ -272,7 +272,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			a.alpha.MerchantID().UUID()).Scan(&revision))
 		var holderPID int
 		require.NoError(t, holder.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holderPID))
-		params := billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true}
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true}
 		type created struct {
 			migration *billing.PriceMigration
 			err       error
@@ -316,7 +316,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S18/a-create-whose-caller-leaves-after-its-archive-is-recorded-under-one-command", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
-		bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "outlived-bob")
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "outlived-bob")
 		target := migrationPrice(t, a, alice, "outlived-target", 30_000_000)
 		holder, err := a.pool.Begin(t.Context())
 		require.NoError(t, err)
@@ -325,7 +325,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		var holderPID int
 		require.NoError(t, holder.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holderPID))
-		params := billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true}
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {
@@ -337,7 +337,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holderPID).Scan(&waiting))
 			return waiting > 0
 		}, 20*time.Second, 20*time.Millisecond, "the source is archived and recording waits on bob")
-		source, err := a.alpha.GetPrice(t.Context(), alice.PriceID)
+		source, err := a.alpha.GetPrice(t.Context(), *alice.PriceID)
 		require.NoError(t, err)
 		require.True(t, source.Archived)
 		// The caller leaves after the archive: the migration is still recorded.
@@ -368,7 +368,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S19/an-identical-create-while-the-first-records-is-refused-at-once-and-stalls-no-admission", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
-		bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "in-progress-bob")
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "in-progress-bob")
 		target := migrationPrice(t, a, alice, "in-progress-target", 30_000_000)
 		other := migrationPrice(t, a, alice, "unrelated-price", 40_000_000)
 		holder, err := a.pool.Begin(t.Context())
@@ -378,7 +378,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		var holderPID int
 		require.NoError(t, holder.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holderPID))
-		params := billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 		first := make(chan error, 1)
 		go func() {
 			_, err := a.alpha.CreatePriceMigration(context.Background(), params)
@@ -420,7 +420,7 @@ func TestPriceMigrationScale(t *testing.T) {
 			SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)})
 		require.NoError(t, err)
 		sent := s.wire.sends()
-		migration, err := s.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
+		migration, err := s.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Blocked)
 		require.Zero(t, migration.Scheduled)
@@ -482,7 +482,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		_, err = a.alpha.CancelPriceMigration(t.Context(), migration.ID)
 		require.NoError(t, err)
 		higher := upgradePrice(t, a, alice)
-		cross, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: higher.ID, AcknowledgeShortNotice: true, EffectiveAt: *alice.CurrentPeriodEndsAt})
+		cross, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: higher.ID, AcknowledgeShortNotice: true, EffectiveAt: *alice.CurrentPeriodEndsAt})
 		require.NoError(t, err)
 		require.Equal(t, 1, cross.Scheduled)
 		plan := scheduledNotices(t, a.alpha, "subscription_plan_change_scheduled", customerOf(a.alice))
@@ -495,7 +495,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), alice.ID)
-			return err == nil && current.PriceID == higher.ID && current.ProductID == higher.ProductID
+			return err == nil && *current.PriceID == higher.ID && current.ProductID == higher.ProductID
 		}, 20*time.Second, 20*time.Millisecond, "the renewal applies the plan change")
 		result, err := a.alpha.GetPriceMigration(t.Context(), cross.ID)
 		require.NoError(t, err)
@@ -534,7 +534,7 @@ func TestPriceMigrationScale(t *testing.T) {
 
 	t.Run("OR-J19-S14/an-interrupted-create-records-nothing-and-its-retry-moves-everyone-once", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
-		bob := membershipAtPrice(t, a, p, alice.PriceID, a.bobToken, "interrupted-bob")
+		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "interrupted-bob")
 		target := migrationPrice(t, a, alice, "interrupted-target", 30_000_000)
 		// Another writer holds bob's row: creation waits on it, past alice.
 		holder, err := a.pool.Begin(t.Context())
@@ -546,7 +546,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, holder.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holderPID))
 		// Nothing archived: once a source is, the creation outlives its caller
 		// (OR-J19-S18).
-		params := billing.CreatePriceMigrationParams{FromPriceID: alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
+		params := billing.CreatePriceMigrationParams{FromPriceID: *alice.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
