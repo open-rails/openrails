@@ -182,14 +182,15 @@ func settlePaidThroughClaims(ctx context.Context, database *db.DB, lc *subscript
 			errs = errors.Join(errs, settled())
 			continue
 		}
-		var start, end *time.Time
-		if paid.After(sub.StartedAt) {
-			s, e := addCycle(paid, -hours, -months), paid
-			if s.Before(sub.StartedAt) {
-				s = sub.StartedAt.UTC()
-			}
-			start, end = &s, &e
+		if !paid.After(sub.StartedAt) {
+			// No covered period to place: the claim stands for a later read.
+			continue
 		}
+		s, e := addCycle(paid, -hours, -months), paid
+		if s.Before(sub.StartedAt) {
+			s = sub.StartedAt.UTC()
+		}
+		start, end := &s, &e
 		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := database.NewWithPgxTx(tx)
 			corrected, err := lc.CorrectClaimedPeriod(ctx, txdb, sub.ID, start, end, now)
@@ -215,22 +216,14 @@ func settlePaidThroughClaims(ctx context.Context, database *db.DB, lc *subscript
 // recordPaidThroughRefuted tells the merchant the source claimed more than
 // its provider's payments cover.
 func recordPaidThroughRefuted(ctx context.Context, q *gen.Queries, sub *models.Subscription, claim gen.BillingSubscriptionPaidThroughClaim, paid *time.Time) error {
-	covered := any(nil)
-	if paid != nil {
-		covered = paid.UTC().Format(time.RFC3339)
-	}
+	covered := paid.UTC().Format(time.RFC3339)
 	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
 		"claimed_paid_through": claim.PaidThrough.UTC().Format(time.RFC3339), "claimed_at": claim.ClaimedAt.UTC().Format(time.RFC3339), "provider_paid_through": covered})
 	if err != nil {
 		return err
 	}
-	action := fmt.Sprintf("the import said subscription %s is paid through %s, but its provider's payments cover ", billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339))
-	if paid != nil {
-		action += "only through " + paid.UTC().Format(time.RFC3339)
-	} else {
-		action += "no recent period"
-	}
-	action += "; its period and access follow the provider. Correct the source."
+	action := fmt.Sprintf("the import said subscription %s is paid through %s, but its provider's payments cover only through %s; its period and access follow the provider. Correct the source.",
+		billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), covered)
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
 		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
 		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
