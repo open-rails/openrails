@@ -312,7 +312,7 @@ func (h *InvoiceCollectionHandler) Verify(ctx context.Context, intent gen.Billin
 		if !h.stripeReplayable(intent) {
 			return intents.Ambiguous("stripe idempotency window elapsed; resolve with the exact stripe invoice or provider-confirmed non-execution")
 		}
-		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.Origin(intent.Origin)); blocked {
+		if blocked, reason := intents.GateExecution(ctx, h.Config, intent.MerchantID, intents.ActingOrigin(intent)); blocked {
 			return intents.Ambiguous("stripe replay deferred: " + reason)
 		}
 		if reason := intents.RebillHold(ctx, controls.View{DB: h.DB}, intent); reason != "" {

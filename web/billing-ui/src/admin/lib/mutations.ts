@@ -8,6 +8,7 @@ import type {
   CreatePSPParams,
   CreatePriceParams,
   Meter,
+  PendingActionDecisionParams,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
@@ -114,6 +115,7 @@ export function createMutations(
     createPriceMigration,
     resolveFinding,
     clearDestructiveHold,
+    decidePendingActions,
     resumeSubscription,
     revokeProductAccess,
     updateCustomer,
@@ -226,6 +228,32 @@ export function createMutations(
         mutationFn: ({ id, reason }: { id: string; reason: string }) =>
           clearDestructiveHold(id, reason),
         onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
+      })
+    },
+    // A decision changes the forecast and the queue; a count that moved
+    // reloads them so the person sees the set as it is now.
+    decidePendingActions: (queryClient: QueryClient) => {
+      const opsKey = merchantQueryKeys().ops()
+      const reload = () =>
+        Promise.all(
+          ["forecast", "pending-actions"].map((name) =>
+            queryClient.invalidateQueries({ queryKey: [...opsKey, name] })
+          )
+        )
+      return mutationOptions({
+        mutationKey: [...opsKey, "pending-actions", "decide"],
+        mutationFn: ({
+          decision,
+          params,
+        }: {
+          decision: "approve" | "deny"
+          params: PendingActionDecisionParams
+        }) => decidePendingActions(decision, params),
+        onSuccess: (_, { params }) => (params.dry_run ? undefined : reload()),
+        onError: (err) => {
+          if (err instanceof ApiError && err.code === "expected_count_mismatch")
+            void reload()
+        },
       })
     },
     refundPayment: (

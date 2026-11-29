@@ -14,12 +14,14 @@ const (
 // permission, at the merchant or in the root scope: what the admin console
 // shows them. Catalog and MerchantConfig distinguish read from manage, as
 // Admin does for customer support. Admin is read-only without
-// MerchantCustomerManage or RootCustomerManage. ScopeID is the merchant's own
-// scope's id.
+// MerchantCustomerManage or RootCustomerManage. PendingActions is the
+// forecast and the pending actions, served with MerchantConfig: update
+// approves and denies them. ScopeID is the merchant's own scope's id.
 type AdminAccess struct {
 	Admin          AccessLevel `json:"admin"`
 	Catalog        AccessLevel `json:"catalog"`
 	MerchantConfig AccessLevel `json:"merchant_config"`
+	PendingActions AccessLevel `json:"pending_actions"`
 	Metrics        bool        `json:"metrics"`
 	ScopeID        string      `json:"scope_id"`
 	// ApplicationPermissions lists effective permissions for mounted /v1/app routes.

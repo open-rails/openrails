@@ -44,7 +44,7 @@ var rules = map[string]string{
 var verbs = []string{
 	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
 	"Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
-	"Clear", "Dismiss", "Export", "Extend", "Import", "Link", "Mark", "Preview",
+	"Clear", "Deny", "Dismiss", "Export", "Extend", "Import", "Link", "Mark", "Preview",
 	"Query", "Record", "Refund", "Reinstate", "Release", "Resolve", "Resume", "Revoke",
 	"Start", "Stop", "Sync", "Waive",
 }

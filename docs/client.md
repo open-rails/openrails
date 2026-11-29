@@ -1065,6 +1065,12 @@ merchant's destructive actions to be armed ([standalone.md](standalone.md#mercha
 
 `CancelProviderIntents` cancels the merchant's queued provider operations that never ran: those its `IDs`, `Type` and `OriginReason` name together, pending or waiting to retry. Each becomes `superseded` with who and why in the operations history; one in flight, unknown or past its submission is left and returned in `Skipped`. `DryRun` reports what it would cancel. Only a person, or the in-process host, cancels ([standalone.md](standalone.md#provider-intents)).
 
+## Forecast and pending actions
+
+`GetForecast` is everything OpenRails would do for the merchant at `At` (now by default) were its writes `full`, its rebills released and its destructive actions armed, computed from its current data without writing anything: each charge (customer, subscription, amount, card, PSP, why, when), end, provider write, customer message and change, with `Held` saying what would still stop it and `Blockers` the controls that hold it now, and `Totals` per category and currency. `ListPendingActions` pages the provider operations that have not run, each with its blockers.
+
+`ApprovePendingActions` makes waiting system operations the approver's requests: under `limited` writes each runs at once, held rebills no longer hold it, `readonly` still does, and destructive arming still holds a destructive one. `DenyPendingActions` cancels operations that never reached their provider, as `CancelProviderIntents` does. Each names 1 to 100 `IDs`, or a `Filter` with `Expect`, the number it decides; `DryRun` reports that number and changes nothing. Both need `merchant:pending-actions:manage` and a person, or the in-process host; reading needs `merchant:pending-actions:read` ([standalone.md](standalone.md#forecast-and-pending-actions)).
+
 ## Metrics
 
 | Method | Use it to |

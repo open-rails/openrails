@@ -969,6 +969,7 @@ func adminAccess(e *Env) router.Handler {
 			Admin:                  level(support, support && has(g.Admin, needAdminUpdate)),
 			Catalog:                level(has(g.Catalog, Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}), has(g.Catalog, needCatalog)),
 			MerchantConfig:         level(has(g.MerchantConfig, needMerchantConfigRead), has(g.MerchantConfig, needMerchantConfig)),
+			PendingActions:         level(has(g.MerchantConfig, needPendingActionsRead), has(g.MerchantConfig, needPendingActions)),
 			Metrics:                has(g.Metrics, needMetrics),
 			ScopeID:                merchantScope(root, staff.Merchant).ID,
 			ApplicationPermissions: []billing.Permission{},

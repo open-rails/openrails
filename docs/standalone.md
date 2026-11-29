@@ -784,7 +784,7 @@ Each PSP's environment decides whether money is real, and the provider must agre
 
 1. Provision the merchant: it starts readonly, rebills held. Set its writes `limited` if the site should work while system writes park.
 2. Let provider reads catch up. Dunning materializes in-window charges as parked `manual_rebill` intents and parks window-expired cases `unverified`; it cancels nothing.
-3. `openrails intents --merchant <name>` prints the drain forecast ("N execute under limited, M require full"). Resolve what should not fire.
+3. `openrails merchant forecast --merchant <name>` lists everything the controls hold ([forecast and pending actions](#forecast-and-pending-actions)). Deny what should not fire.
 4. Review `GET /v1/merchant/findings` and `openrails proposals list`.
 5. `openrails merchant writes full`, then `openrails merchant rebills release`. Missed whole periods are never back-billed.
 
@@ -800,6 +800,25 @@ openrails merchant destructive disarm --all-merchants --by you --reason "inciden
 A held cancel logs `convergence cancel held; the subscription keeps its access`. Every destructive act reads the control first, so a change reaches every instance at its next check. Until the merchant is armed a staff cancel of an NMI- or CCBill-owned membership is `409 provider_cancel_held`: OpenRails will not cancel locally while the provider would keep charging. A customer's own cancel is never held or refused by the [customer budget](#abuse-limits): the provider stops billing and the subscription ends at period end.
 
 **Cancellation caps.** A provider read, or a billing import's cancels of subscriptions it did not create, may cancel at most `min(25, max(3, 5% of the PSP's live linked book))` subscriptions per PSP, or the whole book when it has at most 5. Over that it cancels none, halts the merchant's pass and raises `pull.cancellation.capped`; a held import cancel keeps the subscription `unverified` with access. The usual causes are a misdeclared `account_id`, a credential rotated onto a sibling sub-account, or a provider returning a short page.
+
+### Forecast and pending actions
+
+Before opening a merchant's controls, see what they hold:
+
+```sh
+openrails merchant forecast --merchant shop [--format table|json] [--at 2026-12-01T00:00:00Z]
+```
+
+The forecast runs the billing pass's own selection and decisions, and the intent runner's gates for every queued provider operation, as if writes were `full`, rebills released and destructive actions armed, and writes nothing: no intent, job, row, provider call or message. It lists every charge (customer, subscription, amount, card, PSP, why, when), end, provider write (queued, or one the pass would queue), customer message and change (a subscription moved to `unverified` while its provider is read), with totals per category and currency. HELD is what would still stop an item with the controls open: a record its provider must be read for first, a PSP whose credentials do not arm, a message the merchant turned off. BLOCKERS are the controls that hold it now. What a charge's outcome sends, a receipt or a decline notice, depends on the provider's answer and is not listed. `GET /v1/merchant/forecast` and the console's **Pending actions** page show the same.
+
+A provider operation that has not run is a pending action (`GET /v1/merchant/pending-actions`), with its blockers: `writes_readonly`, `writes_limited`, `rebills_held`, `destructive_disarmed`. A person approves or denies it, alone or as a filtered set with the number they expect (a dry run gives it):
+
+| Decision | What it does |
+|---|---|
+| Approve | A waiting system operation becomes the approver's request, recorded with its reason in the operations history (`approved`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
+| Deny | Cancels an operation that never reached its provider, as `openrails intents cancel` does (`canceled`). A renewal's collection is an obligation and is not denied. |
+
+Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-actions:manage` and a person (or their `root:` twins); the merchant's owner holds both.
 
 ## Destructive holds
 
@@ -1064,6 +1083,7 @@ the merchant the token is bound to.
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a rename forwards the former name for 90 days |
 | `openrails merchant controls`, `merchant writes`, `merchant rebills`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |
+| `openrails merchant forecast` | what a merchant's controls hold ([forecast and pending actions](#forecast-and-pending-actions)) |
 | `openrails merchant purge` | record a purge inventory, or with it typed back delete the merchant permanently |
 | `openrails book status`, `openrails book arm --by NAME` | the book identity |
 | `openrails usage attach` | record the configured ClickHouse as the event store in place of a lost one; usage not yet posted stays |

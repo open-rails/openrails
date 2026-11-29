@@ -214,8 +214,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Every due scan, in turn, at the top of each hour. Renewals, retries,
 	// delinquency and lapses are critical: a day overdue fails job progress.
-	dunning := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
-		Readers: &r.Verifier.Builder, DeferDelete: r.DeferredDeletes, Log: r.Log}
+	dunning := r.DunningWorker(clock)
 	balances := &riverjobs.BalanceWatchWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
@@ -381,6 +380,16 @@ func (r *Runtime) StripeEngines() intents.StripeEngineServiceResolver {
 // Posture reads merchants' provider write postures.
 func (r *Runtime) Posture() controls.View {
 	return controls.View{DB: r.DB}
+}
+
+// DunningWorker is the billing pass's due scan, as the fleet runs it.
+func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+		DeferDelete: r.DeferredDeletes, Log: r.Log}
+	if r.Verifier != nil {
+		w.Readers = &r.Verifier.Builder
+	}
+	return w
 }
 
 // IntentRunner returns a Runner for synchronous enqueue+execute from request
