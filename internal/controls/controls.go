@@ -1,9 +1,10 @@
 // Package controls is each merchant's operator controls, one row of
 // billing.merchant_controls: how much OpenRails writes to its providers, the
 // rebill brake on the charges OpenRails initiates for it, and whether its
-// destructive convergence runs. A merchant with no row writes fully, rebills
-// and stays disarmed. A database the billing book was never armed in writes
-// nothing: two live copies of one book would bill its customers twice.
+// destructive convergence runs. A merchant with no row, as every new one, is
+// readonly, rebills held and disarmed until an operator changes them. A
+// database the billing book was never armed in writes nothing: two live copies
+// of one book would bill its customers twice.
 package controls
 
 import (

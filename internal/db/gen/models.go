@@ -382,7 +382,7 @@ type BillingCustomerMessage struct {
 	EventID   uuid.UUID
 	EventType string
 	Channel   string
-	// queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer's hourly cap) or failed.
+	// queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), readonly (the merchant's provider writes were readonly: never sent, then or later), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer's hourly cap) or failed.
 	Status string
 	// Send attempts the job has made.
 	Attempts int32
@@ -1083,7 +1083,7 @@ type BillingMerchant struct {
 	TenantID *uuid.UUID
 }
 
-// One merchant's operator controls; no row is writes full, rebills released, destructive actions disarmed. A copy of the billing book writes nothing whatever writes says. Export sets the source's writes readonly and restore the destination's; each change is a change_log entry (object_type controls).
+// One merchant's operator controls; no row is writes readonly, rebills held, destructive actions disarmed, so a new merchant writes nothing until an operator turns its writes on. A copy of the billing book writes nothing whatever writes says. Export sets the source's writes readonly and restore the destination's; each change is a change_log entry (object_type controls).
 type BillingMerchantControl struct {
 	MerchantID uuid.UUID
 	// Provider writes: full, limited (what the system initiates waits) or readonly (nothing reaches a provider).

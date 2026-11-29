@@ -1,10 +1,10 @@
 -- name: GetMerchantControls :one
--- A merchant's controls (writes full, rebills released and destructive
+-- A merchant's controls (writes readonly, rebills held and destructive
 -- actions disarmed when it has no row) and whether this database is the one
 -- the billing book was armed in.
 SELECT
-    COALESCE(c.writes, 'full')::text AS writes,
-    COALESCE(c.rebills_held, false)::boolean AS rebills_held,
+    COALESCE(c.writes, 'readonly')::text AS writes,
+    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
     COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
     c.first_pull_completed_at,
     c.changed_by,
@@ -33,17 +33,18 @@ ON CONFLICT (merchant_id) DO UPDATE SET
 -- name: RecordFirstPullCompleted :exec
 -- Stamped by the first completed pull, so an operator can see the merchant
 -- has been surveyed and its findings are ready to review. Never overwritten;
--- the controls are left as they are.
+-- the controls are left as they are (a merchant without a row keeps the
+-- defaults).
 INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, first_pull_completed_at)
-VALUES (sqlc.arg(merchant_id)::uuid, 'full', false, false, sqlc.arg(completed_at)::timestamptz)
+VALUES (sqlc.arg(merchant_id)::uuid, 'readonly', true, false, sqlc.arg(completed_at)::timestamptz)
 ON CONFLICT (merchant_id) DO UPDATE SET
     first_pull_completed_at = COALESCE(billing.merchant_controls.first_pull_completed_at, EXCLUDED.first_pull_completed_at);
 
 -- name: ListMerchantControls :many
 -- CROSS-MERCHANT: every merchant in the directory with its controls, by name.
 SELECT m.id AS merchant_id, m.slug,
-    COALESCE(c.writes, 'full')::text AS writes,
-    COALESCE(c.rebills_held, false)::boolean AS rebills_held,
+    COALESCE(c.writes, 'readonly')::text AS writes,
+    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
     COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
     c.first_pull_completed_at,
     c.changed_by,

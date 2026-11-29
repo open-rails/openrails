@@ -91,6 +91,10 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
     "Connect a payment provider to take payments"
   )
   await expect(setup).toContainText("configuration is read from a file")
+  // A new merchant writes nothing to a provider until an operator says so.
+  await expect(setup).toContainText(
+    "This merchant is read-only until its provider writes are turned on"
+  )
   await expect(setup.getByRole("button")).toHaveCount(0)
   await expect(page.locator(".console-header select")).toContainText(
     "first-shop"

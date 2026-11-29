@@ -131,6 +131,9 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 		Username: username, Email: strings.TrimSpace(*in.User.Email), FlexID: flex,
 		ReservationID: billing.InvoiceAttemptID(attemptID).String(), Currency: invoice.Currency,
 	})
+	if errors.Is(err, ccbill.ErrReadOnly) {
+		return ErrProviderWritesDisabled
+	}
 	if err != nil {
 		return err
 	}

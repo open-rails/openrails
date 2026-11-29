@@ -78,14 +78,15 @@ func newMerchantCmd() *cobra.Command {
 	held, released, armed, disarmed := true, false, true, false
 	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
-			"full writes everything; limited holds what the system initiates (renewals, retries, proactive deletes) "+
-				"while what a person asks for runs; readonly sends nothing. An exported merchant is readonly at its source "+
+			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
+				"(renewals, retries, proactive deletes) while what a person asks for runs; readonly sends nothing, and is where "+
+				"every new merchant starts. An exported merchant is readonly at its source "+
 				"and a restored one at its destination: set writes full only on the copy that stays live, once the other is stopped.",
 			map[string]controls.Change{"full": {Writes: &full}, "limited": {Writes: &limited}, "readonly": {Writes: &readonly}}),
 		controlCmd("rebills hold|release", "Hold or release the charges OpenRails initiates for a merchant",
-			"Held, renewals and rebills OpenRails charges, dunning retries and scheduled usage collection wait, "+
-				"with access kept; released, they run at the next billing pass. A customer's own charges (a purchase, "+
-				"an immediate plan change, paying now) never wait.",
+			"Held, as for every new merchant, renewals and rebills OpenRails charges, dunning retries and scheduled usage "+
+				"collection wait, with access kept; released, they run at the next billing pass. A customer's own charges "+
+				"(a purchase, an immediate plan change, paying now) never wait.",
 			map[string]controls.Change{"hold": {RebillsHeld: &held}, "release": {RebillsHeld: &released}}),
 		controlCmd("destructive arm|disarm", "Arm or disarm a merchant's destructive actions",
 			"Disarmed (the default), the merchant's provider pulls run advisory, recording findings and changing nothing, "+

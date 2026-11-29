@@ -50,6 +50,7 @@
       "func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)",
       "func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error)",
       "func (c *Client) GetMerchantConfiguration(ctx context.Context) (*billing.MerchantConfigurationState, error)",
+      "func (c *Client) GetMerchantControls(ctx context.Context) (*billing.MerchantControls, error)",
       "func (c *Client) GetMeter(ctx context.Context, key string) (*billing.Meter, error)",
       "func (c *Client) GetMetricsSchema(ctx context.Context) (*billing.MetricsSchema, error)",
       "func (c *Client) GetPSP(ctx context.Context, id billing.PSPID) (*billing.PSP, error)",
@@ -133,6 +134,7 @@
       "func (c *Client) UpdateAlertWebhook(ctx context.Context, id billing.AlertWebhookID, params billing.UpdateAlertWebhookParams) (*billing.AlertWebhook, error)",
       "func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error)",
       "func (c *Client) UpdateMerchantConfiguration(ctx context.Context, params billing.UpdateMerchantConfigurationParams) (*billing.MerchantConfigurationState, error)",
+      "func (c *Client) UpdateMerchantControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error)",
       "func (c *Client) UpdatePSP(ctx context.Context, id billing.PSPID, params billing.UpdatePSPParams) (*billing.PSP, error)",
       "func (c *Client) UpdatePSPImport(ctx context.Context, id billing.PSPImportID, params billing.UpdatePSPImportParams) (*billing.PSPImport, error)",
       "func (c *Client) UpdatePrice(ctx context.Context, id billing.PriceID, params billing.UpdatePriceParams) (*billing.Price, error)",
@@ -323,7 +325,7 @@
       "const (\n\tMerchantCustomerRead Permission = \"merchant:customer:read\"\n\tRootCustomerRead     Permission = \"root:customer:read\"\n\n\tMerchantCustomerManage Permission = \"merchant:customer:manage\"\n\tRootCustomerManage     Permission = \"root:customer:manage\"\n\n\tMerchantCatalogManage Permission = \"merchant:catalog:manage\"\n\tRootCatalogManage     Permission = \"root:catalog:manage\"\n\n\tMerchantConfigRead   Permission = \"merchant:config:read\"\n\tRootConfigRead       Permission = \"root:config:read\"\n\tMerchantConfigManage Permission = \"merchant:config:manage\"\n\tRootConfigManage     Permission = \"root:config:manage\"\n\n\tMerchantMetricsRead Permission = \"merchant:metrics:read\"\n\tRootMetricsRead     Permission = \"root:metrics:read\"\n\n\tMerchantEntitlementsRead Permission = \"merchant:entitlements:read\"\n\tRootEntitlementsRead     Permission = \"root:entitlements:read\"\n\n\tMerchantCatalogRead Permission = \"merchant:catalog:read\"\n\tRootCatalogRead     Permission = \"root:catalog:read\"\n\n\tMerchantUsageRead Permission = \"merchant:usage:read\"\n\tRootUsageRead     Permission = \"root:usage:read\"\n\n\tMerchantUsageManage Permission = \"merchant:usage:manage\"\n\tRootUsageManage     Permission = \"root:usage:manage\"\n\n\tMerchantEventsRead Permission = \"merchant:events:read\"\n\tRootEventsRead     Permission = \"root:events:read\"\n\n\tMerchantInvoicesManage Permission = \"merchant:invoices:manage\"\n\tRootInvoicesManage     Permission = \"root:invoices:manage\"\n\n\tMerchantProvisioningRead   Permission = \"merchant:provisioning:read\"\n\tRootProvisioningRead       Permission = \"root:provisioning:read\"\n\tMerchantProvisioningManage Permission = \"merchant:provisioning:manage\"\n\tRootProvisioningManage     Permission = \"root:provisioning:manage\"\n)",
       "const (\n\tMerchantGroupPersona = \"merchant\"\n\tCustomerGroupPersona = \"customer\"\n)",
       "const (\n\tMerchantRetirementRefusedNotLive       MerchantRetirementRefusal = \"not_live\"\n\tMerchantRetirementRefusedGroupMismatch MerchantRetirementRefusal = \"group_mismatch\"\n\tMerchantRetirementRefusedReserved      MerchantRetirementRefusal = \"reserved\"\n\tMerchantRetirementRefusedActive        MerchantRetirementRefusal = \"active\"\n)",
-      "const (\n\tMessageQueued MessageStatus = \"queued\"\n\n\tMessageSending MessageStatus = \"sending\"\n\n\tMessageSent MessageStatus = \"sent\"\n\n\tMessageDisabled MessageStatus = \"disabled\"\n\n\tMessageTestEnvironment MessageStatus = \"test_environment\"\n\n\tMessageNoContact MessageStatus = \"no_contact\"\n\n\tMessageRateLimited MessageStatus = \"rate_limited\"\n\n\tMessageFailed MessageStatus = \"failed\"\n)",
+      "const (\n\tMessageQueued MessageStatus = \"queued\"\n\n\tMessageSending MessageStatus = \"sending\"\n\n\tMessageSent MessageStatus = \"sent\"\n\n\tMessageDisabled MessageStatus = \"disabled\"\n\n\tMessageReadOnly MessageStatus = \"readonly\"\n\n\tMessageTestEnvironment MessageStatus = \"test_environment\"\n\n\tMessageNoContact MessageStatus = \"no_contact\"\n\n\tMessageRateLimited MessageStatus = \"rate_limited\"\n\n\tMessageFailed MessageStatus = \"failed\"\n)",
       "const (\n\tMessageSendFailed MessageError = \"send_failed\"\n\n\tMessageRefused MessageError = \"refused\"\n\n\tMessageRenderFailed MessageError = \"render_failed\"\n\n\tMessageInvalidRecipient MessageError = \"invalid_recipient\"\n\n\tMessageNoSender MessageError = \"no_sender\"\n\n\tMessageEventMissing MessageError = \"event_missing\"\n\n\tMessageEventUnreadable MessageError = \"event_unreadable\"\n\n\tMessageUnavailable MessageError = \"unavailable\"\n)",
       "const (\n\tMigrationKeepGrandfathered MigrationFallback = \"keep_grandfathered\"\n\n\tMigrationCancelAtPeriodEnd MigrationFallback = \"cancel_at_period_end\"\n)",
       "const (\n\tMigrationScheduled PriceMigrationDisposition = \"scheduled\"\n\n\tMigrationSkipped PriceMigrationDisposition = \"skipped\"\n\n\tMigrationBlocked PriceMigrationDisposition = \"blocked\"\n)",
@@ -350,6 +352,7 @@
       "const (\n\tProviderIntentOriginUser     ProviderIntentOrigin = \"user\"\n\tProviderIntentOriginAdmin    ProviderIntentOrigin = \"admin\"\n\tProviderIntentOriginSystem   ProviderIntentOrigin = \"system\"\n\tProviderIntentOriginProvider ProviderIntentOrigin = \"provider\"\n)",
       "const (\n\tProviderIntentPending         ProviderIntentStatus = \"pending\"\n\tProviderIntentInFlight        ProviderIntentStatus = \"in_flight\"\n\tProviderIntentSucceeded       ProviderIntentStatus = \"succeeded\"\n\tProviderIntentUnknown         ProviderIntentStatus = \"unknown_needs_verify\"\n\tProviderIntentFailedRetryable ProviderIntentStatus = \"failed_retryable\"\n\tProviderIntentFailed          ProviderIntentStatus = \"failed_terminal\"\n\n\tProviderIntentSuperseded ProviderIntentStatus = \"superseded\"\n\tProviderIntentExpired    ProviderIntentStatus = \"expired\"\n)",
       "const (\n\tProviderRefundRevokeOnFull ProviderRefundAccess = \"revoke_on_full\"\n\tProviderRefundRevokeOnAny  ProviderRefundAccess = \"revoke_on_any\"\n\tProviderRefundKeep         ProviderRefundAccess = \"keep\"\n)",
+      "const (\n\tProviderWritesFull ProviderWrites = \"full\"\n\n\tProviderWritesLimited ProviderWrites = \"limited\"\n\n\tProviderWritesReadOnly ProviderWrites = \"readonly\"\n)",
       "const (\n\tRailNMI    Rail = \"nmi\"\n\tRailCCBill Rail = \"ccbill\"\n\tRailStripe Rail = \"stripe\"\n\tRailSolana Rail = \"solana\"\n)",
       "const (\n\tReadCatalog Read = \"catalog\"\n\n\tReadMeters Read = \"meters\"\n\n\tReadPublicConfig Read = \"public_config\"\n\n\tReadMerchantConfiguration Read = \"merchant_configuration\"\n)",
       "const (\n\tRefundRequestedByCustomer RefundReason = \"requested_by_customer\"\n\tRefundDuplicate           RefundReason = \"duplicate\"\n\tRefundFraudulent          RefundReason = \"fraudulent\"\n\n\tRefundFraudWarning RefundReason = \"fraud_warning\"\n\n\tRefundDisputePrevention RefundReason = \"dispute_prevention\"\n\n\tRefundChargedAfterCancel RefundReason = \"charged_after_cancel\"\n\tRefundOther              RefundReason = \"other\"\n\n\tRefundUnknown RefundReason = \"unknown\"\n)",
@@ -931,6 +934,7 @@
       "type MerchantBinding struct {\n\tID       MerchantID\n\tTenantID string\n}",
       "type MerchantCheckoutSettings struct {\n\tEmbedOrigins []string `json:\"embed_origins,omitempty\"`\n\n\tBillingFields *BillingFieldSettings `json:\"billing_fields,omitempty\"`\n}",
       "type MerchantConfigurationState struct {\n\tRevision    int64  `json:\"revision\"`\n\tDisplayName string `json:\"display_name\"`\n\tMerchantSettings\n\n\tPlatformVault PlatformVaultState `json:\"platform_vault\"`\n}",
+      "type MerchantControls struct {\n\tWrites ProviderWrites `json:\"writes\"`\n\n\tRebillsHeld bool `json:\"rebills_held\"`\n\n\tDestructiveArmed bool `json:\"destructive_armed\"`\n\n\tBookArmed bool `json:\"book_armed\"`\n\n\tFirstPullCompletedAt *time.Time `json:\"first_pull_completed_at\"`\n\n\tChangedBy *string    `json:\"changed_by\"`\n\tReason    *string    `json:\"reason\"`\n\tChangedAt *time.Time `json:\"changed_at\"`\n}",
       "type MerchantCurrency struct {\n\tCode catalog.Currency `json:\"code\"`\n\n\tName string `json:\"name\"`\n\n\tSymbol string `json:\"symbol,omitempty\"`\n\n\tScale int `json:\"scale\"`\n}",
       "type MerchantDeclaration struct {\n\tMerchantDocument `yaml:\",inline\"`\n\n\tIssuer string `yaml:\"-\"`\n\n\tBinding *MerchantBinding `yaml:\"-\"`\n}",
       "type MerchantDocument struct {\n\tSlug string `yaml:\"slug,omitempty\"`\n\n\tDisplayName string `yaml:\"display_name\"`\n\n\tPSPs PSPs `yaml:\"psps,omitempty\"`\n\n\tCustodians Custodians `yaml:\"custodians,omitempty\"`\n\n\tMerchantSettings `yaml:\",inline\"`\n\n\tAlertWebhooks []AlertWebhookConfig `yaml:\"alert_webhooks,omitempty\"`\n\n\tMessages *MessageSettings `yaml:\"messages,omitempty\"`\n\n\tSecrets MerchantSecrets `yaml:\"secrets,omitempty\"`\n}",
@@ -1110,6 +1114,7 @@
       "type ProviderIntentOrigin string",
       "type ProviderIntentStatus string",
       "type ProviderRefundAccess string",
+      "type ProviderWrites string",
       "type ProvisionMerchantParams struct {\n\tSlug string\n\n\tDisplayName string\n\n\tOwnerUserID string\n}",
       "type ProvisionMerchantResult struct {\n\tMerchantID MerchantID\n\n\tGroupID string\n\n\tCreated bool\n}",
       "type ProvisioningToken struct {\n\tID         ProvisioningTokenID `json:\"id\"`\n\tName       string              `json:\"name\"`\n\tDeclared   bool                `json:\"declared\"`\n\tCreatedAt  time.Time           `json:\"created_at\"`\n\tLastUsedAt *time.Time          `json:\"last_used_at\"`\n}",
@@ -1198,6 +1203,7 @@
       "type UpdateAlertWebhookParams struct {\n\tName    catalog.Field[string]             `json:\"name,omitzero\"`\n\tURL     catalog.Field[string]             `json:\"url,omitzero\"`\n\tFormat  catalog.Field[AlertWebhookFormat] `json:\"format,omitzero\"`\n\tEnabled catalog.Field[bool]               `json:\"enabled,omitzero\"`\n}",
       "type UpdateCustomerParams struct {\n\tUsageBilling    []UsageBillingAccountUpdate   `json:\"usage_billing,omitempty\"`\n\tCreditLimits    []CreditLimit                 `json:\"credit_limits,omitempty\"`\n\tTrustLevels     []TrustLevel                  `json:\"trust_levels,omitempty\"`\n\tLowBalanceLines []LowBalanceLine              `json:\"low_balance_lines,omitempty\"`\n\tLimits          []LimitOverride               `json:\"limits,omitempty\"`\n\tBillingPolicy   catalog.Field[string]         `json:\"billing_policy,omitzero\"`\n\tInvoiceProfile  catalog.Field[InvoiceProfile] `json:\"invoice_profile,omitzero\"`\n}",
       "type UpdateMerchantConfigurationParams struct {\n\tExpectedRevision *int64  `json:\"expected_revision\"`\n\tDisplayName      *string `json:\"display_name,omitempty\"`\n\n\t*MerchantSettings\n}",
+      "type UpdateMerchantControlsParams struct {\n\tWrites           catalog.Field[ProviderWrites] `json:\"writes,omitzero\"`\n\tRebillsHeld      catalog.Field[bool]           `json:\"rebills_held,omitzero\"`\n\tDestructiveArmed catalog.Field[bool]           `json:\"destructive_armed,omitzero\"`\n\tReason           string                        `json:\"reason\"`\n}",
       "type UpdatePSPImportParams struct {\n\tRules *[]PSPImportRule `json:\"rules,omitempty\"`\n}",
       "type UpdatePSPParams struct {\n\tExpectedRevision *int64            `json:\"expected_revision\"`\n\tTokenizationKey  *string           `json:\"tokenization_key,omitempty\"`\n\tPublishableKey   *string           `json:\"publishable_key,omitempty\"`\n\tCredentials      map[string]string `json:\"credentials\"`\n\n\tCustodian *string `json:\"custodian,omitempty\"`\n\n\tRetireWebhookOverlap bool `json:\"retire_webhook_overlap\"`\n\n\tArchived  bool `json:\"archived\"`\n\tAllowLast bool `json:\"allow_last\"`\n}",
       "type UpdatePaymentMethodParams struct {\n\tExpMonth       *int            `json:\"exp_month,omitempty\"`\n\tExpYear        *int            `json:\"exp_year,omitempty\"`\n\tBillingDetails *BillingDetails `json:\"billing_details,omitempty\"`\n\tReusable       *bool           `json:\"reusable,omitempty\"`\n}",
@@ -2316,6 +2322,10 @@
       "fmt": "fmt",
       "json": "encoding/json"
     },
+    "billing/merchant_controls.go": {
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "time": "time"
+    },
     "billing/merchant_settings.go": {
       "catalog": "github.com/open-rails/openrails/catalog"
     },
@@ -2632,7 +2642,9 @@
       "uuid": "github.com/google/uuid"
     },
     "internal/billingfact/billingfact.go": {
+      "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
+      "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
       "fmt": "fmt",
@@ -3498,6 +3510,7 @@
       "merchants": "github.com/open-rails/openrails/internal/merchants",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
+      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
       "strings": "strings",
       "time": "time",
       "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",

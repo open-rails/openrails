@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 956,
+  "scenario_count": 965,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -4782,6 +4782,51 @@
       "id": "OR-J16-S74",
       "journey": "J16",
       "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it, as it does a schedule NMI's card updater paused; a wait that outlives its window ends the subscription and deletes the schedule"
+    },
+    {
+      "id": "OR-J12-S74",
+      "journey": "J12",
+      "name": "A readonly merchant's Basis Theory client refuses every write at its transport, and so does a client for no merchant; a merchant that writes gets one that writes"
+    },
+    {
+      "id": "OR-J18-S11",
+      "journey": "J18",
+      "name": "A readonly merchant signs no CCBill upgrade link; under limited the customer's upgrade gets its link"
+    },
+    {
+      "id": "OR-J39-S28",
+      "journey": "J39",
+      "name": "A readonly merchant's customer messages end readonly, queued before or recorded while readonly, and none is sent once writes turn on; a message recorded after is sent"
+    },
+    {
+      "id": "OR-J37-S76",
+      "journey": "J37",
+      "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"
+    },
+    {
+      "id": "OR-J06-S88",
+      "journey": "J06",
+      "name": "A new merchant is readonly, its rebills held and its destructive actions disarmed, and sends nothing to its NMI or Stripe account though their credentials are armed"
+    },
+    {
+      "id": "OR-J06-S89",
+      "journey": "J06",
+      "name": "The upgrade that makes readonly the default writes each existing merchant without controls as it was, writes full and rebills released, keeps one with controls, and leaves a merchant created after it readonly"
+    },
+    {
+      "id": "OR-J06-S90",
+      "journey": "J06",
+      "name": "Writes turn on only by an explicit, reasoned change through the host Go method, the console route (a person, never an API key) or the CLI, each in the configuration history"
+    },
+    {
+      "id": "OR-J06-S91",
+      "journey": "J06",
+      "name": "A merchant a standalone boot creates from its manifest is readonly, rebills held and disarmed"
+    },
+    {
+      "id": "OR-J06-S92",
+      "journey": "J06",
+      "name": "A Stripe write that names no merchant is refused before the wire; the merchant's own write goes out"
     }
   ]
 }

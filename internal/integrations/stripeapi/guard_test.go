@@ -22,9 +22,9 @@ type wireFunc func(*http.Request) (*http.Response, error)
 
 func (f wireFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func send(t *testing.T, client *http.Client, method, key string) error {
+func send(t *testing.T, client *http.Client, merchantID uuid.UUID, method, key string) error {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=a%40example.com"))
+	req, err := http.NewRequestWithContext(merchant.WithID(t.Context(), billing.MerchantID(merchantID)), method, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=a%40example.com"))
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer "+key)
 	response, err := client.Do(req)
@@ -43,16 +43,17 @@ func TestAWriteIsSentOnlyOnItsPSPsVerdict(t *testing.T) {
 	client := factory.Client(0)
 	name := strings.ReplaceAll(uuid.NewString(), "-", "")
 	key := "sk_test_acct_" + name
+	mid := uuid.New()
 
-	err := send(t, client, http.MethodPost, key)
+	err := send(t, client, mid, http.MethodPost, key)
 	require.ErrorIs(t, err, providerposture.ErrDisarmed)
 	require.ErrorIs(t, err, providerposture.ErrPending)
 	require.NotContains(t, err.Error(), key)
 	require.Empty(t, stripe.Submitted("/v1/customers"), "a write no PSP registered is not sent")
-	require.NoError(t, send(t, client, http.MethodGet, key))
+	require.NoError(t, send(t, client, mid, http.MethodGet, key))
 
-	factory.RegisterPosture("guard/"+name, uuid.New(), uuid.New(), "acct_"+name, key)
-	require.NoError(t, send(t, client, http.MethodPost, key))
+	factory.RegisterPosture("guard/"+name, mid, uuid.New(), "acct_"+name, key)
+	require.NoError(t, send(t, client, mid, http.MethodPost, key))
 	require.Len(t, stripe.Submitted("/v1/customers"), 1)
 	require.Equal(t, 1, stripe.Reads("/v1/account"), "the registered check ran once")
 }
@@ -66,16 +67,17 @@ func TestARevokedKeyStopsItsWrites(t *testing.T) {
 	client := factory.Client(0)
 	name := strings.ReplaceAll(uuid.NewString(), "-", "")
 	key := "sk_test_acct_" + name
-	factory.RegisterPosture("revoked/"+name, uuid.New(), uuid.New(), "acct_"+name, key)
+	mid := uuid.New()
+	factory.RegisterPosture("revoked/"+name, mid, uuid.New(), "acct_"+name, key)
 	stripe.Intercept(func(r *http.Request) bool { return r.Method == http.MethodPost }, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Request: r,
 			Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","message":"Expired API Key provided: ` + key + `"}}`))}, nil
 	})
-	err := send(t, client, http.MethodPost, key)
+	err := send(t, client, mid, http.MethodPost, key)
 	require.ErrorIs(t, err, providerposture.ErrDisarmed)
 	require.ErrorContains(t, err, "401")
 	require.NotContains(t, err.Error(), key)
-	require.ErrorIs(t, send(t, client, http.MethodPost, key), providerposture.ErrDisarmed)
+	require.ErrorIs(t, send(t, client, mid, http.MethodPost, key), providerposture.ErrDisarmed)
 	require.Len(t, stripe.Submitted("/v1/customers"), 1, "the next write is refused before it is sent")
 }
 
@@ -147,6 +149,7 @@ func TestAReadonlyMerchantsStripeWritesStopAtTheTransport(t *testing.T) {
 	err := sendAs(readonly, http.MethodPost)
 	require.ErrorIs(t, err, stripeapi.ErrProviderReadOnly)
 	require.ErrorContains(t, err, "held for the test")
+	require.ErrorIs(t, sendAs(uuid.Nil, http.MethodPost), stripeapi.ErrProviderReadOnly, "a write naming no merchant has no posture: readonly")
 	require.Empty(t, stripe.Submitted("/v1/customers"))
 	require.NoError(t, sendAs(readonly, http.MethodGet))
 	require.NoError(t, sendAs(full, http.MethodPost))

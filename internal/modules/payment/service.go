@@ -190,6 +190,9 @@ func (s *PurchaseService) processCCBillUpgrade(
 	}
 
 	response, err := ccbillClient.GenerateUpgradeFlexFormURL(upgradeParams)
+	if errors.Is(err, ccbill.ErrReadOnly) {
+		return nil, ErrProviderWritesDisabled
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate CCBill upgrade FlexForm URL: %w", err)
 	}

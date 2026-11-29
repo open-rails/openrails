@@ -155,6 +155,8 @@ func newMerchantsCreateCmd() *cobra.Command {
 				}
 				if !res.Created {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%s exists; unchanged\n", m.Slug)
+				} else {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s is readonly, rebills held: OpenRails sends nothing to its providers until `openrails merchant writes full --merchant %s` and `openrails merchant rebills release --merchant %s`\n", m.Slug, m.Slug, m.Slug)
 				}
 				return printJSON(cmd.OutOrStdout(), m)
 			})
