@@ -50,7 +50,7 @@ func TestMRRHistory(t *testing.T) {
 			Customers: []billing.DeclaredCustomer{{Customer: ended}, {Customer: live}},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "ended", Customer: ended, Price: price, Rail: "ccbill", RailSubscriptionID: "910000000000000001", StartedAt: t0, PaidThrough: &end,
-					End: declaredEnd("user_canceled", nil, canceled, false)},
+					End: declaredEnd("user_canceled", &end, canceled, false)},
 				{SourceID: "live", Customer: live, Price: price, Rail: "ccbill", RailSubscriptionID: "910000000000000002", StartedAt: liveStart, PaidThrough: &paid,
 					AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "live", Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paid}},
 			}})
@@ -273,9 +273,9 @@ func TestMRRHistory(t *testing.T) {
 		price := ccbillMemberPrice(t, iw.alpha)
 		now := iw.clock.Now().UTC().Truncate(time.Second)
 		t0 := now.Add(-2400 * day)
-		cleanup := now.Add(-290 * day)
 		// Lapsed years before a cleanup marked it canceled; charged back
 		// before the end of what it paid for; paid for nothing, canceled later.
+		// A cleanup's date is no decision: the book dates no cancel.
 		lapsed, disputed, unpaid := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		lapsedEnd, disputedStart := t0.Add(30*day), t0.Add(400*day)
 		disputedAt, disputedEnd := disputedStart.Add(10*day), disputedStart.Add(30*day)
@@ -283,11 +283,11 @@ func TestMRRHistory(t *testing.T) {
 			Customers: []billing.DeclaredCustomer{{Customer: lapsed}, {Customer: disputed}, {Customer: unpaid}},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "lapsed", Customer: lapsed, Price: price, Rail: "ccbill", RailSubscriptionID: "910000000000000431", StartedAt: t0, PaidThrough: &lapsedEnd,
-					End: declaredEnd("user_canceled", nil, cleanup, false)},
+					End: &billing.DeclaredEnd{At: lapsedEnd, Reason: billing.EndUserCanceled}},
 				{SourceID: "disputed", Customer: disputed, Price: price, Rail: "ccbill", RailSubscriptionID: "910000000000000432", StartedAt: disputedStart, PaidThrough: &disputedEnd,
 					End: declaredEnd("chargeback", nil, disputedAt, false)},
 				{SourceID: "unpaid", Customer: unpaid, Price: price, Rail: "ccbill", RailSubscriptionID: "910000000000000433", StartedAt: t0, PaidThrough: &t0,
-					End: declaredEnd("user_canceled", nil, cleanup, false)},
+					End: &billing.DeclaredEnd{At: t0, Reason: billing.EndUserCanceled}},
 			}})
 		require.NoError(t, err)
 		require.ElementsMatch(t, []string{"lapsed", "disputed", "unpaid"}, res.Imported, "%v", res.Reasons)

@@ -287,7 +287,7 @@ func TestPSPImportHistory(t *testing.T) {
 		for _, ref := range []string{expired, dropped, paying} {
 			require.Equal(t, billing.PSPImportImported, recs[ref].State, "%s: %v", ref, deref(recs[ref].Reason))
 		}
-		ended(t, only(t, iw, customerOf(iw.alice)), t0, t0, t0, "expired")
+		ended(t, only(t, iw, customerOf(iw.alice)), t0, t0, time.Time{}, "expired")
 		ended(t, only(t, iw, customerOf(iw.bob)), t0.Add(5*day), t0.Add(5*day), t0.Add(5*day), "user")
 		ended(t, only(t, iw, customerOf(carol)), t0.Add(10*day), t0.Add(50*day), t0.Add(50*day), "user")
 		require.Empty(t, mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)), "no new and churn for what served nothing")

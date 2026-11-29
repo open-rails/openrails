@@ -142,12 +142,13 @@ func TestImportUnknowns(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "subscription_paid_through_claims", "subscription_id = $2", sub.ID.UUID()))
 
 		quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool { return c.count(t, "subscription_paid_through_claims", "true") == 0 }, 20*time.Second, 20*time.Millisecond,
-			"the verifier's read of NMI settles the claim")
+		// The read settles the claim, then decides the corrected row.
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscription_paid_through_claims", "true") == 0 && onlySubscription(t, c.a.alpha, m.customer).Status == billing.SubscriptionActive
+		}, 20*time.Second, 20*time.Millisecond, "the verifier's read of NMI settles the claim, and NMI's payment of the current cycle confirms that much")
 		read := onlySubscription(t, c.a.alpha, m.customer)
 		require.NotNil(t, read.CurrentPeriodEndsAt)
 		require.WithinDuration(t, c.now.Add(claimDay), *read.CurrentPeriodEndsAt, claimDay, "paid through what NMI's payments cover, not the claim")
-		require.Equal(t, billing.SubscriptionActive, read.Status, "NMI's payment of the current cycle confirms that much")
 		require.Len(t, c.findings(t, "life.import.paid_through_refuted"), 1, "the merchant is told the source claimed more")
 	})
 
