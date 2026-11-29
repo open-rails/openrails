@@ -197,7 +197,7 @@ func TestImportUnknownAmounts(t *testing.T) {
 	})
 
 	t.Run("OR-J15-S98/an-imported-solana-sale-of-unknown-amount-takes-its-usdc-quantity-from-the-chain-and-a-sol-sale-stays-unknown", func(t *testing.T) {
-		s := newSolanaWorld(t, false)
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
 		pass := oneOffPrice(t, s.authorityWorld, "pass", 9_000_000, ptr(720))
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
 		pay := func(mint string, amount uint64) string {
