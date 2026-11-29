@@ -452,6 +452,18 @@ func (c *NMIClient) GetCustomerForErasure(ctx context.Context, id string) (V5Cus
 	return c.getCustomer(ctx, id, ErrV5Missing)
 }
 
+// VaultGone reports whether a sale refusal on a saved card means NMI no
+// longer holds its vault: a 300 "Invalid Customer Vault Id", which a
+// credential or account mix-up also answers, confirmed by NMI's own answer
+// that the vault is missing. A failed or unclear lookup is not proof.
+func (c *NMIClient) VaultGone(ctx context.Context, refusal *CustomerVaultError, vaultID string) bool {
+	if refusal == nil || refusal.ResponseCode != 300 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(refusal.ResponseText)), "invalid customer vault id") {
+		return false
+	}
+	_, found, err := c.GetCustomerForErasure(ctx, vaultID)
+	return err == nil && !found
+}
+
 func (c *NMIClient) getCustomer(ctx context.Context, id string, absent error) (V5Customer, bool, error) {
 	var customer V5Customer
 	if err := c.checkConfiguration(); err != nil {

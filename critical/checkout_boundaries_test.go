@@ -542,6 +542,119 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.NotEmpty(t, archiveBytes(t, a.alpha))
 		p.money(t, 0, 0)
 	})
+	t.Run("OR-J09-S79/a-vanished-vault-parks-the-saved-card", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		vaults := p.core.Vaults()
+		require.Len(t, vaults, 1)
+		p.core.RemoveVault(vaults[0].ID)
+
+		invoice := nmiCheckoutInvoice(t, a, "vanished-vault", false)
+		status, raw := payMyRenewal(t, a, invoice, methodID, invoice.ID.String())
+		require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
+		current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		row := nmiCheckoutOperation(t, a, invoice, false)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var proof map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
+		require.Equal(t, true, proof["gateway_refused"])
+		require.EqualValues(t, 300, proof["response_code"])
+		var parkReason *string
+		var parkedAt *time.Time
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason, parked_at FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason, &parkedAt))
+		require.NotNil(t, parkReason)
+		require.Equal(t, "nmi_vault_missing", *parkReason)
+		require.NotNil(t, parkedAt)
+
+		attempts := len(p.core.Attempts())
+		invoice = nmiCheckoutInvoice(t, a, "parked-vault", false)
+		status, raw = payMyRenewal(t, a, invoice, methodID, invoice.ID.String())
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_method_stale"`)
+		require.Len(t, p.core.Attempts(), attempts, "a parked card sends no sale")
+
+		enableLifecycleMaintenance(t, a)
+		advanceTo(a.world, *sub.CurrentPeriodEndsAt)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "awaiting_method")
+		require.Len(t, p.core.Attempts(), attempts, "renewal on a parked card sends no sale")
+	})
+	t.Run("OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card", func(t *testing.T) {
+		a, p, _ := nmiEngineMembership(t)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		vaults := p.core.Vaults()
+		require.Len(t, vaults, 1)
+		reads := p.core.Reads()["v5:customers/{id}"]
+		refuse := true
+		p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if !refuse {
+				return serve(), nil
+			}
+			refuse = false
+			response := httptest.NewRecorder()
+			_, err := response.WriteString("response=3&response_code=300&responsetext=Invalid+Customer+Vault+Id")
+			require.NoError(t, err)
+			return response.Result(), nil
+		})
+		invoice := nmiCheckoutInvoice(t, a, "existing-vault-refusal", false)
+		status, raw := payMyRenewal(t, a, invoice, methodID, invoice.ID.String())
+		require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
+		current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		row := nmiCheckoutOperation(t, a, invoice, false)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var proof map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
+		require.Equal(t, true, proof["gateway_refused"])
+		require.EqualValues(t, 300, proof["response_code"])
+		require.Greater(t, p.core.Reads()["v5:customers/{id}"], reads)
+		var parkReason *string
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+		require.Nil(t, parkReason, "an existing vault keeps its card chargeable")
+
+		p.core.ClearIntercepts()
+		invoice = nmiCheckoutInvoice(t, a, "kept-vault", false)
+		status, raw = payMyRenewal(t, a, invoice, methodID, invoice.ID.String())
+		require.Equal(t, http.StatusOK, status, string(raw))
+		current, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceComplete, current.Status)
+
+		p.core.RemoveVault(vaults[0].ID)
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.WriteHeader(http.StatusServiceUnavailable)
+			return response.Result(), nil
+		})
+		invoice = nmiCheckoutInvoice(t, a, "unclear-vault", false)
+		status, raw = payMyRenewal(t, a, invoice, methodID, invoice.ID.String())
+		require.Contains(t, []int{http.StatusOK, http.StatusPaymentRequired}, status, string(raw))
+		current, err = a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		row = nmiCheckoutOperation(t, a, invoice, false)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		proof = nil
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
+		require.Equal(t, true, proof["gateway_refused"])
+		require.EqualValues(t, 300, proof["response_code"])
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+		require.Nil(t, parkReason, "an unclear vault lookup never parks the card")
+	})
 	t.Run("OR-J09-S72/never-connected-sale-reopens-the-invoice", func(t *testing.T) {
 		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("closed server received request") }))
 		target := closed.URL

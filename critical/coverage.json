@@ -4453,6 +4453,16 @@
       "name": "An approved new-card sale grants paid access while card storage retries without another charge; late storage records one reusable card agreement and offers the saved card, and a paid replay preserves revoked reuse consent"
     },
     {
+      "id": "OR-J09-S79",
+      "journey": "J09",
+      "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
+    },
+    {
+      "id": "OR-J09-S80",
+      "journey": "J09",
+      "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
+    },
+    {
       "id": "OR-J28-S17",
       "journey": "J28",
       "name": "A CCBill PSP that declares a webhook token refuses a delivery without it or with a wrong one, and the right token from outside CCBill's addresses: a forged renewal extends nothing"
