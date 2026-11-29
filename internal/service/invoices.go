@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/opsmetric"
 )
 
@@ -823,11 +825,13 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 }
 
 // invoicePaymentUsable refuses, before an invoice exists, a saved card no PSP
-// that sells its lines can charge, or a new card's PSP that takes none.
+// that sells its lines can charge, a new card's PSP that takes none, or a total
+// a card cannot charge in whole minor units.
 func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quote, pay invoicePayment, customer billing.CustomerID) error {
 	if invoices.InMerchantUnit(quote.Currency) {
 		return apperr.Invalidf("an invoice in a merchant's unit is paid from the customer's balance: send no payment").WithParam("payment")
 	}
+	total := quote.Total
 	for i := range quote.Lines {
 		l := &quote.Lines[i]
 		if l.Refusal == nil {
@@ -840,6 +844,15 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 		// The customer's own unpaid invoice holding the line is FindOrCreate's
 		// to answer or replace; the payment is checked for the line itself.
 		l.Refusal = nil
+		if total > math.MaxInt64-l.Amount {
+			return apperr.Invalidf("the invoice's total is too large").WithParam("lines")
+		}
+		total += l.Amount
+	}
+	// A card is charged in whole minor units; a sub-minor total has no card option.
+	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, total)
+	if pay.solana == nil && pay.hosted == nil && inexact != nil {
+		return invoices.ErrOptionMissing
 	}
 	options, err := s.rt.InvoiceAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
 	if err != nil {
@@ -861,8 +874,14 @@ func (s *Service) invoicePaymentUsable(ctx context.Context, quote *invoices.Quot
 		if err := s.rt.InvoiceAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
 			return err
 		}
-		_, err := payment.HostedOption(options, pay.hosted.PSPID)
-		return err
+		option, err := payment.HostedOption(options, pay.hosted.PSPID)
+		if err != nil {
+			return err
+		}
+		if inexact != nil && models.Rail(option.Rail) != models.RailCCBill {
+			return invoices.ErrOptionMissing
+		}
+		return nil
 	}
 	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {

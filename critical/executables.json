@@ -2870,6 +2870,12 @@
     "OR-J09-S76": [
       "TestCheckoutBoundaries/OR-J09-S76/vault-read-failure-keeps-paid-access-and-retries-storage"
     ],
+    "OR-J09-S77": [
+      "TestCheckoutBoundaries/OR-J09-S77/sub-cent-card-total-is-refused-before-any-charge"
+    ],
+    "OR-J09-S78": [
+      "TestCheckoutBoundaries/OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session"
+    ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"
     ],

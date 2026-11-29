@@ -4453,6 +4453,16 @@
       "name": "An approved new-card sale grants paid access while card storage retries without another charge; late storage records one reusable card agreement and offers the saved card, and a paid replay preserves revoked reuse consent"
     },
     {
+      "id": "OR-J09-S77",
+      "journey": "J09",
+      "name": "A card payment of a sub-cent total is refused before any charge or invoice"
+    },
+    {
+      "id": "OR-J09-S78",
+      "journey": "J09",
+      "name": "A sub-cent hosted checkout is refused before any session"
+    },
+    {
       "id": "OR-J28-S17",
       "journey": "J28",
       "name": "A CCBill PSP that declares a webhook token refuses a delivery without it or with a wrong one, and the right token from outside CCBill's addresses: a forged renewal extends nothing"

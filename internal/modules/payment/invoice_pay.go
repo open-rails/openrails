@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails/nmiproxy"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -505,6 +506,11 @@ func (s *InvoiceAttemptService) payInvoice(ctx context.Context, in InvoicePayInp
 		return s.afterInvoiceCharge(ctx, invoice, attemptID, intent)
 	case !db.IsNotFound(err):
 		return InvoiceCharge{}, err
+	}
+
+	// A card is charged in whole minor units; a sub-minor total has no card option.
+	if _, err := moneyutil.NativeToRailMinorExact(invoice.Currency, invoice.Total); err != nil {
+		return InvoiceCharge{}, invoices.ErrOptionMissing
 	}
 
 	options, err := s.CustomerInvoiceOptions(ctx, invoice.CustomerID, in.Prices, in.Products)
