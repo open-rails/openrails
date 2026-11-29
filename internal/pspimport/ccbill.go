@@ -128,7 +128,7 @@ func ccbillEnd(row ccbill.DataLinkExportRow) (staged, bool) {
 	end := ccbill.DayEnd(expires)
 	data := map[string]any{"ended": true, "ended_at": end}
 	if canceled, ok := ccbillDate(row.CancelDate()); ok {
-		data["canceled_at"] = canceled
+		data["canceled_at"], data["end_kind"] = canceled, string(billing.EndUserCanceled)
 	}
 	f := facts{}
 	f.add(FactSubscriptionRef, row.SubscriptionID())

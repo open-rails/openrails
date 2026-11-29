@@ -28,8 +28,12 @@ func TestPSPImportHistory(t *testing.T) {
 		require.True(t, started.Equal(sub.StartedAt), "started %s, want %s", sub.StartedAt, started)
 		require.NotNil(t, sub.EndedAt)
 		require.True(t, end.Equal(*sub.EndedAt), "ended %s, want %s", *sub.EndedAt, end)
-		require.NotNil(t, sub.CanceledAt)
-		require.True(t, canceled.Equal(*sub.CanceledAt), "canceled %s, want %s", *sub.CanceledAt, canceled)
+		if canceled.IsZero() {
+			require.Nil(t, sub.CanceledAt, "the provider dated no cancel")
+		} else {
+			require.NotNil(t, sub.CanceledAt)
+			require.True(t, canceled.Equal(*sub.CanceledAt), "canceled %s, want %s", *sub.CanceledAt, canceled)
+		}
 		require.NotNil(t, sub.CancelType)
 		require.Equal(t, kind, *sub.CancelType)
 	}
@@ -108,12 +112,12 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Empty(t, iw.findingErrors(t, "pull.bill.unresolved", "pull.charge.after_cancellation"), "every charge lands, none after its cancel")
 
 		a := only(t, iw, customerOf(iw.alice))
-		ended(t, a, t0, t0.Add(95*day), t0.Add(95*day), "provider")
+		ended(t, a, t0, t0.Add(95*day), t0.Add(95*day), "expired")
 		require.Equal(t, prices["price_plus"].ID, a.PriceID, "it ended on the price it last billed")
 		b := only(t, iw, customerOf(iw.bob))
 		ended(t, b, t0.Add(5*day), t0.Add(15*day), t0.Add(15*day), "user")
 		c := only(t, iw, customerOf(carol))
-		ended(t, c, t0, t0.Add(60*day), t0.Add(60*day), "provider")
+		ended(t, c, t0, t0.Add(60*day), time.Time{}, "expired")
 
 		require.Equal(t, []int64{5_000_000, 9_990_000, 9_990_000, 14_990_000}, paid(t, iw, customerOf(iw.alice)))
 		// Alice's bills date her price change: two on Basic, then the
@@ -193,7 +197,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Equal(t, premium.ID, d.PriceID)
 		require.Equal(t, []int64{23_000_000, 23_000_000}, paid(t, iw, customerOf(dana)), "her rebills are hers")
 		e := only(t, iw, customerOf(erin))
-		ended(t, e, t0.Add(5*day), dayEnd(65*day), dayEnd(65*day), "provider")
+		ended(t, e, t0.Add(5*day), dayEnd(65*day), time.Time{}, "provider")
 		require.Equal(t, []int64{23_000_000}, paid(t, iw, customerOf(erin)))
 		f := only(t, iw, customerOf(frank))
 		ended(t, f, t0.Add(10*day), dayEnd(12*day), dayOf(11*day), "user")
@@ -244,7 +248,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Equal(t, billing.PSPImportImported, recs[schedule].State, "%v", deref(recs[schedule].Reason))
 
 		sub := only(t, iw, customerOf(iw.alice))
-		ended(t, sub, start, through, through, "user")
+		ended(t, sub, start, through, time.Time{}, "provider")
 		require.Equal(t, []int64{20_000_000, 20_000_000}, paid(t, iw, customerOf(iw.alice)))
 		require.False(t, iw.entitled(t, customerOf(iw.alice), "member:gold"))
 	})
@@ -283,7 +287,7 @@ func TestPSPImportHistory(t *testing.T) {
 		for _, ref := range []string{expired, dropped, paying} {
 			require.Equal(t, billing.PSPImportImported, recs[ref].State, "%s: %v", ref, deref(recs[ref].Reason))
 		}
-		ended(t, only(t, iw, customerOf(iw.alice)), t0, t0, t0, "provider")
+		ended(t, only(t, iw, customerOf(iw.alice)), t0, t0, t0, "expired")
 		ended(t, only(t, iw, customerOf(iw.bob)), t0.Add(5*day), t0.Add(5*day), t0.Add(5*day), "user")
 		ended(t, only(t, iw, customerOf(carol)), t0.Add(10*day), t0.Add(50*day), t0.Add(50*day), "user")
 		require.Empty(t, mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)), "no new and churn for what served nothing")
@@ -330,7 +334,7 @@ func TestPSPImportHistory(t *testing.T) {
 		sub := only(t, iw, customerOf(iw.alice))
 		require.NotNil(t, sub.RailSubscriptionID)
 		require.Equal(t, ref, *sub.RailSubscriptionID, "marked inferred: no NMI id is spelled so")
-		ended(t, sub, start, start.Add(90*day), start.Add(90*day), "provider")
+		ended(t, sub, start, start.Add(90*day), time.Time{}, "provider")
 		page, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(iw.alice), PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 3)
