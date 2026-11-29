@@ -195,7 +195,8 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			continue
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
-		if nmiClient != nil && overdueNMICycle(&read, now) {
+		// A cycle without its price is no obligation OpenRails collects.
+		if nmiClient != nil && read.PriceID != uuid.Nil && overdueNMICycle(&read, now) {
 			if err := settleNMICycle(ctx, database, lc, nmiClient, &read, snap, now); err != nil {
 				errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
 			}
