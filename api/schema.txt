@@ -22,6 +22,7 @@ migration 0018_imported_known_through.up.sql sha256:7c0547c340bbe151baf5562ebbff
 migration 0019_operation_log_delete_guard.up.sql sha256:0c5ee5e3aba04f3b347a4d6f794e22274770aaca40fe46807c57a4407ea9ebf4
 migration 0020_no_blind_deletes.up.sql sha256:c35376b634d23cab768722e6f50ce10598a8a2ec489f352625a18af81aa2f749
 migration 0021_readonly_by_default.up.sql sha256:4511c10d3b5b34f785e289614afdec315e08de2677fac1c2d20f2d1513d53ea2
+migration 0022_pending_action_approvals.up.sql sha256:1a15a87f3dc0232994e6b9bea0296f5f5e9e420968bbbabb0a5585299b9731d5
 
 table billing.balance_watches
   column merchant_id uuid NOT NULL
@@ -1808,7 +1809,7 @@ table billing.operation_log
   column psp_id uuid
   column custodian_id uuid
   column subscription_id uuid
-  constraint operation_log_action_check CHECK ((action = ANY (ARRAY['attempting'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text, 'parked'::text, 'canceled'::text])))
+  constraint operation_log_action_check CHECK ((action = ANY (ARRAY['attempting'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text, 'parked'::text, 'canceled'::text, 'approved'::text])))
   constraint operation_log_actor_check CHECK (((octet_length(actor) <= 4200) AND ((actor ~ '^(staff|customer):.'::text) OR (actor ~ '^provider:[a-z][a-z0-9_]{0,31}$'::text) OR (actor = ANY (ARRAY['system'::text, 'file'::text, 'vault'::text])))))
   constraint operation_log_addressed_check CHECK (((psp_id IS NOT NULL) OR (custodian_id IS NOT NULL)))
   constraint operation_log_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
@@ -2578,7 +2579,11 @@ table billing.provider_intents
   column credential text
   column destructive_action_id uuid
   column sent_attempt integer
+  column approved_at timestamp with time zone
+  column approved_by text
   constraint provider_intents_addressed_check CHECK (((psp_id IS NOT NULL) OR (custodian_id IS NOT NULL)))
+  constraint provider_intents_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
+  constraint provider_intents_approved_by_check CHECK ((approved_by <> ''::text))
   constraint provider_intents_credential_check CHECK ((credential <> ''::text))
   constraint provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians(merchant_id, id) ON DELETE RESTRICT
   constraint provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions(merchant_id, id) ON DELETE RESTRICT
