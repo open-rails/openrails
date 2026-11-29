@@ -147,6 +147,19 @@ func expectedRenewals(t *testing.T) {
 	cells, periods := map[string]any{}, map[string]string{}
 	for i, c := range result.Columns {
 		cells[c.Name] = result.Rows[0][i]
+	}
+	// The columns as the wire carries them.
+	columnsJSON, err := json.Marshal(result.Columns)
+	require.NoError(t, err)
+	var columns []struct {
+		Name   string `json:"name"`
+		Period *struct {
+			From time.Time `json:"from"`
+			To   time.Time `json:"to"`
+		} `json:"period"`
+	}
+	require.NoError(t, json.Unmarshal(columnsJSON, &columns))
+	for _, c := range columns {
 		if c.Period != nil {
 			periods[c.Name] = c.Period.From.UTC().Format(time.RFC3339) + "/" + c.Period.To.UTC().Format(time.RFC3339)
 		}
@@ -224,7 +237,7 @@ func savedTopRow(t *testing.T) {
 		_, err = a.pool.Exec(t.Context(), mustRewrite(t, string(migration), a.schema))
 		require.NoError(t, err)
 	}
-	read := func(merchant billing.MerchantID) []billing.DashboardWidget {
+	read := func(merchant billing.MerchantID) any {
 		t.Helper()
 		client := a.alpha
 		if merchant == a.beta.MerchantID() {
@@ -233,7 +246,7 @@ func savedTopRow(t *testing.T) {
 		board, err := client.GetDashboard(t.Context())
 		require.NoError(t, err)
 		require.False(t, board.IsDefault)
-		return board.Widgets
+		return layoutOf(t, board.Widgets)
 	}
 
 	renamed := slices.Clone(before)
@@ -243,16 +256,47 @@ func savedTopRow(t *testing.T) {
 	save(a.alpha.MerchantID(), renamed)
 	save(a.beta.MerchantID(), added)
 	upgrade()
-	require.Equal(t, renamed, read(a.alpha.MerchantID()), "an edited MRR tile is a customised layout")
-	require.Equal(t, added, read(a.beta.MerchantID()), "an added widget is a customised layout")
+	require.Equal(t, layoutOf(t, renamed), read(a.alpha.MerchantID()), "an edited MRR tile is a customised layout")
+	require.Equal(t, layoutOf(t, added), read(a.beta.MerchantID()), "an added widget is a customised layout")
 
 	moved := slices.Clone(before)
 	moved[1].Grid, moved[2].Grid = moved[2].Grid, moved[1].Grid
 	save(a.alpha.MerchantID(), moved)
 	upgrade()
-	require.Equal(t, now, read(a.alpha.MerchantID()), "the overview's layout today")
+	require.Equal(t, layoutOf(t, now), read(a.alpha.MerchantID()), "the overview's layout today")
 	upgrade()
-	require.Equal(t, now, read(a.alpha.MerchantID()), "once")
+	require.Equal(t, layoutOf(t, now), read(a.alpha.MerchantID()), "once")
+}
+
+// layoutOf is widgets as JSON values, without nulls or empty lists: the
+// dashboard reads an absent list back empty.
+func layoutOf(t *testing.T, widgets []billing.DashboardWidget) any {
+	t.Helper()
+	raw, err := json.Marshal(widgets)
+	require.NoError(t, err)
+	var v any
+	require.NoError(t, json.Unmarshal(raw, &v))
+	var prune func(any) any
+	prune = func(v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, e := range x {
+				if e = prune(e); e == nil {
+					delete(x, k)
+				} else if list, ok := e.([]any); ok && len(list) == 0 {
+					delete(x, k)
+				} else {
+					x[k] = e
+				}
+			}
+		case []any:
+			for i := range x {
+				x[i] = prune(x[i])
+			}
+		}
+		return v
+	}
+	return prune(v)
 }
 
 // buyCard is the customer signed in with token buying price with a new card
