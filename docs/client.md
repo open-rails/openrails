@@ -276,6 +276,7 @@ behind it (`ListDisputePrograms` says whether any dispute was reported).
 
 Each NMI decline costs a fee; OpenRails retries renewals sparsely. A legacy NMI
 schedule keeps billing at NMI; OpenRails mirrors it and retries its declines.
+NMI files many declines under a catch-all code (200, 260, 300) and says what they mean only in the response text; OpenRails reads it, so an issuer that refuses your merchant category ("Issuer Declined MCC") or a stolen card is not retried.
 
 ### Stripe
 

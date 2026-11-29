@@ -58,6 +58,8 @@ type ManualRebillResponse struct {
 	// (0 when approved or unavailable). Used by dunning to distinguish hard
 	// declines (stop retries) from soft declines (keep retrying).
 	ResponseCode int
+	// ResponseText is the gateway's responsetext of a refusal.
+	ResponseText string
 	// AVSResponse and CVVResponse are the gateway's verification letters.
 	AVSResponse, CVVResponse string
 }
@@ -258,6 +260,7 @@ func (c *NMIClient) AttemptManualRebill(ctx context.Context, params ManualRebill
 		TransactionID: strings.TrimSpace(output.Get("transactionid")),
 		ErrorMessage:  rejection.Error(),
 		ResponseCode:  parseMobiusResponseCode(output),
+		ResponseText:  strings.TrimSpace(output.Get("responsetext")),
 		AVSResponse:   strings.TrimSpace(output.Get("avsresponse")),
 		CVVResponse:   strings.TrimSpace(output.Get("cvvresponse")),
 	}

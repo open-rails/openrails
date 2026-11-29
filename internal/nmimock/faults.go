@@ -28,6 +28,14 @@ func (m *Mock) SetDecline(last4, code string) {
 	}
 }
 
+// SetDeclineText sets the responsetext of future declines of every card
+// ending in last4; "" restores "DECLINE".
+func (m *Mock) SetDeclineText(last4, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.texts[last4] = text
+}
+
 // SetIssuerCode sets the issuer's code the Query API reports behind future
 // Direct Post declines of every card ending in last4; "" restores 05 (51
 // behind 202).

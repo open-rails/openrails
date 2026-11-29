@@ -13,7 +13,8 @@
 //     digits is a visa with those last four, and DeclineLast4 declines sales
 //     with 202. Tokens stay valid after use, except when adding a billing
 //     entry. A card's AVS and CVV letters ride every answer for it.
-//   - Declines: responsetext is always "DECLINE". A card declined "vault" is
+//   - Declines: responsetext is "DECLINE" unless SetDeclineText or the sale's
+//     DeclineText names another. A card declined "vault" is
 //     refused when stored; type=validate approves funds declines 202 and 203.
 //     A card stored by number must pass Luhn and carry an MMYY expiry; its
 //     brand comes from its first digits and its cvv is not checked.

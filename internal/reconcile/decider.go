@@ -549,7 +549,7 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 		// The decline attempt itself dates this cancel: on an imported book it
 		// can be years older than anything this deployment observed.
 		d := Decision{Kind: TransitionCancel, RemoteGone: remoteGone, EvidenceAt: declineTxn.OccurredAt, Reason: "declined_renewal_beyond_window"}
-		if decline.Classify(string(snap.Provider), declineTxn.DeclineCode).Action == decline.NonRecoverable {
+		if decline.ClassifyEvidence(declineTxn.dunningAnswer(string(snap.Provider))).Action == decline.NonRecoverable {
 			d.Certainty = collection.CertaintyNonRetryableDecline
 		}
 		return with(d)

@@ -176,10 +176,11 @@ func declineFailureID(subscription uuid.UUID, decline *RemoteTransaction) uuid.U
 // (never "now") and tells the customer. A decline already counted, or a row
 // that moved since the decision, is ignored.
 func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
-	code := normalize.Trim(d.Decline.DeclineCode)
 	// The issuer's own code (NMI's Query API) may forbid a retry the rail's
-	// catch-all code would allow.
-	action := decline.ClassifyEvidence(decline.Evidence{Rail: string(sub.Rail), Code: code, IssuerCode: d.Decline.Answer.IssuerCode}).Action
+	// catch-all code would allow, and the response text names what that code
+	// does not.
+	verdict := decline.ClassifyEvidence(d.Decline.dunningAnswer(string(sub.Rail)))
+	code, reason, action := normalize.Trim(d.Decline.DeclineCode), string(verdict.Reason), verdict.Action
 	certainty := ""
 	if action == decline.NonRecoverable {
 		// The same certainty leg OpenRails' own rebills use.
@@ -202,6 +203,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		SubscriptionID:    &sub.ID,
 		FailureID:         declineFailureID(sub.ID, d.Decline),
 		FailureCode:       normalize.OptionalString(code),
+		FailureReason:     &reason,
 		DeclinedAt:        d.Decline.OccurredAt,
 		Decline:           action,
 		AttemptRecorded:   true,
