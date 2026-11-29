@@ -80,7 +80,9 @@ func (c *Client) ProxyNMI(ctx context.Context, destination, methodID string, for
 			return nil, ErrUnknown
 		}
 	case "3":
-		if code < 300 || code > 499 || response.Body["responsetext"] != "Gateway error" {
+		// NMI's rate limit is its own proof the sale was not processed.
+		limited := code == 301 && response.Body["responsetext"] == "Rate limit exceeded"
+		if code < 300 || code > 499 || response.Body["responsetext"] != "Gateway error" && !limited {
 			return nil, ErrUnknown
 		}
 	default:

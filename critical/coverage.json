@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 969,
+  "scenario_count": 972,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -4847,6 +4847,21 @@
       "id": "OR-J06-S96",
       "journey": "J06",
       "name": "Under readonly nothing reaches a provider: an approved charge waits through billing passes and runs once writes are limited, and an unapproved one still waits"
+    },
+    {
+      "id": "OR-J15-S87",
+      "journey": "J15",
+      "name": "A burst of NMI reads from a charge attribution job and a PSP catch-up at once stays on its account's pace: at most two in flight and about three a second, shared through Redis, and both finish"
+    },
+    {
+      "id": "OR-J15-S88",
+      "journey": "J15",
+      "name": "An NMI Query API read answered 429 waits out the Retry-After and resumes in the same run: the catch-up completes and the PSP is current, not unreachable"
+    },
+    {
+      "id": "OR-J26-S66",
+      "journey": "J26",
+      "name": "An NMI renewal sale answered with the Payment API rate limit (code 301) completes as not dispatched, never a decline or an attempt, opens no dunning, and the next send waits out the account's backoff"
     }
   ]
 }

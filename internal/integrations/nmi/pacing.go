@@ -1,0 +1,275 @@
+package nmi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/open-rails/openrails/internal/shared/transient"
+)
+
+// NMI rate-limits without publishing its limits: a Payment API answer of
+// response 3, code 301, or HTTP 429 anywhere (also for too many connections
+// from one IP), and an immediate retry lengthens the wait. Every request is
+// paced per account: at most maxInFlight in flight in this process, reads
+// at most maxReads of them, and sends spaced on one schedule per account,
+// shared by every instance when the runtime shares one (SharePacing). A
+// write reserves the account's next instant; a read takes the schedule only
+// when it is idle, so reads yield to writes. The account may be shared with
+// another system, so the limits are conservative.
+const (
+	maxInFlight = 4
+	maxReads    = 2
+	// writeSpacing and readSpacing keep the account at most 5 requests a
+	// second, reads at most 3.
+	writeSpacing = time.Second / 5
+	readSpacing  = time.Second / 3
+	// writeWait and readWait are the longest a request waits for its
+	// instant; beyond it, it is not sent.
+	writeWait = 10 * time.Second
+	readWait  = 30 * time.Second
+	// A rate-limited account waits Retry-After, at most maxRetryAfter, or
+	// backoffBase doubling to backoffMax, jittered.
+	backoffBase   = 2 * time.Second
+	backoffMax    = 2 * time.Minute
+	maxRetryAfter = 10 * time.Minute
+	// readAttempts bounds the sends of one read NMI rate-limits.
+	readAttempts = 3
+)
+
+// ErrRateLimited marks a request NMI refused for its rate limit, or that its
+// account's backoff kept from being sent: unprocessed, never a decline, and
+// safe to send again later.
+var ErrRateLimited = fmt.Errorf("nmi: rate limit: %w", transient.ErrUnavailable)
+
+// Schedule keeps each account's next send instant, shared by every process
+// that reaches the account (abusestate.Store).
+type Schedule interface {
+	// Reserve takes the first open instant at or after now when it is at most
+	// ahead of now, holding the schedule spacing past it; otherwise it
+	// answers that instant and reserves nothing.
+	Reserve(ctx context.Context, key string, now time.Time, spacing, ahead time.Duration) (time.Time, bool)
+	// Defer keeps the schedule shut until until.
+	Defer(ctx context.Context, key string, now, until time.Time)
+}
+
+type sharedSchedule struct{ Schedule }
+
+var (
+	pacers    sync.Map // pace key -> *pacer
+	processes = &memorySchedule{next: map[string]time.Time{}}
+	shared    atomic.Pointer[sharedSchedule]
+)
+
+// SharePacing keeps every NMI account's schedule in s, shared by every
+// instance, until restore; without it the schedule is this process's.
+func SharePacing(s Schedule) (restore func()) {
+	held := &sharedSchedule{s}
+	prev := shared.Swap(held)
+	return func() { shared.CompareAndSwap(held, prev) }
+}
+
+func schedule() Schedule {
+	if s := shared.Load(); s != nil {
+		return s.Schedule
+	}
+	return processes
+}
+
+// pacer is one account's pacing in this process.
+type pacer struct {
+	key    string
+	reads  chan struct{}
+	all    chan struct{}
+	streak atomic.Int32
+}
+
+// pacer is the client's account pacing: merchant, gateway and account, so a
+// live and a test PSP of one account share it.
+func (c *NMIClient) pacer() *pacer {
+	host := c.v5BaseURL()
+	if u, err := url.Parse(host); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	key := "nmi:pace:" + c.accountMerchantID.String() + ":" + strings.ToLower(host) + ":" + c.providerName
+	if p, ok := pacers.Load(key); ok {
+		return p.(*pacer)
+	}
+	p, _ := pacers.LoadOrStore(key, &pacer{key: key, reads: make(chan struct{}, maxReads), all: make(chan struct{}, maxInFlight)})
+	return p.(*pacer)
+}
+
+// admit holds a send slot and waits for the request's instant. The error,
+// ErrRateLimited, means nothing was sent.
+func (p *pacer) admit(ctx context.Context, write bool) (release func(), err error) {
+	if !write {
+		select {
+		case p.reads <- struct{}{}:
+		case <-ctx.Done():
+			return nil, errors.Join(ErrRateLimited, ctx.Err())
+		}
+	}
+	select {
+	case p.all <- struct{}{}:
+	case <-ctx.Done():
+		if !write {
+			<-p.reads
+		}
+		return nil, errors.Join(ErrRateLimited, ctx.Err())
+	}
+	release = func() {
+		<-p.all
+		if !write {
+			<-p.reads
+		}
+	}
+	if err := p.wait(ctx, write); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func (p *pacer) wait(ctx context.Context, write bool) error {
+	start := time.Now()
+	limit := start.Add(readWait)
+	if write {
+		limit = start.Add(writeWait)
+	}
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(limit) {
+		limit = deadline
+	}
+	for {
+		now := time.Now()
+		spacing, ahead := readSpacing, time.Duration(0)
+		if write {
+			spacing, ahead = writeSpacing, max(limit.Sub(now), 0)
+		}
+		at, ok := schedule().Reserve(ctx, p.key, now, spacing, ahead)
+		if !ok && (write || at.After(limit)) {
+			return fmt.Errorf("%w: the account's next request is at %s", ErrRateLimited, at.UTC().Format(time.RFC3339Nano))
+		}
+		if !ok {
+			// Readers wake a little apart so one does not lose every race.
+			at = at.Add(time.Duration(rand.Int64N(int64(25 * time.Millisecond))))
+		}
+		if err := sleepUntil(ctx, at); err != nil {
+			return errors.Join(ErrRateLimited, err)
+		}
+		if ok {
+			return nil
+		}
+	}
+}
+
+func sleepUntil(ctx context.Context, at time.Time) error {
+	d := time.Until(at)
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// limited shuts the account's schedule after NMI's rate-limit answer: for
+// Retry-After when it names a wait, else a jittered exponential backoff.
+func (p *pacer) limited(ctx context.Context, header http.Header) time.Duration {
+	n := p.streak.Add(1)
+	now := time.Now()
+	wait := retryAfter(header, now)
+	if wait <= 0 {
+		d := min(backoffBase<<min(n-1, 10), backoffMax)
+		wait = d/2 + time.Duration(rand.Int64N(int64(d/2)+1))
+	}
+	wait = min(wait, maxRetryAfter)
+	schedule().Defer(context.WithoutCancel(ctx), p.key, now, now.Add(wait))
+	return wait
+}
+
+// answered ends a rate-limit streak.
+func (p *pacer) answered() { p.streak.Store(0) }
+
+// retryAfter is the wait a Retry-After header names, in seconds or as a date;
+// zero when absent or past.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(v); err == nil && s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
+}
+
+// PaceForward paces one write another transport carries to this client's
+// account (a custodian proxy). done takes the parsed answer's error: an
+// ErrRateLimited one backs the account off.
+func (c *NMIClient) PaceForward(ctx context.Context) (done func(error), err error) {
+	pace := c.pacer()
+	release, err := pace.admit(ctx, true)
+	if err != nil {
+		return nil, errors.Join(ErrNotDispatched, err)
+	}
+	return func(answer error) {
+		defer release()
+		switch {
+		case errors.Is(answer, ErrRateLimited):
+			wait := pace.limited(ctx, nil)
+			c.Log.WarnContext(ctx, "NMI rate limit: the account backs off", "provider", c.providerName, "api", "forwarded", "backoff", wait)
+		case answer == nil:
+			pace.answered()
+		}
+	}, nil
+}
+
+// rateLimitedAnswer is the Payment API's rate-limit answer: response 3,
+// response_code 301.
+func rateLimitedAnswer(output url.Values) bool {
+	return strings.TrimSpace(output.Get("response")) == "3" && strings.TrimSpace(output.Get("response_code")) == "301"
+}
+
+// memorySchedule is the schedule of a process no runtime shares one with.
+type memorySchedule struct {
+	mu   sync.Mutex
+	next map[string]time.Time
+}
+
+func (m *memorySchedule) Reserve(_ context.Context, key string, now time.Time, spacing, ahead time.Duration) (time.Time, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	at := now
+	if held := m.next[key]; held.After(at) {
+		at = held
+	}
+	if at.Sub(now) > ahead {
+		return at, false
+	}
+	m.next[key] = at.Add(spacing)
+	return at, true
+}
+
+func (m *memorySchedule) Defer(_ context.Context, key string, _, until time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if until.After(m.next[key]) {
+		m.next[key] = until
+	}
+}

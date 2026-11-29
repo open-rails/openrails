@@ -57,6 +57,8 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   under the same obligation order, read before submission to catch late money.
   An unresolved NMI submission is never resent
   (`Store.ArmLostSubmissionResend` refuses any rail but Stripe).
+  NMI's rate limit (Payment API `response=3`, code 301, or HTTP 429 anywhere) processed nothing: a write so answered is `nmi.ErrNotDispatched` with `nmi.ErrRateLimited`, never a decline or an attempt, and a read is sent again after the backoff, at most three times.
+- **NMI pacing.** NMI publishes no limits and an immediate retry lengthens its wait, so every request is paced per account (merchant, gateway and `account_id`), whichever client sends it, custodian proxies included: at most 4 in flight per process, reads at most 2 of them, and sends spaced on one schedule per account, at most 5 a second, reads at most 3. A write reserves the next send instant, waiting at most 10 seconds; a read takes the schedule only when it is idle, waiting at most 30, so reads yield to writes. A rate-limit answer shuts the account's schedule for its `Retry-After` (at most 10 minutes) or a jittered backoff from 2 seconds doubling to 2 minutes. With `Deps.Redis` the schedule is shared by every instance (`nmi.SharePacing`); the in-flight caps are each process's.
 - **Stripe** requests carry an `Idempotency-Key` rooted in the operation id
   (`stripeapi.SetIdempotencyKey`). A lost renewal may replay it after
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
@@ -332,12 +334,12 @@ Critical scenarios:
 - J06: OR-J06-S01 to S05, S09, S30, S31, S60 to S64 (`TestPSPControls`, `TestStripeWebhookDueWork`), S07 (`TestBackgroundJobs`), S08 (`TestPSPPostureExpiry`), S65 (`TestDueWork`).
 - J10: OR-J10-S01, S03, S04 (`TestPaymentReplay`), S02 (`TestCheckoutBoundaries`), S05 (`TestInvoicePaymentReceipts`).
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
-- J15: OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`).
+- J15: OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`).
 - J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
 - J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`).
-- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
+- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, S66 (a rate-limited NMI renewal), OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
 
 Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/reconcile/solana_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.
 
