@@ -3128,6 +3128,18 @@
     ],
     "OR-J39-S28": [
       "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
+    ],
+    "OR-J06-S93": [
+      "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
+    ],
+    "OR-J06-S94": [
+      "TestPendingActions/OR-J06-S94/approve-runs-a-waiting-system-charge-as-a-persons-request-and-deny-cancels-one-that-never-ran"
+    ],
+    "OR-J06-S95": [
+      "TestPendingActions/OR-J06-S95/approving-or-denying-pending-actions-needs-the-permission-and-a-person"
+    ],
+    "OR-J06-S96": [
+      "TestPendingActions/OR-J06-S96/under-readonly-nothing-executes-an-approved-action-waits-for-writes-above-readonly"
     ]
   }
 }
