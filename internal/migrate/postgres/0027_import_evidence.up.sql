@@ -13,12 +13,12 @@ COMMENT ON COLUMN billing.invoice_lines.price_id IS 'The price the line was sold
 COMMENT ON COLUMN billing.unpriced_purchases.lines IS 'The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}]; price_id is absent on a line its source recorded no price for.';
 
 -- An end the source recorded without its date. ended_at then holds the
--- latest evidence OpenRails holds that it was live (a charge, its paid-through,
--- its cancel, else its start), so every reader keeps one meaning: it had not
+-- latest evidence OpenRails holds that it was live (a charge attempt, its
+-- cancel, else its start), so every reader keeps one meaning: it had not
 -- ended before then.
 ALTER TABLE billing.subscriptions ADD COLUMN end_known boolean NOT NULL DEFAULT true;
 ALTER TABLE billing.subscriptions ADD CONSTRAINT subscriptions_end_known_canceled_check CHECK (end_known OR status = 'canceled');
-COMMENT ON COLUMN billing.subscriptions.end_known IS 'false: its source recorded that it ended, not when. ended_at is then the latest evidence OpenRails holds that it was live (its last recorded charge, its paid-through, its cancel, else its start); it adds no MRR and no churn, and the API shows no end, until its provider''s record or a later book dates it.';
+COMMENT ON COLUMN billing.subscriptions.end_known IS 'false: its source recorded that it ended, not when. ended_at is then the latest evidence OpenRails holds that it was live (its last recorded charge attempt, its cancel, else its start); it grants nothing, adds no MRR and no churn, and the API shows no end, until its provider''s record or a later book dates it.';
 
 -- A paid period's start the import derived (the paid-through less one cycle,
 -- or the book's as_of), not one a receipt states. Any later write of the
