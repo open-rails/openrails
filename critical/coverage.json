@@ -4663,6 +4663,21 @@
       "name": "A renewal submitted long after admission starts verification with the handler backoff"
     },
     {
+      "id": "OR-J14-S16",
+      "journey": "J14",
+      "name": "A vanished NMI vault parks the card and ends the renewal so the member is asked for a card"
+    },
+    {
+      "id": "OR-J14-S17",
+      "journey": "J14",
+      "name": "An unconfirmed NMI vault read keeps the card and the renewal succeeds when reads recover"
+    },
+    {
+      "id": "OR-J14-S18",
+      "journey": "J14",
+      "name": "A card parked during the NMI vault read keeps its first park when the renewal ends"
+    },
+    {
       "id": "OR-J04-S90",
       "journey": "J04",
       "name": "A submitted renewal with an unknown answer keeps access under suspend, including a late submission, then follows payment or dunning"

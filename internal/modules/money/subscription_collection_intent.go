@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -93,6 +94,19 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.HyperSwitch)
 	if err != nil {
+		// Only NMI's own not-found answer to this subscription's vault read parks
+		// the card; the renewal then ends unexecuted and dunning asks the member
+		// for a card.
+		if errors.Is(err, nmi.ErrV5Missing) && method.Rail == "nmi" && method.Custodian == models.CustodianPSP && method.CustodianID == nil {
+			parked, parkErr := h.DB.Gen(ctx).ParkNMIVaultPaymentMethod(ctx, gen.ParkNMIVaultPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, PspID: p.Instrument.PSPID, RailCustomerRef: p.Instrument.RailCustomerRef})
+			if parkErr == nil {
+				if parked > 0 {
+					h.Log.ErrorContext(ctx, "NMI renewal: saved card PARKED — its vault is gone at NMI; the customer must add a card", "payment_method_id", p.PaymentMethodID, "subscription_id", p.Renewal.SubscriptionID)
+				}
+				return h.completeNotExecuted(ctx, in, p, "instrument_changed", "the card's NMI vault is gone")
+			}
+			h.Log.WarnContext(ctx, "NMI renewal: park saved card whose vault is gone", logx.Err(parkErr), "payment_method_id", p.PaymentMethodID, "subscription_id", p.Renewal.SubscriptionID)
+		}
 		return intents.Parked("arm accepted recurring charge: " + err.Error())
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))

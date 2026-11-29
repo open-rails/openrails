@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	notifypg "github.com/open-rails/authkit/notify/postgres"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -498,6 +499,135 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Len(t, p.effects(t), 1)
+	})
+	t.Run("OR-J14-S16/a-vanished-vault-parks-the-card-and-ends-the-renewal", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, sub := nmiEngineMembership(t, accountInbox(t, &inbox))
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		vaults := p.core.Vaults()
+		require.Len(t, vaults, 1)
+		p.core.RemoveVault(vaults[0].ID)
+		attempts := len(p.core.Attempts())
+
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var proof map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
+		require.Equal(t, true, proof["not_executed"])
+		require.Equal(t, "instrument_changed", proof["not_executed_code"])
+		var parkReason *string
+		var parkedAt *time.Time
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason, parked_at FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason, &parkedAt))
+		require.NotNil(t, parkReason)
+		require.Equal(t, "nmi_vault_missing", *parkReason)
+		require.NotNil(t, parkedAt)
+		require.Len(t, p.core.Attempts(), attempts)
+		p.money(t, 1, 1000)
+
+		reads := p.core.Reads()["v5:customers/{id}"]
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var replayParkedAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT parked_at FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&replayParkedAt))
+		require.Equal(t, parkedAt, replayParkedAt)
+		require.Equal(t, reads, p.core.Reads()["v5:customers/{id}"])
+
+		current := subscriptionState(t, a, sub.ID, "active")
+		require.Nil(t, current.Dunning)
+		enableLifecycleMaintenance(t, a)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "awaiting_method")
+		require.Len(t, p.core.Attempts(), attempts)
+		require.Eventually(t, func() bool {
+			items := accountNotices(t, inbox, a.alice.ID)
+			return len(items) == 1 && items[0].Kind == "payment_method_update_required"
+		}, 20*time.Second, 20*time.Millisecond)
+		items := accountNotices(t, inbox, a.alice.ID)
+		require.Len(t, items, 1)
+		data, err := json.Marshal(items[0].Data)
+		require.NoError(t, err)
+		require.NotContains(t, strings.ToLower(string(data)), "vault", "the member's notice names no provider internals")
+	})
+	t.Run("OR-J14-S17/an-unconfirmed-vault-read-keeps-the-card", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+		}{
+			{"route-404", http.StatusNotFound},
+			{"unavailable", http.StatusServiceUnavailable},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiEngineMembership(t)
+				methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+				require.NoError(t, err)
+				require.Len(t, methods.Items, 1)
+				methodID := methods.Items[0].ID
+				attempts := len(p.core.Attempts())
+				p.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+				}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"no route"}`))}, nil
+				})
+
+				row := executeEngineRenewal(t, a, sub)
+				require.Equal(t, intents.StatusPending, row.Status)
+				var parkReason *string
+				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+				require.Nil(t, parkReason)
+				subscriptionState(t, a, sub.ID, "active")
+				require.Len(t, p.core.Attempts(), attempts)
+
+				p.core.ClearIntercepts()
+				a.clock.Advance(intents.ParkRetryInterval + time.Second)
+				rt := embedded.Graph(a.engine).Runtime
+				require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					var err error
+					row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+					return err
+				}))
+				require.Equal(t, intents.StatusSucceeded, row.Status)
+			})
+		}
+	})
+	t.Run("OR-J14-S18/a-card-parked-meanwhile-keeps-its-first-park", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		vaults := p.core.Vaults()
+		require.Len(t, vaults, 1)
+		p.core.RemoveVault(vaults[0].ID)
+		parkedAt := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		p.core.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			_, err := a.pool.Exec(t.Context(), "UPDATE "+methodTable+" SET park_reason='nmi_vault_missing', parked_at=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID(), parkedAt)
+			require.NoError(t, err)
+			return serve(), nil
+		})
+
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var proof map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &proof))
+		require.Equal(t, true, proof["not_executed"])
+		require.Equal(t, "instrument_changed", proof["not_executed_code"])
+		var currentParkedAt time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT parked_at FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&currentParkedAt))
+		require.True(t, parkedAt.Equal(currentParkedAt))
 	})
 }
 
