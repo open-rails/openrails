@@ -146,4 +146,42 @@ func TestNMIAccountUpdater(t *testing.T) {
 			})
 		}
 	})
+	t.Run("OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, fixture string
+			named         func(vault, billingID, schedule string) map[string]string
+		}{
+			{"closed-account", "nmi_acu_closedaccount.json", func(vault, billingID, _ string) map[string]string {
+				return map[string]string{"vault": vault, "billing": billingID, "schedule": "281474976710727"}
+			}},
+			{"contact-customer", "nmi_acu_contactcustomer.json", func(_, _, schedule string) map[string]string {
+				return map[string]string{"vault": "40403043545", "billing": "34544356", "schedule": schedule}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, p, sub := nmiMembership(t)
+				fleet := hostFleet(t, a.world)
+				fleet.PeriodicJobs().Clear()
+				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+				require.NoError(t, fleet.Start(t.Context()))
+				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
+				vars := tc.named(vault.ID, vault.BillingID, *sub.RailSubscriptionID)
+				vars["event"] = uuid.NewString()
+				nmiACUNotice(t, a, tc.fixture, vars)
+				// NMI's updater pauses the schedule: its renewal never charges.
+				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.Paused = true })
+				due := *sub.CurrentPeriodEndsAt
+				sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				convergeNMISubscription(t, a, fleet, sub)
+				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+				require.NotNil(t, waiting.Dunning)
+				require.True(t, waiting.Dunning.WaitingForNewCard)
+				require.Nil(t, waiting.Dunning.NextRetryAt, "nothing is charged on the advised card")
+				require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 2 }, 20*time.Second, 20*time.Millisecond,
+					"the customer is asked at the notice and again for the renewal")
+				require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "no charge is sent")
+			})
+		}
+	})
 }

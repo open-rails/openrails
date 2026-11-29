@@ -1389,6 +1389,11 @@
       "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/a-closed-account-named-by-its-vault-closes-the-card",
       "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/contact-customer-named-by-its-schedule-keeps-a-visa-card"
     ],
+    "OR-J12-S22": [
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/closed-account",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/contact-customer"
+    ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
     ],

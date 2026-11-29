@@ -92,6 +92,9 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 		return transition(ctx, database, lc, sub, d, now)
 
+	case TransitionAwaitMethod:
+		return applyAdvisedCard(ctx, lc, sub, d)
+
 	case TransitionCancel:
 		if book := declaredBookOf(ctx); book != nil {
 			return book.cancel(ctx, database, lc, sub, d, now)
@@ -225,6 +228,32 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		return true, err
 	}
 	return true, book.finish(ctx, database, destructive.OutcomeSucceeded)
+}
+
+// applyAdvisedCard hands an NMI schedule's renewal its updater paused to
+// FailMembership as a fix-card decline of that period: the row waits for
+// another card, access kept through the dunning window, and the customer is
+// told. Nothing was charged, so nothing is counted.
+func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
+	if sub.CurrentPeriodEndsAt == nil || d.CardAdvice == "" {
+		return false, nil
+	}
+	due := sub.CurrentPeriodEndsAt.UTC()
+	reason := string(d.CardAdvice)
+	applied := false
+	err := lc.FailMembership(ctx, &subscriptions.FailMembershipParams{
+		Rail:           sub.Rail,
+		SubscriptionID: &sub.ID,
+		FailureID:      uuidutil.DerivedV7(due, sub.ID, "updater_paused:"+due.Format(time.RFC3339Nano)),
+		FailureReason:  &reason,
+		DeclinedAt:     due,
+		Decline:        decline.FixPaymentMethod,
+		Expect: func(cur *models.Subscription) bool {
+			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && cur.NextRetryAt == nil
+			return applied
+		},
+	})
+	return applied && err == nil, err
 }
 
 // transition applies one event to the locked row and carries out its
