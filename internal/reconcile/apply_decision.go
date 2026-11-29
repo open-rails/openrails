@@ -57,7 +57,8 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if d.Kind == TransitionRenew && sub.CollectionPolicy != models.CollectionPolicyEngine && !d.Declared {
 		var verifiedStart, verifiedEnd time.Time
 		for _, receipt := range d.Backfill {
-			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && bill.PeriodEnd.After(verifiedEnd) {
+			// Of bills ending together, the latest charge's is the period.
+			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && (bill.PeriodEnd.After(verifiedEnd) || bill.PeriodEnd.Equal(verifiedEnd) && bill.PeriodStart.After(verifiedStart)) {
 				verifiedStart, verifiedEnd = bill.PeriodStart, bill.PeriodEnd
 			}
 		}
