@@ -14,6 +14,7 @@ pkg openrails, method (*Client) ActingFor(auth.Invoker) (*Client, error)
 pkg openrails, method (*Client) AdjustCustomerLimit(context.Context, billing.CustomerID, billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error)
 pkg openrails, method (*Client) ApplyCatalog(context.Context, *catalog.Application, billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error)
 pkg openrails, method (*Client) ApplyPSPImport(context.Context, billing.PSPImportID) (*billing.PSPImport, error)
+pkg openrails, method (*Client) ApprovePendingActions(context.Context, billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)
 pkg openrails, method (*Client) ApproveProposals(context.Context, string, billing.ApproveProposalsParams) (*billing.ProposalResults, error)
 pkg openrails, method (*Client) CancelInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) CancelPriceMigration(context.Context, billing.PriceMigrationID) (*billing.PriceMigrationCancel, error)
@@ -42,6 +43,7 @@ pkg openrails, method (*Client) DeletePSPImport(context.Context, billing.PSPImpo
 pkg openrails, method (*Client) DeletePaymentMethod(context.Context, billing.CustomerID, billing.PaymentMethodID) error
 pkg openrails, method (*Client) DeleteProduct(context.Context, billing.ProductID, billing.DeleteProductParams) error
 pkg openrails, method (*Client) DeleteProvisioningToken(context.Context, billing.ProvisioningTokenID) error
+pkg openrails, method (*Client) DenyPendingActions(context.Context, billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)
 pkg openrails, method (*Client) DismissProposals(context.Context, billing.DismissProposalsParams) (*billing.ProposalResults, error)
 pkg openrails, method (*Client) EventReader() eventlog.Reader
 pkg openrails, method (*Client) ExportBillingArchive(context.Context, io.Writer) error
@@ -53,6 +55,7 @@ pkg openrails, method (*Client) GetCustomer(context.Context, billing.CustomerID)
 pkg openrails, method (*Client) GetDashboard(context.Context) (*billing.Dashboard, error)
 pkg openrails, method (*Client) GetDispute(context.Context, billing.DisputeID) (*billing.Dispute, error)
 pkg openrails, method (*Client) GetFinding(context.Context, billing.FindingID) (*billing.Finding, error)
+pkg openrails, method (*Client) GetForecast(context.Context, billing.ForecastParams) (*billing.Forecast, error)
 pkg openrails, method (*Client) GetInvoice(context.Context, billing.InvoiceID) (*billing.Invoice, error)
 pkg openrails, method (*Client) GetInvoicePaymentAttempt(context.Context, string, billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)
 pkg openrails, method (*Client) GetLimit(context.Context, string) (*billing.Limit, error)
@@ -101,6 +104,7 @@ pkg openrails, method (*Client) ListParkedSubscriptions(context.Context, billing
 pkg openrails, method (*Client) ListPaymentAttempts(context.Context, billing.PaymentAttemptListParams) (*billing.ListPage[billing.PaymentAttempt], error)
 pkg openrails, method (*Client) ListPaymentMethods(context.Context, billing.CustomerID, billing.PaymentMethodListParams) (*billing.ListPage[billing.PaymentMethod], error)
 pkg openrails, method (*Client) ListPayments(context.Context, billing.PaymentListParams) (*billing.ListPage[billing.Payment], error)
+pkg openrails, method (*Client) ListPendingActions(context.Context, billing.PendingActionListParams) (*billing.ListPage[billing.PendingAction], error)
 pkg openrails, method (*Client) ListPriceHistory(context.Context, billing.PriceID, billing.PageRequest) (*billing.ListPage[billing.PriceKeyMovement], error)
 pkg openrails, method (*Client) ListPriceMigrations(context.Context, billing.PriceMigrationListParams) (*billing.ListPage[billing.PriceMigration], error)
 pkg openrails, method (*Client) ListPrices(context.Context, billing.PriceListParams) (*billing.ListPage[billing.Price], error)
@@ -382,6 +386,10 @@ pkg openrails/billing, const BillingFieldOptional BillingFieldMode = "optional"
 pkg openrails/billing, const BillingFieldRequired BillingFieldMode = "required"
 pkg openrails/billing, const BillingModeArrears BillingMode = "arrears"
 pkg openrails/billing, const BillingModePrepaid BillingMode = "prepaid"
+pkg openrails/billing, const BlockerDestructiveDisarmed PendingActionBlocker = "destructive_disarmed"
+pkg openrails/billing, const BlockerLimited PendingActionBlocker = "writes_limited"
+pkg openrails/billing, const BlockerReadonly PendingActionBlocker = "writes_readonly"
+pkg openrails/billing, const BlockerRebillsHeld PendingActionBlocker = "rebills_held"
 pkg openrails/billing, const CardExpiryExpired CardExpiryStatus = "expired"
 pkg openrails/billing, const CardExpiryExpiringSoon CardExpiryStatus = "expiring_soon"
 pkg openrails/billing, const CardExpiryValid CardExpiryStatus = "valid"
@@ -464,6 +472,7 @@ pkg openrails/billing, const CodeEmbedOriginsRequired ErrorCode = "embed_origins
 pkg openrails/billing, const CodeEntitlementRequired ErrorCode = "entitlement_required"
 pkg openrails/billing, const CodeEventCursorExpired ErrorCode = "event_cursor_expired"
 pkg openrails/billing, const CodeEventStoreRequired ErrorCode = "event_store_required"
+pkg openrails/billing, const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"
 pkg openrails/billing, const CodeFindingActionFailed ErrorCode = "finding_action_failed"
 pkg openrails/billing, const CodeFindingNotActionable ErrorCode = "finding_not_actionable"
 pkg openrails/billing, const CodeFindingRequiresMerchantConfig ErrorCode = "finding_requires_merchant_config"
@@ -737,6 +746,11 @@ pkg openrails/billing, const ErrorTypeInvalidRequest ErrorType = "invalid_reques
 pkg openrails/billing, const ErrorTypeRateLimit ErrorType = "rate_limit_error"
 pkg openrails/billing, const FindingApprove FindingOutcome = "approve"
 pkg openrails/billing, const FindingIgnore FindingOutcome = "ignore"
+pkg openrails/billing, const ForecastChange ForecastCategory = "change"
+pkg openrails/billing, const ForecastCharge ForecastCategory = "charge"
+pkg openrails/billing, const ForecastEnd ForecastCategory = "end"
+pkg openrails/billing, const ForecastMessage ForecastCategory = "message"
+pkg openrails/billing, const ForecastProviderWrite ForecastCategory = "provider_write"
 pkg openrails/billing, const FormerNamesFinite FormerNamesMode = "finite"
 pkg openrails/billing, const FormerNamesForever FormerNamesMode = "forever"
 pkg openrails/billing, const FormerNamesImmediate FormerNamesMode = "immediate"
@@ -871,6 +885,8 @@ pkg openrails/billing, const MerchantEventsRead Permission = "merchant:events:re
 pkg openrails/billing, const MerchantGroupPersona untyped string = "merchant"
 pkg openrails/billing, const MerchantInvoicesManage Permission = "merchant:invoices:manage"
 pkg openrails/billing, const MerchantMetricsRead Permission = "merchant:metrics:read"
+pkg openrails/billing, const MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"
+pkg openrails/billing, const MerchantPendingActionsRead Permission = "merchant:pending-actions:read"
 pkg openrails/billing, const MerchantProvisioningManage Permission = "merchant:provisioning:manage"
 pkg openrails/billing, const MerchantProvisioningRead Permission = "merchant:provisioning:read"
 pkg openrails/billing, const MerchantRetirementRefusedActive MerchantRetirementRefusal = "active"
@@ -1040,6 +1056,8 @@ pkg openrails/billing, const RootMerchantsDelete Permission = "root:merchants:de
 pkg openrails/billing, const RootMerchantsRead Permission = "root:merchants:read"
 pkg openrails/billing, const RootMerchantsRestore Permission = "root:merchants:restore"
 pkg openrails/billing, const RootMetricsRead Permission = "root:metrics:read"
+pkg openrails/billing, const RootPendingActionsManage Permission = "root:pending-actions:manage"
+pkg openrails/billing, const RootPendingActionsRead Permission = "root:pending-actions:read"
 pkg openrails/billing, const RootProvisioningManage Permission = "root:provisioning:manage"
 pkg openrails/billing, const RootProvisioningRead Permission = "root:provisioning:read"
 pkg openrails/billing, const RootUsageManage Permission = "root:usage:manage"
@@ -1094,6 +1112,7 @@ pkg openrails/billing, func DefaultConfig() Config
 pkg openrails/billing, func DefaultPSPImportRules() []PSPImportRule
 pkg openrails/billing, func ErrorCodeFrom(error) (ErrorCode, bool)
 pkg openrails/billing, func ErrorCodes() []ErrorCodeInfo
+pkg openrails/billing, func ForecastCategories() []ForecastCategory
 pkg openrails/billing, func LookupErrorCode(ErrorCode) (ErrorCodeInfo, bool)
 pkg openrails/billing, func MRRRiskReasons() []MRRRiskReason
 pkg openrails/billing, func NewCard(string, int, int, string) (*Card, error)
@@ -1368,6 +1387,7 @@ pkg openrails/billing, type AdminAccess struct, ApplicationPermissions []Permiss
 pkg openrails/billing, type AdminAccess struct, Catalog AccessLevel `json:"catalog"`
 pkg openrails/billing, type AdminAccess struct, MerchantConfig AccessLevel `json:"merchant_config"`
 pkg openrails/billing, type AdminAccess struct, Metrics bool `json:"metrics"`
+pkg openrails/billing, type AdminAccess struct, PendingActions AccessLevel `json:"pending_actions"`
 pkg openrails/billing, type AdminAccess struct, ScopeID string `json:"scope_id"`
 pkg openrails/billing, type AdmitParams struct
 pkg openrails/billing, type AdmitParams struct, Currency catalog.Currency `json:"currency"`
@@ -2374,6 +2394,44 @@ pkg openrails/billing, type FleetWeeklyVolume struct, Currency catalog.Currency 
 pkg openrails/billing, type FleetWeeklyVolume struct, Payments int64 `json:"payments"`
 pkg openrails/billing, type FleetWeeklyVolume struct, SettledAmount int64 `json:"settled_amount,string"`
 pkg openrails/billing, type FleetWeeklyVolume struct, WeekStart time.Time `json:"week_start"`
+pkg openrails/billing, type Forecast struct
+pkg openrails/billing, type Forecast struct, At time.Time `json:"at"`
+pkg openrails/billing, type Forecast struct, Controls ForecastControls `json:"controls"`
+pkg openrails/billing, type Forecast struct, Items []ForecastItem `json:"items"`
+pkg openrails/billing, type Forecast struct, Totals []ForecastTotal `json:"totals"`
+pkg openrails/billing, type ForecastCategory string
+pkg openrails/billing, type ForecastControls struct
+pkg openrails/billing, type ForecastControls struct, BookArmed bool `json:"book_armed"`
+pkg openrails/billing, type ForecastControls struct, DestructiveArmed bool `json:"destructive_armed"`
+pkg openrails/billing, type ForecastControls struct, RebillsHeld bool `json:"rebills_held"`
+pkg openrails/billing, type ForecastControls struct, Writes string `json:"writes"`
+pkg openrails/billing, type ForecastItem struct
+pkg openrails/billing, type ForecastItem struct, Amount *int64 `json:"amount,string"`
+pkg openrails/billing, type ForecastItem struct, At time.Time `json:"at"`
+pkg openrails/billing, type ForecastItem struct, Blockers []PendingActionBlocker `json:"blockers"`
+pkg openrails/billing, type ForecastItem struct, Category ForecastCategory `json:"category"`
+pkg openrails/billing, type ForecastItem struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type ForecastItem struct, CustomerID *CustomerID `json:"customer_id"`
+pkg openrails/billing, type ForecastItem struct, Held *string `json:"held"`
+pkg openrails/billing, type ForecastItem struct, Intent *ProviderIntentID `json:"intent"`
+pkg openrails/billing, type ForecastItem struct, Kind string `json:"kind"`
+pkg openrails/billing, type ForecastItem struct, PSPID *PSPID `json:"psp_id"`
+pkg openrails/billing, type ForecastItem struct, PaymentMethod *ForecastPaymentMethod `json:"payment_method"`
+pkg openrails/billing, type ForecastItem struct, Rail *Rail `json:"rail"`
+pkg openrails/billing, type ForecastItem struct, Reason string `json:"reason"`
+pkg openrails/billing, type ForecastItem struct, SubscriptionID *SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type ForecastParams struct
+pkg openrails/billing, type ForecastParams struct, At *time.Time `form:"at"`
+pkg openrails/billing, type ForecastPaymentMethod struct
+pkg openrails/billing, type ForecastPaymentMethod struct, Brand *string `json:"brand"`
+pkg openrails/billing, type ForecastPaymentMethod struct, ID *PaymentMethodID `json:"id"`
+pkg openrails/billing, type ForecastPaymentMethod struct, Last4 *string `json:"last4"`
+pkg openrails/billing, type ForecastPaymentMethod struct, Wallet *string `json:"wallet"`
+pkg openrails/billing, type ForecastTotal struct
+pkg openrails/billing, type ForecastTotal struct, Amount *int64 `json:"amount,string"`
+pkg openrails/billing, type ForecastTotal struct, Category ForecastCategory `json:"category"`
+pkg openrails/billing, type ForecastTotal struct, Count int `json:"count"`
+pkg openrails/billing, type ForecastTotal struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type FormerNamesConfig struct
 pkg openrails/billing, type FormerNamesConfig struct, Duration *time.Duration `yaml:"duration"`
 pkg openrails/billing, type FormerNamesConfig struct, Mode FormerNamesMode `yaml:"mode"`
@@ -3533,6 +3591,40 @@ pkg openrails/billing, type PaymentSettledEvent struct, InvoiceID *InvoiceID `js
 pkg openrails/billing, type PaymentSettledEvent struct, PaymentID PaymentID `json:"payment_id"`
 pkg openrails/billing, type PaymentSettledEvent struct, SubscriptionID *SubscriptionID `json:"subscription_id,omitempty"`
 pkg openrails/billing, type PaymentStatus string
+pkg openrails/billing, type PendingAction struct
+pkg openrails/billing, type PendingAction struct, Amount *int64 `json:"amount,string"`
+pkg openrails/billing, type PendingAction struct, Approvable bool `json:"approvable"`
+pkg openrails/billing, type PendingAction struct, ApprovedAt *time.Time `json:"approved_at"`
+pkg openrails/billing, type PendingAction struct, ApprovedBy *string `json:"approved_by"`
+pkg openrails/billing, type PendingAction struct, Blockers []PendingActionBlocker `json:"blockers"`
+pkg openrails/billing, type PendingAction struct, Category ForecastCategory `json:"category"`
+pkg openrails/billing, type PendingAction struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type PendingAction struct, CustomerID *CustomerID `json:"customer_id"`
+pkg openrails/billing, type PendingAction struct, Deniable bool `json:"deniable"`
+pkg openrails/billing, type PendingAction struct, ExpiresAt *time.Time `json:"expires_at"`
+pkg openrails/billing, type PendingAction struct, NextAttemptAt time.Time `json:"next_attempt_at"`
+pkg openrails/billing, type PendingAction struct, embedded ProviderIntent
+pkg openrails/billing, type PendingActionBlocker string
+pkg openrails/billing, type PendingActionDecision struct
+pkg openrails/billing, type PendingActionDecision struct, Decided []PendingAction `json:"decided"`
+pkg openrails/billing, type PendingActionDecision struct, Skipped []PendingAction `json:"skipped"`
+pkg openrails/billing, type PendingActionDecisionParams struct
+pkg openrails/billing, type PendingActionDecisionParams struct, DryRun bool `json:"dry_run"`
+pkg openrails/billing, type PendingActionDecisionParams struct, Expect *int `json:"expect"`
+pkg openrails/billing, type PendingActionDecisionParams struct, Filter *PendingActionFilter `json:"filter"`
+pkg openrails/billing, type PendingActionDecisionParams struct, IDs []ProviderIntentID `json:"ids"`
+pkg openrails/billing, type PendingActionDecisionParams struct, Reason string `json:"reason"`
+pkg openrails/billing, type PendingActionFilter struct
+pkg openrails/billing, type PendingActionFilter struct, Approved *bool `json:"approved" form:"approved"`
+pkg openrails/billing, type PendingActionFilter struct, Blocker PendingActionBlocker `json:"blocker" form:"blocker"`
+pkg openrails/billing, type PendingActionFilter struct, Origin ProviderIntentOrigin `json:"origin" form:"origin"`
+pkg openrails/billing, type PendingActionFilter struct, OriginReason string `json:"origin_reason" form:"origin_reason"`
+pkg openrails/billing, type PendingActionFilter struct, Rail Rail `json:"rail" form:"rail"`
+pkg openrails/billing, type PendingActionFilter struct, SubscriptionID SubscriptionID `json:"subscription_id" form:"subscription_id"`
+pkg openrails/billing, type PendingActionFilter struct, Type string `json:"type" form:"type"`
+pkg openrails/billing, type PendingActionListParams struct
+pkg openrails/billing, type PendingActionListParams struct, embedded PageRequest
+pkg openrails/billing, type PendingActionListParams struct, embedded PendingActionFilter
 pkg openrails/billing, type Permission string
 pkg openrails/billing, type PlatformVaultState struct
 pkg openrails/billing, type PlatformVaultState struct, Available bool `json:"available"`

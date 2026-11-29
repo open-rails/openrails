@@ -54,6 +54,13 @@ const (
 	// The metrics group: revenue, sales, the dashboard.
 	MerchantMetricsRead Permission = "merchant:metrics:read"
 	RootMetricsRead     Permission = "root:metrics:read"
+	// Pending actions: the forecast of what OpenRails would do with the
+	// merchant's controls open, and the provider operations waiting for
+	// them, read, then approved or denied.
+	MerchantPendingActionsRead   Permission = "merchant:pending-actions:read"
+	RootPendingActionsRead       Permission = "root:pending-actions:read"
+	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"
+	RootPendingActionsManage     Permission = "root:pending-actions:manage"
 
 	// The programmatic routes' (/v1/app). The content gate.
 	MerchantEntitlementsRead Permission = "merchant:entitlements:read"
@@ -89,6 +96,7 @@ func Permissions() []Permission {
 		MerchantCustomerRead, RootCustomerRead, MerchantCustomerManage, RootCustomerManage,
 		MerchantCatalogManage, RootCatalogManage, MerchantConfigRead, RootConfigRead, MerchantConfigManage, RootConfigManage,
 		MerchantMetricsRead, RootMetricsRead,
+		MerchantPendingActionsRead, RootPendingActionsRead, MerchantPendingActionsManage, RootPendingActionsManage,
 		MerchantEntitlementsRead, RootEntitlementsRead, MerchantCatalogRead, RootCatalogRead,
 		MerchantUsageRead, RootUsageRead, MerchantUsageManage, RootUsageManage,
 		MerchantEventsRead, RootEventsRead, MerchantInvoicesManage, RootInvoicesManage,

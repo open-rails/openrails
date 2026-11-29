@@ -7,6 +7,7 @@
       "func (c *Client) AdjustCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error)",
       "func (c *Client) ApplyCatalog(ctx context.Context, application *catalog.Application, params billing.ApplyCatalogParams) (*billing.CatalogApplicationReceipt, error)",
       "func (c *Client) ApplyPSPImport(ctx context.Context, id billing.PSPImportID) (*billing.PSPImport, error)",
+      "func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)",
       "func (c *Client) ApproveProposals(ctx context.Context, idempotencyKey string, params billing.ApproveProposalsParams) (*billing.ProposalResults, error)",
       "func (c *Client) CancelInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error)",
       "func (c *Client) CancelPriceMigration(ctx context.Context, id billing.PriceMigrationID) (*billing.PriceMigrationCancel, error)",
@@ -35,6 +36,7 @@
       "func (c *Client) DeletePaymentMethod(ctx context.Context, customerID billing.CustomerID, id billing.PaymentMethodID) error",
       "func (c *Client) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) error",
       "func (c *Client) DeleteProvisioningToken(ctx context.Context, id billing.ProvisioningTokenID) error",
+      "func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error)",
       "func (c *Client) DismissProposals(ctx context.Context, params billing.DismissProposalsParams) (*billing.ProposalResults, error)",
       "func (c *Client) EventReader() eventlog.Reader",
       "func (c *Client) ExportBillingArchive(ctx context.Context, dst io.Writer) error",
@@ -46,6 +48,7 @@
       "func (c *Client) GetDashboard(ctx context.Context) (*billing.Dashboard, error)",
       "func (c *Client) GetDispute(ctx context.Context, id billing.DisputeID) (*billing.Dispute, error)",
       "func (c *Client) GetFinding(ctx context.Context, id billing.FindingID) (*billing.Finding, error)",
+      "func (c *Client) GetForecast(ctx context.Context, params billing.ForecastParams) (*billing.Forecast, error)",
       "func (c *Client) GetInvoice(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error)",
       "func (c *Client) GetInvoicePaymentAttempt(ctx context.Context, idempotencyKey string, id billing.InvoiceID) (*billing.InvoicePaymentAttempt, error)",
       "func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error)",
@@ -94,6 +97,7 @@
       "func (c *Client) ListPaymentAttempts(ctx context.Context, params billing.PaymentAttemptListParams) (*billing.ListPage[billing.PaymentAttempt], error)",
       "func (c *Client) ListPaymentMethods(ctx context.Context, customerID billing.CustomerID, params billing.PaymentMethodListParams) (*billing.ListPage[billing.PaymentMethod], error)",
       "func (c *Client) ListPayments(ctx context.Context, params billing.PaymentListParams) (*billing.ListPage[billing.Payment], error)",
+      "func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingActionListParams) (*billing.ListPage[billing.PendingAction], error)",
       "func (c *Client) ListPriceHistory(ctx context.Context, id billing.PriceID, params billing.PageRequest) (*billing.ListPage[billing.PriceKeyMovement], error)",
       "func (c *Client) ListPriceMigrations(ctx context.Context, params billing.PriceMigrationListParams) (*billing.ListPage[billing.PriceMigration], error)",
       "func (c *Client) ListPrices(ctx context.Context, params billing.PriceListParams) (*billing.ListPage[billing.Price], error)",
@@ -253,6 +257,7 @@
       "const (\n\tBalanceTransactionDeposit   BalanceTransactionType = \"deposit\"\n\tBalanceTransactionSpend     BalanceTransactionType = \"spend\"\n\tBalanceTransactionExpire    BalanceTransactionType = \"expire\"\n\tBalanceTransactionRevoke    BalanceTransactionType = \"revoke\"\n\tBalanceTransactionReinstate BalanceTransactionType = \"reinstate\"\n\n\tBalanceTransactionRefund         BalanceTransactionType = \"refund\"\n\tBalanceTransactionRefundPending  BalanceTransactionType = \"refund_pending\"\n\tBalanceTransactionRefundFailed   BalanceTransactionType = \"refund_failed\"\n\tBalanceTransactionRefundReversed BalanceTransactionType = \"refund_reversed\"\n\n\tBalanceTransactionOwedAccrual  BalanceTransactionType = \"owed_accrual\"\n\tBalanceTransactionOwedPayment  BalanceTransactionType = \"owed_payment\"\n\tBalanceTransactionOwedWriteoff BalanceTransactionType = \"owed_writeoff\"\n\n\tBalanceTransactionOwedRepayment BalanceTransactionType = \"owed_repayment\"\n\n\tBalanceTransactionOwedReopened BalanceTransactionType = \"owed_reopened\"\n)",
       "const (\n\tBillingFieldRequired BillingFieldMode = \"required\"\n\n\tBillingFieldOptional BillingFieldMode = \"optional\"\n\n\tBillingFieldHidden BillingFieldMode = \"hidden\"\n\n\tBillingFieldAuto BillingFieldMode = \"auto\"\n)",
       "const (\n\tBillingModePrepaid BillingMode = \"prepaid\"\n\tBillingModeArrears BillingMode = \"arrears\"\n)",
+      "const (\n\tBlockerReadonly PendingActionBlocker = \"writes_readonly\"\n\n\tBlockerLimited PendingActionBlocker = \"writes_limited\"\n\n\tBlockerRebillsHeld PendingActionBlocker = \"rebills_held\"\n\n\tBlockerDestructiveDisarmed PendingActionBlocker = \"destructive_disarmed\"\n)",
       "const (\n\tCardExpiryValid        CardExpiryStatus = \"valid\"\n\tCardExpiryExpiringSoon CardExpiryStatus = \"expiring_soon\"\n\tCardExpiryExpired      CardExpiryStatus = \"expired\"\n)",
       "const (\n\tCardFieldCVC        CardField = \"cvc\"\n\tCardFieldPostalCode CardField = \"postal_code\"\n\tCardFieldNumber     CardField = \"number\"\n\tCardFieldExpiry     CardField = \"expiry\"\n)",
       "const (\n\tCardVaultBasisTheory CardVaultKind = \"basis_theory\"\n\tCardVaultHyperSwitch CardVaultKind = \"hyperswitch\"\n)",
@@ -299,6 +304,7 @@
       "const (\n\tEnvironmentLive Environment = \"live\"\n\n\tEnvironmentTest Environment = \"test\"\n\n\tEnvironmentSandbox Environment = \"sandbox\"\n\n\tEnvironmentMainnet Environment = \"mainnet\"\n\n\tEnvironmentDevnet Environment = \"devnet\"\n\n\tEnvironmentTestnet Environment = \"testnet\"\n)",
       "const (\n\tErrorTypeInvalidRequest ErrorType = \"invalid_request_error\"\n\tErrorTypeAuthentication ErrorType = \"authentication_error\"\n\tErrorTypeAuthorization  ErrorType = \"authorization_error\"\n\tErrorTypeCard           ErrorType = \"card_error\"\n\tErrorTypeRateLimit      ErrorType = \"rate_limit_error\"\n\tErrorTypeAPI            ErrorType = \"api_error\"\n)",
       "const (\n\tFindingApprove FindingOutcome = \"approve\"\n\n\tFindingIgnore FindingOutcome = \"ignore\"\n)",
+      "const (\n\tForecastCharge ForecastCategory = \"charge\"\n\n\tForecastEnd ForecastCategory = \"end\"\n\n\tForecastProviderWrite ForecastCategory = \"provider_write\"\n\n\tForecastMessage ForecastCategory = \"message\"\n\n\tForecastChange ForecastCategory = \"change\"\n)",
       "const (\n\tFormerNamesFinite FormerNamesMode = \"finite\"\n\n\tFormerNamesForever FormerNamesMode = \"forever\"\n\n\tFormerNamesImmediate FormerNamesMode = \"immediate\"\n)",
       "const (\n\tFraudWarningRefundCharge FraudWarningRefund = \"refund\"\n\n\tFraudWarningRecord FraudWarningRefund = \"record\"\n)",
       "const (\n\tGrantReasonComp   GrantReason = \"comp\"\n\tGrantReasonStaff  GrantReason = \"staff\"\n\tGrantReasonImport GrantReason = \"import\"\n\n\tGrantReasonMigration GrantReason = \"migration\"\n)",
@@ -322,7 +328,7 @@
       "const (\n\tMaxEntitlementPrefixes  = 10\n\tDefaultHeldEntitlements = 1000\n\tMaxHeldEntitlements     = 10000\n)",
       "const (\n\tMaxSyncUsageItems = 1000\n\tMaxSyncViews      = 1000\n\tMaxSyncInFlight   = 10_000\n)",
       "const (\n\tMerchantActive MerchantStatus = \"active\"\n\n\tMerchantDeleted MerchantStatus = \"deleted\"\n)",
-      "const (\n\tMerchantCustomerRead Permission = \"merchant:customer:read\"\n\tRootCustomerRead     Permission = \"root:customer:read\"\n\n\tMerchantCustomerManage Permission = \"merchant:customer:manage\"\n\tRootCustomerManage     Permission = \"root:customer:manage\"\n\n\tMerchantCatalogManage Permission = \"merchant:catalog:manage\"\n\tRootCatalogManage     Permission = \"root:catalog:manage\"\n\n\tMerchantConfigRead   Permission = \"merchant:config:read\"\n\tRootConfigRead       Permission = \"root:config:read\"\n\tMerchantConfigManage Permission = \"merchant:config:manage\"\n\tRootConfigManage     Permission = \"root:config:manage\"\n\n\tMerchantMetricsRead Permission = \"merchant:metrics:read\"\n\tRootMetricsRead     Permission = \"root:metrics:read\"\n\n\tMerchantEntitlementsRead Permission = \"merchant:entitlements:read\"\n\tRootEntitlementsRead     Permission = \"root:entitlements:read\"\n\n\tMerchantCatalogRead Permission = \"merchant:catalog:read\"\n\tRootCatalogRead     Permission = \"root:catalog:read\"\n\n\tMerchantUsageRead Permission = \"merchant:usage:read\"\n\tRootUsageRead     Permission = \"root:usage:read\"\n\n\tMerchantUsageManage Permission = \"merchant:usage:manage\"\n\tRootUsageManage     Permission = \"root:usage:manage\"\n\n\tMerchantEventsRead Permission = \"merchant:events:read\"\n\tRootEventsRead     Permission = \"root:events:read\"\n\n\tMerchantInvoicesManage Permission = \"merchant:invoices:manage\"\n\tRootInvoicesManage     Permission = \"root:invoices:manage\"\n\n\tMerchantProvisioningRead   Permission = \"merchant:provisioning:read\"\n\tRootProvisioningRead       Permission = \"root:provisioning:read\"\n\tMerchantProvisioningManage Permission = \"merchant:provisioning:manage\"\n\tRootProvisioningManage     Permission = \"root:provisioning:manage\"\n)",
+      "const (\n\tMerchantCustomerRead Permission = \"merchant:customer:read\"\n\tRootCustomerRead     Permission = \"root:customer:read\"\n\n\tMerchantCustomerManage Permission = \"merchant:customer:manage\"\n\tRootCustomerManage     Permission = \"root:customer:manage\"\n\n\tMerchantCatalogManage Permission = \"merchant:catalog:manage\"\n\tRootCatalogManage     Permission = \"root:catalog:manage\"\n\n\tMerchantConfigRead   Permission = \"merchant:config:read\"\n\tRootConfigRead       Permission = \"root:config:read\"\n\tMerchantConfigManage Permission = \"merchant:config:manage\"\n\tRootConfigManage     Permission = \"root:config:manage\"\n\n\tMerchantMetricsRead Permission = \"merchant:metrics:read\"\n\tRootMetricsRead     Permission = \"root:metrics:read\"\n\n\tMerchantPendingActionsRead   Permission = \"merchant:pending-actions:read\"\n\tRootPendingActionsRead       Permission = \"root:pending-actions:read\"\n\tMerchantPendingActionsManage Permission = \"merchant:pending-actions:manage\"\n\tRootPendingActionsManage     Permission = \"root:pending-actions:manage\"\n\n\tMerchantEntitlementsRead Permission = \"merchant:entitlements:read\"\n\tRootEntitlementsRead     Permission = \"root:entitlements:read\"\n\n\tMerchantCatalogRead Permission = \"merchant:catalog:read\"\n\tRootCatalogRead     Permission = \"root:catalog:read\"\n\n\tMerchantUsageRead Permission = \"merchant:usage:read\"\n\tRootUsageRead     Permission = \"root:usage:read\"\n\n\tMerchantUsageManage Permission = \"merchant:usage:manage\"\n\tRootUsageManage     Permission = \"root:usage:manage\"\n\n\tMerchantEventsRead Permission = \"merchant:events:read\"\n\tRootEventsRead     Permission = \"root:events:read\"\n\n\tMerchantInvoicesManage Permission = \"merchant:invoices:manage\"\n\tRootInvoicesManage     Permission = \"root:invoices:manage\"\n\n\tMerchantProvisioningRead   Permission = \"merchant:provisioning:read\"\n\tRootProvisioningRead       Permission = \"root:provisioning:read\"\n\tMerchantProvisioningManage Permission = \"merchant:provisioning:manage\"\n\tRootProvisioningManage     Permission = \"root:provisioning:manage\"\n)",
       "const (\n\tMerchantGroupPersona = \"merchant\"\n\tCustomerGroupPersona = \"customer\"\n)",
       "const (\n\tMerchantRetirementRefusedNotLive       MerchantRetirementRefusal = \"not_live\"\n\tMerchantRetirementRefusedGroupMismatch MerchantRetirementRefusal = \"group_mismatch\"\n\tMerchantRetirementRefusedReserved      MerchantRetirementRefusal = \"reserved\"\n\tMerchantRetirementRefusedActive        MerchantRetirementRefusal = \"active\"\n)",
       "const (\n\tMessageQueued MessageStatus = \"queued\"\n\n\tMessageSending MessageStatus = \"sending\"\n\n\tMessageSent MessageStatus = \"sent\"\n\n\tMessageDisabled MessageStatus = \"disabled\"\n\n\tMessageReadOnly MessageStatus = \"readonly\"\n\n\tMessageTestEnvironment MessageStatus = \"test_environment\"\n\n\tMessageNoContact MessageStatus = \"no_contact\"\n\n\tMessageRateLimited MessageStatus = \"rate_limited\"\n\n\tMessageFailed MessageStatus = \"failed\"\n)",
@@ -374,6 +380,7 @@
       "const CodeCatalogBenefitOverlap ErrorCode = \"catalog_benefit_overlap\"",
       "const CodeCustomerActionRequired ErrorCode = \"customer_action_required\"",
       "const CodeEventCursorExpired ErrorCode = \"event_cursor_expired\"",
+      "const CodeExpectedCountMismatch ErrorCode = \"expected_count_mismatch\"",
       "const CodeLimitNotFound ErrorCode = \"limit_not_found\"",
       "const CodePSPImportInProgress ErrorCode = \"psp_import_in_progress\"",
       "const CodePSPProbeLimited ErrorCode = \"psp_probe_limited\"",
@@ -610,6 +617,7 @@
       "func DefaultPSPImportRules() []PSPImportRule",
       "func ErrorCodeFrom(err error) (ErrorCode, bool)",
       "func ErrorCodes() []ErrorCodeInfo",
+      "func ForecastCategories() []ForecastCategory",
       "func LookupErrorCode(code ErrorCode) (ErrorCodeInfo, bool)",
       "func MRRRiskReasons() []MRRRiskReason",
       "func NewCard(number string, expMonth, expYear int, cvc string) (*Card, error)",
@@ -661,7 +669,7 @@
       "type AccountingBasis string",
       "type AccountingSettings struct {\n\tTimezone string `json:\"timezone,omitempty\"`\n\n\tBasis AccountingBasis `json:\"basis,omitempty\"`\n}",
       "type AdjustCustomerLimitParams struct {\n\tLimit    string `json:\"limit\"`\n\tAmount   int64  `json:\"amount,string\"`\n\tSourceID string `json:\"source_id\"`\n}",
-      "type AdminAccess struct {\n\tAdmin          AccessLevel `json:\"admin\"`\n\tCatalog        AccessLevel `json:\"catalog\"`\n\tMerchantConfig AccessLevel `json:\"merchant_config\"`\n\tMetrics        bool        `json:\"metrics\"`\n\tScopeID        string      `json:\"scope_id\"`\n\n\tApplicationPermissions []Permission `json:\"application_permissions\"`\n}",
+      "type AdminAccess struct {\n\tAdmin          AccessLevel `json:\"admin\"`\n\tCatalog        AccessLevel `json:\"catalog\"`\n\tMerchantConfig AccessLevel `json:\"merchant_config\"`\n\tPendingActions AccessLevel `json:\"pending_actions\"`\n\tMetrics        bool        `json:\"metrics\"`\n\tScopeID        string      `json:\"scope_id\"`\n\n\tApplicationPermissions []Permission `json:\"application_permissions\"`\n}",
       "type AdmitParams struct {\n\tRequestID   string      `json:\"request_id\"`\n\tCustomerID  CustomerID  `json:\"customer_id\"`\n\tInvoker     string      `json:\"invoker\"`\n\tInvokerType InvokerType `json:\"invoker_type\"`\n\n\tTrustLevel string `json:\"trust_level,omitempty\"`\n\n\tResource string           `json:\"resource,omitempty\"`\n\tCurrency catalog.Currency `json:\"currency\"`\n\n\tEstimatedAmount int64          `json:\"estimated_amount,string\"`\n\tUsage           *UsageEstimate `json:\"usage,omitempty\"`\n\tSource          string         `json:\"source,omitempty\"`\n\n\tRoles []uuid.UUID `json:\"roles,omitempty\"`\n}",
       "type Agreement struct {\n\tID     MandateID     `json:\"id\"`\n\tKind   MandateKind   `json:\"kind\"`\n\tStatus MandateStatus `json:\"status\"`\n\n\tCurrency catalog.Currency `json:\"currency\"`\n\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id\"`\n\tCard            *CardDetails     `json:\"card\"`\n\n\tSubscription *AgreementSubscription `json:\"subscription\"`\n\tAcceptedAt   time.Time              `json:\"accepted_at\"`\n\tEndedAt      *time.Time             `json:\"ended_at\"`\n}",
       "type AgreementRevocation struct {\n\tAgreement    Agreement     `json:\"agreement\"`\n\tSubscription *Subscription `json:\"subscription\"`\n\tUsageInvoice *Invoice      `json:\"usage_invoice\"`\n}",
@@ -857,6 +865,13 @@
       "type FleetSnapshot struct {\n\tWindowDays int                    `json:\"window_days\"`\n\tMerchants  FleetMerchantFunnel    `json:\"merchants\"`\n\tRevenue    []FleetCurrencyRevenue `json:\"revenue\"`\n\tRails      []FleetRailHealth      `json:\"rails\"`\n\tMRR        []FleetMRR             `json:\"mrr\"`\n}",
       "type FleetWeeklyPoint struct {\n\tWeekStart             time.Time `json:\"week_start\"`\n\tNewMerchants          int64     `json:\"new_merchants\"`\n\tActiveMerchants       int64     `json:\"active_merchants\"`\n\tCanceledSubscriptions int64     `json:\"canceled_subscriptions\"`\n}",
       "type FleetWeeklyVolume struct {\n\tWeekStart     time.Time        `json:\"week_start\"`\n\tCurrency      catalog.Currency `json:\"currency\"`\n\tPayments      int64            `json:\"payments\"`\n\tSettledAmount int64            `json:\"settled_amount,string\"`\n}",
+      "type Forecast struct {\n\tAt       time.Time        `json:\"at\"`\n\tControls ForecastControls `json:\"controls\"`\n\tItems    []ForecastItem   `json:\"items\"`\n\tTotals   []ForecastTotal  `json:\"totals\"`\n}",
+      "type ForecastCategory string",
+      "type ForecastControls struct {\n\tWrites           string `json:\"writes\"`\n\tRebillsHeld      bool   `json:\"rebills_held\"`\n\tDestructiveArmed bool   `json:\"destructive_armed\"`\n\tBookArmed        bool   `json:\"book_armed\"`\n}",
+      "type ForecastItem struct {\n\tCategory       ForecastCategory       `json:\"category\"`\n\tKind           string                 `json:\"kind\"`\n\tReason         string                 `json:\"reason\"`\n\tAt             time.Time              `json:\"at\"`\n\tCustomerID     *CustomerID            `json:\"customer_id\"`\n\tSubscriptionID *SubscriptionID        `json:\"subscription_id\"`\n\tPSPID          *PSPID                 `json:\"psp_id\"`\n\tRail           *Rail                  `json:\"rail\"`\n\tAmount         *int64                 `json:\"amount,string\"`\n\tCurrency       *catalog.Currency      `json:\"currency\"`\n\tPaymentMethod  *ForecastPaymentMethod `json:\"payment_method\"`\n\tIntent         *ProviderIntentID      `json:\"intent\"`\n\tHeld           *string                `json:\"held\"`\n\tBlockers       []PendingActionBlocker `json:\"blockers\"`\n}",
+      "type ForecastParams struct {\n\tAt *time.Time `form:\"at\"`\n}",
+      "type ForecastPaymentMethod struct {\n\tID     *PaymentMethodID `json:\"id\"`\n\tBrand  *string          `json:\"brand\"`\n\tLast4  *string          `json:\"last4\"`\n\tWallet *string          `json:\"wallet\"`\n}",
+      "type ForecastTotal struct {\n\tCategory ForecastCategory  `json:\"category\"`\n\tCount    int               `json:\"count\"`\n\tCurrency *catalog.Currency `json:\"currency\"`\n\tAmount   *int64            `json:\"amount,string\"`\n}",
       "type FormerNamesConfig struct {\n\tMode FormerNamesMode `yaml:\"mode\"`\n\n\tDuration *time.Duration `yaml:\"duration\"`\n}",
       "type FormerNamesMode string",
       "type FraudWarningRefund string",
@@ -1069,6 +1084,12 @@
       "type PaymentRecovery struct {\n\tLastFailureReason DeclineReason `json:\"last_failure_reason,omitempty\"`\n\n\tRetryable     bool   `json:\"retryable\"`\n\tBlockedReason string `json:\"blocked_reason,omitempty\"`\n\n\tInvoiceID *InvoiceID `json:\"invoice_id,omitempty\"`\n}",
       "type PaymentSettledEvent struct {\n\tPaymentID      PaymentID        `json:\"payment_id\"`\n\tCustomerID     CustomerID       `json:\"customer_id\"`\n\tInvoiceID      *InvoiceID       `json:\"invoice_id,omitempty\"`\n\tSubscriptionID *SubscriptionID  `json:\"subscription_id,omitempty\"`\n\tAmount         int64            `json:\"amount,string\"`\n\tCurrency       catalog.Currency `json:\"currency\"`\n}",
       "type PaymentStatus string",
+      "type PendingAction struct {\n\tProviderIntent\n\tCategory      ForecastCategory       `json:\"category\"`\n\tCustomerID    *CustomerID            `json:\"customer_id\"`\n\tAmount        *int64                 `json:\"amount,string\"`\n\tCurrency      *catalog.Currency      `json:\"currency\"`\n\tNextAttemptAt time.Time              `json:\"next_attempt_at\"`\n\tExpiresAt     *time.Time             `json:\"expires_at\"`\n\tBlockers      []PendingActionBlocker `json:\"blockers\"`\n\tApprovedBy    *string                `json:\"approved_by\"`\n\tApprovedAt    *time.Time             `json:\"approved_at\"`\n\tApprovable    bool                   `json:\"approvable\"`\n\tDeniable      bool                   `json:\"deniable\"`\n}",
+      "type PendingActionBlocker string",
+      "type PendingActionDecision struct {\n\tDecided []PendingAction `json:\"decided\"`\n\tSkipped []PendingAction `json:\"skipped\"`\n}",
+      "type PendingActionDecisionParams struct {\n\tIDs    []ProviderIntentID   `json:\"ids\"`\n\tFilter *PendingActionFilter `json:\"filter\"`\n\tExpect *int                 `json:\"expect\"`\n\tReason string               `json:\"reason\"`\n\tDryRun bool                 `json:\"dry_run\"`\n}",
+      "type PendingActionFilter struct {\n\tType           string               `json:\"type\" form:\"type\"`\n\tRail           Rail                 `json:\"rail\" form:\"rail\"`\n\tOrigin         ProviderIntentOrigin `json:\"origin\" form:\"origin\"`\n\tOriginReason   string               `json:\"origin_reason\" form:\"origin_reason\"`\n\tBlocker        PendingActionBlocker `json:\"blocker\" form:\"blocker\"`\n\tSubscriptionID SubscriptionID       `json:\"subscription_id\" form:\"subscription_id\"`\n\tApproved       *bool                `json:\"approved\" form:\"approved\"`\n}",
+      "type PendingActionListParams struct {\n\tPageRequest\n\tPendingActionFilter\n}",
       "type Permission string",
       "type PlatformVaultState struct {\n\tAvailable bool `json:\"available\"`\n}",
       "type PreviewInvoiceParams struct {\n\tCustomerID CustomerID          `json:\"customer_id\"`\n\tLines      []InvoiceLineParams `json:\"lines\"`\n}",
@@ -1646,6 +1667,9 @@
     "internal/eventstore": [
       "type UsageCharge struct {\n\tMeter    string `json:\"meter\"`\n\tCell     string `json:\"cell\"`\n\tPrint    string `json:\"print\"`\n\tQuantity int64  `json:\"quantity\"`\n\tStated   int64  `json:\"stated\"`\n\tAmount   int64  `json:\"amount\"`\n\tDiscount int64  `json:\"discount\"`\n}",
       "type archivedEvent struct {\n\tEventID        uuid.UUID        `json:\"event_id\"`\n\tCustomerID     uuid.UUID        `json:\"customer_id\"`\n\tCurrency       string           `json:\"currency\"`\n\tEventType      string           `json:\"event_type\"`\n\tInvoker        string           `json:\"invoker\"`\n\tInvokerType    string           `json:\"invoker_type\"`\n\tOutcome        string           `json:\"outcome\"`\n\tSource         string           `json:\"source\"`\n\tSourceID       string           `json:\"source_id\"`\n\tLeaseID        uuid.UUID        `json:\"lease_id\"`\n\tN              uint64           `json:\"n\"`\n\tOccurredAt     time.Time        `json:\"occurred_at\"`\n\tAdmittedAt     time.Time        `json:\"admitted_at\"`\n\tIngestedAt     time.Time        `json:\"ingested_at\"`\n\tPeriodStartsAt time.Time        `json:\"period_starts_at\"`\n\tDimensions     map[string]int64 `json:\"dimensions\"`\n\tMetadata       string           `json:\"metadata\"`\n\tStated         *int64           `json:\"stated\"`\n\tCharged        int64            `json:\"charged\"`\n\tForgiven       int64            `json:\"forgiven\"`\n\tCharges        []UsageCharge    `json:\"charges\"`\n}"
+    ],
+    "internal/forecast": [
+      "type pendingCursor struct {\n\tID uuid.UUID `json:\"i\"`\n}"
     ],
     "internal/history": [
       "func (f *FieldChange) UnmarshalJSON(raw []byte) error {\n\tif bytes.Equal(bytes.TrimSpace(raw), []byte(changed)) {\n\t\t*f = Changed()\n\t\treturn nil\n\t}\n\tvar sides struct {\n\t\tBefore json.RawMessage `json:\"before\"`\n\t\tAfter  json.RawMessage `json:\"after\"`\n\t}\n\tif err := json.Unmarshal(raw, \u0026sides); err != nil {\n\t\treturn fmt.Errorf(\"history: field change: %w\", err)\n\t}\n\t*f = FieldChange{Before: sides.Before, After: sides.After}\n\treturn nil\n}",
@@ -2269,6 +2293,10 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "billing/forecast.go": {
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "time": "time"
+    },
     "billing/history.go": {
       "json": "encoding/json",
       "time": "time",
@@ -2376,6 +2404,10 @@
       "errors": "errors"
     },
     "billing/payments.go": {
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "time": "time"
+    },
+    "billing/pending_actions.go": {
       "catalog": "github.com/open-rails/openrails/catalog",
       "time": "time"
     },
@@ -2871,6 +2903,28 @@
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
       "v2": "github.com/ClickHouse/clickhouse-go/v2"
+    },
+    "internal/forecast/pending.go": {
+      "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
+      "billing": "github.com/open-rails/openrails/billing",
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "context": "context",
+      "controls": "github.com/open-rails/openrails/internal/controls",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "http": "net/http",
+      "intents": "github.com/open-rails/openrails/internal/intents",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
+      "pagination": "github.com/open-rails/openrails/internal/pagination",
+      "payments": "github.com/open-rails/openrails/internal/modules/payments",
+      "slices": "slices",
+      "solanasubs": "github.com/open-rails/openrails/internal/modules/solana/solanasubs",
+      "strings": "strings",
+      "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/history/attribution.go": {
       "billingauth": "github.com/open-rails/openrails/internal/billingauth",
