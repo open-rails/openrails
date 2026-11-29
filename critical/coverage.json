@@ -4956,6 +4956,21 @@
       "id": "OR-J04-S97",
       "journey": "J04",
       "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
+    },
+    {
+      "id": "OR-J54-S01",
+      "journey": "J54",
+      "name": "An access report reads every NMI subscription holding access and sorts it by NMI's record: a live schedule with its next charge ahead is current, a deleted one ended with a proposal to end it at its paid time, a next charge before the book's paid-through a conflict proposing NMI's date, and a runway no payment covers ended with a proposal ending its access at once; it counts confirmed MRR and the changes, changes no subscription and sends NMI nothing, and its proposals, held while destructive actions are disarmed, apply through the pending actions"
+    },
+    {
+      "id": "OR-J54-S02",
+      "journey": "J54",
+      "name": "A PSP without credentials is reported unread, unknown and with no provider read, its MRR unconfirmed and nothing proposed; once its credentials are armed the next report reads NMI and confirms the subscription"
+    },
+    {
+      "id": "OR-J54-S03",
+      "journey": "J54",
+      "name": "An access report reads each CCBill member by its status: rebilling (2) and not rebilling with time left (1) are current, a member whose time lapsed though the book says paid on is ended with a proposal ending its access, and a member CCBill holds no record of is unread; nothing is canceled at CCBill"
     }
   ]
 }
