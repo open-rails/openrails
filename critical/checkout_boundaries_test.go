@@ -808,4 +808,25 @@ func testNMISaleBoundaries(t *testing.T) {
 			p.money(t, 1, 500)
 		}
 	})
+	t.Run("OR-J09-S77/sub-cent-card-total-is-refused-before-any-charge", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sub-cent", DisplayName: "Sub-cent", Ownership: catalog.OwnershipUnique})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sub-cent", UnitAmount: 999, Currency: "USD"})
+		require.NoError(t, err)
+		invoice, err := a.alpha.CreateInvoice(t.Context(), "sub-cent", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}})
+		require.NoError(t, err)
+		require.EqualValues(t, 999, invoice.Total)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: invoice.Total, Payment: billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}, Reusable: ptr(false)}, map[string]string{"Idempotency-Key": invoice.ID.String()})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_option_unavailable"`)
+		current, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceOpen, current.Status)
+		var id uuid.UUID
+		err = a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE payload->>'order_id'=$1", invoice.ID.UUID().String()).Scan(&id)
+		require.ErrorIs(t, err, pgx.ErrNoRows)
+		require.Empty(t, p.core.Attempts())
+		p.money(t, 0, 0)
+	})
 }

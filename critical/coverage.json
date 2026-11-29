@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 939,
+  "scenario_count": 940,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -4367,6 +4367,11 @@
       "id": "OR-J09-S76",
       "journey": "J09",
       "name": "An approved new-card sale grants paid access while card storage retries without another charge; late storage records one reusable card agreement and offers the saved card, and a paid replay preserves revoked reuse consent"
+    },
+    {
+      "id": "OR-J09-S77",
+      "journey": "J09",
+      "name": "A card payment of a sub-cent total is refused before any charge"
     },
     {
       "id": "OR-J28-S17",
