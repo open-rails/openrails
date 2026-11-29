@@ -98,7 +98,9 @@ type Subscription struct {
 	// CustomerID is the host's subject UUID within MerchantID.
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 	ProductID  uuid.UUID `json:"product_id"` // Denormalized for efficient product-based lookups
-	PriceID    uuid.UUID `json:"price_id"`   // Required for all subscriptions
+	// PriceID is uuid.Nil on a provider-run subscription whose source did
+	// not know its price: it adds no MRR until the price is known.
+	PriceID uuid.UUID `json:"price_id"`
 	// ScheduledChange is the pending change, loaded only by the readers that
 	// serve the subscription on the wire; it is not a column.
 	ScheduledChange *ScheduledChange `json:"-"`
@@ -112,11 +114,14 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status                SubscriptionStatus `json:"status"`
-	StartedAt             time.Time          `json:"started_at"`
-	EndedAt               *time.Time         `json:"ended_at"`
-	CurrentPeriodStartsAt *time.Time         `json:"current_period_starts_at"`
-	CurrentPeriodEndsAt   *time.Time         `json:"current_period_ends_at"`
+	Status SubscriptionStatus `json:"status"`
+	// StartedAt is when it began; while StartUnknown, the earliest evidence
+	// that it had begun (its source recorded no start).
+	StartedAt             time.Time  `json:"started_at"`
+	StartUnknown          bool       `json:"start_unknown,omitempty"`
+	EndedAt               *time.Time `json:"ended_at"`
+	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
+	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
 	// Payment rail information
 	Rail               Rail   `json:"rail"`                 // Rail: nmi, ccbill, solana

@@ -88,7 +88,9 @@ type Subscription struct {
 	// absent when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 	ProductID       ProductID        `json:"product_id"`
-	PriceID         PriceID          `json:"price_id"`
+	// PriceID is what it bills; null on a provider-run subscription whose
+	// price its source did not record (it adds no MRR until it is known).
+	PriceID *PriceID `json:"price_id"`
 	// Quantity is the seats of a per-seat price: each period bills the unit
 	// amount times Quantity. Null unless the price is sold per seat.
 	Quantity *int `json:"quantity"`
@@ -110,8 +112,9 @@ type Subscription struct {
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 	// MandateID is the agreement the subscription renews under; null when it
 	// has none (a provider-owned subscription, or one waiting for a card).
-	MandateID             *MandateID      `json:"mandate_id"`
-	StartedAt             time.Time       `json:"started_at"`
+	MandateID *MandateID `json:"mandate_id"`
+	// StartedAt is null when its source recorded no start.
+	StartedAt             *time.Time      `json:"started_at"`
 	EndedAt               *time.Time      `json:"ended_at"`
 	CurrentPeriodStartsAt *time.Time      `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`

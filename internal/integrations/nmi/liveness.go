@@ -284,6 +284,9 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 // NextBilling is the schedule's next billing date.
 func (s V5Subscription) NextBilling() (time.Time, error) { return parseV5Date(s.NextBillingDate) }
 
+// Start is the schedule's start date.
+func (s V5Subscription) Start() (time.Time, error) { return parseV5Date(s.StartDate) }
+
 func parseV5Date(raw string) (time.Time, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

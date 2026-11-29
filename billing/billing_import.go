@@ -75,30 +75,35 @@ type DeclaredHistoricalRefund struct {
 // DeclaredPurchase is one settled one-off sale: an engine-owned invoice with
 // frozen lines and the rail payment that paid it. Idempotent by SourceID and
 // by (PSP, TransactionID). Amount must equal the lines' total, in a fiat
-// currency; a row that does not is refused with a finding.
+// currency; a row that does not is refused with a finding. A sale whose
+// amount the source did not record omits Amount and every line's
+// UnitAmount: it grants its lines' access and records no money until a later
+// book states the amount.
 type DeclaredPurchase struct {
 	SourceID string     `json:"source_id"`
 	Customer CustomerID `json:"customer"`
 	Rail     Rail       `json:"rail"`
 	// PSP is the account that took the payment; falls back to DefaultPSP.
-	PSP           PSPRef                `json:"psp,omitzero"`
-	TransactionID string                `json:"transaction_id"`
-	Currency      catalog.Currency      `json:"currency"`
-	Amount        int64                 `json:"amount,string"`
-	PaidAt        time.Time             `json:"paid_at"`
-	Lines         []DeclaredInvoiceLine `json:"lines"`
-	Settlement    *DeclaredSettlement   `json:"settlement,omitempty"`
+	PSP           PSPRef           `json:"psp,omitzero"`
+	TransactionID string           `json:"transaction_id"`
+	Currency      catalog.Currency `json:"currency"`
+	// Amount is what the sale took, nil when the source did not record it.
+	Amount     *int64                `json:"amount,string,omitempty"`
+	PaidAt     time.Time             `json:"paid_at"`
+	Lines      []DeclaredInvoiceLine `json:"lines"`
+	Settlement *DeclaredSettlement   `json:"settlement,omitempty"`
 	// Evidence is the host's verbatim legacy payload, stored for forensics.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
 // DeclaredInvoiceLine is one line as sold. UnitAmount is the price it was sold
-// at, not today's catalog price. AccessEndsAt ends the product's access
-// window; nil takes the price's access duration from PaidAt.
+// at, not today's catalog price; nil when the purchase's amount is unknown.
+// AccessEndsAt ends the product's access window; nil takes the price's access
+// duration from PaidAt.
 type DeclaredInvoiceLine struct {
 	Price        PriceID    `json:"price"`
 	Quantity     *int       `json:"quantity,omitempty"`
-	UnitAmount   int64      `json:"unit_amount,string"`
+	UnitAmount   *int64     `json:"unit_amount,string,omitempty"`
 	Description  string     `json:"description,omitempty"`
 	AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
 }
@@ -253,15 +258,25 @@ type DeclaredTransaction struct {
 
 // DeclaredSubscription is one subscription's facts, not classifications.
 type DeclaredSubscription struct {
-	SourceID           string     `json:"source_id"` // host's stable id: idempotency and audit
-	Customer           CustomerID `json:"customer"`
-	Price              PriceID    `json:"price"`
-	Rail               Rail       `json:"rail"`
-	RailSubscriptionID string     `json:"rail_subscription_id"`
+	SourceID string     `json:"source_id"` // host's stable id: idempotency and audit
+	Customer CustomerID `json:"customer"`
+	// Price is what the subscription bills. A provider-run subscription
+	// (NMI, CCBill, Stripe) whose price the source does not know omits it and
+	// names the Product it grants instead: exactly one of the two is set. It
+	// lands unverified, adds no MRR, and its provider's record or a later
+	// book fills the price in.
+	Price              PriceID   `json:"price,omitzero"`
+	Product            ProductID `json:"product,omitzero"`
+	Rail               Rail      `json:"rail"`
+	RailSubscriptionID string    `json:"rail_subscription_id"`
 	// PSP is the merchant account owning this subscription at the provider;
 	// falls back to DefaultPSP.
-	PSP       PSPRef    `json:"psp,omitzero"`
-	StartedAt time.Time `json:"started_at"`
+	PSP PSPRef `json:"psp,omitzero"`
+	// StartedAt is when the subscription began, zero when the source did
+	// not record it: it then counts from the earliest evidence the book holds
+	// (a charge, its paid cycle, its cancel or end, else as_of) until its
+	// provider's record or a later book states the start.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	// PaidThrough is when the paid period ends. Unless a declared approved
 	// charge paid the cycle before it, it is the source's claim: the
 	// subscription lands unverified, its access kept, until a read of its

@@ -59,6 +59,7 @@ var Tables = map[string]Table{
 	"owed_items":                    {Permanent, permanent},
 	"usage_receipts":                {Permanent, permanent},
 	"usage_card_prints":             {Permanent, permanent},
+	"unpriced_purchases":            {Permanent, permanent},
 	"running_charges":               {Permanent, permanent},
 	"solana_pay_receipts":           {Permanent, "permanent for credited and review receipts; an ignored receipt goes with its settled reference."},
 	"catalog_applications":          {Permanent, permanent},

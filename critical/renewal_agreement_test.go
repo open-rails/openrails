@@ -95,7 +95,7 @@ func TestRenewalAgreements(t *testing.T) {
 		upgraded, err := a.alpha.GetSubscription(t.Context(), *changed.SubscriptionID)
 		require.NoError(t, err)
 		upgraded = renewedAt(t, a, fleet, upgraded.ID, *upgraded.CurrentPeriodEndsAt, *upgraded.CurrentPeriodEndsAt)
-		require.Equal(t, price.ID, upgraded.PriceID)
+		require.Equal(t, price.ID, *upgraded.PriceID)
 		require.EqualValues(t, 2000, lastCharge(t, p, 5))
 		cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: upgraded.ID})
 		require.NoError(t, err)

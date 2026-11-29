@@ -160,6 +160,7 @@ var merchantCols = map[Family]string{
 	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
 	FamRenewalsDue:    "s.merchant_id",
+	FamUnpriced:       "up.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {

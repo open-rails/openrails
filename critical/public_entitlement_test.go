@@ -334,7 +334,7 @@ func TestPublicEntitlements(t *testing.T) {
 			require.False(t, member(t, a, sub))
 			// Nothing stands between the customer and buying it again.
 			token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
-			again := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
+			again := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token}}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, again, map[string]string{"Idempotency-Key": "membership-again"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice

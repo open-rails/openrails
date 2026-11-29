@@ -386,15 +386,20 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			if err != nil {
 				return err
 			}
-			priceID, err := q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: merchantID.UUID(), PublicID: s.Price.String()})
-			if err != nil {
-				return fmt.Errorf("resolve subscription %s price: %w", s.SourceID, err)
+			// A price the source did not know stays unknown: the fact names
+			// the product it grants.
+			var priceID uuid.UUID
+			if !s.Price.IsZero() {
+				if priceID, err = q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: merchantID.UUID(), PublicID: s.Price.String()}); err != nil {
+					return fmt.Errorf("resolve subscription %s price: %w", s.SourceID, err)
+				}
 			}
 			f := reconcile.DeclaredSubscriptionFact{
 				AcceptedSchedule:   s.AcceptedSchedule,
 				SourceID:           s.SourceID,
 				Customer:           s.Customer.UUID(),
 				PriceID:            priceID,
+				ProductID:          s.Product.UUID(),
 				Rail:               string(s.Rail),
 				RailSubscriptionID: s.RailSubscriptionID,
 				PspID:              subPSP,
@@ -497,6 +502,21 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 				}
 			}
 		}
+		// One job reads from their providers what the subscriptions it
+		// landed did not know.
+		var unknown []uuid.UUID
+		for _, f := range facts {
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown) {
+				unknown = append(unknown, o.SubscriptionID)
+			}
+		}
+		if len(unknown) > 0 {
+			args := reconcile.ImportRecoveryArgs{MerchantID: merchantID.UUID(), Subscriptions: unknown}
+			jobOpts := args.InsertOpts()
+			if _, err := database.InsertRiverJobTx(ctx, tx, args, &jobOpts); err != nil {
+				return fmt.Errorf("queue the import recovery read: %w", err)
+			}
+		}
 		if declared := reads.declared(); len(declared) > 0 {
 			// One job reads the attributions this import declared.
 			args := reconcile.ChargeAttributionArgs{MerchantID: merchantID.UUID(), Declared: declared}
@@ -591,6 +611,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		return res, err
 	}
 	if err := recordPurchases(ctx, database, merchantID.UUID(), plans, asOf, &res); err != nil {
+		return res, err
+	}
+	if err := queueSaleRecovery(ctx, database, merchantID.UUID(), plans); err != nil {
 		return res, err
 	}
 	if err := recordHistoricalPayments(ctx, database, merchantID.UUID(), historical, asOf, &res); err != nil {
