@@ -174,6 +174,15 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add charge attribution worker: %w", err)
 	}
+	// What an import's subscriptions did not know, read from their providers
+	// by the job the import queued.
+	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver}
+	if r.SolanaRPCResolver != nil {
+		recovery.Solana = r.SolanaRPCResolver
+	}
+	if err := addWorker(workers, recovery); err != nil {
+		return fmt.Errorf("add import recovery worker: %w", err)
+	}
 	// Each Stripe PSP's webhook endpoint, queued when the PSP or the boot's
 	// configuration changes, at a superseded endpoint's retirement, and daily.
 	if err := addWorker(workers, &riverjobs.StripeWebhookReconcileWorker{

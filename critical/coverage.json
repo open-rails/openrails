@@ -4453,6 +4453,16 @@
       "name": "An approved new-card sale grants paid access while card storage retries without another charge; late storage records one reusable card agreement and offers the saved card, and a paid replay preserves revoked reuse consent"
     },
     {
+      "id": "OR-J09-S77",
+      "journey": "J09",
+      "name": "A card payment of a sub-cent total is refused before any charge or invoice"
+    },
+    {
+      "id": "OR-J09-S78",
+      "journey": "J09",
+      "name": "A sub-cent hosted checkout is refused before any session"
+    },
+    {
       "id": "OR-J09-S79",
       "journey": "J09",
       "name": "A saved card whose NMI vault is gone is parked by its refused sale: the next payment answers payment_method_stale and its renewal waits for a new card without a charge"
@@ -4856,6 +4866,31 @@
       "id": "OR-J15-S93",
       "journey": "J15",
       "name": "An imported end of unknown reason on an NMI schedule the source says is dead is read for its reason without holding the product; NMI's declines before the end make it a failed payment (expired) and its churn involuntary"
+    },
+    {
+      "id": "OR-J15-S94",
+      "journey": "J15",
+      "name": "An imported provider-run subscription whose price the source did not record names the product it grants: it lands unverified with its paid-through and access kept, no price and no MRR; the import's recovery read takes the price from the plan NMI bills, and its MRR history is written from its start, not at the read. A book naming both a price and a product is refused for that row"
+    },
+    {
+      "id": "OR-J15-S95",
+      "journey": "J15",
+      "name": "An imported subscription whose start the source did not record counts from the earliest evidence the book holds (its renewal), the API showing no start; its MRR history begins there, and NMI's start date replaces it and writes the history again from the start"
+    },
+    {
+      "id": "OR-J15-S96",
+      "journey": "J15",
+      "name": "An imported sale whose source recorded no amount grants the access its lines bought and records no payment, bill or ledger entry, with a finding; the same book again changes nothing, a line amount on a sale of unknown amount is refused, and a later book stating the amount records the sale and its payment once"
+    },
+    {
+      "id": "OR-J15-S97",
+      "journey": "J15",
+      "name": "A member an imported book canceled with a paid runway ending many billing cycles past its horizon is entitled when the import returns and until the runway's end, and not after it: the imported paid period starts by the book's as_of"
+    },
+    {
+      "id": "OR-J15-S98",
+      "journey": "J15",
+      "name": "Imported Solana sales whose source recorded no amount are read by their signatures: one its transaction paid in its network's USDC is recorded at that quantity (USDC is USD 1:1), its payment and import grant settled once; one paid in SOL stays unknown, its finding saying the chain shows lamports, no USD"
     },
     {
       "id": "OR-J16-S73",

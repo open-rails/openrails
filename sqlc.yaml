@@ -28,6 +28,7 @@ sql:
       - "internal/migrate/postgres/0023_provider_ended.up.sql"
       - "internal/migrate/postgres/0024_forward_revenue.up.sql"
       - "internal/migrate/postgres/0025_import_unknowns.up.sql"
+      - "internal/migrate/postgres/0026_import_unknown_amounts.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

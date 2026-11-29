@@ -239,7 +239,7 @@ func TestRenewal(t *testing.T) {
 		}
 		newPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", UnitAmount: 50_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
 		require.NoError(t, err)
-		require.NotEqual(t, sub.PriceID, newPrice.ID)
+		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()
 		renewalSettled(t, a, p, sub, due)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)

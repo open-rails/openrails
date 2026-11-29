@@ -93,7 +93,11 @@ const columns: ColumnDef<AdminSubscription, unknown>[] = [
     header: "Started",
     cell: ({ row }) => (
       <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.started_at)}
+        {row.original.started_at ? (
+          formatDate(row.original.started_at)
+        ) : (
+          <AdminMessage id={"Unknown"} />
+        )}
       </span>
     ),
   },

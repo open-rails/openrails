@@ -186,13 +186,17 @@ they do not count as card declines.
 Totals and line amounts are `int64` micros (`invoices.total`, `CHECK (total >= 0)`);
 `quote` refuses overflow and mixed currencies, and `Paid` a charge whose amount or
 currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout get
-`moneyutil.NativeToRailMinorExact`, which refuses a sub-minor remainder. An
+`moneyutil.NativeToRailMinorExact`, which refuses a sub-minor remainder; a card or Stripe
+Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
+a one-call buy refuses it before the invoice exists. An
 off-channel payment must equal the total (`payment_exceeds_due`).
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
   pins NMI's decimals (a 0.70 sale approved for 0.30 leaves 0.40).
 - OR-J08-S01: cart and preview return literal line totals.
+- OR-J09-S77: a card payment of a sub-cent total is refused before any charge or invoice.
+- OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
 
 ### 4. Access control and tenant isolation
 `/v1/me` routes act on the scope's customer (`invoiceActor`); another customer's invoice is not found (`GetForCustomer`). Paying needs the customer in person (`billingauth.Interactive`: a session, device key, access token or pay URL of the customer itself; never an API key or personal access token), else `customer_action_required`; a customer's pay URL needs the merchant's own signed-in person (`signedInPerson`, `customer_session_required`). `/v1/app/invoices` routes require `merchant:invoices:manage` or `root:invoices:manage` (`needInvoices`); staff routes take the customer-support pair by `Level`. With it an application can create an invoice in one of the merchant's own units, which the customer's balance pays as it is created, as a merchant invoice of a saved card's customer is charged without them. A pay URL secret (credential kind `pay_url`) works only on the checkout origin. Invoice queries name `merchant_id`; directory reads before a merchant is pinned (`ResolveInvoicePayURLMerchant`, `GetInvoiceMerchant`, `ListInvoiceExpiryMerchants`, `DeleteExpiredCarts`) span merchants by design, and a lookup matching two answers nothing.

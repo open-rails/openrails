@@ -202,6 +202,10 @@ func ResolveChargeAttributions(ctx context.Context, database *db.DB, merchantID 
 	return res, nil
 }
 
+// attributionUnpricedWait is how long a charge of a subscription whose price
+// is unknown waits for the price.
+const attributionUnpricedWait = 7 * 24 * time.Hour
+
 func attributionBackoff(attempts int32) time.Duration {
 	wait := 15 * time.Minute << min(attempts, 6)
 	return min(wait, 24*time.Hour)
@@ -337,6 +341,24 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 		}
 		if why != "" {
 			if err := unresolvable(why); err != nil {
+				return err
+			}
+			continue
+		}
+		// A subscription whose price its source did not know places its
+		// charge once the import's recovery read or a later book prices it.
+		if sub != nil && sub.PriceID == uuid.Nil {
+			declared := r.CreatedAt
+			if r.DeclaredAt != nil {
+				declared = *r.DeclaredAt
+			}
+			if now.Sub(declared) < attributionUnpricedWait {
+				if err := deferAttributions(ctx, q, []gen.BillingProviderChargeAttribution{r}, now.Add(attributionBackoff(r.Attempts)), now, res); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := unresolvable("its subscription's price is still unknown: declare it, and the charge with it, in a later import"); err != nil {
 				return err
 			}
 			continue

@@ -122,6 +122,7 @@ var ownedTables = []string{
 	"stripe_payout_reads",
 	"subscription_mrr",
 	"subscriptions",
+	"unpriced_purchases",
 	"usage_card_prints",
 	"usage_receipts",
 	"usage_pending",
