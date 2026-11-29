@@ -37,6 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/proposals"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
@@ -50,6 +51,8 @@ type Forecaster struct {
 	// Runner is the intent runner whose gates a queued operation meets.
 	Runner   *intents.Runner
 	Messages *messages.Service
+	// Proposals decides the proposals a pending-actions decision names.
+	Proposals *proposals.Executor
 	// Clock is the deployment's: what is due is due by it.
 	Clock clockwork.Clock
 	Log   *slog.Logger

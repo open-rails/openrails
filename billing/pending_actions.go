@@ -66,22 +66,27 @@ type PendingActionListParams struct {
 
 // PendingActionDecisionParams names the pending actions a person approves or
 // denies: 1 to MaxBatchItems IDs, or every one Filter names that the decision
-// applies to, which must number Expect. Reason is required. DryRun reports
-// what it would decide (and so the number to expect) and changes nothing.
+// applies to, which must number Expect, and 1 to MaxBatchItems Proposals
+// (an access report's ends and access changes among them). Reason is
+// required. DryRun reports what it would decide of the provider operations
+// (and so the number to expect) and changes nothing; it decides no proposal.
 type PendingActionDecisionParams struct {
-	IDs    []ProviderIntentID   `json:"ids"`
-	Filter *PendingActionFilter `json:"filter"`
-	Expect *int                 `json:"expect"`
-	Reason string               `json:"reason"`
-	DryRun bool                 `json:"dry_run"`
+	IDs       []ProviderIntentID   `json:"ids"`
+	Filter    *PendingActionFilter `json:"filter"`
+	Expect    *int                 `json:"expect"`
+	Proposals []FindingID          `json:"proposals"`
+	Reason    string               `json:"reason"`
+	DryRun    bool                 `json:"dry_run"`
 }
 
 // PendingActionDecision is what an approval or a denial did: the actions it
 // approved or denied, and the named ones it left (not waiting, not the
-// system's, approved before, or past their provider).
+// system's, approved before, or past their provider); and each proposal's
+// outcome, as ApproveProposals and DismissProposals answer it.
 type PendingActionDecision struct {
-	Decided []PendingAction `json:"decided"`
-	Skipped []PendingAction `json:"skipped"`
+	Decided   []PendingAction  `json:"decided"`
+	Skipped   []PendingAction  `json:"skipped"`
+	Proposals []ProposalResult `json:"proposals"`
 }
 
 // CodeExpectedCountMismatch: a filtered decision names a different number of

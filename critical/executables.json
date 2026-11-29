@@ -3209,6 +3209,15 @@
     ],
     "OR-J04-S97": [
       "TestInvoicePaymentBrowser/OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait"
+    ],
+    "OR-J54-S01": [
+      "TestAccessReport/OR-J54-S01/an-access-report-sorts-nmi-subscriptions-by-nmis-record-changes-nothing-and-its-proposals-apply-through-pending-actions"
+    ],
+    "OR-J54-S02": [
+      "TestAccessReport/OR-J54-S02/a-psp-without-credentials-is-unread-until-they-are-armed"
+    ],
+    "OR-J54-S03": [
+      "TestAccessReport/OR-J54-S03/an-access-report-reads-each-ccbill-member-by-its-status"
     ]
   }
 }
