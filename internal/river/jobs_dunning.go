@@ -84,7 +84,10 @@ type DunningWorker struct {
 	// Readers arms a PSP's reader: an overdue renewal is asked about only
 	// where its PSP can be read. Zero arms nothing and asks anyway.
 	Readers *reconcile.MerchantFetcherBuilder
-	Log     *slog.Logger
+	// DeferDelete queues the provider stop of a subscription the pass ends:
+	// an NMI schedule is deleted when dunning fails.
+	DeferDelete subscriptions.ProviderCancelScheduler
+	Log         *slog.Logger
 }
 
 // storeArmsNMI reports whether the merchant-secrets store can arm an NMI
@@ -161,6 +164,9 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	paymentSvc := payments.NewPaymentService(w.DB, w.Clock)
 	lifecycle := subscriptions.NewSubscriptionLifecycleService(w.DB, productSvc, priceSvc, entitlementSvc, notifSvc, paymentSvc, w.Clock)
 	lifecycle.SetConfig(w.Config)
+	if w.DeferDelete != nil {
+		lifecycle.SetProviderCancelScheduler(w.DeferDelete)
+	}
 
 	total := 0
 	successCount := 0

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -203,6 +204,27 @@ func (h *ManualRebillHandler) lifecycle(d *db.DB) *subscriptions.SubscriptionLif
 	lifecycle.SetProviderCancelScheduler(h.DeferDelete)
 	return lifecycle
 }
+
+// resumeSchedule resumes the NMI schedule a card the customer replaced had
+// paused, once the new card paid.
+func (h *ManualRebillHandler) resumeSchedule(ctx context.Context, d *db.DB, tx pgx.Tx, subscriptionID uuid.UUID, transactionID string) error {
+	if h.DeferDelete == nil {
+		return nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, subscriptionID)
+	if err != nil {
+		return err
+	}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
+		return nil
+	}
+	paused, err := d.Gen(ctx).NMISchedulePaused(ctx, gen.NMISchedulePausedParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	if err != nil || !paused {
+		return err
+	}
+	return h.DeferDelete.WithTx(tx).HoldNMISchedule(ctx, sub, false, transactionID, h.now())
+}
+
 func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, receipt CollectedReceipt) Outcome {
 	ctx = pinIntentAddress(ctx, in)
 	retained, err := NewStore(h.DB).RetainCollectedReceipt(ctx, in, receipt)
@@ -239,6 +261,9 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 			err = lifecycle.RenewMembership(ctx, params)
 		}
 		if err != nil {
+			return err
+		}
+		if err := h.resumeSchedule(ctx, d, tx, p.Renewal.SubscriptionID, retained.TransactionID()); err != nil {
 			return err
 		}
 		return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())

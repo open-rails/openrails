@@ -238,3 +238,8 @@ BEGIN
 END;
 $_$;
 
+-- An NMI schedule pause only instructs the provider: retention deletes it
+-- once finished, as its other instructions.
+DROP INDEX billing.provider_intents_updated_at_idx;
+CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
+    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND destructive_run_id IS NULL AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');

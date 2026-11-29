@@ -2248,6 +2248,13 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return fmt.Errorf("enqueue deferred NMI delete with cancellation: %w", err)
 			}
 		}
+		// NMI charges a schedule's card every cycle whatever it declined: one
+		// the customer must replace is paused there until a new card pays.
+		if subscription.Status == models.StatusAwaitingMethod && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
+			if err := s.providerCancel.WithTx(tx).HoldNMISchedule(ctx, subscription, true, params.FailureID.String(), now); err != nil {
+				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
+			}
+		}
 		s.Log.WarnContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "retry_attempts", subscription.RetryAttempts, "next_retry_at", subscription.NextRetryAt)
 
 		// A terminal billing failure stops renewal grace; paid access keeps

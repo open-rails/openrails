@@ -235,6 +235,9 @@ func (m *Mock) updateSubscription(form url.Values) string {
 		}
 		s.Vault = vault
 	}
+	if paused := form.Get("paused_subscription"); paused != "" {
+		s.Paused = paused == "true" || paused == "1"
+	}
 	if planID := form.Get("plan_id"); planID != "" {
 		plan, ok := m.plan(planID)
 		if !ok {

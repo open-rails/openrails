@@ -106,6 +106,7 @@ var OutboxIntentTypes = []string{
 	"ccbill_cancel_subscription",
 	"nmi_payment_method_update",
 	"nmi_payment_source_update",
+	"nmi_schedule_pause",
 	"nmi_card_vault",
 	"network_token",
 	"stripe_archive_price",
