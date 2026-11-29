@@ -43,10 +43,11 @@ const (
 const KindImportRecovery = "openrails.import_recovery"
 
 // ImportRecoveryArgs names the subscriptions one import landed without their
-// price or start.
+// price or start, and the sales it landed without their amount.
 type ImportRecoveryArgs struct {
 	MerchantID    uuid.UUID   `json:"merchant_id"`
-	Subscriptions []uuid.UUID `json:"subscriptions"`
+	Subscriptions []uuid.UUID `json:"subscriptions,omitempty"`
+	Purchases     []uuid.UUID `json:"purchases,omitempty"`
 }
 
 func (ImportRecoveryArgs) Kind() string { return KindImportRecovery }

@@ -613,6 +613,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	if err := recordPurchases(ctx, database, merchantID.UUID(), plans, asOf, &res); err != nil {
 		return res, err
 	}
+	if err := queueSaleRecovery(ctx, database, merchantID.UUID(), plans); err != nil {
+		return res, err
+	}
 	if err := recordHistoricalPayments(ctx, database, merchantID.UUID(), historical, asOf, &res); err != nil {
 		return res, err
 	}

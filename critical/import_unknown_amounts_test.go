@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/solanafake"
 )
 
 // declaredBook is a book as its host posts it: the import format must take
@@ -192,6 +194,51 @@ func TestImportUnknownAmounts(t *testing.T) {
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "until its end")
 		c.a.clock.Advance(2 * claimDay)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "and not after it")
+	})
+
+	t.Run("OR-J15-S98/an-imported-solana-sale-of-unknown-amount-takes-its-usdc-quantity-from-the-chain-and-a-sol-sale-stays-unknown", func(t *testing.T) {
+		s := newSolanaWorld(t, false)
+		pass := oneOffPrice(t, s.authorityWorld, "pass", 9_000_000, ptr(720))
+		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
+		pay := func(mint string, amount uint64) string {
+			t.Helper()
+			sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: mint, Amount: amount,
+				Reference: solanago.NewWallet().PublicKey().String(), BlockTime: s.clock.Now().Add(-time.Hour)})
+			require.NoError(t, err)
+			return sig
+		}
+		usdc, sol := pay(solanafake.DevnetUSDCMint, 9_000_000), pay("", 250_000_000)
+		sale := func(source, signature string) map[string]any {
+			return map[string]any{"source_id": source, "customer": customer, "rail": "solana", "transaction_id": signature, "currency": "USD",
+				"paid_at": s.clock.Now().Add(-time.Hour), "lines": []any{map[string]any{"price": pass, "quantity": 1}}}
+		}
+		// Legacy recorded the packages and signatures, not what they cost.
+		res, err := s.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{"as_of": s.clock.Now(), "default_psp": map[string]any{"key": "solana"},
+			"customers": []any{map[string]any{"customer": customer}}, "purchases": []any{sale("usdc-sale", usdc), sale("sol-sale", sol)}}))
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"usdc-sale", "sol-sale"}, res.Imported, "%v", res.Reasons)
+		rows := func(table, where string, args ...any) int {
+			t.Helper()
+			var n int
+			require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, table}.Sanitize()+" WHERE merchant_id = $1 AND "+where,
+				append([]any{s.alpha.MerchantID().UUID()}, args...)...).Scan(&n))
+			return n
+		}
+		require.Equal(t, 2, rows("unpriced_purchases", "payment_id IS NULL"))
+
+		// The rail's read: a USDC transfer is its USD amount; SOL is no USD.
+		fleet := quietFleet(t, s.world)
+		wakeJobs(t, fleet, "openrails.import_recovery")
+		require.Eventually(t, func() bool {
+			return rows("payments", "transaction_id = $2 AND amount = 9000000 AND currency = 'USD'", usdc) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the USDC sale is recorded at the quantity the chain shows")
+		require.Equal(t, 1, rows("unpriced_purchases", "source_id = 'usdc-sale' AND payment_id IS NOT NULL"))
+		require.Equal(t, 1, rows("reconciliation_findings", "finding_type = 'life.import.purchase_amount_unknown' AND subject_key = 'purchase:usdc-sale' AND resolved_at IS NOT NULL"))
+		require.Eventually(t, func() bool {
+			return rows("reconciliation_findings", "finding_type = 'life.import.purchase_amount_unknown' AND subject_key = 'purchase:sol-sale' AND resolved_at IS NULL AND evidence->>'chain' LIKE '%lamports of SOL%'") == 1
+		}, 20*time.Second, 20*time.Millisecond, "the SOL sale stays unknown, its finding saying why")
+		require.Zero(t, rows("payments", "transaction_id = $2", sol), "no rate turns SOL into USD")
+		require.True(t, entitled(t, s.alpha, customer, "pass:owned"))
 	})
 
 	t.Run("OR-J15-S96/a-sale-the-source-recorded-no-amount-for-grants-its-access-and-no-money-until-a-later-book-states-it", func(t *testing.T) {

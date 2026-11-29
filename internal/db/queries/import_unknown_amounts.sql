@@ -45,3 +45,9 @@ LIMIT 1;
 UPDATE billing.unpriced_purchases
 SET payment_id = sqlc.arg(payment_id)::uuid, priced_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND payment_id IS NULL;
+
+-- name: ListUnpricedPurchases :many
+-- The named sales still without their amount.
+SELECT * FROM billing.unpriced_purchases
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND payment_id IS NULL
+ORDER BY id;

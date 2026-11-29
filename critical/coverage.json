@@ -4868,6 +4868,11 @@
       "name": "A member an imported book canceled with a paid runway ending many billing cycles past its horizon is entitled when the import returns and until the runway's end, and not after it: the imported paid period starts by the book's as_of"
     },
     {
+      "id": "OR-J15-S98",
+      "journey": "J15",
+      "name": "Imported Solana sales whose source recorded no amount are read by their signatures: one its transaction paid in its network's USDC is recorded at that quantity (USDC is USD 1:1), its payment and import grant settled once; one paid in SOL stays unknown, its finding saying the chain shows lamports, no USD"
+    },
+    {
       "id": "OR-J16-S73",
       "journey": "J16",
       "name": "An NMI schedule whose rebill NMI declined is dunned by OpenRails; when its retries fail on a fresh PSP it ends and its NMI delete is queued, held under limited writes and sent under full writes with destructive actions armed"

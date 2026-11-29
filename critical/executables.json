@@ -3145,6 +3145,9 @@
     "OR-J15-S97": [
       "TestImportUnknownAmounts/OR-J15-S97/a-member-the-source-canceled-with-a-paid-runway-ahead-is-entitled-to-its-end-and-not-after"
     ],
+    "OR-J15-S98": [
+      "TestImportUnknownAmounts/OR-J15-S98/an-imported-solana-sale-of-unknown-amount-takes-its-usdc-quantity-from-the-chain-and-a-sol-sale-stays-unknown"
+    ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
     ],

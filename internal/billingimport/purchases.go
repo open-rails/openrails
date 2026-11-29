@@ -532,3 +532,34 @@ func attributeCharges(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	}
 	return nil
 }
+
+// queueSaleRecovery queues one read of the rail for the book's Solana sales
+// still without their amount, after they commit; a later book queues it
+// again.
+func queueSaleRecovery(ctx context.Context, database *db.DB, merchantID uuid.UUID, plans []plannedPurchase) error {
+	var ids []uuid.UUID
+	q := database.Gen(ctx)
+	for _, p := range plans {
+		if !p.unpriced || !strings.EqualFold(strings.TrimSpace(string(p.decl.Rail)), string(models.RailSolana)) {
+			continue
+		}
+		row, err := q.GetUnpricedPurchase(ctx, gen.GetUnpricedPurchaseParams{MerchantID: merchantID, SourceID: p.decl.SourceID, PspID: p.psp, TransactionID: p.decl.TransactionID})
+		if db.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if row.PaymentID == nil {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	args := reconcile.ImportRecoveryArgs{MerchantID: merchantID, Purchases: ids}
+	opts := args.InsertOpts()
+	if _, err := database.InsertRiverJob(ctx, args, &opts); err != nil {
+		return fmt.Errorf("queue the sales' recovery read: %w", err)
+	}
+	return nil
+}
