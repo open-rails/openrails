@@ -1122,6 +1122,8 @@ export const billingAdminMessages = {
   "not armed": "not armed",
   "No new payment uses it: its credentials are incomplete or do not resolve.":
     "No new payment uses it: its credentials are incomplete or do not resolve.",
+  "Out of date: ": "Out of date: ",
+  "As of ": "As of ",
   ": data through ": ": data through ",
   " days old; ": " days old; ",
   " (latest imported record)": " (latest imported record)",
@@ -1129,12 +1131,6 @@ export const billingAdminMessages = {
   " since ": " since ",
   " subscriptions, ": " subscriptions, ",
   " MRR awaiting ": " MRR awaiting ",
-  "Showing data as of ": "Showing data as of ",
-  "Show to now": "Show to now",
-  "Show as of ": "Show as of ",
-  "Incomplete after ": "Incomplete after ",
-  "Incomplete: ": "Incomplete: ",
-  "undated data from ": "undated data from ",
   "imported, not connected": "imported, not connected",
   "Connect it to bring the data up to date.":
     "Connect it to bring the data up to date.",

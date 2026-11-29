@@ -22267,17 +22267,6 @@
               "$ref": "#/components/schemas/PSPKnownThrough"
             }
           },
-          "complete_through": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "known_through": {
             "oneOf": [
               {
@@ -22296,7 +22285,6 @@
           "columns",
           "rows",
           "freshness",
-          "complete_through",
           "known_through"
         ]
       },

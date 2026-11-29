@@ -45,14 +45,15 @@ func freshnessOf(t *testing.T, res *billing.MetricsResult, key string) billing.P
 	return billing.PSPKnownThrough{}
 }
 
-// undatedReads queries a tile's and a chart's figures over window.
-func undatedReads(t *testing.T, client *openrails.Client, window *billing.MetricsRange) []*billing.MetricsResult {
+// undatedReads queries a tile's and a chart's figures over window, under
+// filters.
+func undatedReads(t *testing.T, client *openrails.Client, window *billing.MetricsRange, filters map[string][]string) []*billing.MetricsResult {
 	t.Helper()
 	var out []*billing.MetricsResult
 	for _, q := range []billing.QueryMetricsParams{
-		{Measures: []string{"mrr"}, Range: window},
-		{Measures: []string{"cash"}, Range: window},
-		{Measures: []string{"cash", "payments"}, By: []string{"time"}, Grain: "day", Range: window},
+		{Measures: []string{"mrr"}, Range: window, Filters: filters},
+		{Measures: []string{"cash"}, Range: window, Filters: filters},
+		{Measures: []string{"cash", "payments"}, By: []string{"time"}, Grain: "day", Range: window, Filters: filters},
 	} {
 		res, err := client.QueryMetrics(t.Context(), q)
 		require.NoError(t, err)
@@ -61,7 +62,174 @@ func undatedReads(t *testing.T, client *openrails.Client, window *billing.Metric
 	return out
 }
 
+// measureCells is every measure cell of res's rows.
+func measureCells(res *billing.MetricsResult) []any {
+	var out []any
+	for _, row := range res.Rows {
+		for i, c := range res.Columns {
+			if c.Kind == "measure" {
+				out = append(out, row[i])
+			}
+		}
+	}
+	return out
+}
+
+// pspIDOf is alpha's PSP key's id.
+func pspIDOf(t *testing.T, client *openrails.Client, key string) billing.PSPID {
+	t.Helper()
+	page, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	for _, item := range page.Items {
+		if item.Key == key {
+			return item.ID
+		}
+	}
+	t.Fatalf("no PSP %s", key)
+	return billing.PSPID{}
+}
+
+// staleAndLive is alpha with two NMI PSPs, each with an imported book: nmi
+// without credentials, read 24 days after its as_of, and live connected and
+// read through now, NMI having renewed every member of both meanwhile.
+func staleAndLive(t *testing.T, stale bool) (a *authorityWorld, nmi, live legacyNMIBook) {
+	t.Helper()
+	a, p := newNMIWorld(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.PSPs = billing.PSPs{"live": openrails.NMIPSP{GatewayID: "critical-live", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+		if stale {
+			m.PSPs["nmi"] = openrails.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest}.PSPConfig()
+		}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	if stale {
+		nmi = importNMIBookAs(t, a, p, "nmi", 3*24*time.Hour, 10*24*time.Hour)
+	}
+	live = importNMIBookAs(t, a, p, "live", 3*24*time.Hour)
+	fleet := quietFleet(t, a.world)
+	if stale {
+		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
+			"the import finds nmi cannot be read")
+	}
+	catchUpsSettled(t, fleet)
+	a.clock.Advance(24 * 24 * time.Hour)
+	p.core.RunDue()
+	require.NoError(t, p.persist(t.Context()))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	require.Eventually(t, func() bool {
+		sub, err := a.alpha.GetSubscription(t.Context(), live.subs[0])
+		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt.After(live.dues[0])
+	}, 20*time.Second, 20*time.Millisecond, "live's renewal is read")
+	catchUpsSettled(t, fleet)
+	require.True(t, pspFreshness(t, a.alpha, "live").Current)
+	return a, nmi, live
+}
+
+// cashByDay is the cash series over window under filters, by bucket.
+func cashByDay(t *testing.T, client *openrails.Client, window *billing.MetricsRange, filters map[string][]string) map[time.Time]any {
+	t.Helper()
+	out := map[time.Time]any{}
+	for _, row := range metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: window, Filters: filters}) {
+		bucket, err := time.Parse(time.RFC3339, row["time"].(string))
+		require.NoError(t, err)
+		out[bucket] = row["cash"]
+	}
+	return out
+}
+
 func TestKnownThroughMetrics(t *testing.T) {
+	t.Run("OR-J42-S46/a-total-is-known-only-through-its-earliest-psp-and-a-figure-is-its-last-known-value", func(t *testing.T) {
+		a, nmi, live := staleAndLive(t, true)
+		now := a.clock.Now().UTC()
+		window := &billing.MetricsRange{From: nmi.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
+
+		// The total is unknown from nmi's known-through, though live's
+		// renewal is known: never zero, never carried forward.
+		total := cashByDay(t, a.alpha, window, nil)
+		var known, unknown int
+		for bucket, cash := range total {
+			if bucket.Before(nmi.asOf) {
+				require.NotNil(t, cash, "cash on %s is known", bucket)
+				known++
+				continue
+			}
+			require.Nil(t, cash, "cash on %s sums nmi, past its known-through", bucket)
+			unknown++
+		}
+		require.Positive(t, known)
+		require.Positive(t, unknown)
+		mrr, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: window})
+		require.NoError(t, err)
+		require.NotNil(t, mrr.KnownThrough)
+		require.True(t, mrr.KnownThrough.Equal(nmi.asOf), "the series turns unknown at nmi's known-through, not %s", mrr.KnownThrough)
+		for _, row := range mrr.Rows {
+			bucket, err := time.Parse(time.RFC3339, row[0].(string))
+			require.NoError(t, err)
+			if !bucket.Before(nmi.asOf) {
+				require.Nil(t, row[len(row)-1], "MRR on %s is unknown, not carried forward", bucket)
+			}
+		}
+
+		// Filtered to live, its own series is complete, its renewal in it.
+		only := map[string][]string{"psp": {pspIDOf(t, a.alpha, "live").String()}}
+		series := cashByDay(t, a.alpha, window, only)
+		var after int64
+		for bucket, cash := range series {
+			require.NotNil(t, cash, "live's cash on %s is known", bucket)
+			if !bucket.Before(nmi.asOf) {
+				after += whole(t, cash)
+			}
+		}
+		require.EqualValues(t, 10_000_000, after, "live's renewal after nmi's known-through counts in its own series")
+		res, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: window, Filters: only})
+		require.NoError(t, err)
+		require.Nil(t, res.KnownThrough, "live is complete")
+
+		// A figure is its last known value, as of nmi's known-through.
+		for _, measure := range []string{"mrr", "subscribers"} {
+			res, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"}})
+			require.NoError(t, err)
+			require.NotNil(t, res.KnownThrough, measure)
+			require.True(t, res.KnownThrough.Equal(nmi.asOf), "%s as of nmi's known-through, not %s", measure, res.KnownThrough)
+			rows := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"}})
+			require.Len(t, rows, 1)
+			want := int64(3)
+			if measure == "mrr" {
+				want = 3 * 10_000_000
+			}
+			require.EqualValues(t, want, whole(t, rows[0][measure]), "%s of every member as of nmi's known-through", measure)
+		}
+		_ = live
+	})
+
+	t.Run("OR-J42-S47/with-every-psp-current-no-figure-is-dated-and-no-point-is-missing", func(t *testing.T) {
+		a, _, live := staleAndLive(t, false)
+		now := a.clock.Now().UTC()
+		window := &billing.MetricsRange{From: live.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
+		for bucket, cash := range cashByDay(t, a.alpha, window, nil) {
+			require.NotNil(t, cash, "cash on %s is known", bucket)
+		}
+		for _, q := range []billing.QueryMetricsParams{
+			{Measures: []string{"mrr"}, Range: &billing.MetricsRange{Last: "30d"}},
+			{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: window},
+		} {
+			res, err := a.alpha.QueryMetrics(t.Context(), q)
+			require.NoError(t, err)
+			require.Nil(t, res.KnownThrough)
+			for _, cell := range measureCells(res) {
+				require.NotNil(t, cell)
+			}
+		}
+	})
+
+	t.Run("OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing", func(t *testing.T) {
+		a, _, _ := staleAndLive(t, true)
+		staff := consoleStaff(t, a, "console-metrics", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil, "console-dashboard-notes-what-is-out-of-date")
+		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+	})
+
 	t.Run("OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure", func(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMIs("nmi", "legacy"))
 		legacy := importNMIBookAs(t, a, p, "legacy", 5*24*time.Hour)
@@ -85,23 +253,36 @@ func TestKnownThroughMetrics(t *testing.T) {
 
 		now := a.clock.Now().UTC()
 		window := &billing.MetricsRange{From: legacy.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
-		for _, res := range undatedReads(t, a.alpha, window) {
+		// What the undated PSP sums is unknown throughout, and dated by no
+		// instant, never a zero one.
+		for _, res := range undatedReads(t, a.alpha, window, nil) {
 			require.Nil(t, freshnessOf(t, res, "legacy").KnownThrough)
-			require.NotNil(t, res.CompleteThrough)
-			require.True(t, res.CompleteThrough.Equal(b.asOf), "the undated PSP does not drag the figure's incomplete-after to %s", res.CompleteThrough)
+			require.Nil(t, res.KnownThrough, "no zero instant: %v", res.KnownThrough)
+			require.NotEmpty(t, measureCells(res))
+			for _, cell := range measureCells(res) {
+				require.Nil(t, cell, "the undated PSP's share is unknown, so is the total")
+			}
+		}
+		// The dated PSP alone is known through its own as_of.
+		nmi := map[string][]string{"psp": {pspIDOf(t, a.alpha, "nmi").String()}}
+		for _, res := range undatedReads(t, a.alpha, window, nmi) {
 			require.NotNil(t, res.KnownThrough)
-			require.True(t, res.KnownThrough.Equal(b.asOf), "as of the latest known-through there is, not %s", res.KnownThrough)
+			require.True(t, res.KnownThrough.Equal(b.asOf), "its own known-through, not %s", res.KnownThrough)
 		}
 
 		// With no PSP dated, nothing dates the figures.
 		undateKnownThrough(t, a, "nmi", a.clock.Now().UTC())
-		for _, res := range undatedReads(t, a.alpha, window) {
-			for _, f := range res.Freshness {
-				require.True(t, f.HasData)
-				require.Nil(t, f.KnownThrough, "%s has no known-through", f.Key)
+		for _, filters := range []map[string][]string{nil, nmi} {
+			for _, res := range undatedReads(t, a.alpha, window, filters) {
+				for _, f := range res.Freshness {
+					require.True(t, f.HasData)
+					require.Nil(t, f.KnownThrough, "%s has no known-through", f.Key)
+				}
+				require.Nil(t, res.KnownThrough, "no zero instant: %v", res.KnownThrough)
+				for _, cell := range measureCells(res) {
+					require.Nil(t, cell)
+				}
 			}
-			require.Nil(t, res.CompleteThrough, "no zero instant: %v", res.CompleteThrough)
-			require.Nil(t, res.KnownThrough)
 		}
 	})
 
@@ -136,9 +317,7 @@ func TestKnownThroughMetrics(t *testing.T) {
 		require.True(t, f.HasData)
 		require.Equal(t, billing.PSPImported, f.Cause)
 		require.True(t, f.KnownThrough.Equal(b.asOf))
-		require.NotNil(t, res.CompleteThrough)
-		require.True(t, res.CompleteThrough.Equal(b.asOf), "incomplete after the known-through")
-		require.NotNil(t, res.KnownThrough, "every PSP with data is stale: the data is as of its known-through")
+		require.NotNil(t, res.KnownThrough, "incomplete from the known-through")
 		require.True(t, res.KnownThrough.Equal(b.asOf))
 		// What staleness touches is counted beside at-risk, not in it.
 		require.Len(t, f.Awaiting, 1)
