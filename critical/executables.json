@@ -2876,6 +2876,12 @@
     "OR-J09-S78": [
       "TestCheckoutBoundaries/OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session"
     ],
+    "OR-J09-S79": [
+      "TestCheckoutBoundaries/OR-J09-S79/a-vanished-vault-parks-the-saved-card"
+    ],
+    "OR-J09-S80": [
+      "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"
+    ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"
     ],
