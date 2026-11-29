@@ -419,7 +419,11 @@ func TestCCBillIdentity(t *testing.T) {
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the pull lands the cancel")
 		require.NotNil(t, ended.CancelType)
-		require.Equal(t, "expired", *ended.CancelType, "CCBill's own end is a lapse")
+		require.Equal(t, "user", *ended.CancelType, "a CCBill cancellation is its member's")
+		decided, err := ccbill.ParseDate(canceled.UTC().Format(time.DateOnly))
+		require.NoError(t, err)
+		require.NotNil(t, ended.CanceledAt)
+		require.True(t, ended.CanceledAt.Equal(decided), "decided on CCBill's cancel date: %s", ended.CanceledAt)
 		require.False(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 
 		// The member reactivates at CCBill and is rebilled.
@@ -431,7 +435,7 @@ func TestCCBillIdentity(t *testing.T) {
 			"cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
 		restored := onlySubscription(t, a.alpha, alice)
-		require.Equal(t, billing.SubscriptionActive, restored.Status, "the rebill restores the lapsed membership")
+		require.Equal(t, billing.SubscriptionActive, restored.Status, "the rebill restores the canceled membership")
 		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 	})
 
@@ -453,14 +457,16 @@ func TestCCBillIdentity(t *testing.T) {
 		cancel("0223344556677889900")
 		canceled := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
-		require.Equal(t, "expired", *canceled.CancelType)
+		require.Equal(t, "user", *canceled.CancelType, "a CCBill cancellation is its member's")
 		status, body := ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778802"})
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "the reactivation resumes it")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		// Past it, CCBill's late rebill restores it.
 		cancel("0334455667788990011")
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, carol).Status)
+		lapsed := onlySubscription(t, a.alpha, carol)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), lapsed.Status)
+		require.Equal(t, "user", *lapsed.CancelType)
 		next := due.Add(720 * time.Hour)
 		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
@@ -560,11 +566,14 @@ func TestCCBillIdentity(t *testing.T) {
 		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566778803",
 			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
 		require.Equal(t, http.StatusOK, status, body)
+		// CCBill owns the schedule: its rebill restores a member's cancel, as
+		// its record wins, but never a chargeback.
 		for _, member := range []struct {
 			customer    billing.CustomerID
 			sub, rebill string
 			kind        string
-		}{{alice, ccbillProvider, "0912233445566778801", "user"}, {carol, "0334455667788990011", "0912233445566778803", "chargeback"}} {
+			restored    bool
+		}{{alice, ccbillProvider, "0912233445566778801", "user", true}, {carol, "0334455667788990011", "0912233445566778803", "chargeback", false}} {
 			require.Equal(t, member.kind, *onlySubscription(t, a.alpha, member.customer).CancelType)
 			// CCBill then reports a failed-rebill cancel, and bills again.
 			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": member.sub, "reason": "failedRB", "source": "failedRB"})
@@ -576,6 +585,11 @@ func TestCCBillIdentity(t *testing.T) {
 				"cardType": "VISA", "last4": "1111"})
 			require.Equal(t, http.StatusOK, status, body)
 			after := onlySubscription(t, a.alpha, member.customer)
+			if member.restored {
+				require.Equal(t, billing.SubscriptionActive, after.Status, "CCBill billed the member again")
+				require.True(t, entitledTo(t, a.alpha, member.customer, "ccbill:member"))
+				continue
+			}
 			require.Equal(t, billing.SubscriptionStatus("canceled"), after.Status, "%s stays ended", member.kind)
 			require.Equal(t, member.kind, *after.CancelType)
 			require.False(t, entitledTo(t, a.alpha, member.customer, "ccbill:member"))
