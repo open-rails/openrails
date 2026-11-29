@@ -80,7 +80,8 @@ func (c CancelType) Terminal() bool {
 
 // TerminalUnder is Terminal for a subscription collected under policy: a
 // member's cancel on a schedule the provider charges (Stripe, CCBill) is the
-// provider's to undo, and its later charge restores it.
+// provider's to undo, and its later charge restores it, unless OpenRails
+// ended it there (ProviderEndedAt).
 func (c CancelType) TerminalUnder(policy CollectionPolicy) bool {
 	if c == CancelTypeUser && policy == CollectionPolicyProvider {
 		return false

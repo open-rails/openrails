@@ -59,6 +59,9 @@ type Snapshot struct {
 	EndedAt time.Time
 	// CancelKind records why a canceled subscription ended.
 	CancelKind CancelKind
+	// ProviderEnded: OpenRails ended the cancel at its provider (a final
+	// cancel): no later charge restores it.
+	ProviderEnded bool
 }
 
 // Bucket is the decline doctrine's answer (decline.Action).
@@ -299,7 +302,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 				}
 				return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, CloseDunning{}, Notify{NoticeRenewed}}, nil
 			}
-			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser) {
+			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser || s.ProviderEnded) {
 				return s, nil, ErrTerminal
 			}
 			// A lapsed end, one no one recorded a reason for, or a member's
