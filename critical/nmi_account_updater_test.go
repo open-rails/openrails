@@ -95,10 +95,10 @@ func TestNMIAccountUpdater(t *testing.T) {
 
 				a.clock.Advance(time.Minute)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				retry := awaitAttempt(t, a, sub.ID, "dunning_retry")
-				require.Equal(t, billing.AttemptApproved, retry.Outcome)
-				require.NotNil(t, retry.Card)
-				require.Equal(t, "1881", *retry.Card.Last4)
+				require.Eventually(t, func() bool {
+					sale := p.core.LastSale()
+					return sale != nil && sale.At.After(due) && sale.Card.Last4 == "1881"
+				}, 20*time.Second, 20*time.Millisecond, "the retry is charged to the reissued card")
 				require.Eventually(t, func() bool {
 					current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 					return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
