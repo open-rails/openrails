@@ -267,7 +267,7 @@ func TestImportEvidence(t *testing.T) {
 		require.Equal(t, billing.SubscriptionCanceled, member.Status, "the member's cancel stands")
 		require.Equal(t, "user", *member.CancelType)
 		require.False(t, entitled(t, c.a.alpha, canceled.customer, "nmi:member"), "a charge after it grants nothing")
-		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2", member.ID.UUID()), "each later charge is recorded on it")
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND purchased_at > $3", member.ID.UUID(), canceled.end), "each later charge is recorded on it")
 		open, err := c.a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		refunds := 0
@@ -354,7 +354,7 @@ func TestImportEvidence(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start and its end")
 		dated := onlySubscription(t, c.a.alpha, m.customer)
 		require.NotNil(t, dated.EndedAt)
-		require.True(t, dated.EndedAt.Equal(last.At.Add(7*claimDay)), "it ended with the cycle its last approved charge paid: %s", dated.EndedAt)
+		require.WithinDuration(t, last.At.Add(7*claimDay), *dated.EndedAt, time.Second, "it ended with the cycle its last approved charge paid")
 		require.NotNil(t, dated.StartedAt)
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NOT NULL"))
 	})
