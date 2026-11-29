@@ -16,7 +16,7 @@ Reporting is the metrics engine and the merchant dashboard. The engine answers a
 - **Compare**: `previous_period` runs the same plan over the preceding window of equal length, `previous_year` over the same window a year before.
 - **Deferred**: `metrics.Deferred` lists the measures later work builds; naming one is refused as planned. Any other unknown name is refused with a did-you-mean.
 - **Widget** (`billing.DashboardWidget`): `id`, `title`, `viz`, `query` (a `billing.QueryMetricsParams`), `grid` and `fixed_range`.
-- **Viz**: one of `dashboard.VizTypes`: `kpi`, `stat`, `line`, `area`, `bar`, `donut`, `table`, `cohort`, `funnel`, `heading`, `programs`.
+- **Viz**: one of `dashboard.VizTypes`: `kpi`, `forecast`, `stat`, `line`, `area`, `bar`, `donut`, `table`, `cohort`, `funnel`, `heading`, `programs`.
 - **Grid** (`billing.DashboardGrid`): `x`, `y`, `w`, `h` on the console's react-grid-layout grid.
 - **Fixed range**: the widget keeps its query's own range; other widgets follow the console's range picker, their saved range the default.
 - **Layout**: the merchant's ordered widget list, stored whole.
