@@ -12,6 +12,34 @@ import (
 	"github.com/google/uuid"
 )
 
+const claimEndOfCanceledStop = `-- name: ClaimEndOfCanceledStop :execrows
+INSERT INTO billing.subscription_end_claims (merchant_id, subscription_id, psp_id, kind, ended_at, claimed_at, due_at)
+SELECT s.merchant_id, s.id, s.psp_id,
+       CASE s.cancel_type WHEN 'user' THEN 'user_canceled' WHEN 'merchant' THEN 'user_canceled' WHEN 'chargeback' THEN 'chargeback'
+                          WHEN 'provider' THEN 'provider_terminated' ELSE 'dunning_exhausted' END,
+       COALESCE(s.ended_at, s.canceled_at, $1::timestamptz), $1::timestamptz, $1::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = $2::uuid AND s.id = $3::uuid
+  AND s.status = 'canceled' AND s.deletion_scheduled_at IS NOT NULL AND s.deleted_at IS NULL AND s.rail = 'nmi'
+ON CONFLICT (merchant_id, subscription_id) DO NOTHING
+`
+
+type ClaimEndOfCanceledStopParams struct {
+	Now            time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// An operator canceled the stop a canceled subscription waited for: its end
+// is a claim, read before anything else is sent.
+func (q *Queries) ClaimEndOfCanceledStop(ctx context.Context, arg ClaimEndOfCanceledStopParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimEndOfCanceledStop, arg.Now, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countEndClaims = `-- name: CountEndClaims :one
 SELECT count(*)::bigint FROM billing.subscription_end_claims
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid

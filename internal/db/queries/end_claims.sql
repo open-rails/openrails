@@ -38,3 +38,16 @@ WHERE c.due_at <= sqlc.arg(now)::timestamptz
   AND (c.merchant_id, c.psp_id) > (sqlc.arg(after_merchant_id)::uuid, sqlc.arg(after_psp_id)::uuid)
 ORDER BY c.merchant_id, c.psp_id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- An operator canceled the stop a canceled subscription waited for: its end
+-- is a claim, read before anything else is sent.
+-- name: ClaimEndOfCanceledStop :execrows
+INSERT INTO billing.subscription_end_claims (merchant_id, subscription_id, psp_id, kind, ended_at, claimed_at, due_at)
+SELECT s.merchant_id, s.id, s.psp_id,
+       CASE s.cancel_type WHEN 'user' THEN 'user_canceled' WHEN 'merchant' THEN 'user_canceled' WHEN 'chargeback' THEN 'chargeback'
+                          WHEN 'provider' THEN 'provider_terminated' ELSE 'dunning_exhausted' END,
+       COALESCE(s.ended_at, s.canceled_at, sqlc.arg(now)::timestamptz), sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid
+  AND s.status = 'canceled' AND s.deletion_scheduled_at IS NOT NULL AND s.deleted_at IS NULL AND s.rail = 'nmi'
+ON CONFLICT (merchant_id, subscription_id) DO NOTHING;
