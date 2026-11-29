@@ -78,6 +78,16 @@ func (c CancelType) Terminal() bool {
 	return false
 }
 
+// TerminalUnder is Terminal for a subscription collected under policy: a
+// member's cancel on a schedule the provider charges (Stripe, CCBill) is the
+// provider's to undo, and its later charge restores it.
+func (c CancelType) TerminalUnder(policy CollectionPolicy) bool {
+	if c == CancelTypeUser && policy == CollectionPolicyProvider {
+		return false
+	}
+	return c.Terminal()
+}
+
 type Subscription struct {
 	CollectionPolicy CollectionPolicy `json:"collection_policy"`
 	ID               uuid.UUID        `json:"id"`

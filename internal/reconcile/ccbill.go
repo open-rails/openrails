@@ -190,10 +190,12 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 	return out, nil
 }
 
-// ccbillLapseInDoubt reports a CCBill lapse the roster contradicts: it cut
-// paid access short, or the roster still lists the member 48 hours after it.
+// ccbillLapseInDoubt reports a CCBill end, a lapse or its member's cancel,
+// the roster contradicts: it cut paid access short, or the roster still lists
+// the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
-	if provider != ProviderCCBill || s.Status != string(models.StatusCanceled) || s.CancelType != string(models.CancelTypeExpired) || s.EndedAt == nil {
+	if provider != ProviderCCBill || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
+		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) {
 		return false
 	}
 	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
@@ -224,9 +226,10 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 }
 
 // normalizeCCBillTermination is a CANCELLATION or EXPIRE export row. A
-// cancellation only stops rebilling: the member keeps the time paid for,
-// through its expire date (NextBillingAt, as a status read names it), so it
-// never ends access now. An expiry does.
+// cancellation is the member's, dated by its cancel date, and only stops
+// rebilling: the member keeps the time paid for, through its expire date
+// (NextBillingAt, as a status read names it), so it never ends access now.
+// An expiry does.
 func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription {
 	sub := RemoteSubscription{
 		RailSubscriptionID: row.SubscriptionID(),
@@ -237,6 +240,10 @@ func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription
 	if row.TransactionType == ccbill.DataLinkTxnExpire {
 		sub.Status = SubscriptionStatusExpired
 		return sub
+	}
+	sub.CancelKind = string(models.CancelTypeUser)
+	if canceled, err := ccbill.ParseTime(row.CancelDate()); err == nil {
+		sub.CanceledAt = &canceled
 	}
 	if expires, err := ccbill.ParseDate(row.ExpireDate()); err == nil {
 		paid := ccbill.DayEnd(expires)

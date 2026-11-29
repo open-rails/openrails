@@ -233,6 +233,11 @@ type Decision struct {
 	// PaidThrough when the provider states it.
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
+	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
+	// provider states and its decision's date: a CCBill cancellation is its
+	// member's. "" and nil when it states none.
+	ProviderKind       lifecycle.CancelKind
+	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
 	// at or after the lapsed period end: successes become missing payments,
 	// declines are attempts. Populated whenever a snapshot was consulted,
@@ -628,7 +633,8 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 					paid = end
 				}
 			}
-			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling"})
+			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
+				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
 		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
 	}

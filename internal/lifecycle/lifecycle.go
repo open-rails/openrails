@@ -299,11 +299,13 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 				}
 				return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, CloseDunning{}, Notify{NoticeRenewed}}, nil
 			}
-			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown {
+			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser) {
 				return s, nil, ErrTerminal
 			}
-			// A lapsed end, or one no one recorded a reason for, that the
-			// provider billed anyway: the payment restores the subscription.
+			// A lapsed end, one no one recorded a reason for, or a member's
+			// cancel at a provider that owns the schedule (a CCBill
+			// reactivation), that the provider billed anyway: the payment
+			// restores the subscription.
 			s.Status, s.CancelKind, s.EndedAt, s.PaidThrough = Active, "", time.Time{}, ev.PeriodEnd
 			return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}, Notify{NoticeRenewed}}, nil
 		}

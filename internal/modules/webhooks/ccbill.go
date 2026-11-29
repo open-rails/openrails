@@ -1652,9 +1652,10 @@ func (s *CCBillWebhookService) recordCCBillAttempt(ctx context.Context, d *db.DB
 	})
 }
 
-// handleCancel mirrors CCBill ending its schedule. The paid period is kept,
-// except for a failed-rebill cancel: CCBill could not collect, so access ends
-// now. CCBill already stopped billing, so no remote cancel is queued.
+// handleCancel mirrors CCBill ending its schedule: the member's cancel, its
+// paid period kept, except for a failed-rebill cancel: CCBill could not
+// collect, so access ends now. CCBill already stopped billing, so no remote
+// cancel is queued.
 func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	var data CCBillCancellationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1664,9 +1665,9 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		return fmt.Errorf("missing required field: subscriptionId")
 	}
 	now := s.now().UTC()
-	// CCBill's own cancel is a lapse, not a confirmed death: CCBill can
-	// reactivate it (UserReactivation) or bill it again (RenewalSuccess).
-	var ev lifecycle.Event = lifecycle.Cancel{Kind: lifecycle.CancelExpired, At: now}
+	// Not a confirmed death: CCBill can reactivate it (UserReactivation) or
+	// bill it again (RenewalSuccess).
+	var ev lifecycle.Event = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
 	notice := ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail, providerStopped: true}
 	if data.Source == "failedRB" {
 		ev = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}

@@ -160,7 +160,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if err != nil {
 			return result, err
 		}
-		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
+		terminal := models.CancelType(models.DerefStr(sub.CancelType)).TerminalUnder(models.CollectionPolicy(sub.CollectionPolicy))
 		// A charge made before the cancellation is not after it, whichever
 		// bill holds it (imported history included).
 		before := sub.CanceledAt != nil && !result.Payment.PurchasedAt.After(*sub.CanceledAt)
