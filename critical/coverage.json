@@ -1890,7 +1890,7 @@
     {
       "id": "OR-J15-S19",
       "journey": "J15",
-      "name": "A held NMI subscription ends only when NMI answers E_NOT_FOUND; E_ROUTE_NOT_FOUND fails its converge, which retries with access intact"
+      "name": "A held NMI subscription ends only on its schedule's deletion tombstone: a route 404 retries, and NMI's E_NOT_FOUND, which says it never held the id under this key, ends nothing"
     },
     {
       "id": "OR-J15-S20",

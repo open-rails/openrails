@@ -1096,7 +1096,7 @@
       "TestProviderTrailing/OR-J15-S18/held-stripe-subscription-ends-only-on-resource-missing"
     ],
     "OR-J15-S19": [
-      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-e-not-found"
+      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone"
     ],
     "OR-J15-S20": [
       "TestProviderTrailing/OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing"

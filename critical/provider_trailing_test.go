@@ -820,7 +820,7 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, billing.SubscriptionCanceled, current.Status, "resource_missing is Stripe's word that it is gone")
 	})
 
-	t.Run("OR-J15-S19/held-nmi-subscription-ends-only-on-e-not-found", func(t *testing.T) {
+	t.Run("OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone", func(t *testing.T) {
 		tw := newTrailWorld(t, "nmi")
 		tw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		product, err := tw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
@@ -850,6 +850,8 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, billing.SubscriptionActive, current.Status, "E_ROUTE_NOT_FOUND ends nothing")
 		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
 
+		// NMI's E_NOT_FOUND says it never held the id under this key: no
+		// evidence the schedule ended.
 		tw.nmi.ClearIntercepts()
 		tw.nmi.Intercept(read, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 			return answer(r, http.StatusNotFound, `{"type":"notFound","error_code":"E_NOT_FOUND","message":"not found"}`), nil
@@ -858,7 +860,17 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, rivertype.JobStateCompleted, jobs[len(jobs)-1].State, "%v", jobs[len(jobs)-1].Errors)
 		current, err = tw.alpha.GetSubscription(t.Context(), held.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionCanceled, current.Status, "E_NOT_FOUND is NMI's word that it is gone")
+		require.Equal(t, billing.SubscriptionActive, current.Status, "E_NOT_FOUND ends nothing")
+		require.True(t, tw.entitled(t, customerOf(tw.alice), "member:gold"))
+
+		// The schedule's deletion tombstone is NMI's word that it is gone.
+		tw.nmi.ClearIntercepts()
+		tw.nmi.DeleteSchedule(sub)
+		nmiNotice(t, tw.server.URL, "evt_deleted", "recurring.subscription.delete", map[string]any{"subscription_id": sub})
+		require.Eventually(t, func() bool {
+			current, err := tw.alpha.GetSubscription(t.Context(), held.ID)
+			return err == nil && current.Status == billing.SubscriptionCanceled
+		}, 20*time.Second, 20*time.Millisecond, "its tombstone ends it")
 	})
 
 	t.Run("OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing", func(t *testing.T) {
