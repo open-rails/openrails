@@ -3099,6 +3099,35 @@
     ],
     "OR-J42-S48": [
       "TestKnownThroughMetrics/OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing"
+    ],
+    "OR-J06-S88": [
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers",
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/nmi",
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/stripe"
+    ],
+    "OR-J06-S89": [
+      "TestReadonlyDefault/OR-J06-S89/the-upgrade-keeps-every-existing-merchant-as-it-was"
+    ],
+    "OR-J06-S90": [
+      "TestReadonlyDefault/OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history"
+    ],
+    "OR-J06-S91": [
+      "TestReadonlyDefault/OR-J06-S91/a-merchant-a-standalone-boot-creates-from-its-manifest-is-readonly"
+    ],
+    "OR-J06-S92": [
+      "TestReadonlyDefault/OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire"
+    ],
+    "OR-J12-S74": [
+      "TestReadonlyGates/OR-J12-S74/a-readonly-merchants-basis-theory-client-refuses-every-write-at-its-transport"
+    ],
+    "OR-J37-S76": [
+      "TestReadonlyGates/OR-J37-S76/a-readonly-merchants-tier-change-is-refused-and-no-cranker-signs-for-it"
+    ],
+    "OR-J18-S11": [
+      "TestReadonlyGates/OR-J18-S11/a-readonly-merchant-signs-no-ccbill-upgrade-link"
+    ],
+    "OR-J39-S28": [
+      "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
     ]
   }
 }

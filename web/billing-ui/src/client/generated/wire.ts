@@ -725,7 +725,7 @@ export type CustomerMessage = {
   event_id: string
   event_type: string
   channel: "email"
-  status: "disabled" | "failed" | "no_contact" | "queued" | "rate_limited" | "sending" | "sent" | "test_environment"
+  status: "disabled" | "failed" | "no_contact" | "queued" | "rate_limited" | "readonly" | "sending" | "sent" | "test_environment"
   attempts: number
   last_error: "event_missing" | "event_unreadable" | "invalid_recipient" | "no_sender" | "refused" | "render_failed" | "send_failed" | "unavailable" | null
   recipient: string | null
@@ -1564,6 +1564,17 @@ export type MerchantConfigurationState = {
   delegated_invoker_wasted_spend_limits?: BudgetWindow[]
   currencies?: MerchantCurrency[]
   platform_vault: PlatformVaultState
+}
+
+export type MerchantControls = {
+  writes: "full" | "limited" | "readonly"
+  rebills_held: boolean
+  destructive_armed: boolean
+  book_armed: boolean
+  first_pull_completed_at: string | null
+  changed_by: string | null
+  reason: string | null
+  changed_at: string | null
 }
 
 export type MerchantCurrency = {
@@ -2900,6 +2911,13 @@ export type UpdateMerchantConfigurationParams = {
   trust_tiers?: TrustTier[]
   delegated_invoker_wasted_spend_limits?: BudgetWindow[]
   currencies?: MerchantCurrency[]
+}
+
+export type UpdateMerchantControlsParams = {
+  writes?: "full" | "limited" | "readonly" | null
+  rebills_held?: boolean | null
+  destructive_armed?: boolean | null
+  reason?: string
 }
 
 export type UpdatePSPImportParams = {

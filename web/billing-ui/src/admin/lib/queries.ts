@@ -76,6 +76,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   const {
     getCustomer,
     getMerchantConfiguration,
+    getMerchantControls,
     getPayment,
     getPaymentAttempt,
     getPrice,
@@ -490,6 +491,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: queryKeys.settings(),
         queryFn: ({ signal }) => getMerchantConfiguration(signal),
         meta: queryErrorMeta(errorAction),
+      }),
+    merchantControls: () =>
+      queryOptions({
+        queryKey: [...queryKeys.settings(), "controls"],
+        queryFn: ({ signal }) => getMerchantControls(signal),
+        meta: { errorAction: "Load the merchant's controls" },
       }),
     psps: () =>
       queryOptions({

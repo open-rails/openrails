@@ -98,7 +98,7 @@ SELECT merchant_id, id, customer_id, next_collection_attempt_at::timestamptz AS 
 FROM billing.invoices
 WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= sqlc.arg(now)::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND c.rebills_held)
+  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND NOT c.rebills_held)
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_merchant_id)::uuid, sqlc.narg(after_id)::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id

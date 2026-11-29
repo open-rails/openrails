@@ -10,6 +10,7 @@ import type {
   Meter,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
+  UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdateProductParams,
 } from "#orck/client/generated/wire"
@@ -117,6 +118,7 @@ export function createMutations(
     revokeProductAccess,
     updateCustomer,
     updateMerchantConfiguration,
+    updateMerchantControls,
     updatePrice,
     updateProduct,
     updateWebhook,
@@ -602,6 +604,24 @@ export function createMutations(
           updateMerchantConfiguration(update),
         onSettled: invalidateExactOnSuccess(queryClient, keys.settings()),
         onError: readOnlyNow(queryClient),
+      })
+    },
+    updateMerchantControls: (queryClient: QueryClient) => {
+      const merchant = selectedMerchant()
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.settings(), "controls", "update"],
+        retry: false,
+        gcTime: 0,
+        mutationFn: (update: UpdateMerchantControlsParams) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return updateMerchantControls(update)
+        },
+        onSettled: invalidateExactOnSuccess(queryClient, [
+          ...keys.settings(),
+          "controls",
+        ]),
       })
     },
     createPSP: (queryClient: QueryClient) => {

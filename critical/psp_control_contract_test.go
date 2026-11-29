@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -276,9 +277,11 @@ func TestPSPControls(t *testing.T) {
 		client := factory.Client(0)
 		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 		declared, own, foreign := "acct_declared"+suffix, "sk_live_acct_declared"+suffix, "rk_live_acct_other"+suffix
+		// Each key is registered as its PSP's configuration loads it.
+		mid := uuid.New()
 		write := func(key string) error {
 			t.Helper()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
+			req, err := http.NewRequestWithContext(merchant.WithID(t.Context(), billing.MerchantID(mid)), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", "Bearer "+key)
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -288,10 +291,8 @@ func TestPSPControls(t *testing.T) {
 			}
 			return err
 		}
-		// Each key is registered as its PSP's configuration loads it.
-		merchant := uuid.New()
-		factory.RegisterPosture("own", merchant, uuid.New(), declared, own)
-		factory.RegisterPosture("foreign", merchant, uuid.New(), declared, foreign)
+		factory.RegisterPosture("own", mid, uuid.New(), declared, own)
+		factory.RegisterPosture("foreign", mid, uuid.New(), declared, foreign)
 		require.NoError(t, write(own), "the declared account's live key goes through the gate")
 		require.Len(t, stripe.Submitted("/v1/customers"), 1)
 		err := write(foreign)

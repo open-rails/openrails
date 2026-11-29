@@ -934,6 +934,31 @@ func (c *Client) UpdateMerchantConfiguration(ctx context.Context, params billing
 	return &out, nil
 }
 
+// GetMerchantControls reads the merchant's operator controls: its provider
+// writes, whether the charges OpenRails initiates are held, whether its
+// destructive actions are armed, and the last change. A new merchant is
+// readonly, rebills held and disarmed.
+func (c *Client) GetMerchantControls(ctx context.Context) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/controls"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateMerchantControls changes the merchant's operator controls and
+// records the change, with its reason, in the configuration history; a
+// control already at its value records nothing. Writes full lets OpenRails
+// charge, refund and cancel at the merchant's providers. Only a person
+// signed in, or the in-process host, changes them.
+func (c *Client) UpdateMerchantControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodPatch, path: "/v1/merchant/controls", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListChanges lists the merchant's configuration history, newest first: each
 // change to a product, price, meter or limit, to the merchant, messages, PSP
 // and custodian documents and to its operator controls, with who made it and

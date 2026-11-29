@@ -4611,6 +4611,7 @@
           "price_change_currency_mismatch",
           "price_not_found",
           "product_not_found",
+          "provider_writes_disabled",
           "quantity_not_allowed",
           "rebill_terms_committed",
           "resource_conflict",
@@ -10660,6 +10661,119 @@
           "platform_vault_unreachable",
           "resource_conflict",
           "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/controls": {
+      "get": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "GetMerchantControls",
+        "description": "GetMerchantControls reads the merchant's operator controls: its provider writes, whether the charges OpenRails initiates are held, whether its destructive actions are armed, and the last change. A new merchant is readonly, rebills held and disarmed.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantControls"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:read",
+          "root": "root:config:read"
+        },
+        "x-openrails-errors": [
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "UpdateMerchantControls",
+        "description": "UpdateMerchantControls changes the merchant's operator controls and records the change, with its reason, in the configuration history; a control already at its value records nothing. Writes full lets OpenRails charge, refund and cancel at the merchant's providers. Only a person signed in, or the in-process host, changes them.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMerchantControlsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantControls"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "invalid_param",
+          "person_required",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -17373,6 +17487,7 @@
               "no_contact",
               "queued",
               "rate_limited",
+              "readonly",
               "sending",
               "sent",
               "test_environment"
@@ -21767,6 +21882,80 @@
           "revision",
           "display_name",
           "platform_vault"
+        ]
+      },
+      "MerchantControls": {
+        "type": "object",
+        "properties": {
+          "writes": {
+            "type": "string",
+            "enum": [
+              "full",
+              "limited",
+              "readonly"
+            ]
+          },
+          "rebills_held": {
+            "type": "boolean"
+          },
+          "destructive_armed": {
+            "type": "boolean"
+          },
+          "book_armed": {
+            "type": "boolean"
+          },
+          "first_pull_completed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "writes",
+          "rebills_held",
+          "destructive_armed",
+          "book_armed",
+          "first_pull_completed_at",
+          "changed_by",
+          "reason",
+          "changed_at"
         ]
       },
       "MerchantCurrency": {
@@ -28665,6 +28854,49 @@
             "items": {
               "$ref": "#/components/schemas/MerchantCurrency"
             }
+          }
+        }
+      },
+      "UpdateMerchantControlsParams": {
+        "type": "object",
+        "properties": {
+          "writes": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "limited",
+                  "readonly"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rebills_held": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destructive_armed": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },

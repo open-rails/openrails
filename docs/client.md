@@ -198,6 +198,7 @@ live ([standalone.md](standalone.md#vault)). PostgreSQL never holds it.
 | `UpdatePSP` | rotate credentials, change public keys or custodian, or archive (Vault only); the last active PSP of a rail archives only with `AllowLast` (else `409 psp_last_active`) |
 | `PreviewPSPRouting` | which PSP a purchase would use, without charging |
 | `ListCustodians`, `SetCustodian` | card custodians (Basis Theory, HyperSwitch) a PSP charges through; `SetCustodian` (`SetCustodianParams`) needs Vault |
+| `GetMerchantControls`, `UpdateMerchantControls` | the operator controls: provider writes (`full`, `limited`, `readonly`), held rebills and destructive arming. A new merchant is `readonly`, rebills held and disarmed until they change; `UpdateMerchantControls` needs a `Reason`, a person or the in-process host (`403 person_required` for an API key) and records the change in `ListChanges` ([standalone.md](standalone.md#merchant-controls)) |
 | `GetPublicConfig` | the deployment's public `GET /v1/config`: route groups, currencies, rails, captcha, and `usage`, whether the deployment serves usage |
 | `GetAdminAccess` | what the credential may reach, and its merchant's `ScopeID` |
 | `ListChanges` | the configuration history: each change to a product, price, meter, limit or configuration document, who made it and how (`LogListParams` filters by object and time) |
@@ -1018,8 +1019,8 @@ A **PSP import** needs only the PSP's credentials: the provider is the source of
 
 An **archive** is one merchant's portable copy, ledger and access included and
 the event log excluded. Every writer must be stopped first; the source stays
-readonly afterwards and the import lands readonly until an operator arms it
-([standalone.md](standalone.md#backup-and-restore)).
+readonly afterwards and the import lands readonly, rebills held, until an
+operator turns them on ([standalone.md](standalone.md#backup-and-restore)).
 
 ```go guide:export-archive
 f, err := os.Create(path) // a JSON Lines stream; every writer must be stopped first

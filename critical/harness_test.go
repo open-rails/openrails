@@ -40,7 +40,9 @@ type world struct {
 	cfg    openrails.Config
 	deps   openrails.Deps
 	// posture is the declared merchants' write posture once the engine is
-	// up: readonly unless a scenario sets full (fullWrites) or limited.
+	// up, with rebills released and destructive actions disarmed: readonly
+	// unless a scenario sets full (fullWrites) or limited. Empty (asCreated)
+	// leaves them as OpenRails creates a merchant.
 	posture string
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
@@ -106,7 +108,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
 	require.NoError(t, err)
-	if w.posture != "full" {
+	if w.posture != "" {
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
 	}
 	return w
@@ -127,6 +129,10 @@ func declaredMerchants(w *world) []billing.MerchantID {
 // fullWrites leaves the declared merchants' write posture full.
 func fullWrites(w *world) { w.posture = "full" }
 
+// asCreated leaves the declared merchants' controls as OpenRails creates a
+// merchant's: no fixture sets them.
+func asCreated(w *world) { w.posture = "" }
+
 // setWritePosture stores the merchants' writes as an operator's
 // `openrails merchant writes` would.
 func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.MerchantID) {
@@ -136,7 +142,8 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 
 // setControl stores one of the merchants' controls (writes, rebills_held or
 // destructive_armed) as fixture setup, outside the history an operator's
-// change records.
+// change records. A merchant without controls starts from writes full,
+// rebills released and destructive actions disarmed.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
 	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)

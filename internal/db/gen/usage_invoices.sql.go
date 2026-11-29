@@ -658,7 +658,7 @@ SELECT merchant_id, id, customer_id, next_collection_attempt_at::timestamptz AS 
 FROM billing.invoices
 WHERE origin = 'usage' AND status = 'open' AND collection_method = 'charge_automatically'
   AND next_collection_attempt_at <= $1::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND c.rebills_held)
+  AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = invoices.merchant_id AND NOT c.rebills_held)
   AND ($2::timestamptz IS NULL
        OR (next_collection_attempt_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
 ORDER BY next_collection_attempt_at, merchant_id, id
