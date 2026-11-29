@@ -98,13 +98,20 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		if row.LeaseExpiresAt != nil && (row.Status == intents.StatusInFlight || row.LeaseExpiresAt.After(wake)) {
 			wake = *row.LeaseExpiresAt
 		}
-		if wake.After(now) {
+		// One the write posture held runs once the posture admits it: a
+		// change of writes wakes it before its recheck.
+		lifted := wake.After(now) && runner.PostureLifted(ctx, row)
+		if wake.After(now) && !lifted {
 			delay = wake.Sub(now)
 			return nil
 		}
 		switch row.Status {
 		case intents.StatusPending, intents.StatusFailedRetryable:
-			row, err = runner.ExecuteDueByID(ctx, row.ID)
+			if lifted {
+				row, err = runner.ExecuteNowByID(ctx, row.ID)
+			} else {
+				row, err = runner.ExecuteDueByID(ctx, row.ID)
+			}
 		case intents.StatusUnknownNeedsVerify:
 			row, err = runner.VerifyByID(ctx, row.ID)
 		case intents.StatusInFlight:

@@ -60,8 +60,17 @@ func GateExecution(ctx context.Context, mode ModeView, merchantID uuid.UUID, ori
 		return true, fmt.Sprintf("unknown intent origin %q", origin)
 	}
 	p := mode.Posture(ctx, merchantID)
-	if p.ReadOnly() || p.Limited() && origin == OriginSystem {
-		return true, "write posture " + p.Mode.String() + ": " + p.Reason
+	if postureHolds(p, origin) {
+		return true, postureHoldPrefix + p.Mode.String() + ": " + p.Reason
 	}
 	return false, ""
+}
+
+// postureHoldPrefix begins every reason the write posture holds an operation
+// for, as its last failure reason records it.
+const postureHoldPrefix = "write posture "
+
+// postureHolds: readonly holds every write, limited the system's own.
+func postureHolds(p controls.Posture, origin Origin) bool {
+	return p.ReadOnly() || p.Limited() && origin == OriginSystem
 }

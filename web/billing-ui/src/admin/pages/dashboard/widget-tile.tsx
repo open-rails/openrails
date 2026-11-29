@@ -1,7 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 // One dashboard tile: runs its saved query (POST /v1/metrics/query) under
-// the page's view, renders the viz, and offers refresh / edit / delete. A kpi
+// the page's view, renders the viz, and offers edit / delete. A kpi
 // also runs its sparkline; a heading is a section title. Count widgets
 // deep-link to the matching admin list.
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -11,7 +11,6 @@ import {
   DragDropVerticalIcon,
   MoreVerticalIcon,
   PencilIcon,
-  Refresh01Icon,
 } from "@hugeicons/core-free-icons"
 import { Link } from "#orck/admin/router"
 import { useQuery } from "@tanstack/react-query"
@@ -142,9 +141,7 @@ function QueryTile({
   const {
     data,
     isPending: loading,
-    isFetching,
     error,
-    refetch,
   } = useQuery({ ...adminQueries.widgetMetrics(query), enabled: !empty })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
@@ -172,11 +169,6 @@ function QueryTile({
       <Toolbar
         editable={editable}
         link={link}
-        fetching={isFetching}
-        onRefresh={() => {
-          void refetch()
-          if (widget.viz === "kpi") void spark.refetch()
-        }}
         onEdit={onEdit}
         onDelete={onDelete}
       />
@@ -225,15 +217,11 @@ function QueryTile({
 function Toolbar({
   editable,
   link,
-  fetching,
-  onRefresh,
   onEdit,
   onDelete,
 }: {
   editable: boolean
   link?: string | null
-  fetching?: boolean
-  onRefresh?: () => void
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -256,21 +244,6 @@ function Toolbar({
         >
           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
         </Link>
-      ) : null}
-      {onRefresh ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-6"
-          onClick={onRefresh}
-          title={adminText("Refresh")}
-          aria-label={adminText("Refresh widget")}
-        >
-          <HugeiconsIcon
-            icon={Refresh01Icon}
-            className={cn("size-3.5", fetching && "animate-spin")}
-          />
-        </Button>
       ) : null}
       {editable && (
         <DropdownMenu>

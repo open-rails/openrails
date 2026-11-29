@@ -4758,6 +4758,16 @@
       "name": "An unresolved undeclared account alerts its operator once: later billing passes alert it no more and its finding stays open"
     },
     {
+      "id": "OR-J06-S97",
+      "journey": "J06",
+      "name": "An operation a readonly merchant's writes hold waits for them without a retry, its wakes and the overdue scan leave it as it is, the merchant logs once, and raising the writes to full or limited runs it, a merchant with no controls of its own included"
+    },
+    {
+      "id": "OR-J06-S98",
+      "journey": "J06",
+      "name": "Arming a copy of the billing book runs the operation the copy held"
+    },
+    {
       "id": "OR-J08-S72",
       "journey": "J08",
       "name": "A merchant invoice never expires: well past 30 days it is open, has no expiry and its customer pays it"

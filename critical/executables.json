@@ -3058,6 +3058,15 @@
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"
     ],
+    "OR-J06-S97": [
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/full",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/limited",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/as-created"
+    ],
+    "OR-J06-S98": [
+      "TestMerchantControls/OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held"
+    ],
     "OR-J08-S72": [
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
     ],
