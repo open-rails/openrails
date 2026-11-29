@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
@@ -177,6 +178,20 @@ func TestImportUnknowns(t *testing.T) {
 			"no subscription holds it")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND amount = 5000000 AND customer_id = $3", elsewhere.TransactionID, m.customer.UUID()),
 			"it is the customer's payment, at NMI's amount")
+
+		// A later book names another customer's charge: that ref alone is
+		// refused. Its card, undated by the source, is dated when OpenRails
+		// recorded it, not by the book's as_of.
+		stranger, card := billing.CustomerID(uuid.New()), c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		asOf := c.now.Add(-48 * time.Hour)
+		res = c.importBook(t, billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: stranger}},
+			PaymentMethods:  []billing.DeclaredPaymentMethod{{Customer: stranger, Rail: "nmi", RailCustomerRef: card, RailMethodRef: c.p.core.Vault(card).BillingID}},
+			TransactionRefs: []billing.DeclaredTransactionRef{{SourceID: "stolen", Customer: stranger, TransactionID: renewal.TransactionID}}})
+		require.Equal(t, []string{"stolen"}, res.Blocked)
+		require.Equal(t, "the transaction is already another customer's", res.Reasons["stolen"])
+		require.Len(t, c.findings(t, "life.import.transaction_ref_refused"), 1)
+		require.Equal(t, 1, c.count(t, "payment_methods", "rail_customer_ref = $2 AND customer_id = $3 AND created_at > $4", card, stranger.UUID(), asOf),
+			"the rest of the book lands")
 	})
 
 	t.Run("OR-J15-S91/a-mandate-cites-the-agreement-a-book-names-only-once-nmi-confirms-it-stored-the-card", func(t *testing.T) {
