@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -137,12 +136,12 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		qx := txdb.Qx(ctx)
 		q := txdb.Gen(ctx)
 
-		// Lifecycle clock pinned at AsOf so re-runs are deterministic. The
-		// service and deferred-delete scheduler share this transaction so no
-		// write partially commits.
+		// Lifecycle clock pinned at AsOf so re-runs are deterministic. An
+		// import sends no provider write: an end its lifecycle would stop at
+		// the provider is the source's claim, read before anything is decided.
 		lc := subscriptions.NewSubscriptionLifecycleService(txdb, nil, nil, nil, nil, nil, clockwork.NewFakeClockAt(asOf))
-		deferDelete := intents.NewProviderCancelScheduler(txdb, nil, intents.OriginAdmin, "billing-import terminal cancel, remote may be alive")
-		lc.SetProviderCancelScheduler(deferDelete)
+		claims := reconcile.NewEndClaims(txdb, asOf)
+		lc.SetProviderCancelScheduler(claims)
 
 		// Every provider-bound row carries a PSP: its own ref, else the book
 		// default.
@@ -443,7 +442,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			facts = append(facts, f)
 		}
 
-		outcomes, err := reconcile.ImportDeclaredSubscriptions(ctx, logger, txdb, lc, deferDelete, merchantID.UUID(), facts, txns, reconcile.DeclaredCoverage{
+		outcomes, err := reconcile.ImportDeclaredSubscriptions(ctx, logger, txdb, lc, claims, merchantID.UUID(), facts, txns, reconcile.DeclaredCoverage{
 			SubscriptionsExhaustive: opts.Book.SubscriptionsExhaustive,
 			ExpectedSubscriptions:   opts.Book.ExpectedSubscriptions,
 		}, asOf, history, authority, effects)

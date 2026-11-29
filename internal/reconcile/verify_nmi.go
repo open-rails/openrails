@@ -44,10 +44,8 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 }
 
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
-	ids := make([]string, 0, len(subs))
 	var since time.Time
 	for _, s := range subs {
-		ids = append(ids, s.RailSubscriptionID)
 		if s.CurrentPeriodEndsAt != nil {
 			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
 			if since.IsZero() || at.Before(since) {
@@ -55,24 +53,41 @@ func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			}
 		}
 	}
+	snaps, errs := readNMISchedules(ctx, database, client, subs, since, now)
+	if snaps == nil {
+		return errs
+	}
+	return errors.Join(errs, applyVerified(ctx, database, lc, ProviderNMI, psp, subs, snaps, now, client))
+}
+
+// readNMISchedules reads up to nmi.MaxQueryIDs schedules: one recurring
+// report and, from since, one transaction query, plus a v5 read only for a
+// schedule the report no longer lists. Each read row gets its snapshot; a
+// schedule NMI ended has an empty roster. A nil map is a batch read that
+// failed.
+func readNMISchedules(ctx context.Context, database *db.DB, client *nmi.NMIClient, subs []*models.Subscription, since, now time.Time) (map[uuid.UUID]*RemoteSnapshot, error) {
+	ids := make([]string, 0, len(subs))
+	for _, s := range subs {
+		ids = append(ids, s.RailSubscriptionID)
+	}
 	records, err := client.ReadSchedules(ctx, ids)
 	if err != nil {
-		return fmt.Errorf("nmi recurring report: %w", err)
+		return nil, fmt.Errorf("nmi recurring report: %w", err)
 	}
 	var sales []nmi.ScheduleSale
 	if !since.IsZero() {
 		if sales, err = client.SalesForSchedules(ctx, ids, since); err != nil {
-			return fmt.Errorf("nmi transaction query: %w", err)
+			return nil, fmt.Errorf("nmi transaction query: %w", err)
 		}
 	}
 	vaults, err := vaultsOf(ctx, database, subs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	a := newAttribution(subs, vaults, records)
 	for _, sale := range sales {
 		if err := a.add(sale); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -116,7 +131,7 @@ func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		}
 		snaps[sub.ID] = snap
 	}
-	return errors.Join(errs, applyVerified(ctx, database, lc, ProviderNMI, psp, subs, snaps, now, client))
+	return snaps, errs
 }
 
 // applyVerified decides every read row of one PSP, passes the batch's

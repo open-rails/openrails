@@ -147,6 +147,14 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			at = now
 		}
 		switch {
+		case d.RemoteGone && d.Declared:
+			// A host's book saying it ended is no provider's word: a lapse,
+			// which a later charge restores.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: true}
+			if d.KeepsPaidTime && d.PaidThrough != nil {
+				ev.PaidThrough = d.PaidThrough.UTC()
+			}
+			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
 			// CCBill's own end is a lapse, as its cancel and expiration
 			// webhooks read it: its reactivation or next rebill restores it.
