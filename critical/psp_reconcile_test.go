@@ -391,7 +391,7 @@ func TestPSPReconcile(t *testing.T) {
 		carol := authtest.NewUser(t, iw.auth)
 		res := iw.hostBook(t, start.Add(24*time.Hour),
 			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["current19"].ID, Rail: "nmi", RailSubscriptionID: schedule,
-				StartedAt: start, PaidThrough: &older, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: older}})
+				StartedAt: start, PaidThrough: &older, End: declaredEnd("user_canceled", &older, older, false)})
 		require.Equal(t, []string{"legacy-alice"}, res.Skipped)
 		require.Equal(t, "provider_authority", res.Reasons["legacy-alice"])
 		require.Equal(t, before, iw.book(t), "a host book never rewrites a provider row: row, schedule, charges and access")
@@ -411,7 +411,7 @@ func TestPSPReconcile(t *testing.T) {
 		iw.nmiNotice(t, "evt_carol", "7000001")
 		require.Eventually(t, func() bool { return iw.held(t, "7000001").Authority == "provider" }, 30*time.Second, 50*time.Millisecond)
 		res = iw.hostBook(t, iw.clock.Now(), billing.DeclaredSubscription{SourceID: "legacy-carol", Customer: customerOf(carol), Price: prices["current19"].ID, Rail: "nmi",
-			RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &older, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: older}})
+			RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &older, End: declaredEnd("user_canceled", &older, older, false)})
 		require.Equal(t, "provider_authority", res.Reasons["legacy-carol"])
 		require.Equal(t, "active", iw.held(t, "7000001").Status)
 	})
@@ -834,7 +834,7 @@ func TestPSPReconcile(t *testing.T) {
 		_, err = iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers: []billing.DeclaredCustomer{{Customer: customers["dave"]}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-dave", Customer: customers["dave"], Price: price.ID, Rail: "stripe", RailSubscriptionID: subs["dave"],
-				StartedAt: start, PaidThrough: &paid, Cancel: billing.CancelEvidence{Kind: "chargeback", At: disputed}}}})
+				StartedAt: start, PaidThrough: &paid, End: declaredEnd("chargeback", &paid, disputed, false)}}})
 		require.NoError(t, err)
 		since := start.Add(-24 * time.Hour)
 		iw.apply(t, iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since}).ID)

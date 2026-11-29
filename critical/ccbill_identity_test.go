@@ -336,12 +336,12 @@ func TestCCBillIdentity(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		due := now.Add(-time.Hour)
 		sub, sale := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
-		sub.Cancel = billing.CancelEvidence{Kind: "provider_terminated", At: due}
+		sub.End = declaredEnd("unknown", sub.PaidThrough, due, false)
 		importLegacyCCBill(t, a.alpha, now)(sub, sale)
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
 		require.NotNil(t, ended.CancelType)
-		require.Equal(t, "expired", *ended.CancelType, "a host's book is no provider: its terminated end is a failed rebill")
+		require.Equal(t, "unknown", *ended.CancelType, "a host's book is no provider: an end it gives no reason for is unknown")
 		// CCBill renews it: the end was the source's word, and the charge revives it.
 		next := due.Add(720 * time.Hour)
 		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider, "transactionId": "0912233445566778801",
@@ -553,7 +553,7 @@ func TestCCBillIdentity(t *testing.T) {
 		due := now.Add(-time.Hour)
 		// Alice canceled; Carol's end is a chargeback.
 		provided, sale := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
-		provided.Cancel = billing.CancelEvidence{Kind: "user_canceled", At: due}
+		provided.End = declaredEnd("user_canceled", provided.PaidThrough, due, false)
 		land := importLegacyCCBill(t, a.alpha, now)
 		land(provided, sale)
 		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))

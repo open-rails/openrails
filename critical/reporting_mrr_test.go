@@ -261,8 +261,8 @@ func recurringMeasures(t *testing.T) {
 			byType[when+" "+fmt.Sprint(row["churn_type"])] = fraction(t, row["subscriber_churn_rate"])
 		}
 	}
-	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0,
-		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0}, byType)
+	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0, bucket(2) + " unknown": 0,
+		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0, bucket(3) + " unknown": 0}, byType)
 
 	// Churn is the period's own, read monthly at any grain: the day Alice
 	// charged back lost half its base, a monthly rate of 1 - 0.5^(days in

@@ -4810,7 +4810,7 @@
     {
       "id": "OR-J15-S84",
       "journey": "J15",
-      "name": "A host book's terminated end lands expired, not provider, with an end claim keeping what the source said; a customer's cancel keeps its kind; the import queues no provider write"
+      "name": "A host book's end of no recorded reason lands unknown, not provider, with an end claim keeping what the source said; a customer's cancel keeps its kind; the import queues no provider write"
     },
     {
       "id": "OR-J15-S85",
@@ -4820,7 +4820,32 @@
     {
       "id": "OR-J15-S86",
       "journey": "J15",
-      "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends expired, and finishes the actions that waited only for those deletes"
+      "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends unknown, and finishes the actions that waited only for those deletes"
+    },
+    {
+      "id": "OR-J15-S87",
+      "journey": "J15",
+      "name": "An imported end its source gave no reason for lands canceled with cancel type unknown, no cancel date and its own end date, and its churn is unknown, not involuntary; a cancel dated after the book's as_of, or after the end it would have caused, is refused"
+    },
+    {
+      "id": "OR-J15-S88",
+      "journey": "J15",
+      "name": "An imported end of unknown reason on an NMI schedule the source says is dead is read for its reason without holding the product; NMI's declines before the end make it a failed payment (expired) and its churn involuntary"
+    },
+    {
+      "id": "OR-J15-S89",
+      "journey": "J15",
+      "name": "An imported live NMI subscription whose paid-through no declared payment covers lands unverified with its access kept; the verifier's read of NMI corrects its period to what NMI's payments cover, confirms it from that payment and tells the merchant with a finding"
+    },
+    {
+      "id": "OR-J15-S90",
+      "journey": "J15",
+      "name": "A charge an import knows only by id and customer is read from NMI: its amount is NMI's, it lands on the customer's schedule whose order id it carries, and an approved charge no subscription holds is the customer's payment"
+    },
+    {
+      "id": "OR-J15-S91",
+      "journey": "J15",
+      "name": "An imported NMI schedule's mandate cites the agreement the book names only once NMI's record shows it was an approved sale on the card that NMI's recurring engine did not make; a renewal named as the agreement stays uncited with a finding"
     },
     {
       "id": "OR-J16-S73",

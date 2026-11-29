@@ -73,7 +73,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 				for i, customer := range members {
 					sub := b.live(customer, schedule(i))
 					if i < canceled {
-						sub.AcceptedSchedule, sub.Cancel = nil, billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Minute)}
+						sub.AcceptedSchedule, sub.End = nil, declaredEnd("user_canceled", sub.PaidThrough, asOf.Add(-time.Minute), false)
 					}
 					out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 					out.Subscriptions = append(out.Subscriptions, sub)
@@ -458,7 +458,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		book := b.owed(asOf, 1, "owed")
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: holder})
 		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "holder-earlier", Customer: holder, Price: b.price, Rail: "nmi",
-			RailSubscriptionID: "holder-earlier", StartedAt: b.started, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Hour), ScheduleLive: true}})
+			RailSubscriptionID: "holder-earlier", StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
 		res, err := b.a.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err, "one held product fails no book")
 		require.Equal(t, []string{"owed-00"}, res.Imported)
@@ -534,7 +534,7 @@ func (b *nmiBook) owed(asOf time.Time, n int, prefix string) billing.DeclaredBil
 		ref := fmt.Sprintf("%s-%02d", prefix, i)
 		out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 		out.Subscriptions = append(out.Subscriptions, billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: b.price, Rail: "nmi",
-			RailSubscriptionID: ref, StartedAt: b.started, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Hour), ScheduleLive: true}})
+			RailSubscriptionID: ref, StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
 	}
 	return out
 }

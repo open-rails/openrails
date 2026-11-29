@@ -3110,13 +3110,28 @@
       "TestEndClaims/OR-J15-S83/a-claimed-end-nmi-no-longer-holds-needs-nothing"
     ],
     "OR-J15-S84": [
-      "TestEndClaims/OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim"
+      "TestEndClaims/OR-J15-S84/a-host-books-end-of-no-recorded-reason-lands-unknown-with-its-claim"
     ],
     "OR-J15-S85": [
       "TestNMIScheduleEnds/OR-J15-S85/an-end-on-a-stale-record-waits-for-a-read-of-the-provider"
     ],
     "OR-J15-S86": [
       "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
+    ],
+    "OR-J15-S87": [
+      "TestImportUnknowns/OR-J15-S87/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown"
+    ],
+    "OR-J15-S88": [
+      "TestImportUnknowns/OR-J15-S88/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment"
+    ],
+    "OR-J15-S89": [
+      "TestImportUnknowns/OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it"
+    ],
+    "OR-J15-S90": [
+      "TestImportUnknowns/OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-its-order-names"
+    ],
+    "OR-J15-S91": [
+      "TestImportUnknowns/OR-J15-S91/a-mandate-cites-the-agreement-a-book-names-only-once-nmi-confirms-it-stored-the-card"
     ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
