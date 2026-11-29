@@ -122,11 +122,11 @@ const (
 // book's charges are all in recoverable scope by declaration.
 const declaredImportLookback = 200 * 365 * 24 * time.Hour
 
-// DeclaredCoverage is the importer's absence claim plus its typed
-// confirmation. SubscriptionsExhaustive says "this call is the merchant's
-// entire book": every local subscription not in the batch is canceled, so a
-// batching importer that forgets to clear it cancels everything it did not
-// send. A count tells the two apart where a boolean cannot.
+// DeclaredCoverage is the importer's claim to cover the whole book plus its
+// typed confirmation. SubscriptionsExhaustive says "this call is the
+// merchant's entire book", which a count must confirm, so a batching
+// importer that forgets to clear it is refused. A subscription the batch
+// omits is not visited: no absence cancels anything.
 type DeclaredCoverage struct {
 	SubscriptionsExhaustive bool
 	// ExpectedSubscriptions is required when SubscriptionsExhaustive. It must
@@ -139,13 +139,13 @@ func (c DeclaredCoverage) validate(got int) error {
 		return nil
 	}
 	if got == 0 {
-		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book with zero subscriptions — that is an absence proof that would cancel every local subscription for this merchant. Send the book, or declare it non-exhaustive")
+		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book with zero subscriptions: it claims the merchant has none. Send the book, or declare it non-exhaustive")
 	}
 	if c.ExpectedSubscriptions == nil {
-		return fmt.Errorf("declared import: an EXHAUSTIVE book must declare expected_subscriptions (it cancels every local subscription it omits). This call carries %d", got)
+		return fmt.Errorf("declared import: an EXHAUSTIVE book must declare expected_subscriptions to confirm it is the whole book. This call carries %d", got)
 	}
 	if *c.ExpectedSubscriptions != got {
-		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book — expected_subscriptions says %d but the call carries %d. A partial batch declared exhaustive cancels every subscription it omits", *c.ExpectedSubscriptions, got)
+		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book: expected_subscriptions says %d but the call carries %d, so it is not the whole book", *c.ExpectedSubscriptions, got)
 	}
 	return nil
 }
@@ -359,6 +359,10 @@ func ImportDeclaredSubscriptions(
 			}
 			if currency := moneyutil.NormalizeCurrency(string(schedule.Currency)); currency != price.Currency {
 				block(fmt.Sprintf("accepted_schedule is in %s; its price is in %s", currency, price.Currency))
+				continue
+			}
+			if schedule.Quantity != nil && schedule.Amount%int64(*schedule.Quantity) != 0 {
+				block("accepted_schedule's amount is no whole amount per seat of its quantity")
 				continue
 			}
 		}

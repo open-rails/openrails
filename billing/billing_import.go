@@ -17,8 +17,8 @@ type DeclaredBilling struct {
 	// never wall-clock, so the same book classifies identically whenever it runs.
 	AsOf time.Time `json:"as_of"`
 	// SubscriptionsExhaustive declares that this call covers the merchant's
-	// ENTIRE subscription book, so every local subscription it omits is
-	// canceled. It must be false for batched imports.
+	// entire subscription book. It is checked against ExpectedSubscriptions;
+	// a subscription the book omits is not visited, never canceled.
 	SubscriptionsExhaustive bool `json:"subscriptions_exhaustive,omitempty"`
 	// ExpectedSubscriptions is the typed confirmation required alongside
 	// SubscriptionsExhaustive; a mismatch refuses the whole import.

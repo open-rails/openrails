@@ -344,7 +344,8 @@ func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 	if err := settleRunway(ctx, database, lc, sub, &claim, snap, now); err != nil {
 		return err
 	}
-	if claim.Kind == EndClaimUnknown && len(paid) == 0 {
+	if claim.Kind == EndClaimUnknown && len(paid) == 0 && !present {
+		// Only a schedule NMI's record shows deleted ended for its declines.
 		if err := recoverClaimedReason(ctx, database, sub, claim, snap); err != nil {
 			return err
 		}

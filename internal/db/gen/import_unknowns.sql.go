@@ -166,7 +166,8 @@ func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCanc
 const recoverEndReason = `-- name: RecoverEndReason :execrows
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,
-    canceled_at = COALESCE(canceled_at, LEAST($2::timestamptz, ended_at)),
+    canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
+    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || 'reason recovered from the provider''s declines',
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND cancel_type = 'unknown'
 `

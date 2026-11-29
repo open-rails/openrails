@@ -76,3 +76,7 @@ $$;
 DROP TRIGGER trg_subscriptions_track_mrr ON billing.subscriptions;
 CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, end_known ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr();
+
+-- A transaction known by id belongs to the subscription its provider's
+-- record ties it to, before the one its book names.
+COMMENT ON COLUMN billing.provider_charge_attributions.subscription_id IS 'The subscription the charge belongs to: the one its provider''s record ties it to, else the one its book declared; NULL when neither does (it is recorded as the customer''s payment).';
