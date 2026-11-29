@@ -70,6 +70,10 @@ type ProviderCancelScheduler interface {
 	ScheduleProviderCancel(ctx context.Context, sub *models.Subscription, now time.Time) error
 	ScheduleNMIDelete(ctx context.Context, userID string, subscriptionID uuid.UUID, runAt time.Time) error
 	CancelNMIDelete(ctx context.Context, userID string, subscriptionID uuid.UUID) error
+	// HoldNMISchedule queues the pause (paused) or resume of sub's NMI
+	// schedule, anchor naming the failure or charge that wants it: a card the
+	// customer must replace is not charged again by NMI.
+	HoldNMISchedule(ctx context.Context, sub *models.Subscription, paused bool, anchor string, now time.Time) error
 	WithTx(tx pgx.Tx) ProviderCancelScheduler
 }
 

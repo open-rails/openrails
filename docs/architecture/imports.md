@@ -80,7 +80,8 @@ An unheld live NMI schedule seen by webhook lands through
    before the first accepted cycle), purchases, historical payments.
 
 Explicit cancel evidence is written as settled history; a subscription without
-it lands `unverified` and the decider resolves it at `as_of`.
+it lands `unverified` and the decider resolves it at `as_of`. A host's book is no provider: its `provider_terminated` end lands `expired` (a failed rebill); only a PSP import, which read the provider, lands `provider`.
+An end whose schedule may still bill (`schedule_live`, or a decline that spends dunning) is an end claim (`subscription_end_claims`), its product held. Once the PSP can be read, its catch-up reads each claimed NMI schedule: approved charges after the claimed end make the subscription live again with `life.import.end_contradicted`; a schedule with no approved charge a dunning window past the end is a `cancel_provider_schedule` proposal a person approves; a schedule NMI no longer holds frees the product.
 `subscriptions_exhaustive` cancels every omitted row and needs
 `expected_subscriptions` to equal the count. A live NMI schedule with no
 recurring anchor stays provider-collected (`life.import.no_recurring_anchor`).
@@ -109,12 +110,11 @@ Tables owned: `psp_imports`, `psp_import_records`, `psp_import_basis`,
 ### 1. Exactly-once provider calls
 
 A PSP import and an adoption only read; a billing-book import calls no
-provider. Its one provider effect, a declared cancel whose schedule may be live,
-is a `provider_intents` row enqueued in the book's transaction
-(`intents.NewProviderCancelScheduler`).
+provider and queues no provider write: its lifecycle's provider-cancel scheduler is `reconcile.EndClaims`, which records the end claim instead.
 
 Checks:
 - `internal/pspimport/pull.go` sets `ReadOnly` on the NMI and DataLink clients and reads Stripe through `ReadOnlyClient`.
+- OR-J15-S81 to S84: a claimed end NMI still charges lands live, one it holds without a charge is a proposal sent only once a person approves, one it no longer holds needs nothing, and a host book's terminated end lands `expired`; OR-J15-S86: the upgrade supersedes the deletes earlier imports queued and claims their ends.
 - Every `TestPSPImport` case asserts the `stripemock` and `ccbillmock` fakes record no `Mutations` and NMI saw no write; OR-J38-S35 asserts the same for an applied correction.
 
 ### 2. Agreement with providers

@@ -224,6 +224,8 @@ through `host-four`; these are placeholders, not customer or repository names.
   caches (FX rates) live in Redis, or in process memory without Redis; never in Postgres.
   Several instances need Redis. Destructive-command admissions and holds are the
   deliberate exception (`DestructiveActionLimitsConfig`'s doc).
+- The Redis-protocol store is called Redis everywhere (service names, docs, messages),
+  whichever compatible server runs it; only the image reference names the server.
 
 ## Layer altitude
 - A layer earns its existence by doing work at its own altitude. Modules talk to sqlc `gen`

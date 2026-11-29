@@ -3,11 +3,9 @@ package reconcile
 import (
 	"context"
 	"sort"
-	"strings"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -47,10 +45,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if amount == 0 && sub.Price != nil && money.NormalizeCurrency(sub.Price.Currency) == currency {
 			amount = sub.Price.Amount
 		}
-		answer := t.Answer
-		if answer.Rail == "" {
-			answer = decline.Evidence{Code: strings.TrimSpace(t.DeclineCode), Text: t.DeclineReason}
-		}
+		answer := t.Evidence("")
 		charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
 		if err != nil {
 			return err

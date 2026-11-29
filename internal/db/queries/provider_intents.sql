@@ -255,6 +255,35 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
   AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND intent_type <> 'subscription_collection';
 
+-- An operator's cancel: a page of the merchant's live intents its filter
+-- names, after the id cursor. The filters combine; a null one is any.
+-- name: ListProviderIntentsForCancel :many
+SELECT * FROM billing.provider_intents
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND (sqlc.narg(ids)::uuid[] IS NULL OR id = ANY(sqlc.narg(ids)::uuid[]))
+  AND (sqlc.narg(intent_type)::text IS NULL OR intent_type = sqlc.narg(intent_type)::text)
+  AND (sqlc.narg(origin_reason)::text IS NULL OR origin_reason = sqlc.narg(origin_reason)::text)
+  AND (sqlc.narg(rail)::text IS NULL OR rail = sqlc.narg(rail)::text)
+  AND id > sqlc.arg(after_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- An operator's cancel of intents that are not executing and never reached
+-- their provider: pending or failed_retryable, no submission fence, never a
+-- collection.
+-- name: CancelProviderIntents :many
+UPDATE billing.provider_intents
+SET status = 'superseded',
+    last_failure_reason = sqlc.arg(reason)::text,
+    lease_expires_at = NULL,
+    updated_at = now()
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
+  AND status IN ('pending', 'failed_retryable')
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
+  AND intent_type <> 'subscription_collection'
+RETURNING *;
+
 -- Supersedes every live intent of one type for one subscription (e.g. a
 -- resume superseding the pending deferred delete). in_flight rows are left to
 -- their executor: its per-type relevance check re-verifies before acting, so

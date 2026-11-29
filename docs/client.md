@@ -276,6 +276,9 @@ behind it (`ListDisputePrograms` says whether any dispute was reported).
 
 Each NMI decline costs a fee; OpenRails retries renewals sparsely. A legacy NMI
 schedule keeps billing at NMI; OpenRails mirrors it and retries its declines.
+NMI files many declines under a catch-all code (200, 260, 300) and says what they mean only in the response text; OpenRails reads it, so an issuer that refuses your merchant category ("Issuer Declined MCC") or a stolen card is not retried.
+
+An expired or reissued card waits for a new one. NMI's Automatic Card Updater can supply it, but it is a paid add-on your reseller (ISO) enables on the gateway; ask them to enable it, then in the merchant portal (Options, Settings, Transaction Options, Automatic Card Updater) tick both the Customer Vault and "All Active Recurring Subscriptions": without the latter the updater never touches a schedule. Subscribe the webhook to the three `acu.summary` events above. It runs on its own schedule (monthly by default), not on a decline: when its summary names a card, OpenRails reads the vault, and a subscription waiting on that card resumes on the new one. A closed account or "contact customer" result asks the customer for another card and never cancels. NMI pauses that schedule; once its renewal goes uncharged, the subscription waits for another card (`awaiting_method`), as after a decline that needs one. NMI's API reports no updater setting: its Query API (`report_type=account_updater`) lists vault records the updater changed, which shows that it ran, not that it is enabled, so confirm the settings with your reseller.
 
 ### Stripe
 
@@ -1059,6 +1062,8 @@ Payment health findings stay open while their condition holds:
 A proposal whose basis moved is superseded; one that ends access waits for the
 merchant's destructive actions to be armed ([standalone.md](standalone.md#merchant-controls)).
 
+`CancelProviderIntents` cancels the merchant's queued provider operations that never ran: those its `IDs`, `Type` and `OriginReason` name together, pending or waiting to retry. Each becomes `superseded` with who and why in the operations history; one in flight, unknown or past its submission is left and returned in `Skipped`. `DryRun` reports what it would cancel. Only a person, or the in-process host, cancels ([standalone.md](standalone.md#provider-intents)).
+
 ## Metrics
 
 | Method | Use it to |
@@ -1079,7 +1084,7 @@ return shop.QueryMetrics(ctx, billing.QueryMetricsParams{
 
 A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
 
-Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. `CompleteThrough` is the earliest such instant; when every PSP with data is stale, `KnownThrough` is what the data is as of. A stale PSP with data and no known-through (`Freshness` entry with a nil `KnownThrough`) dates neither: the whole range is incomplete for it. In a time series, `cash` and `payments` buckets after it are null (unknown, never zero), a renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
+Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. A figure or a series point summing several PSPs is known only through the earliest known-through of the stale PSPs holding records in the range that it sums (under the `psp` and `rail` filters, and its row's own `psp` or `rail`); a PSP with none there does not hold it back. A series reads null past it, never zero nor carried forward; a figure with no time is its last known value, read at it, and `KnownThrough` dates the result. Any range may be asked for. A stale PSP with no known-through leaves what it sums unknown throughout. A renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
 
 An unknown measure or a bad combination is a `400` naming what is wrong and what is allowed, so a caller (an agent included) can correct itself.
 

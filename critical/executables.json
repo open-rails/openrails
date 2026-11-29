@@ -461,6 +461,9 @@
       "TestRefundRecovery/OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership/full-refund",
       "TestRefundRecovery/OR-J20-S09/a-full-dashboard-refund-ends-the-nmi-engine-membership/partial-refund"
     ],
+    "OR-J20-S10": [
+      "TestRefundRecovery/OR-J20-S10/a-late-nmi-void-revokes-only-the-period-its-sale-paid-for"
+    ],
     "OR-J20-S05": [
       "TestCCBillRefunds/OR-J20-S05/each-partial-refund-of-a-sale-is-booked-once"
     ],
@@ -1188,6 +1191,24 @@
     "OR-J22-S51": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S51/a-refused-refund-gives-its-credit-back"
     ],
+    "OR-J22-S52": [
+      "TestMixedInvoiceCreditRefunds/OR-J22-S52/a-refund-refused-after-its-lot-lapsed-expires-what-it-gives-back"
+    ],
+    "OR-J22-S53": [
+      "TestCreditExpiry/OR-J22-S53/a-reinstated-lapsing-lot-still-expires"
+    ],
+    "OR-J22-S54": [
+      "TestCredits/OR-J22-S54/a-grant-that-has-already-expired-or-overflows-is-refused"
+    ],
+    "OR-J22-S55": [
+      "TestMixedInvoiceCreditRefunds/OR-J22-S55/a-refused-whole-pack-refund-of-an-arrears-customer-still-expires-at-its-lapse"
+    ],
+    "OR-J22-S56": [
+      "TestMixedInvoiceCreditRefunds/OR-J22-S56/a-refund-settling-for-less-than-it-withdrew-after-the-lapse-retires-the-difference"
+    ],
+    "OR-J22-S57": [
+      "TestMixedInvoiceCreditRefunds/OR-J22-S57/units-a-settled-refund-gives-back-to-an-arrears-customers-lot-still-expire-at-its-lapse"
+    ],
     "OR-J26-S54": [
       "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
     ],
@@ -1358,6 +1379,21 @@
     "OR-J12-S19": [
       "TestBillingFields/OR-J12-S19/hidden-billing-fields-are-not-required-and-never-sent"
     ],
+    "OR-J12-S20": [
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card",
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card/named-by-its-vault",
+      "TestNMIAccountUpdater/OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card/named-by-its-schedule"
+    ],
+    "OR-J12-S21": [
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels",
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/a-closed-account-named-by-its-vault-closes-the-card",
+      "TestNMIAccountUpdater/OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels/contact-customer-named-by-its-schedule-keeps-a-visa-card"
+    ],
+    "OR-J12-S22": [
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/closed-account",
+      "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/contact-customer"
+    ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
     ],
@@ -1391,7 +1427,7 @@
       "TestMerchantConsole/OR-J38-S85/console-dashboard-shows-merchant-units-at-their-scale"
     ],
     "OR-J38-S75": [
-      "TestCCBillIdentity/OR-J38-S75/an-end-the-provider-confirmed-is-not-revived-by-a-later-renewal"
+      "TestCCBillIdentity/OR-J38-S75/a-host-books-terminated-end-is-a-lapse-a-later-renewal-revives"
     ],
     "OR-J38-S79": [
       "TestCCBillIdentity/OR-J38-S79/a-ccbill-cancel-the-pull-lands-is-restored-by-its-rebill"
@@ -1545,6 +1581,9 @@
     ],
     "OR-J25-S43": [
       "TestBalanceLooks/OR-J25-S43/a-look-at-a-balance-without-pending-usage-needs-no-event-store"
+    ],
+    "OR-J25-S44": [
+      "TestBalanceLooks/OR-J25-S44/a-revocation-or-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired"
     ],
     "OR-J29-S37": [
       "TestDueWork/OR-J29-S37/an-operation-scheduled-ahead-is-not-stuck"
@@ -1707,6 +1746,9 @@
     ],
     "OR-J38-S47": [
       "TestProviderTime/OR-J38-S47/a-missed-ccbill-cancellation-read-on-a-paced-day-keeps-the-paid-period"
+    ],
+    "OR-J38-S48": [
+      "TestCCBillIdentity/OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books"
     ],
     "OR-J28-S11": [
       "TestProviderTime/OR-J28-S11/a-ccbill-account-another-merchant-declares-is-refused-before-a-probe"
@@ -2007,6 +2049,12 @@
     "OR-J43-S12": [
       "TestOperationsHistory/OR-J43-S12/a-price-migrations-source-archive-waits-for-the-catalog-lock"
     ],
+    "OR-J43-S14": [
+      "TestOperationsHistory/OR-J43-S14/the-operations-history-refuses-a-delete-retention-did-not-make"
+    ],
+    "OR-J43-S15": [
+      "TestIntentsCancel/OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran"
+    ],
     "OR-J43-S13": [
       "TestOperationsHistory/OR-J43-S13/a-parked-or-stale-claim-never-counts-as-sent"
     ],
@@ -2273,6 +2321,18 @@
     ],
     "OR-J45-S15": [
       "TestDeclineCauses/OR-J45-S15/a-new-card-is-not-held-to-the-old-cards-advice"
+    ],
+    "OR-J45-S16": [
+      "TestDeclineCauses/OR-J45-S16/an-nmi-renewal-declined-200-issuer-declined-mcc-is-not-retried-on-the-card"
+    ],
+    "OR-J45-S17": [
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-lost-card-waits-for-its-reissue",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-stolen-card-is-never-charged-again",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-bracketed-code-in-the-text-is-the-code",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-daily-limit-is-retried",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/openrails-retry-reads-its-own-decline-text",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/an-engine-renewal-reads-the-direct-post-text"
     ],
     "OR-J40-S01": [
       "TestBooks/OR-J40-S01/every-account-type-has-one-book-and-class-and-the-general-ledger-holds-money"
@@ -2819,6 +2879,9 @@
     "OR-J37-S74": [
       "TestSolanaPulls/OR-J37-S74/a-confirmed-pull-its-fork-drops-books-nothing-and-is-signed-again-only-after-its-blockhash-expires"
     ],
+    "OR-J37-S75": [
+      "TestSolanaContracts/OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages"
+    ],
     "OR-J38-S86": [
       "TestCCBillCallbackEvidence/OR-J38-S86/a-back-dated-rebill-callback-no-read-lists-is-raised-once-after-36-hours"
     ],
@@ -2937,7 +3000,7 @@
       "TestPSPImport/OR-J38-S98/nmi-plan-declared-terms-stand-in-until-nmi-answers"
     ],
     "OR-J34-S44": [
-      "TestDestructiveSafeguards/OR-J34-S44/an-owed-provider-stop-of-a-customer-holding-the-product-blocks-its-row-not-the-book"
+      "TestDestructiveSafeguards/OR-J34-S44/a-claimed-end-of-a-customer-holding-the-product-blocks-its-row-not-the-book"
     ],
     "OR-J25-S45": [
       "TestDailyPosting/OR-J25-S45/a-running-charge-posts-at-the-accounting-zones-midnight-on-the-days-receipt"
@@ -2971,6 +3034,9 @@
     "OR-J25-S49": [
       "TestLowBalanceAmounts/OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant"
     ],
+    "OR-J25-S50": [
+      "TestBalanceLooks/OR-J25-S50/a-revocation-that-empties-a-balance-with-a-running-charge-still-sends-the-host-balance-depleted"
+    ],
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"
     ],
@@ -3003,6 +3069,39 @@
     ],
     "OR-J42-S45": [
       "TestKnownThroughMetrics/OR-J42-S45/a-psp-with-data-and-no-known-through-reads-null-and-dates-no-figure"
+    ],
+    "OR-J15-S81": [
+      "TestEndClaims/OR-J15-S81/a-claimed-end-nmi-still-charges-lands-live"
+    ],
+    "OR-J15-S82": [
+      "TestEndClaims/OR-J15-S82/a-claimed-end-nmi-holds-without-a-charge-is-a-proposal-a-person-approves"
+    ],
+    "OR-J15-S83": [
+      "TestEndClaims/OR-J15-S83/a-claimed-end-nmi-no-longer-holds-needs-nothing"
+    ],
+    "OR-J15-S84": [
+      "TestEndClaims/OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim"
+    ],
+    "OR-J15-S85": [
+      "TestNMIScheduleEnds/OR-J15-S85/an-end-on-a-stale-record-waits-for-a-read-of-the-provider"
+    ],
+    "OR-J15-S86": [
+      "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
+    ],
+    "OR-J16-S73": [
+      "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
+    ],
+    "OR-J16-S74": [
+      "TestNMIScheduleEnds/OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule"
+    ],
+    "OR-J42-S46": [
+      "TestKnownThroughMetrics/OR-J42-S46/a-total-is-known-only-through-its-earliest-psp-and-a-figure-is-its-last-known-value"
+    ],
+    "OR-J42-S47": [
+      "TestKnownThroughMetrics/OR-J42-S47/with-every-psp-current-no-figure-is-dated-and-no-point-is-missing"
+    ],
+    "OR-J42-S48": [
+      "TestKnownThroughMetrics/OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing"
     ]
   }
 }

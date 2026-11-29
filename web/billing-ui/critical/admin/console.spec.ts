@@ -551,3 +551,23 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
     "active"
   )
 })
+
+test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
+  // nmi is known through 24 days ago, live through now. One note beside the
+  // range names nmi; charts draw what it has not told as missing, figures
+  // read as of its known-through, and no widget says "Incomplete".
+  await open(page, "/")
+  const note = page.locator("[data-freshness-note]")
+  await expect(note).toHaveCount(1)
+  await expect(note).toContainText("Out of date: nmi")
+  await expect(note).not.toContainText("live")
+  await expect(page.locator("[data-unknown-from]").first()).toBeVisible()
+  await expect(page.locator("[data-as-of]").first()).toContainText("As of ")
+  await expect(page.getByText(/Incomplete/)).toHaveCount(0)
+  await note.click()
+  const psp = page.locator('[data-psp="nmi"]')
+  await expect(psp).toContainText(": data through ")
+  await expect(psp).toContainText("imported, not connected")
+  await expect(psp).toContainText("MRR awaiting nmi")
+  await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
+})

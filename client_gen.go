@@ -512,8 +512,9 @@ func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.Customer
 // CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any
 // customers, all or none; the answer is in request order. Each item's
 // SourceID makes it idempotent per customer: an identical retry answers the
-// existing grant with Replayed set, one with a different amount, currency or
-// expiry refuses the batch with billing.ErrIdempotencyKeyReused.
+// existing grant with Replayed set, one with a different amount, currency,
+// expiry or funding source refuses the batch with
+// billing.ErrIdempotencyKeyReused.
 func (c *Client) CreateCreditGrants(ctx context.Context, items []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
 	var out billing.CreateCreditGrantBatchResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/credit-grants", body: billing.CreateCreditGrantBatchParams{Items: items}}, &out); err != nil {
@@ -1272,6 +1273,20 @@ func (c *Client) ListFindings(ctx context.Context, params billing.FindingListPar
 func (c *Client) GetFinding(ctx context.Context, id billing.FindingID) (*billing.Finding, error) {
 	var out billing.Finding
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/findings/{id}", args: []string{id.String()}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelProviderIntents cancels the merchant's queued provider operations
+// that never ran: those IDs, Type and OriginReason name together (at least
+// one), pending or waiting to retry. One in flight, unknown or past its
+// submission is left and reported as skipped. Each cancel records who and
+// why in the operations history; DryRun reports what would be canceled and
+// changes nothing. Only a person signed in, or the in-process host, cancels.
+func (c *Client) CancelProviderIntents(ctx context.Context, params billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error) {
+	var out billing.ProviderIntentCancelResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provider-intents/cancel", body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

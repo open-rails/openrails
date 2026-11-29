@@ -64,6 +64,7 @@ type Mock struct {
 	recent      []recentCharge
 	partials    map[string]string
 	issuers     map[string]string
+	texts       map[string]string
 
 	refusedSaves              int
 	declineValid              int
@@ -96,7 +97,7 @@ func NewUnstarted(opts Options) *Mock {
 		opts.Clock = time.Now
 	}
 	return &Mock{opts: opts, tokens: map[string]Card{}, issued: map[string]Card{}, numbers: map[string]*Card{}, vaults: map[string]*Vault{}, plans: map[string]*Plan{},
-		schedules: map[string]*Schedule{}, reads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}}
+		schedules: map[string]*Schedule{}, reads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}, texts: map[string]string{}}
 }
 
 // URL is the loopback gateway root: Deps.ProviderEndpoints.NMIGatewayURL.

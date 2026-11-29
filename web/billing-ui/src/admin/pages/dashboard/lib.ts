@@ -232,7 +232,7 @@ export function undatedPSPs(result: MetricsResult): string[] {
 // buckets render as-is; combos absent for a bucket fill 0 so stacks align.
 // A ratio with nothing to divide by is no data, not 0%: it stays null; so
 // does a value the server reports missing past a stale PSP's known-through,
-// or anywhere while one has none.
+// or anywhere while one it sums has none.
 export function pivotTimeSeries(
   result: MetricsResult,
   currency?: string
@@ -277,7 +277,7 @@ export function pivotTimeSeries(
       }
       const cell = row[m.index]
       const missing =
-        undated || (!!result.complete_through && t >= result.complete_through)
+        undated || (!!result.known_through && t >= result.known_through)
       const empty = m.unit === "ratio" || missing ? null : 0
       entry[item.key] = cell === null ? empty : Number(cell)
       entry[exactKey(item.key)] = cell ?? empty
