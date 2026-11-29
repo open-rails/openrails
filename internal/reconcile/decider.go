@@ -8,10 +8,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -79,6 +81,10 @@ type SubscriptionState struct {
 	// AdviceDeferred: the network's advice deferred the case to the next
 	// renewal, where the due pass ends it.
 	AdviceDeferred bool
+	// CardAdvice is the reason an updater gave for the card the subscription
+	// charges this period, closed account or contact cardholder ("" for
+	// none): NMI pauses a schedule on either.
+	CardAdvice billing.DeclineReason
 }
 
 // ChargeEvidence is the first-party billing evidence (billing.payments +
@@ -177,6 +183,10 @@ const (
 	// TransitionCancel: terminal, certainty only — provider-confirmed dead,
 	// a non-retryable decline, or dunning genuinely exhausted.
 	TransitionCancel
+	// TransitionAwaitMethod: an NMI schedule's renewal went uncharged after
+	// its updater closed or flagged the card, which pauses the schedule →
+	// awaiting_method, as a fix-card decline would.
+	TransitionAwaitMethod
 )
 
 func (k TransitionKind) String() string {
@@ -191,6 +201,8 @@ func (k TransitionKind) String() string {
 		return "park_unknown"
 	case TransitionCancel:
 		return "cancel"
+	case TransitionAwaitMethod:
+		return "await_method"
 	default:
 		return "none"
 	}
@@ -199,6 +211,8 @@ func (k TransitionKind) String() string {
 // Decision is one decider transition plus the evidence-derived side data.
 type Decision struct {
 	Kind TransitionKind
+	// CardAdvice is the updater's reason behind a TransitionAwaitMethod.
+	CardAdvice billing.DeclineReason
 	// NewPeriodEnd is the provider-confirmed next period end
 	// (TransitionRenew / TransitionAdoptPeriodEnd).
 	NewPeriodEnd *time.Time
@@ -219,6 +233,11 @@ type Decision struct {
 	// PaidThrough when the provider states it.
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
+	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
+	// provider states and its decision's date: a CCBill cancellation is its
+	// member's. "" and nil when it states none.
+	ProviderKind       lifecycle.CancelKind
+	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
 	// at or after the lapsed period end: successes become missing payments,
 	// declines are attempts. Populated whenever a snapshot was consulted,
@@ -254,6 +273,13 @@ type Decision struct {
 	// dunning evidence is a decline fact, and replayed history sends no
 	// customer notices.
 	Declared bool
+	// DeclaredKind is the reason a declared book recorded for the end it
+	// declares, "" for none.
+	DeclaredKind lifecycle.CancelKind
+	// ReadAt is when the provider read the decision rests on was made; zero
+	// for a declared book or first-party evidence, which rest on what
+	// OpenRails knows of the PSP.
+	ReadAt time.Time
 }
 
 // DunsDecline reports that OpenRails' dunning owns the retries after this
@@ -286,8 +312,28 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 // after this deployment's first pull of the merchant. Anything else parks as
 // `unknown` with access intact.
 func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWindow time.Duration) Decision {
-	d := decide(sub, ev, now, dunningWindow)
+	d := awaitAdvisedCard(sub, decide(sub, ev, now, dunningWindow), now)
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
+	if snap := ev.Snapshot; snap != nil && snap.Provider != ProviderDeclared {
+		d.ReadAt = snap.FetchedAt
+	}
+	return d
+}
+
+// awaitAdvisedCard reads an NMI schedule's uncharged renewal as its updater's
+// pause: past NMI's rebill deadline with no charge and no decline, a card the
+// updater closed or flagged waits for another card. A charge, a decline or
+// the provider's end decides as before.
+func awaitAdvisedCard(sub SubscriptionState, d Decision, now time.Time) Decision {
+	if sub.CardAdvice == "" || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.PeriodEnd == nil ||
+		now.Before(sub.PeriodEnd.Add(NMIRebillDeadline)) ||
+		sub.Status != string(models.StatusActive) && sub.Status != string(models.StatusUnverified) {
+		return d
+	}
+	switch {
+	case d.Kind == TransitionNone, d.Kind == TransitionParkUnknown, d.Kind == TransitionPastDue && d.Decline == nil:
+		return Decision{Kind: TransitionAwaitMethod, CardAdvice: sub.CardAdvice, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "updater_paused_schedule"}
+	}
 	return d
 }
 
@@ -549,7 +595,7 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 		// The decline attempt itself dates this cancel: on an imported book it
 		// can be years older than anything this deployment observed.
 		d := Decision{Kind: TransitionCancel, RemoteGone: remoteGone, EvidenceAt: declineTxn.OccurredAt, Reason: "declined_renewal_beyond_window"}
-		if decline.Classify(string(snap.Provider), declineTxn.DeclineCode).Action == decline.NonRecoverable {
+		if decline.ClassifyEvidence(declineTxn.dunningAnswer(string(snap.Provider))).Action == decline.NonRecoverable {
 			d.Certainty = collection.CertaintyNonRetryableDecline
 		}
 		return with(d)
@@ -587,7 +633,8 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 					paid = end
 				}
 			}
-			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling"})
+			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
+				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
 		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
 	}

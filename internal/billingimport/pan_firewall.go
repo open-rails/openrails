@@ -67,7 +67,6 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 		where := fmt.Sprintf("subscriptions[%d]", i)
 		if err := scan(where,
 			sub.SourceID, string(sub.Rail), sub.RailSubscriptionID, sub.PSP.Key,
-			sub.Cancel.Kind,
 		); err != nil {
 			return err
 		}
@@ -80,6 +79,11 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 			); err != nil {
 				return err
 			}
+		}
+	}
+	for i, ref := range book.TransactionRefs {
+		if err := scan(fmt.Sprintf("transaction_refs[%d]", i), ref.SourceID, ref.PSP.Key, ref.TransactionID); err != nil {
+			return err
 		}
 	}
 	for i, txn := range book.Transactions {

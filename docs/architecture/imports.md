@@ -74,13 +74,19 @@ An unheld live NMI schedule seen by webhook lands through
    one merchant transaction: customers, payment methods, PSP customers,
    transactions (a charge whose NMI or CCBill id is not digits becomes a finding,
    not a payment; an approved one without an amount, a `provider_charge_attributions`
-   row), subscriptions (`reconcile.ImportDeclaredSubscriptions`), mandates, admin grants.
+   row), transaction refs, subscriptions (`reconcile.ImportDeclaredSubscriptions`), mandates, admin grants.
 2. After commit, each in a short transaction: provider bill history
    (`reconcile.RecordDeclaredHistory`; `provider_pre_schedule` for a charge
    before the first accepted cycle), purchases, historical payments.
 
-Explicit cancel evidence is written as settled history; a subscription without
-it lands `unverified` and the decider resolves it at `as_of`.
+An import never invents what its source does not hold; a provider read fills what it can, and where the two disagree on what the provider records, the provider wins.
+
+- A declared `end` is settled history: `at` (when access ends or ended), `reason` (`user_canceled`, `chargeback`, `payment_failed` or `unknown`) and `canceled_at`, the decision, only when the source recorded it (never after `as_of` or `at`). A host book's `unknown` lands cancel type `unknown`, a PSP import's `provider`; neither is `involuntary` churn, which needs a failed payment.
+- A subscription without an end lands `unverified` and the decider resolves it at `as_of`. A paid-through no declared approved charge of its cycle covers is the source's claim (`subscription_paid_through_claims`): the row stays `unverified`, its access kept, until the verifier's read of its provider settles it. A payment of the claimed cycle confirms it; otherwise the period follows the provider's payments (on NMI, whose next charge date proves no payment, the latest approved charge's cycle), access beyond it ends, and `life.import.paid_through_refuted` says so.
+- A transaction ref (`transaction_refs`) is an NMI charge known only by id and customer: the charge attribution read takes its amount, date and outcome from NMI's transaction report, and its subscription from the order id the charge carries (NMI names no schedule on a charge; a rebill inherits its schedule's order id), else the customer's one subscription on its vault; an approved charge none holds is the customer's payment, with no access. The same order id overrides a subscription the book attached an amount-less charge to. A ref of a charge already declared for, or recorded as a payment of, another customer is refused alone (`Blocked` under its `source_id`, else its transaction id, and a `life.import.transaction_ref_refused` finding); the rest of the book lands.
+- A payment method the book does not date (`created_at` omitted) is dated when OpenRails recorded it, never by the book's `as_of`. `dunning.next_retry_at` is not read: OpenRails schedules the next attempt by the merchant's dunning policy from `retries` and `last_retry_at`.
+- A recurring mandate cites the agreement a book names (`recurring_transaction_id`) only once NMI's record shows an approved sale on the card that NMI's recurring engine did not make; until then the schedule's mandate cites nothing and its declines are not retried (`life.import.anchor_unconfirmed` when NMI refutes it). An agreement the book states as an approved sale is cited at once.
+An end whose schedule may still bill (`schedule_live`, or a decline that spends dunning) is an end claim (`subscription_end_claims`), its product held; so is an NMI end of `unknown` reason, its product not held. Once the PSP can be read, its catch-up reads each claimed NMI schedule: approved charges after the claimed end make the subscription live again with `life.import.end_contradicted`; a schedule with no approved charge a dunning window past the end is a `cancel_provider_schedule` proposal a person approves; a schedule NMI no longer holds frees the product. An unknown reason takes NMI's evidence: declines from a cycle before the end with no approved charge after them make it `expired`, and the churn its end wrote is refined with it (an `unknown` MRR cause is the one a movement may change, once).
 `subscriptions_exhaustive` cancels every omitted row and needs
 `expected_subscriptions` to equal the count. A live NMI schedule with no
 recurring anchor stays provider-collected (`life.import.no_recurring_anchor`).
@@ -109,12 +115,12 @@ Tables owned: `psp_imports`, `psp_import_records`, `psp_import_basis`,
 ### 1. Exactly-once provider calls
 
 A PSP import and an adoption only read; a billing-book import calls no
-provider. Its one provider effect, a declared cancel whose schedule may be live,
-is a `provider_intents` row enqueued in the book's transaction
-(`intents.NewProviderCancelScheduler`).
+provider and queues no provider write: its lifecycle's provider-cancel scheduler is `reconcile.EndClaims`, which records the end claim instead.
 
 Checks:
 - `internal/pspimport/pull.go` sets `ReadOnly` on the NMI and DataLink clients and reads Stripe through `ReadOnlyClient`.
+- OR-J15-S81 to S84: a claimed end NMI still charges lands live, one it holds without a charge is a proposal sent only once a person approves, one it no longer holds needs nothing, and a host book's end of no recorded reason lands `unknown`; OR-J15-S86: the upgrade supersedes the deletes earlier imports queued and claims their ends.
+- OR-J15-S89 to S93: a claimed paid-through stays `unverified` until NMI's payments correct it (S89); a transaction ref takes NMI's facts and its schedule by order id, and another customer's is refused alone (S90); a mandate cites a named agreement only once NMI confirms it (S91); an unknown end lands undated and churns `unknown`, a future cancel is refused (S92); NMI's declines recover it as a failed payment (S93).
 - Every `TestPSPImport` case asserts the `stripemock` and `ccbillmock` fakes record no `Mutations` and NMI saw no write; OR-J38-S35 asserts the same for an applied correction.
 
 ### 2. Agreement with providers

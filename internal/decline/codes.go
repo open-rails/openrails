@@ -10,10 +10,14 @@ import (
 type railTable struct {
 	codes     map[string]billing.DeclineReason
 	canonical func(code string) string
+	// generic are the codes whose meaning is in the response text, which
+	// texts reads (texts.go).
+	generic map[string]bool
+	texts   []textRule
 }
 
 var rails = map[string]railTable{
-	"nmi":    {codes: nmiReasons(), canonical: canonicalNMI},
+	"nmi":    {codes: nmiReasons(), canonical: canonicalNMI, generic: nmiGeneric, texts: nmiTexts},
 	"stripe": {codes: stripeCodes, canonical: lower},
 	"ccbill": {codes: ccbillCodes(), canonical: canonicalCCBill},
 	"solana": {codes: solanaCodes, canonical: lower},

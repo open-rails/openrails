@@ -84,26 +84,38 @@ func (s *Service) Zone(ctx context.Context) (*time.Location, error) {
 // Execute runs a validated plan and returns the merged tabular result; a
 // plan reading the MRR facts or the live revenue schedules may take its
 // figures from the cache (Cache). Every read reports the known-throughs at
-// it: they are never cached.
+// it, never cached, and what they leave unknown (freshness.go).
 func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
+	k, err := s.knownAt(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.figures(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	if plan.HasTime {
+		k.markSeries(plan, res.Rows)
+		k.markSeries(plan, res.CompareRows)
+	} else if res, err = s.lastKnown(ctx, plan, k, res); err != nil {
+		return nil, err
+	}
+	res.Freshness, res.KnownThrough = k.list, k.knownThrough(plan)
+	return res, nil
+}
+
+// figures is the plan's result, from the cache when it may answer: a copy
+// the caller may change.
+func (s *Service) figures(ctx context.Context, plan *Plan) (*Result, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var res *Result
 	if s.cacheable(plan, mid.UUID()) {
-		res, err = s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
-		res = clone(res)
-	} else {
-		res, err = s.execute(ctx, plan)
+		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
+		return clone(res), err
 	}
-	if err != nil {
-		return nil, err
-	}
-	if err := s.freshness(ctx, plan, res); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return s.execute(ctx, plan)
 }
 
 // clone is a copy of res whose rows the caller may change: a computation
@@ -183,7 +195,12 @@ func columns(plan *Plan) []Column {
 		cols = append(cols, Column{Name: d, Kind: "dimension"})
 	}
 	for _, m := range plan.Measures {
-		cols = append(cols, Column{Name: m.Name, Kind: "measure", Unit: m.Unit})
+		col := Column{Name: m.Name, Kind: "measure", Unit: m.Unit}
+		if m.prior() {
+			from, to := priorWindow(plan)
+			col.Period = &RangeOut{From: from.UTC(), To: to.UTC()}
+		}
+		cols = append(cols, col)
 	}
 	return cols
 }
@@ -240,9 +257,10 @@ type group struct {
 	bucket time.Time // zero when the plan has no time grouping
 	dims   []string
 	vals   map[string]leaf // leaf measure -> value
-	// months is the group's period in calendar months, and trailing the
-	// three months ending at its end, for PerMonth rates.
-	months, trailing float64
+	// months is the group's period in calendar months, trailing the three
+	// months ending at its end and prior the three before the range, for
+	// PerMonth rates.
+	months, trailing, prior float64
 }
 
 func groupKey(bucket time.Time, dims []string) string {
@@ -552,6 +570,8 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 		}
 		from, to := trailingWindow(plan, label)
 		g.trailing = monthsIn(from, to, plan.zone())
+		from, to = priorWindow(plan)
+		g.prior = monthsIn(from, to, plan.zone())
 		row := make([]any, 0, 1+len(plan.Dims)+len(plan.Measures))
 		if plan.HasTime {
 			row = append(row, g.bucket.UTC().Format(time.RFC3339))
@@ -572,51 +592,28 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 }
 
 // measureValue renders one cell. A difference of counts is a count. Ratios
-// divide exactly (big.Rat): a
-// money-unit ratio (an average amount) rounds half away from zero to whole
-// native units and stays a MoneyCell, checked to fit int64; every other ratio
-// is the correctly rounded float of the exact quotient. Money and counts
-// never pass through a float.
+// divide exactly (big.Rat) and products multiply so: a money-unit one (an
+// average amount, an amount expected) rounds half away from zero to whole
+// native units and stays a MoneyCell, checked to fit int64; every other is
+// the correctly rounded float of the exact value. Money and counts never
+// pass through a float.
 func measureValue(m *Measure, g *group) (any, error) {
-	if m.Class == ClassDifference {
-		diff, ok := componentRat(m, g)
+	if m.composite() {
+		v, ok := componentRat(m, g)
 		if !ok {
 			return nil, nil
 		}
 		if m.Unit == UnitMoney {
-			cell, err := moneyCellFromRat(diff)
+			cell, err := moneyCellFromRat(v)
 			if err != nil {
 				return nil, fmt.Errorf("metrics %s: %w", m.Name, err)
 			}
 			return cell, nil
 		}
-		if diff.IsInt() && diff.Num().IsInt64() {
-			return diff.Num().Int64(), nil
+		if m.Class == ClassDifference && v.IsInt() && v.Num().IsInt64() {
+			return v.Num().Int64(), nil
 		}
-		f, _ := diff.Float64()
-		return f, nil
-	}
-	if m.Class == ClassRatio {
-		quotient, ok := componentRat(measureByName[m.Num], g)
-		if !ok {
-			return nil, nil
-		}
-		den, ok := componentRat(measureByName[m.Den], g)
-		if !ok || den.Sign() == 0 {
-			return nil, nil
-		}
-		quotient.Quo(quotient, den)
-		if m.PerMonth {
-			quotient = perMonth(quotient, g.period(m))
-		}
-		if m.Unit == UnitMoney {
-			cell, err := moneyCellFromRat(quotient)
-			if err != nil {
-				return nil, fmt.Errorf("metrics %s: %w", m.Name, err)
-			}
-			return cell, nil
-		}
-		f, _ := quotient.Float64()
+		f, _ := v.Float64()
 		return f, nil
 	}
 	v := g.vals[m.Name]
@@ -645,15 +642,21 @@ func componentRat(m *Measure, g *group) (*big.Rat, bool) {
 		if !ok {
 			return nil, false
 		}
-		if m.Class == ClassDifference {
+		switch m.Class {
+		case ClassDifference:
 			return num.Sub(num, den), true
+		case ClassProduct:
+			return num.Mul(num, den), true
 		}
 		if den.Sign() == 0 {
 			return nil, false
 		}
 		num.Quo(num, den)
 		if m.PerMonth {
-			return perMonth(num, g.period(m)), true
+			num = perMonth(num, g.period(m))
+		}
+		if m.Complement {
+			num.Sub(big.NewRat(1, 1), num)
 		}
 		return num, true
 	}
@@ -668,10 +671,13 @@ func componentRat(m *Measure, g *group) (*big.Rat, bool) {
 	return new(big.Rat).SetInt64(v.n), true
 }
 
-// period is m's period in months for g: the bucket's, or the trailing
-// window's.
+// period is m's period in months for g: the bucket's, the trailing
+// window's, or the three months before the range.
 func (g *group) period(m *Measure) float64 {
-	if m.Trailing {
+	switch {
+	case m.Prior:
+		return g.prior
+	case m.Trailing:
 		return g.trailing
 	}
 	return g.months

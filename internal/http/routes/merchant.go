@@ -22,6 +22,21 @@ var merchantRoutes = []Route{
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
 		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("card_vault_unknown", "charge_psp_incompatible", "charge_psp_unknown", "event_store_required", "invalid_param", "merchant_unit_unsupported", "platform_vault_mixed_class", "platform_vault_unavailable", "platform_vault_unreachable", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
 
+	// The operator controls: provider writes, the rebill brake and destructive
+	// arming. They live in the database, so they change wherever the
+	// configuration is read from.
+	{Method: GET, Path: "/v1/merchant/controls", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetMerchantControls",
+		Doc: "GetMerchantControls reads the merchant's operator controls: its provider writes, whether the charges " +
+			"OpenRails initiates are held, whether its destructive actions are armed, and the last change. A new " +
+			"merchant is readonly, rebills held and disarmed.",
+		Responses: []Reply{{200, billing.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls)},
+	{Method: PATCH, Path: "/v1/merchant/controls", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantControls", Person: true,
+		Doc: "UpdateMerchantControls changes the merchant's operator controls and records the change, with its reason, " +
+			"in the configuration history; a control already at its value records nothing. Writes full lets OpenRails " +
+			"charge, refund and cancel at the merchant's providers. Only a person signed in, or the in-process host, " +
+			"changes them.",
+		Request: billing.UpdateMerchantControlsParams{}, Responses: []Reply{{200, billing.MerchantControls{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.UpdateMerchantControls)},
+
 	// What changed in the catalog and the configuration, and who changed it.
 	{Method: GET, Path: "/v1/merchant/changes", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListChanges",
 		Doc: "ListChanges lists the merchant's configuration history, newest first: each change to a product, price, " +

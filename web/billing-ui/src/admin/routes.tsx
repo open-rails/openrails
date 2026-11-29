@@ -126,6 +126,14 @@ const routes = [
     ),
   },
   {
+    path: "/ops/pending-actions",
+    Component: lazy(() =>
+      import("./pages/pending-actions").then((m) => ({
+        default: m.PendingActionsPage,
+      }))
+    ),
+  },
+  {
     path: "/ops/parked",
     Component: lazy(() =>
       import("./pages/parked").then((m) => ({ default: m.ParkedPage }))

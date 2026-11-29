@@ -135,7 +135,7 @@ and closes none.
 |---|---|
 | `Postgres` | Required: your `*pgxpool.Pool`. Its role owns every object OpenRails creates; another owner is your `SET ROLE`. |
 | `PostgresSession` | A direct-connection `*pgxpool.Config` when `Postgres` goes through a transaction pooler ([PgBouncer](#pgbouncer)). |
-| `Redis` | Abuse state (rate limits, lockouts, captcha, card-testing declines, spent DPoP proofs) shared across instances. Without it each process counts alone: right for one instance. No money path needs Redis. |
+| `Redis` | Abuse state (rate limits, lockouts, captcha, card-testing declines, spent DPoP proofs) and each NMI account's request pace, shared across instances. Without it each process counts alone: right for one instance. No money path needs Redis. |
 | `Vault` | A logged-in `*vaultapi.Client` (`helpers/vault`'s session); you keep it logged in, and `Config.Vault` names its mounts. Until your session's first login sets its token, OpenRails' Vault calls (and so its probes) wait for it, up to 30 seconds after `New`. |
 | `ClickHouse` | The event store usage needs, a `driver.Conn` from `github.com/ClickHouse/clickhouse-go/v2` (native protocol). Nil turns usage off ([event store](#event-store)). |
 | `Email` | Your `EmailSender` for [customer messages](guide.md#customer-messages) and operator alerts; `smtpmail.EmailSender(s)` (package `adapters/smtpmail`) wraps a `helpers/smtp` sender, whose `From` is the default sender. nil sends none. Messages go to the customer's address from `UserInfo`, else from SCIM or the verified email its credential claims. |
@@ -173,6 +173,20 @@ sign-ins are its customers and staff, and an optional tenant `Binding`.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
+- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Client.UpdateMerchantControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
+
+  ```go guide:merchant-writes
+  controls, err := shop.UpdateMerchantControls(ctx, billing.UpdateMerchantControlsParams{
+  	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
+  	RebillsHeld: catalog.Value(false),                      // renewals and retries run
+  	Reason:      reason,                                    // recorded in the merchant's configuration history
+  })
+  if err != nil {
+  	return err
+  }
+  _, err = fmt.Fprintf(out, "writes %s, rebills held %t\n", controls.Writes, controls.RebillsHeld)
+  return err
+  ```
 - **`Issuer`** binds sign-ins: a request whose credential comes from that
   issuer acts at that merchant (one merchant per issuer per engine). Several
   merchants on one issuer bind through the credential's scope instead

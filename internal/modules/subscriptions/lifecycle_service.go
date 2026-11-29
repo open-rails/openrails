@@ -818,6 +818,16 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			}
 			_, terminal := TerminalCancelReason(subscription)
 			recordParams := params
+			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
+			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
+				// The renewal restores the canceled row: its charge is no
+				// charge after cancellation.
+				restoring := *bill
+				restoring.Restores = true
+				copy := *params
+				copy.ProviderBill = &restoring
+				recordParams = &copy
+			}
 			if terminal && bill.Payment != nil {
 				// A charge on a canceled membership is kept for refund review.
 				reviewed, payment := *bill, *bill.Payment
@@ -1134,7 +1144,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			return errors.New("resume membership: accepted customer or collection ownership changed")
 		}
 		if !Resumable(subscription, now) {
-			return fmt.Errorf("resume membership: subscription %s is not resumable", subscription.ID)
+			return ErrNotResumable
 		}
 
 		if CardSubscription(subscription) {
@@ -1542,7 +1552,9 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	}
 	now := s.now()
 	if !c.Requested {
-		if err := s.CheckCancellationWritePosture(ctx, dbb, sub); err != nil {
+		check := *sub
+		check.CancelType = &c.CancelType
+		if err := s.CheckEnding(ctx, dbb, &check, now); err != nil {
 			return err
 		}
 	}
@@ -1962,17 +1974,21 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// and an open operator kill switch. Refused terminals park as
 		// `unknown`: access intact, out of the dunning queue, for provider
 		// verification.
-		terminalRefusal := func(leg string) TerminalHold {
+		terminalRefusal := func(leg string) (TerminalHold, error) {
 			switch {
 			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy}
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy}, nil
 			case leg == "":
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
-					Remedy: "Verify it at its provider, or end it by hand."}
-			case params.HoldTerminal != nil:
-				return params.HoldTerminal()
+					Remedy: "Verify it at its provider, or end it by hand."}, nil
 			}
-			return TerminalHold{}
+			if hold, err := StaleRecord(ctx, db.Gen(ctx), subscription, now); err != nil || hold.Reason != "" {
+				return hold, err
+			}
+			if params.HoldTerminal != nil {
+				return params.HoldTerminal(), nil
+			}
+			return TerminalHold{}, nil
 		}
 		// Schedule exhaustion is certainty only when every failure was a real,
 		// recorded charge attempt; attempts skipped for missing data exhaust
@@ -2018,7 +2034,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		case decline.NonRecoverable:
 			// Bucket 3: the mandate is gone. Cancel at the rail, unless the kill
 			// switch or a missing certainty leg holds the outcome.
-			if held = terminalRefusal(params.TerminalCertainty); held.Reason != "" {
+			if held, err = terminalRefusal(params.TerminalCertainty); err != nil {
+				return err
+			} else if held.Reason != "" {
 				event = lifecycle.TerminalHeld{}
 			} else {
 				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now}
@@ -2105,7 +2123,9 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				leg = scheduleExhaustionLeg()
 			}
 			if terminal {
-				held = terminalRefusal(leg)
+				if held, err = terminalRefusal(leg); err != nil {
+					return err
+				}
 			}
 			switch {
 			case terminal && held.Reason != "":
@@ -2215,7 +2235,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
-		if held.Reason != "" {
+		if held.Reason != "" && !held.Stale {
 			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
 			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}, now); err != nil {
 				return err
@@ -2236,6 +2256,13 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if scheduleDeferredDelete {
 			if err := s.providerCancel.WithTx(tx).ScheduleNMIDelete(ctx, subscription.CustomerID.String(), subscription.ID, deferredDeleteAt); err != nil {
 				return fmt.Errorf("enqueue deferred NMI delete with cancellation: %w", err)
+			}
+		}
+		// NMI charges a schedule's card every cycle whatever it declined: one
+		// the customer must replace is paused there until a new card pays.
+		if subscription.Status == models.StatusAwaitingMethod && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
+			if err := s.providerCancel.WithTx(tx).HoldNMISchedule(ctx, subscription, true, params.FailureID.String(), now); err != nil {
+				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
 			}
 		}
 		s.Log.WarnContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "retry_attempts", subscription.RetryAttempts, "next_retry_at", subscription.NextRetryAt)

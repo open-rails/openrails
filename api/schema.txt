@@ -20,6 +20,12 @@ migration 0016_import_history.up.sql sha256:d93ddf39d190cbfa6054687c6b792e5332a8
 migration 0017_known_through.up.sql sha256:d480fa70ea1a83b9654f4011f6434f5b8f96a6b2be9f0c551142fb1706527eb5
 migration 0018_imported_known_through.up.sql sha256:7c0547c340bbe151baf5562ebbffca5dc8fb681351ae40d84a7b63554339ff3f
 migration 0019_operation_log_delete_guard.up.sql sha256:0c5ee5e3aba04f3b347a4d6f794e22274770aaca40fe46807c57a4407ea9ebf4
+migration 0020_no_blind_deletes.up.sql sha256:c35376b634d23cab768722e6f50ce10598a8a2ec489f352625a18af81aa2f749
+migration 0021_readonly_by_default.up.sql sha256:4511c10d3b5b34f785e289614afdec315e08de2677fac1c2d20f2d1513d53ea2
+migration 0022_pending_action_approvals.up.sql sha256:1a15a87f3dc0232994e6b9bea0296f5f5e9e420968bbbabb0a5585299b9731d5
+migration 0023_provider_ended.up.sql sha256:7d1f5495a223698847449e86b7ef04e2c6526189de901800b84c1de89806df3e
+migration 0024_forward_revenue.up.sql sha256:8409751437b5aeef82b62b44668e407edc38293e123e9aada5e62d04063de6fc
+migration 0025_import_unknowns.up.sql sha256:c0dd2a269a9c74233b8ab5b7d00285d2ffa94bdd9e663fb7362670807acd8e82
 
 table billing.balance_watches
   column merchant_id uuid NOT NULL
@@ -518,7 +524,7 @@ table billing.customer_messages
   constraint customer_messages_pkey PRIMARY KEY (merchant_id, id)
   constraint customer_messages_recipient_check CHECK (((octet_length(recipient) >= 3) AND (octet_length(recipient) <= 320)))
   constraint customer_messages_sent_check CHECK (((status = 'sent'::text) = (sent_at IS NOT NULL)))
-  constraint customer_messages_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'disabled'::text, 'test_environment'::text, 'no_contact'::text, 'rate_limited'::text, 'failed'::text])))
+  constraint customer_messages_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'disabled'::text, 'readonly'::text, 'test_environment'::text, 'no_contact'::text, 'rate_limited'::text, 'failed'::text])))
   index CREATE INDEX customer_messages_created_at_idx ON billing.customer_messages USING btree (merchant_id, created_at, id)
   index CREATE INDEX customer_messages_customer_idx ON billing.customer_messages USING btree (merchant_id, customer_id, created_at, id)
   index CREATE UNIQUE INDEX customer_messages_event_id_channel_key ON billing.customer_messages USING btree (merchant_id, event_id, channel)
@@ -1606,7 +1612,7 @@ table billing.mrr_movement_lines
   column currency text NOT NULL
   column imported boolean NOT NULL
   constraint mrr_movement_lines_amount_check CHECK ((mrr_after = (mrr_before + delta)))
-  constraint mrr_movement_lines_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text])))
+  constraint mrr_movement_lines_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text, 'unknown'::text])))
   constraint mrr_movement_lines_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint mrr_movement_lines_delta_check CHECK ((delta <> 0))
   constraint mrr_movement_lines_movement_id_fkey FOREIGN KEY (merchant_id, movement_id) REFERENCES billing.mrr_movements(merchant_id, id) ON DELETE RESTRICT
@@ -1618,7 +1624,7 @@ table billing.mrr_movement_lines
   constraint mrr_movement_lines_subscriber_delta_check CHECK ((abs(subscriber_delta) <= 1))
   constraint mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
   index CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, movement_id)
-  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta)
+  index CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines USING btree (merchant_id, occurred_at) INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id)
   index CREATE UNIQUE INDEX mrr_movement_lines_pkey ON billing.mrr_movement_lines USING btree (merchant_id, id)
   index CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines USING btree (merchant_id, subscription_id)
   trigger CREATE TRIGGER immutable_mrr_movement_lines BEFORE DELETE OR UPDATE ON billing.mrr_movement_lines FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line()
@@ -1643,7 +1649,7 @@ table billing.mrr_movements
   column customer_logo_delta integer NOT NULL
   column imported boolean NOT NULL
   constraint mrr_movements_amount_check CHECK ((mrr_after = (mrr_before + delta)))
-  constraint mrr_movements_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text])))
+  constraint mrr_movements_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text, 'unknown'::text])))
   constraint mrr_movements_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint mrr_movements_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id) ON DELETE RESTRICT
   constraint mrr_movements_customer_logo_delta_check CHECK ((abs(customer_logo_delta) <= 1))
@@ -1806,7 +1812,7 @@ table billing.operation_log
   column psp_id uuid
   column custodian_id uuid
   column subscription_id uuid
-  constraint operation_log_action_check CHECK ((action = ANY (ARRAY['attempting'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text, 'parked'::text])))
+  constraint operation_log_action_check CHECK ((action = ANY (ARRAY['attempting'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text, 'parked'::text, 'canceled'::text, 'approved'::text])))
   constraint operation_log_actor_check CHECK (((octet_length(actor) <= 4200) AND ((actor ~ '^(staff|customer):.'::text) OR (actor ~ '^provider:[a-z][a-z0-9_]{0,31}$'::text) OR (actor = ANY (ARRAY['system'::text, 'file'::text, 'vault'::text])))))
   constraint operation_log_addressed_check CHECK (((psp_id IS NOT NULL) OR (custodian_id IS NOT NULL)))
   constraint operation_log_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
@@ -2507,7 +2513,7 @@ table billing.provider_charge_attributions
   column psp_id uuid NOT NULL
   column transaction_id text NOT NULL
   column customer_id uuid NOT NULL
-  column subscription_id uuid NOT NULL
+  column subscription_id uuid
   column declared_at timestamp with time zone
   column status text NOT NULL
   column attempts integer NOT NULL
@@ -2517,7 +2523,9 @@ table billing.provider_charge_attributions
   column reason text
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column mandate_id uuid
   constraint provider_charge_attributions_attempts_check CHECK ((attempts >= 0))
+  constraint provider_charge_attributions_mandate_id_fkey FOREIGN KEY (merchant_id, mandate_id) REFERENCES billing.mandates(merchant_id, id) ON DELETE SET NULL (mandate_id)
   constraint provider_charge_attributions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments(merchant_id, customer_id, id) ON DELETE RESTRICT
   constraint provider_charge_attributions_pkey PRIMARY KEY (merchant_id, psp_id, transaction_id)
   constraint provider_charge_attributions_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
@@ -2576,7 +2584,11 @@ table billing.provider_intents
   column credential text
   column destructive_action_id uuid
   column sent_attempt integer
+  column approved_at timestamp with time zone
+  column approved_by text
   constraint provider_intents_addressed_check CHECK (((psp_id IS NOT NULL) OR (custodian_id IS NOT NULL)))
+  constraint provider_intents_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
+  constraint provider_intents_approved_by_check CHECK ((approved_by <> ''::text))
   constraint provider_intents_credential_check CHECK ((credential <> ''::text))
   constraint provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians(merchant_id, id) ON DELETE RESTRICT
   constraint provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions(merchant_id, id) ON DELETE RESTRICT
@@ -2612,7 +2624,7 @@ table billing.provider_intents
   index CREATE INDEX provider_intents_subscription_id_idx ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   index CREATE UNIQUE INDEX provider_intents_subscription_id_open_manual_rebill_key ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'manual_rebill'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_key ON billing.provider_intents USING btree (merchant_id, subscription_id) WHERE ((intent_type = ANY (ARRAY['nmi_upgrade'::text, 'stripe_tier_change'::text, 'initial_membership'::text])) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
-  index CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'expired'::text])) AND (destructive_run_id IS NULL) AND (intent_type = ANY (ARRAY['nmi_delete_subscription'::text, 'stripe_cancel_subscription'::text, 'stripe_resume_subscription'::text, 'ccbill_cancel_subscription'::text, 'nmi_payment_method_update'::text, 'nmi_payment_source_update'::text, 'nmi_card_vault'::text, 'network_token'::text, 'stripe_archive_price'::text, 'stripe_archive_product'::text, 'solana_sunset_plan'::text, 'account_updater'::text])))
+  index CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'expired'::text])) AND (destructive_run_id IS NULL) AND (intent_type = ANY (ARRAY['nmi_delete_subscription'::text, 'stripe_cancel_subscription'::text, 'stripe_resume_subscription'::text, 'ccbill_cancel_subscription'::text, 'nmi_payment_method_update'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_card_vault'::text, 'network_token'::text, 'stripe_archive_price'::text, 'stripe_archive_product'::text, 'solana_sunset_plan'::text, 'account_updater'::text])))
 
 table billing.provider_listed_rebills
   column merchant_id uuid NOT NULL
@@ -3253,13 +3265,32 @@ table billing.subscription_cancellations
   column cancel_type text
   column decided_at timestamp with time zone NOT NULL
   column reversed_at timestamp with time zone
-  constraint subscription_cancellations_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text])))
+  constraint subscription_cancellations_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscription_cancellations_pkey PRIMARY KEY (merchant_id, id)
   constraint subscription_cancellations_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE RESTRICT
   index CREATE INDEX subscription_cancellations_decided_at_idx ON billing.subscription_cancellations USING btree (merchant_id, decided_at)
   index CREATE UNIQUE INDEX subscription_cancellations_open_idx ON billing.subscription_cancellations USING btree (merchant_id, subscription_id) WHERE (reversed_at IS NULL)
   index CREATE UNIQUE INDEX subscription_cancellations_pkey ON billing.subscription_cancellations USING btree (merchant_id, id)
   trigger CREATE TRIGGER immutable_subscription_cancellations_delete BEFORE DELETE ON billing.subscription_cancellations FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.subscription_end_claims
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column kind text NOT NULL
+  column ended_at timestamp with time zone NOT NULL
+  column claimed_at timestamp with time zone NOT NULL
+  column due_at timestamp with time zone NOT NULL
+  column read_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint subscription_end_claims_kind_check CHECK ((kind = ANY (ARRAY['user_canceled'::text, 'chargeback'::text, 'payment_failed'::text, 'unknown'::text, 'dunning_exhausted'::text])))
+  constraint subscription_end_claims_pkey PRIMARY KEY (merchant_id, subscription_id)
+  constraint subscription_end_claims_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
+  constraint subscription_end_claims_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  index CREATE INDEX subscription_end_claims_due_idx ON billing.subscription_end_claims USING btree (due_at)
+  index CREATE UNIQUE INDEX subscription_end_claims_pkey ON billing.subscription_end_claims USING btree (merchant_id, subscription_id)
+  index CREATE INDEX subscription_end_claims_psp_due_idx ON billing.subscription_end_claims USING btree (merchant_id, psp_id, due_at, subscription_id)
 
 table billing.subscription_mrr
   column merchant_id uuid NOT NULL
@@ -3282,7 +3313,7 @@ table billing.subscription_mrr
   column risk_changed_at timestamp with time zone
   column recorded_ends_at timestamp with time zone
   column dirty boolean NOT NULL GENERATED ALWAYS AS (((mrr <> recorded_mrr) OR (currency <> recorded_currency) OR (product_id <> recorded_product_id) OR (price_id <> recorded_price_id) OR (ends_at IS DISTINCT FROM recorded_ends_at) OR (risk <> recorded_risk))) STORED
-  constraint subscription_mrr_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text])))
+  constraint subscription_mrr_cause_check CHECK ((cause = ANY (ARRAY['subscribed'::text, 'resumed'::text, 'renewed'::text, 'price_change'::text, 'seat_change'::text, 'canceled'::text, 'merchant_canceled'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'prune'::text, 'undo'::text, 'unknown'::text])))
   constraint subscription_mrr_contributes_check CHECK ((contributes OR ((mrr = 0) AND (ends_at IS NULL))))
   constraint subscription_mrr_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint subscription_mrr_mrr_check CHECK ((mrr >= 0))
@@ -3300,6 +3331,17 @@ table billing.subscription_mrr
   index CREATE UNIQUE INDEX subscription_mrr_pkey ON billing.subscription_mrr USING btree (merchant_id, subscription_id)
   trigger CREATE CONSTRAINT TRIGGER subscription_mrr_settle AFTER INSERT OR UPDATE ON billing.subscription_mrr DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION billing.settle_at_commit()
 
+table billing.subscription_paid_through_claims
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column paid_through timestamp with time zone NOT NULL
+  column claimed_at timestamp with time zone NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint subscription_paid_through_claims_pkey PRIMARY KEY (merchant_id, subscription_id)
+  constraint subscription_paid_through_claims_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  index CREATE UNIQUE INDEX subscription_paid_through_claims_pkey ON billing.subscription_paid_through_claims USING btree (merchant_id, subscription_id)
+
 table billing.subscription_status_transitions
   column id uuid NOT NULL DEFAULT uuidv7()
   column merchant_id uuid NOT NULL
@@ -3315,7 +3357,7 @@ table billing.subscription_status_transitions
   column actor text
   column executor text
   column operation_id uuid
-  constraint subscription_status_transitions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text])))
+  constraint subscription_status_transitions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscription_status_transitions_from_status_check CHECK ((from_status = ANY (ARRAY['pending'::text, 'active'::text, 'past_due'::text, 'awaiting_method'::text, 'canceled'::text, 'unverified'::text])))
   constraint subscription_status_transitions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint subscription_status_transitions_pkey PRIMARY KEY (merchant_id, id)
@@ -3383,9 +3425,9 @@ table billing.subscriptions
   column retry_advised_at timestamp with time zone
   column checkout_invoice_id uuid
   column unverified_reason text
+  column provider_ended_at timestamp with time zone
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
-  constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text])))
-  constraint subscriptions_canceled_has_timestamp_check CHECK (((status <> 'canceled'::text) OR (canceled_at IS NOT NULL)))
+  constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscriptions_canceled_has_type_check CHECK (((status <> 'canceled'::text) OR (cancel_type IS NOT NULL)))
   constraint subscriptions_canceled_no_retry_schedule_check CHECK (((status <> 'canceled'::text) OR ((next_retry_at IS NULL) AND (grace_ends_at IS NULL))))
   constraint subscriptions_checkout_invoice_id_fkey FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices(merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED
@@ -3405,6 +3447,7 @@ table billing.subscriptions
   constraint subscriptions_price_id_product_id_fkey FOREIGN KEY (merchant_id, price_id, product_id) REFERENCES billing.prices(merchant_id, id, product_id)
   constraint subscriptions_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
   constraint subscriptions_provider_access_choice_check CHECK (((NOT provider_access_default_snapshot) OR (access_duration_hours_snapshot IS NULL)))
+  constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'canceled'::text) OR (provider_ended_at IS NULL)))
   constraint subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint subscriptions_quantity_check CHECK (((quantity IS NULL) OR ((quantity >= 1) AND (collection_policy = 'engine'::text) AND (rail = ANY (ARRAY['nmi'::text, 'stripe'::text])))))
   constraint subscriptions_quantity_max_check CHECK ((quantity <= 10000))
@@ -4461,7 +4504,9 @@ function billing.guard_billing_restore_receipt()
                     'stripe_payout_reads',
                     'subscription_billing_changes',
                     'subscription_cancellations',
+                    'subscription_end_claims',
                     'subscription_mrr',
+                    'subscription_paid_through_claims',
                     'subscription_status_transitions',
                     'subscription_verifications',
                     'subscriptions',
@@ -4726,6 +4771,10 @@ function billing.guard_mrr_movement()
           OR OLD.imported AND OLD.merchant_id::text = current_setting('openrails.mrr_history_merchant', true)) THEN
           RETURN OLD;
       END IF;
+      IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown'
+          AND to_jsonb(NEW) - 'cause' - 'voluntary' = to_jsonb(OLD) - 'cause' - 'voluntary' THEN
+          RETURN NEW;
+      END IF;
       RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
   END;
   $function$
@@ -4742,6 +4791,9 @@ function billing.guard_mrr_movement_line()
       END IF;
       IF TG_OP = 'DELETE' AND EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = OLD.merchant_id AND v.id = OLD.movement_id AND v.scheduled) THEN
           RETURN OLD;
+      END IF;
+      IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown' AND to_jsonb(NEW) - 'cause' = to_jsonb(OLD) - 'cause' THEN
+          RETURN NEW;
       END IF;
       RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
   END;
@@ -5072,7 +5124,9 @@ function billing.mrr_cancel_cause(text)
       WHEN 'merchant' THEN 'merchant_canceled'
       WHEN 'chargeback' THEN 'chargeback'
       WHEN 'upgrade' THEN 'upgrade'
-      ELSE 'expired'
+      WHEN 'expired' THEN 'expired'
+      WHEN 'abandoned' THEN 'expired'
+      ELSE 'unknown'
   END
   $function$
 
@@ -6342,6 +6396,7 @@ function billing.subscriptions_track_unverified()
           END IF;
       ELSE
           DELETE FROM billing.subscription_verifications WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
+          DELETE FROM billing.subscription_paid_through_claims WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
       END IF;
       RETURN NULL;
   END;

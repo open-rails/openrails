@@ -1,7 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 // One dashboard tile: runs its saved query (POST /v1/metrics/query) under
-// the page's view, renders the viz, and offers refresh / edit / delete. A kpi
+// the page's view, renders the viz, and offers edit / delete. A kpi
 // also runs its sparkline; a heading is a section title. Count widgets
 // deep-link to the matching admin list.
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -11,7 +11,6 @@ import {
   DragDropVerticalIcon,
   MoreVerticalIcon,
   PencilIcon,
-  Refresh01Icon,
 } from "@hugeicons/core-free-icons"
 import { Link } from "#orck/admin/router"
 import { useQuery } from "@tanstack/react-query"
@@ -24,6 +23,13 @@ import {
   DropdownMenuTrigger,
 } from "#orck/admin/components/ui/dropdown-menu"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#orck/admin/components/ui/select"
 import { ApiError } from "#orck/admin/lib/api/client"
 import { errorText } from "#orck/admin/lib/error-text"
 import {
@@ -34,7 +40,13 @@ import {
 
 import { cn } from "#orck/admin/lib/utils"
 
-import { deepLinkFor, undatedPSPs } from "./lib"
+import {
+  churnSplitQuery,
+  deepLinkFor,
+  formatMeasure,
+  otherChurn,
+  pspNarrowable,
+} from "./lib"
 import { ProgramsView } from "./programs"
 import {
   rangeDates,
@@ -43,6 +55,7 @@ import {
   type DashboardView,
 } from "./range"
 import type { Registry } from "./registry"
+import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
 
 interface TileProps {
@@ -95,6 +108,15 @@ function ProgramsTile({
   )
 }
 
+// ALL_PSPS is the PSP picker's choice of every PSP.
+const ALL_PSPS = "all"
+
+// CHURN_WORDS name the churn types a churn tile's caption counts.
+const CHURN_WORDS: Record<string, string> = {
+  unknown: "with an unknown cause",
+  chargeback: "chargebacks",
+}
+
 // isTile: a widget drawn as one figure (a kpi or a stat).
 export const isTile = (widget: Widget) =>
   widget.viz === "kpi" || widget.viz === "stat"
@@ -125,7 +147,18 @@ function QueryTile({
   const { adminQueries } = useAdminServices()
   const { text: adminText } = useAdminUI()
 
-  const query = widgetQuery(widget, view, registry.takesCurrency)
+  // A widget whose measures all take psp narrows to one PSP from its tile.
+  const narrowable = pspNarrowable(widget.query, registry.dims)
+  const [psp, setPSP] = useWidgetPSP(widget.id)
+  const psps = useQuery({
+    ...adminQueries.metricsFreshness(),
+    enabled: !empty && narrowable,
+  }).data?.freshness
+  const viewed = widgetQuery(widget, view, registry.takesCurrency)
+  const query =
+    narrowable && psp
+      ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
+      : viewed
   // A measure read from a rollup kept per UTC date says so on its title.
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
@@ -136,14 +169,24 @@ function QueryTile({
   const {
     data,
     isPending: loading,
-    isFetching,
     error,
-    refetch,
   } = useQuery({ ...adminQueries.widgetMetrics(query), enabled: !empty })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
     enabled: !empty && widget.viz === "kpi",
   })
+  // A churn tile names the churn of the types it and its twin leave out.
+  const split = churnSplitQuery(widget.viz, query)
+  const others = useQuery({
+    ...adminQueries.widgetMetrics(split ?? query),
+    enabled: !empty && split !== null,
+  })
+  const caption = otherChurn(split ? others.data : undefined)
+    .map(
+      (c) =>
+        `${formatMeasure(c.rate, "ratio")} ${adminText(CHURN_WORDS[c.type] ?? c.type.replaceAll("_", " "))}`
+    )
+    .join(` ${adminText("and")} `)
   const link = deepLinkFor(widget.query, widget.viz)
 
   return (
@@ -154,26 +197,54 @@ function QueryTile({
       <Toolbar
         editable={editable}
         link={link}
-        fetching={isFetching}
-        onRefresh={() => {
-          void refetch()
-          if (widget.viz === "kpi") void spark.refetch()
-        }}
         onEdit={onEdit}
         onDelete={onDelete}
       />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
-        <span
-          className={cn(
-            "line-clamp-2",
-            isTile(widget)
-              ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
-              : "text-sm font-medium"
-          )}
-          title={title}
-        >
-          {widget.title}
-        </span>
+        <div className="flex items-start justify-between gap-2">
+          <span
+            className={cn(
+              "line-clamp-2",
+              isTile(widget) || widget.viz === "forecast"
+                ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
+                : "text-sm font-medium"
+            )}
+            title={title}
+          >
+            {widget.title}
+          </span>
+          {narrowable && psps && psps.length > 1 ? (
+            <Select
+              items={[
+                { value: ALL_PSPS, label: adminText("All PSPs") },
+                ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
+              ]}
+              value={psp ?? ALL_PSPS}
+              onValueChange={(next) =>
+                setPSP(next && next !== ALL_PSPS ? next : undefined)
+              }
+            >
+              <SelectTrigger
+                size="sm"
+                className="h-6 w-auto shrink-0 gap-1 px-2 text-xs"
+                aria-label={adminText("PSP")}
+                data-psp-picker
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_PSPS}>
+                  <AdminMessage id={"All PSPs"} />
+                </SelectItem>
+                {psps.map((p) => (
+                  <SelectItem key={p.psp_id} value={p.psp_id}>
+                    {p.key}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+        </div>
         <div className="min-h-0 flex-1">
           {empty ? (
             <div className="text-2xl font-semibold tabular-nums">—</div>
@@ -189,6 +260,16 @@ function QueryTile({
             />
           )}
         </div>
+        {caption ? (
+          <span
+            className="truncate text-[0.6875rem] text-muted-foreground"
+            data-churn-caption
+            title={caption}
+          >
+            <AdminMessage id={"plus "} />
+            {caption}
+          </span>
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -197,15 +278,11 @@ function QueryTile({
 function Toolbar({
   editable,
   link,
-  fetching,
-  onRefresh,
   onEdit,
   onDelete,
 }: {
   editable: boolean
   link?: string | null
-  fetching?: boolean
-  onRefresh?: () => void
   onEdit: () => void
   onDelete: () => void
 }) {
@@ -228,21 +305,6 @@ function Toolbar({
         >
           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
         </Link>
-      ) : null}
-      {onRefresh ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-6"
-          onClick={onRefresh}
-          title={adminText("Refresh")}
-          aria-label={adminText("Refresh widget")}
-        >
-          <HugeiconsIcon
-            icon={Refresh01Icon}
-            className={cn("size-3.5", fetching && "animate-spin")}
-          />
-        </Button>
       ) : null}
       {editable && (
         <DropdownMenu>
@@ -314,12 +376,7 @@ function TileBody({
     )
   }
   if (!data) return null
-  const after =
-    data.complete_through &&
-    Date.parse(data.range.to) > Date.parse(data.complete_through)
-      ? data.complete_through
-      : null
-  const undated = undatedPSPs(data)
+  const asOf = staleAsOf(data)
   const view = (
     <WidgetVizView
       viz={widget.viz}
@@ -329,48 +386,29 @@ function TileBody({
       registry={registry}
     />
   )
-  if (!after && undated.length === 0) return view
-  // A stale PSP's data ends inside the range, or has no known date: the
-  // figure is what is known.
+  if (!asOf) return view
+  // A figure past its PSPs' known-through is their last known value.
   return (
     <div className="flex h-full flex-col gap-1">
       <div className="min-h-0 flex-1">{view}</div>
-      <IncompleteNote at={after} undated={undated} />
+      <span className="text-xs text-muted-foreground" data-as-of={asOf}>
+        <AdminMessage id={"As of "} />
+        {new Date(asOf).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })}
+      </span>
     </div>
   )
 }
 
-function IncompleteNote({
-  at,
-  undated,
-}: {
-  at: string | null
-  undated: string[]
-}) {
-  return (
-    <span
-      className="text-xs text-muted-foreground"
-      data-incomplete={at ?? "undated"}
-    >
-      {at ? (
-        <>
-          <AdminMessage id={"Incomplete after "} />
-          {new Date(at).toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-            year: "numeric",
-          })}
-          {undated.length > 0 ? "; " : null}
-        </>
-      ) : (
-        <AdminMessage id={"Incomplete: "} />
-      )}
-      {undated.length > 0 ? (
-        <>
-          <AdminMessage id={"undated data from "} />
-          {undated.join(", ")}
-        </>
-      ) : null}
-    </span>
-  )
+// staleAsOf is when a figure (no time) was last known, once 24 hours or more
+// old; a series draws its unknown part as missing instead.
+function staleAsOf(data: MetricsResult): string | null {
+  if (!data.known_through || data.columns.some((c) => c.kind === "time"))
+    return null
+  return Date.now() - Date.parse(data.known_through) >= 86_400_000
+    ? data.known_through
+    : null
 }

@@ -8,8 +8,10 @@ import type {
   CreatePSPParams,
   CreatePriceParams,
   Meter,
+  PendingActionDecisionParams,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
+  UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdateProductParams,
 } from "#orck/client/generated/wire"
@@ -113,10 +115,12 @@ export function createMutations(
     createPriceMigration,
     resolveFinding,
     clearDestructiveHold,
+    decidePendingActions,
     resumeSubscription,
     revokeProductAccess,
     updateCustomer,
     updateMerchantConfiguration,
+    updateMerchantControls,
     updatePrice,
     updateProduct,
     updateWebhook,
@@ -224,6 +228,32 @@ export function createMutations(
         mutationFn: ({ id, reason }: { id: string; reason: string }) =>
           clearDestructiveHold(id, reason),
         onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
+      })
+    },
+    // A decision changes the forecast and the queue; a count that moved
+    // reloads them so the person sees the set as it is now.
+    decidePendingActions: (queryClient: QueryClient) => {
+      const opsKey = merchantQueryKeys().ops()
+      const reload = () =>
+        Promise.all(
+          ["forecast", "pending-actions"].map((name) =>
+            queryClient.invalidateQueries({ queryKey: [...opsKey, name] })
+          )
+        )
+      return mutationOptions({
+        mutationKey: [...opsKey, "pending-actions", "decide"],
+        mutationFn: ({
+          decision,
+          params,
+        }: {
+          decision: "approve" | "deny"
+          params: PendingActionDecisionParams
+        }) => decidePendingActions(decision, params),
+        onSuccess: (_, { params }) => (params.dry_run ? undefined : reload()),
+        onError: (err) => {
+          if (err instanceof ApiError && err.code === "expected_count_mismatch")
+            void reload()
+        },
       })
     },
     refundPayment: (
@@ -602,6 +632,24 @@ export function createMutations(
           updateMerchantConfiguration(update),
         onSettled: invalidateExactOnSuccess(queryClient, keys.settings()),
         onError: readOnlyNow(queryClient),
+      })
+    },
+    updateMerchantControls: (queryClient: QueryClient) => {
+      const merchant = selectedMerchant()
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.settings(), "controls", "update"],
+        retry: false,
+        gcTime: 0,
+        mutationFn: (update: UpdateMerchantControlsParams) => {
+          if (selectedMerchant() !== merchant)
+            throw new Error("Merchant changed; reopen this form before saving")
+          return updateMerchantControls(update)
+        },
+        onSettled: invalidateExactOnSuccess(queryClient, [
+          ...keys.settings(),
+          "controls",
+        ]),
       })
     },
     createPSP: (queryClient: QueryClient) => {

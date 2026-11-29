@@ -202,24 +202,28 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	case "incomplete_expired":
 		// Its first payment never completed: it served nothing.
 		data.Ended, data.CanceledAt, data.EndKind = true, stripeTime(x.CanceledAt), stripeEndKind(x.Status, x.CancellationDetails.Reason)
-	case "unpaid", "paused":
+	case "unpaid":
 		// Stripe states no end: its last paid invoice does (the lander's).
-		data.Ended, data.EndKind = true, string(reconcile.DeclaredCancelProviderTerminated)
+		data.Ended, data.EndKind = true, string(billing.EndPaymentFailed)
+	case "paused":
+		data.Ended = true
 	}
 	return staged{kind: billing.PSPImportSubscription, ref: sub.RailSubscriptionID, customerRef: sub.CustomerID, occurredAt: data.StartedAt, facts: f, data: data}, nil
 }
 
-// stripeEndKind is why an ended subscription ended: its first payment never
-// completed, a payment failed or was disputed, or someone asked (an old
-// subscription states no reason).
+// stripeEndKind is why an ended subscription ended, as Stripe states it: its
+// first payment never completed or a payment failed, a payment was disputed,
+// or someone asked; "" when it states no reason (an old subscription).
 func stripeEndKind(status, reason string) string {
 	switch {
 	case status == "incomplete_expired" || reason == "payment_failed":
-		return string(reconcile.DeclaredCancelProviderTerminated)
+		return string(billing.EndPaymentFailed)
 	case reason == "payment_disputed":
-		return string(reconcile.DeclaredCancelChargeback)
+		return string(billing.EndChargeback)
+	case reason == "cancellation_requested":
+		return string(billing.EndUserCanceled)
 	}
-	return string(reconcile.DeclaredCancelUser)
+	return ""
 }
 
 func (s *stripeSource) history(ctx context.Context, since, until time.Time, _ bool) ([]staged, error) {

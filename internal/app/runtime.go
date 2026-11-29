@@ -256,6 +256,8 @@ type Runtime struct {
 	// CardFailureLedger is the card-testing ledger (SEC-30), counted in
 	// AbuseState.
 	CardFailureLedger *abuse.FailureLedger
+	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
+	unshareNMIPacing func()
 
 	riverCompositionMu     sync.Mutex
 	riverCompositionSealed bool
@@ -425,6 +427,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 			}
 		}
 		r.riverStarted = false
+	}
+	if r.unshareNMIPacing != nil {
+		r.unshareNMIPacing()
 	}
 	if r.leaseDB != nil {
 		_ = r.leaseDB.Close()

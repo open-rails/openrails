@@ -16,13 +16,19 @@ import type {
   DestructiveHold,
   Finding,
   FindingResolution,
+  Forecast,
   ListPage,
   MerchantConfigurationState,
+  MerchantControls,
   Meter,
   PSP,
   Payment,
   PaymentAttempt,
   PaymentMethod,
+  PendingAction,
+  PendingActionDecision,
+  PendingActionDecisionParams,
+  PendingActionFilter,
   Price,
   PriceKeyMovement,
   Product,
@@ -34,6 +40,7 @@ import type {
   UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
+  UpdateMerchantControlsParams,
   UpdatePSPParams,
   UpdatePriceParams,
   UpdateProductParams,
@@ -604,6 +611,35 @@ export function createEndpoints(client: AdminClient) {
       { method: "POST", body: { reason } }
     )
 
+  // --- Forecast and pending actions ---
+
+  // getForecast is what the merchant's controls hold now, computed as if they
+  // were open; it writes nothing.
+  const getForecast = (signal?: AbortSignal) =>
+    api<Forecast>("/merchant/forecast", { signal })
+
+  const listPendingActions = (
+    filter: PendingActionFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<PendingAction>>("/merchant/pending-actions", {
+      query: { ...filter, approved: filter.approved ?? undefined, ...page },
+      signal,
+    })
+
+  // decidePendingActions approves or denies the ids, or a filter's set with
+  // the count it expects (409 expected_count_mismatch otherwise). A person
+  // only; a dry run decides nothing.
+  const decidePendingActions = (
+    decision: "approve" | "deny",
+    body: PendingActionDecisionParams
+  ) =>
+    api<PendingActionDecision>(`/merchant/pending-actions/${decision}`, {
+      method: "POST",
+      body,
+    })
+
   // --- Settings ---
 
   const getMerchantConfiguration = (signal?: AbortSignal) =>
@@ -618,6 +654,14 @@ export function createEndpoints(client: AdminClient) {
       method: "PATCH",
       body,
     })
+
+  // The operator controls: provider writes, the rebill brake and
+  // destructive arming. A change needs a person and a reason.
+  const getMerchantControls = (signal?: AbortSignal) =>
+    api<MerchantControls>("/merchant/controls", { signal })
+
+  const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
+    api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
 
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
@@ -749,8 +793,13 @@ export function createEndpoints(client: AdminClient) {
     resolveFinding,
     listDestructiveHolds,
     clearDestructiveHold,
+    getForecast,
+    listPendingActions,
+    decidePendingActions,
     getMerchantConfiguration,
     updateMerchantConfiguration,
+    getMerchantControls,
+    updateMerchantControls,
     listPSPs,
     listRails,
     createPSP,

@@ -506,6 +506,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
 	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
+	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
 
 	// Merchant configuration and PSPs.
 	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},
@@ -543,7 +544,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeBillingArchivePlatformCards, 409, invalid, "The merchant holds cards in the platform vault; export or remove them first."},
 	{CodeBillingArchiveIntegrity, 422, invalid, "The billing archive failed integrity validation."},
 
-	// Customer links (openrails.dev).
+	// Customer links (openrails.app).
 }
 
 var errorCodeIndex = func() map[ErrorCode]ErrorCodeInfo {

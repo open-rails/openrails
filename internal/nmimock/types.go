@@ -109,7 +109,9 @@ type Sale struct {
 	HeldInFull     bool
 	// IssuerCode replaces the processor_response_code the Query API reports
 	// behind a decline (05, or 51 behind 202).
-	IssuerCode    string
+	IssuerCode string
+	// DeclineText is a decline's responsetext; empty is "DECLINE".
+	DeclineText   string
 	RefundedCents int64
 	RefundIDs     []string
 	// Voided sales never settle: no money moved.
@@ -126,6 +128,15 @@ type Sale struct {
 
 // Approved reports whether the sale moved money.
 func (s Sale) Approved() bool { return s.Declined == "" }
+
+func (s Sale) declineText() string { return declineText(s.DeclineText) }
+
+func declineText(text string) string {
+	if text != "" {
+		return text
+	}
+	return "DECLINE"
+}
 
 func (s Sale) changed() time.Time {
 	if s.Changed.After(s.At) {

@@ -37,7 +37,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 	for _, effect := range effects {
 		switch effect.(type) {
 		case lifecycle.EndAccess, lifecycle.QueueProviderCancel:
-			if err := s.CheckCancellationWritePosture(ctx, d, sub); err != nil {
+			if err := s.CheckEnding(ctx, d, sub, now); err != nil {
 				return nil, err
 			}
 		}
@@ -117,11 +117,11 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		s.Log.WarnContext(ctx, "no provider-cancel scheduler wired: the provider cancel is NOT queued (wiring gap)", "subscription_id", sub.ID, "rail", sub.Rail)
 		return nil
 	}
+	at, queues := ProviderStopDue(sub, now)
+	if !queues {
+		return nil
+	}
 	if rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
-		if sub.DeletionScheduledAt != nil {
-			return nil
-		}
-		at := SystemDeferredDeleteAt(sub, now)
 		sub.DeletionScheduledAt = &at
 	}
 	if err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -130,6 +130,19 @@ func (s *SubscriptionLifecycleService) queueProviderCancel(ctx context.Context, 
 		return fmt.Errorf("queue provider cancel %s: %w", sub.ID, err)
 	}
 	return nil
+}
+
+// ProviderStopDue is when the provider stop a terminal transition queues for
+// sub at now is due: an NMI delete waits out the system cooling-off window;
+// queues is false when an NMI delete is scheduled already.
+func ProviderStopDue(sub *models.Subscription, now time.Time) (due time.Time, queues bool) {
+	if !rails.RemoteDeleteOnTerminalCancel(sub.Rail) {
+		return now, true
+	}
+	if sub.DeletionScheduledAt != nil {
+		return time.Time{}, false
+	}
+	return SystemDeferredDeleteAt(sub, now), true
 }
 
 func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRevokeReason {
@@ -146,6 +159,15 @@ func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRev
 // queueNotice queues one customer notice, idempotent per subscription, kind
 // and period so a replayed transition never notifies twice.
 func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB, sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) (*models.NotificationEvent, error) {
+	n := NoticeOf(sub, kind, granted, opts, now)
+	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
+		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
+	}
+	return n, nil
+}
+
+// NoticeOf is the customer notice of kind a transition of sub queues.
+func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) *models.NotificationEvent {
 	data := opts.Notice
 	data.SubscriptionID = billing.SubscriptionID(sub.ID)
 	data.ProductID = billing.ProductID(sub.ProductID)
@@ -178,11 +200,7 @@ func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB
 			key, at = renewalNoticeKey(start, end), start
 		}
 	}
-	n := &models.NotificationEvent{ID: uuidutil.DerivedV7(at, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
-	if err := NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
-		return nil, fmt.Errorf("queue %s notice for %s: %w", kind, sub.ID, err)
-	}
-	return n, nil
+	return &models.NotificationEvent{ID: uuidutil.DerivedV7(at, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
 }
 
 // ApplyScheduledTier opens a scheduled period-end tier change on a provider
@@ -218,14 +236,14 @@ func (s *SubscriptionLifecycleService) ApplyScheduledTier(ctx context.Context, d
 
 var ErrCancellationWriteDisabled = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "provider writes are disabled for this merchant")
 
-// CheckCancellationWritePosture respects the merchant's readonly write posture.
-// Unrelated findings and provider observation age never hold a cancellation.
-func (s *SubscriptionLifecycleService) CheckCancellationWritePosture(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	if sub.Rail != models.RailNMI && sub.Rail != models.RailStripe {
-		return nil
+// CheckEnding refuses ending sub at at under the merchant's readonly write
+// posture, or on a record of its PSP that stops short of at (ErrRecordStale).
+// Unrelated findings never hold an end.
+func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) error {
+	if sub.Rail == models.RailNMI || sub.Rail == models.RailStripe {
+		if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
+			return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
+		}
 	}
-	if p := (controls.View{DB: d}).Posture(ctx, sub.MerchantID); p.ReadOnly() {
-		return fmt.Errorf("%w: %s holds local cancellation", ErrCancellationWriteDisabled, p.Reason)
-	}
-	return nil
+	return checkRecordKnown(ctx, d, sub, at)
 }

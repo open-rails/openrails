@@ -142,7 +142,7 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	if err != nil || binding != p.Binding {
 		return parkedBeforeEffect("accepted custodian binding changed")
 	}
-	client, err := railresolve.HyperSwitchClient(h.Rails.Config, billing.MerchantID(current.MerchantID), row, controls.View{DB: h.DB}.Posture(ctx, current.MerchantID).ReadOnly())
+	client, err := railresolve.HyperSwitchClient(ctx, h.Rails.Config, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return parkedBeforeEffect("accepted custodian credentials are unavailable")
 	}

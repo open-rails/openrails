@@ -98,6 +98,7 @@ export const billingAdminMessages = {
     "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.",
   "Above ": "Above ",
   "Access duration": "Access duration",
+  "Access ends": "Access ends",
   "Access, not paying": "Access, not paying",
   "Account ID": "Account ID",
   "Accrual cap": "Accrual cap",
@@ -724,7 +725,6 @@ export const billingAdminMessages = {
   Reference: "Reference",
   Refresh: "Refresh",
   "Refresh payment methods": "Refresh payment methods",
-  "Refresh widget": "Refresh widget",
   Refund: "Refund",
   "Refund payment": "Refund payment",
   Refunded: "Refunded",
@@ -1122,6 +1122,8 @@ export const billingAdminMessages = {
   "not armed": "not armed",
   "No new payment uses it: its credentials are incomplete or do not resolve.":
     "No new payment uses it: its credentials are incomplete or do not resolve.",
+  "Out of date: ": "Out of date: ",
+  "As of ": "As of ",
   ": data through ": ": data through ",
   " days old; ": " days old; ",
   " (latest imported record)": " (latest imported record)",
@@ -1129,12 +1131,6 @@ export const billingAdminMessages = {
   " since ": " since ",
   " subscriptions, ": " subscriptions, ",
   " MRR awaiting ": " MRR awaiting ",
-  "Showing data as of ": "Showing data as of ",
-  "Show to now": "Show to now",
-  "Show as of ": "Show as of ",
-  "Incomplete after ": "Incomplete after ",
-  "Incomplete: ": "Incomplete: ",
-  "undated data from ": "undated data from ",
   "imported, not connected": "imported, not connected",
   "Connect it to bring the data up to date.":
     "Connect it to bring the data up to date.",
@@ -1150,4 +1146,128 @@ export const billingAdminMessages = {
   "webhooks silent while reads succeed": "webhooks silent while reads succeed",
   "Register its webhook endpoint again.":
     "Register its webhook endpoint again.",
+  "Provider writes": "Provider writes",
+  "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.":
+    "What OpenRails may do at this merchant's payment providers. A new merchant is read-only, its renewals held and its destructive actions disarmed, until they are turned on here.",
+  "Writes: ": "Writes: ",
+  "Renewals: ": "Renewals: ",
+  "Destructive actions: ": "Destructive actions: ",
+  "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.":
+    "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.",
+  "Last changed ": "Last changed ",
+  "Change provider writes": "Change provider writes",
+  "Each change is recorded in the configuration history with who made it and why.":
+    "Each change is recorded in the configuration history with who made it and why.",
+  Writes: "Writes",
+  "Read-only: nothing reaches a provider":
+    "Read-only: nothing reaches a provider",
+  "Limited: what a person asks for runs; renewals and retries wait":
+    "Limited: what a person asks for runs; renewals and retries wait",
+  "Full: OpenRails charges, refunds and cancels":
+    "Full: OpenRails charges, refunds and cancels",
+  "Release renewals: renewals, retries and scheduled usage charges run":
+    "Release renewals: renewals, retries and scheduled usage charges run",
+  "Arm destructive actions: cancellations, revocations and provider deletes run":
+    "Arm destructive actions: cancellations, revocations and provider deletes run",
+  "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
+    "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
+  "Turn on full writes": "Turn on full writes",
+  Save: "Save",
+  "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not.":
+    "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not.",
+  "Turn on provider writes to take payments":
+    "Turn on provider writes to take payments",
+  "This merchant is read-only: OpenRails reads its providers and sends them nothing, so no customer can pay yet.":
+    "This merchant is read-only: OpenRails reads its providers and sends them nothing, so no customer can pay yet.",
+  "Review provider writes": "Review provider writes",
+  "Controls changed": "Controls changed",
+  "Load the merchant's controls": "Load the merchant's controls",
+  "Pending actions": "Pending actions",
+  "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.":
+    "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.",
+  "Controls now": "Controls now",
+  Rebills: "Rebills",
+  "Destructive actions": "Destructive actions",
+  full: "full",
+  limited: "limited",
+  readonly: "readonly",
+  released: "released",
+  armed: "armed",
+  disarmed: "disarmed",
+  "The forecast assumes writes full, rebills released and destructive actions armed.":
+    "The forecast assumes writes full, rebills released and destructive actions armed.",
+  "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.":
+    "Nothing runs under readonly writes. An approved action runs once writes are above readonly. Deny works now.",
+  Forecast: "Forecast",
+  "Nothing here has run. As of ": "Nothing here has run. As of ",
+  Category: "Category",
+  "All categories": "All categories",
+  Charges: "Charges",
+  Ends: "Ends",
+  Messages: "Messages",
+  Changes: "Changes",
+  "Nothing would happen.": "Nothing would happen.",
+  When: "When",
+  "Would not happen": "Would not happen",
+  Blockers: "Blockers",
+  "Writes readonly": "Writes readonly",
+  "Writes limited": "Writes limited",
+  "Rebills held": "Rebills held",
+  "Destructive disarmed": "Destructive disarmed",
+  "Queued operations": "Queued operations",
+  "Provider operations that have not run, oldest first.":
+    "Provider operations that have not run, oldest first.",
+  "Deny all matching": "Deny all matching",
+  "Approve all matching": "Approve all matching",
+  "All types": "All types",
+  Blocker: "Blocker",
+  "Any blocker": "Any blocker",
+  Approval: "Approval",
+  Any: "Any",
+  "Not approved": "Not approved",
+  Operation: "Operation",
+  "Next attempt": "Next attempt",
+  "No provider operation is waiting.": "No provider operation is waiting.",
+  "In flight": "In flight",
+  "Failed retryable": "Failed retryable",
+  "Failed terminal": "Failed terminal",
+  "Unknown needs verify": "Unknown needs verify",
+  Deny: "Deny",
+  "Approve this action?": "Approve this action?",
+  "Deny this action?": "Deny this action?",
+  "Deny ": "Deny ",
+  " action": " action",
+  " actions": " actions",
+  "An approved action becomes your request, recorded with your reason. Under limited writes it runs at once; under readonly it waits for writes above readonly; a destructive one still waits for destructive actions to be armed.":
+    "An approved action becomes your request, recorded with your reason. Under limited writes it runs at once; under readonly it waits for writes above readonly; a destructive one still waits for destructive actions to be armed.",
+  "A denied action is canceled before it reaches its provider, recorded with your reason. A renewal's collection is not denied.":
+    "A denied action is canceled before it reaches its provider, recorded with your reason. A renewal's collection is not denied.",
+  "No action in this filter can be approved.":
+    "No action in this filter can be approved.",
+  "No action in this filter can be denied.":
+    "No action in this filter can be denied.",
+  "The set changed since it was counted. The list is reloaded: check it and confirm the new count.":
+    "The set changed since it was counted. The list is reloaded: check it and confirm the new count.",
+  "Count actions": "Count actions",
+  "Working…": "Working…",
+  "Approved ": "Approved ",
+  "Denied ": "Denied ",
+  " left: not waiting, not the system's, approved before, or past their provider.":
+    " left: not waiting, not the system's, approved before, or past their provider.",
+  "Nothing was decided": "Nothing was decided",
+  "Approvals and denials need a signed-in person: an API key or service token cannot decide them.":
+    "Approvals and denials need a signed-in person: an API key or service token cannot decide them.",
+  MRR: "MRR",
+  "after scheduled cancels (CMRR)": "after scheduled cancels (CMRR)",
+  "due by": "due by",
+  "after expected cancels": "after expected cancels",
+  "and failed payments": "and failed payments",
+  "Not enough history for the rates in ":
+    "Not enough history for the rates in ",
+  "Cancel rate per month and renewals paid after retries, ":
+    "Cancel rate per month and renewals paid after retries, ",
+  "plus ": "plus ",
+  "with an unknown cause": "with an unknown cause",
+  chargebacks: "chargebacks",
+  and: "and",
 } as const

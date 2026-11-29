@@ -27,8 +27,8 @@ import {
 import type { Compare, Widget } from "#orck/admin/lib/api/metrics"
 import { currencyScale } from "#orck/admin/lib/format"
 
-import { metricsRange, rangeDates, type DashboardRange } from "./range"
-import { FreshnessBanner } from "./freshness-banner"
+import { metricsRange, type DashboardRange } from "./range"
+import { FreshnessNote } from "./freshness-note"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
@@ -89,6 +89,7 @@ function labelRoom(widgets: Widget[], font: string): number {
 }
 
 type Kind = "tile" | "chart" | "heading"
+// A forecast reflows with the charts: its chain needs their width.
 const kindOf = (widget: Widget): Kind =>
   widget.viz === "heading" ? "heading" : isTile(widget) ? "tile" : "chart"
 
@@ -136,6 +137,7 @@ function balancedColumns(count: number, width: number, min: number) {
 function reflowHeight(widget: Widget): string {
   if (widget.viz === "heading") return "h-9"
   if (widget.viz === "kpi") return "h-[164px]"
+  if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
 // The loading skeleton's rows: auto-fit, so a few placeholders spread over
@@ -272,19 +274,12 @@ function MetricsDashboard() {
     view.currency && currencies.includes(view.currency)
       ? view.currency
       : currencies[0]
-  // When every PSP with data is out of date, a preset ends where the data
-  // does, unless the page asks for now.
+  // Each PSP's known-through, for the note beside the range picker.
   const fresh = useQuery({
     ...adminQueries.metricsFreshness(),
     enabled: !!data && !empty,
   })
-  const knownThrough = fresh.data?.knownThrough ?? null
-  const asOf = !!knownThrough && view.asof !== "now" && !("from" in view.range)
-  const shown = {
-    ...view,
-    currency,
-    range: asOf ? rangeDates(view.range, new Date(knownThrough!)) : view.range,
-  }
+  const shown = { ...view, currency }
 
   React.useEffect(
     () => () => {
@@ -407,6 +402,7 @@ function MetricsDashboard() {
             ))}
           </SelectContent>
         </Select>
+        {fresh.data ? <FreshnessNote freshness={fresh.data.freshness} /> : null}
         <RangePicker />
         {editable && widgets ? (
           <Button
@@ -484,14 +480,6 @@ function MetricsDashboard() {
     <div className="flex flex-col gap-4">
       {header}
       <PaymentSetup />
-      {fresh.data ? (
-        <FreshnessBanner
-          freshness={fresh.data.freshness}
-          knownThrough={knownThrough}
-          asOf={asOf}
-          onAsOf={(on) => setView({ asof: on ? undefined : "now" })}
-        />
-      ) : null}
       {empty ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Nothing to show yet. Add products in "} />

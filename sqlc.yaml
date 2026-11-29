@@ -22,6 +22,12 @@ sql:
       - "internal/migrate/postgres/0017_known_through.up.sql"
       - "internal/migrate/postgres/0018_imported_known_through.up.sql"
       - "internal/migrate/postgres/0019_operation_log_delete_guard.up.sql"
+      - "internal/migrate/postgres/0020_no_blind_deletes.up.sql"
+      - "internal/migrate/postgres/0021_readonly_by_default.up.sql"
+      - "internal/migrate/postgres/0022_pending_action_approvals.up.sql"
+      - "internal/migrate/postgres/0023_provider_ended.up.sql"
+      - "internal/migrate/postgres/0024_forward_revenue.up.sql"
+      - "internal/migrate/postgres/0025_import_unknowns.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

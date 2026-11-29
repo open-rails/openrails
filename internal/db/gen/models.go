@@ -382,7 +382,7 @@ type BillingCustomerMessage struct {
 	EventID   uuid.UUID
 	EventType string
 	Channel   string
-	// queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer's hourly cap) or failed.
+	// queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), readonly (the merchant's provider writes were readonly: never sent, then or later), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer's hourly cap) or failed.
 	Status string
 	// Send attempts the job has made.
 	Attempts int32
@@ -1083,7 +1083,7 @@ type BillingMerchant struct {
 	TenantID *uuid.UUID
 }
 
-// One merchant's operator controls; no row is writes full, rebills released, destructive actions disarmed. A copy of the billing book writes nothing whatever writes says. Export sets the source's writes readonly and restore the destination's; each change is a change_log entry (object_type controls).
+// One merchant's operator controls; no row is writes readonly, rebills held, destructive actions disarmed, so a new merchant writes nothing until an operator turns its writes on. A copy of the billing book writes nothing whatever writes says. Export sets the source's writes readonly and restore the destination's; each change is a change_log entry (object_type controls).
 type BillingMerchantControl struct {
 	MerchantID uuid.UUID
 	// Provider writes: full, limited (what the system initiates waits) or readonly (nothing reaches a provider).
@@ -1283,7 +1283,7 @@ type BillingNotificationIssueRevision struct {
 	SourceEvent *uuid.UUID
 }
 
-// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
+// Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator's approval or cancel of one waiting; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold, an approval or a cancel commits with the intent's transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.
 type BillingOperationLog struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1760,11 +1760,12 @@ type BillingProviderCatalogObject struct {
 
 // A declared provider charge without an amount: its provider transaction id names the subscription it belongs to. pending until OpenRails reads the transaction from the provider; resolved names the payment it recorded; unresolvable names why no payment was recorded. Retention: permanent, never pruned.
 type BillingProviderChargeAttribution struct {
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	TransactionID  string
-	CustomerID     uuid.UUID
-	SubscriptionID uuid.UUID
+	MerchantID    uuid.UUID
+	PspID         uuid.UUID
+	TransactionID string
+	CustomerID    uuid.UUID
+	// The subscription the charge belongs to: the one its book declared, else, once read, the one its provider's record names; NULL until then, and when none does (it is recorded as the customer's payment).
+	SubscriptionID *uuid.UUID
 	DeclaredAt     *time.Time
 	Status         string
 	Attempts       int32
@@ -1774,6 +1775,8 @@ type BillingProviderChargeAttribution struct {
 	Reason         *string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// The recurring mandate the source says this charge stored the card for: it cites the charge once the provider's record shows an approved customer-initiated sale on its card.
+	MandateID *uuid.UUID
 }
 
 // Verified provider transactions bound once to one due cycle of an accepted schedule version. Retention: permanent, never pruned.
@@ -1838,6 +1841,10 @@ type BillingProviderIntent struct {
 	DestructiveActionID *uuid.UUID
 	// The attempt the destructive-volume breaker last admitted to the provider, set under its lock before the call. An in_flight intent counts against the breaker's budget only while this is its current attempt: a claim alone sends nothing.
 	SentAttempt *int32
+	// When a person approved this system-origin operation; it then executes as a person's request (under a limited write posture, and not held by held rebills). NULL until approved. The approval and its reason are an operations-history entry.
+	ApprovedAt *time.Time
+	// Who approved this system-origin operation, as the operations history names a staff actor. NULL until approved.
+	ApprovedBy *string
 }
 
 // Provider observations: each rebill a CCBill DataLink read listed, first listed at listed_at: its transaction id and subscription id without leading zeros, and the amount as DataLink states it. A callback-recorded rebill no read lists under its subscription is raised as pull.charge.unconfirmed. Retention: rows are deleted 90 days after listed_at.
@@ -2304,12 +2311,14 @@ type BillingSubscription struct {
 	LastRetryAt           *time.Time
 	RetryAttempts         *int32
 	NextRetryAt           *time.Time
-	CanceledAt            *time.Time
-	CancelType            *string
-	CancelFeedback        *string
-	GatewayResponse       []byte
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
+	CanceledAt *time.Time
+	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
+	CancelType      *string
+	CancelFeedback  *string
+	GatewayResponse []byte
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 	// Copied from products.tier_group by trg_subscriptions_set_tier_group. Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
 	TierGroup *string
 	// Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer's product and tier-group slot. On NMI it is also when the deferred delete runs.
@@ -2342,6 +2351,8 @@ type BillingSubscription struct {
 	CheckoutInvoiceID *uuid.UUID
 	// Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.
 	UnverifiedReason *string
+	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
+	ProviderEndedAt *time.Time
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
@@ -2381,6 +2392,25 @@ type BillingSubscriptionCancellation struct {
 	ReversedAt     *time.Time
 }
 
+// A source's claim that a subscription ended while its provider schedule may still bill, or for a reason it did not record: an import's terminal fact, never a provider's word. A read of the provider settles it and deletes the row: approved charges after the claimed end make the subscription live again with a finding; a schedule with no approved charge a dunning window past the claimed end becomes a proposal to delete it; a schedule the provider no longer holds needs nothing. An unknown reason takes the provider's evidence: declines before the end are a failed payment.
+type BillingSubscriptionEndClaim struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PspID          uuid.UUID
+	// What the source said: user_canceled, chargeback, payment_failed, unknown (it recorded the end, not why) or dunning_exhausted (its declines spent dunning).
+	Kind string
+	// When the source says the subscription's paid service ended.
+	EndedAt time.Time
+	// The source's evidence instant (an import's as_of).
+	ClaimedAt time.Time
+	// When the claim is next read: at once, or a dunning window past its end while the schedule could still be charged.
+	DueAt time.Time
+	// The last read of the provider that left it open.
+	ReadAt    *time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
 type BillingSubscriptionMrr struct {
 	MerchantID     uuid.UUID
@@ -2411,6 +2441,18 @@ type BillingSubscriptionMrr struct {
 	// The end the movements last counted.
 	RecordedEndsAt *time.Time
 	Dirty          bool
+}
+
+// A source's claim that an unverified subscription is paid through paid_through, with no recorded payment behind it. The verifier's read of its provider settles it and deletes the row: a payment of the claimed cycle confirms it; otherwise the period is corrected to what the provider's payments cover, access beyond it ends, and a finding says so.
+type BillingSubscriptionPaidThroughClaim struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	// The paid-through the source claimed.
+	PaidThrough time.Time
+	// The source's evidence instant (an import's as_of).
+	ClaimedAt time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.

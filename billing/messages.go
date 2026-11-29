@@ -204,6 +204,10 @@ const (
 	// MessageDisabled: the merchant does not send it: its event type is
 	// turned off, or off by default for this fact.
 	MessageDisabled MessageStatus = "disabled"
+	// MessageReadOnly: the merchant's provider writes were readonly, so
+	// OpenRails was not acting on its customers. It is never sent, then or
+	// once writes change.
+	MessageReadOnly MessageStatus = "readonly"
 	// MessageTestEnvironment: its fact is on a PSP that moves no real money.
 	MessageTestEnvironment MessageStatus = "test_environment"
 	// MessageNoContact: the customer has no address.

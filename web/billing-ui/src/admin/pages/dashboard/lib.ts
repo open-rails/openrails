@@ -232,7 +232,7 @@ export function undatedPSPs(result: MetricsResult): string[] {
 // buckets render as-is; combos absent for a bucket fill 0 so stacks align.
 // A ratio with nothing to divide by is no data, not 0%: it stays null; so
 // does a value the server reports missing past a stale PSP's known-through,
-// or anywhere while one has none.
+// or anywhere while one it sums has none.
 export function pivotTimeSeries(
   result: MetricsResult,
   currency?: string
@@ -277,7 +277,7 @@ export function pivotTimeSeries(
       }
       const cell = row[m.index]
       const missing =
-        undated || (!!result.complete_through && t >= result.complete_through)
+        undated || (!!result.known_through && t >= result.known_through)
       const empty = m.unit === "ratio" || missing ? null : 0
       entry[item.key] = cell === null ? empty : Number(cell)
       entry[exactKey(item.key)] = cell ?? empty
@@ -438,4 +438,65 @@ export function funnelSteps(
     step.fromPrevious = i > 0 && before > 0 ? step.value / before : null
   })
   return steps
+}
+
+// SHOWN_CHURN are the churn types the overview's churn tiles show; the
+// caption names the rest.
+const SHOWN_CHURN = ["voluntary", "involuntary"]
+
+// churnSplitQuery is a churn tile's query by churn_type and unfiltered by
+// it, for its caption; null for any other widget.
+export function churnSplitQuery(
+  viz: string,
+  query: QueryMetricsParams
+): QueryMetricsParams | null {
+  if (
+    viz !== "kpi" ||
+    query.measures.length !== 1 ||
+    query.measures[0] !== "subscriber_churn_rate" ||
+    !query.filters?.churn_type
+  )
+    return null
+  const filters = { ...query.filters }
+  delete filters.churn_type
+  return {
+    ...query,
+    filters,
+    by: [...(query.by ?? []), "churn_type"],
+    compare: undefined,
+  }
+}
+
+// otherChurn is the churn of the types neither churn tile shows, each with
+// its rate, when not zero: an unknown cause, chargebacks.
+export function otherChurn(
+  result: MetricsResult | undefined
+): { type: string; rate: number }[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const dim = idx.dims.find((d) => d.name === "churn_type")
+  const rate = idx.measures[0]
+  if (!dim || !rate) return []
+  const out: { type: string; rate: number }[] = []
+  for (const row of result.rows) {
+    const type = String(row[dim.index] ?? "")
+    const value = Number(row[rate.index] ?? 0)
+    if (!SHOWN_CHURN.includes(type) && value > 0)
+      out.push({ type, rate: value })
+  }
+  return out
+}
+
+// pspNarrowable is a widget the PSP picker narrows: every measure takes psp
+// and its own query neither groups nor filters by it.
+export function pspNarrowable(
+  query: QueryMetricsParams,
+  dims: (measures: string[]) => string[]
+): boolean {
+  return (
+    query.measures.length > 0 &&
+    dims(query.measures).includes("psp") &&
+    !query.by?.includes("psp") &&
+    !query.filters?.psp
+  )
 }

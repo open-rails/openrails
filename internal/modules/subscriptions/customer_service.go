@@ -20,6 +20,7 @@ import (
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -70,6 +71,10 @@ type ProviderCancelScheduler interface {
 	ScheduleProviderCancel(ctx context.Context, sub *models.Subscription, now time.Time) error
 	ScheduleNMIDelete(ctx context.Context, userID string, subscriptionID uuid.UUID, runAt time.Time) error
 	CancelNMIDelete(ctx context.Context, userID string, subscriptionID uuid.UUID) error
+	// HoldNMISchedule queues the pause (paused) or resume of sub's NMI
+	// schedule, anchor naming the failure or charge that wants it: a card the
+	// customer must replace is not charged again by NMI.
+	HoldNMISchedule(ctx context.Context, sub *models.Subscription, paused bool, anchor string, now time.Time) error
 	WithTx(tx pgx.Tx) ProviderCancelScheduler
 }
 
@@ -286,6 +291,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	// enqueueRemoteIntent commits the rail's durable remote-mutation intent in
 	// the SAME transaction as the local cancellation (nil = no remote intent).
 	var enqueueRemoteIntent func(ctx context.Context, tx pgx.Tx) error
+	stripeStop := false
 
 	switch {
 	case rails.IsNMI(subscription.Rail):
@@ -325,13 +331,15 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 		}
 	case subscription.Rail == models.RailStripe:
-		// Stripe stops renewing at period end through the durable
-		// stripe_cancel_subscription intent committed with the cancel; a
-		// resume before then undoes it.
+		// The durable stripe_cancel_subscription intent committed with the
+		// cancel sets a paid-up subscription to cancel at period end, which a
+		// resume before then undoes; any other it ends at Stripe now, which
+		// stops the retries of its open invoice, so that cancel is final.
 		if subscription.RailSubscriptionID != "" {
 			if s.providerCancel == nil {
 				return fmt.Errorf("stripe remote-cancel scheduler unavailable")
 			}
+			stripeStop = true
 			enqueueRemoteIntent = func(ctx context.Context, tx pgx.Tx) error {
 				return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 			}
@@ -352,6 +360,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if !providerCancellable(locked.Status) {
 			return ErrSubscriptionNotActive
 		}
+		endsNow := stripeStop && CancelModeFor(locked, now) == CancelModeDestructive
 		if _, err := Transition(locked, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}, now); err != nil {
 			return fmt.Errorf("cancel subscription %s: %w", locked.ID, err)
 		}
@@ -361,6 +370,12 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		locked.DeletionScheduledAt = subscription.DeletionScheduledAt
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
 			return fmt.Errorf("failed to update subscription status: %w", err)
+		}
+		if endsNow {
+			if _, err := txdb.Gen(ctx).MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID}); err != nil {
+				return fmt.Errorf("record the Stripe end of subscription %s: %w", locked.ID, err)
+			}
+			locked.ProviderEndedAt = &now
 		}
 		subscription = locked
 		txEntSvc := entitlements.NewEntitlementService(txdb, s.clock)

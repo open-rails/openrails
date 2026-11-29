@@ -113,7 +113,7 @@ redis:
 #   port: 587
 #   username: ""
 #   password: ""
-#   from: "Billing <noreply@example.com>"
+#   from: "Billing <support@example.com>"
 
 # Policy (rate_limits) is set here only, never in the environment. Shown
 # are the defaults.

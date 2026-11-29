@@ -309,8 +309,9 @@ func TestRoutePermissions(t *testing.T) {
 		prices := iw.premium(t, "legacy23", "current19")
 		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
 		paid := iw.clock.Now().Add(5 * 24 * time.Hour)
-		res := iw.hostBook(t, start.Add(24*time.Hour), billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-			Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &paid})
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
+			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
+				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &paid})
 		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
 		imp := iw.manual(t, "nmi")
 		correct := proposalOf(t, iw.proposals(t, imp.ID), billing.ChangeCorrectSubscription, subscriptionOf(t, iw, customerOf(iw.alice), schedule).ID.String())

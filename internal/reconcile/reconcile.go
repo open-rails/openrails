@@ -306,6 +306,27 @@ const (
 
 // isReversal is a refund, void or dispute: money going back, which no
 // deadline probe backstops.
+// Evidence is the provider's answer as an attempt records it: the full
+// answer when the read gave one, else its code and text.
+func (t *RemoteTransaction) Evidence(rail string) decline.Evidence {
+	e := t.Answer
+	e.Rail = rail
+	if strings.TrimSpace(e.Code) == "" {
+		e.Code = strings.TrimSpace(t.DeclineCode)
+	}
+	if strings.TrimSpace(e.Text) == "" {
+		e.Text = strings.TrimSpace(t.DeclineReason)
+	}
+	return e
+}
+
+// dunningAnswer is what dunning reads of a seen decline, as of OpenRails' own
+// retries: the code, its text and the issuer's code.
+func (t *RemoteTransaction) dunningAnswer(rail string) decline.Evidence {
+	e := t.Evidence(rail)
+	return decline.Evidence{Rail: e.Rail, Code: e.Code, Text: e.Text, IssuerCode: e.IssuerCode}
+}
+
 func (t *RemoteTransaction) isReversal() bool {
 	switch t.Type {
 	case TransactionTypeRefund, TransactionTypeVoid, TransactionTypeChargeback:

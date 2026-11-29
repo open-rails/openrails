@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -46,6 +47,34 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		NextRetryScheduled: sub.NextRetryAt != nil,
 		AdviceDeferred:     sub.AdviceDeferred(),
 	}
+}
+
+// subscriptionStateFor is SubscriptionStateOf with what an updater said of
+// an NMI schedule's card this period.
+func subscriptionStateFor(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
+	state := SubscriptionStateOf(sub)
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodStartsAt == nil {
+		return state, nil
+	}
+	q := database.Gen(ctx)
+	id, err := subscriptions.PaymentMethodOf(ctx, q, sub)
+	if err != nil || id == nil {
+		return state, err
+	}
+	m, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: sub.MerchantID, ID: *id})
+	if db.IsNotFound(err) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	switch {
+	case m.Status == paymentmethods.StatusClosed:
+		state.CardAdvice = billing.DeclineInvalidAccount
+	case m.ContactCardholderAt != nil && !m.ContactCardholderAt.Before(*sub.CurrentPeriodStartsAt):
+		state.CardAdvice = billing.DeclineCallIssuer
+	}
+	return state, nil
 }
 
 // dunningWindowOf is how long past its period end a failed renewal of sub stays
@@ -130,8 +159,13 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 	}
 
-	d := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
+	state, err := subscriptionStateFor(ctx, database, sub)
+	if err != nil {
+		return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+	}
+	d := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 	d.Declared = snap.Provider == ProviderDeclared
+	d.DeclaredKind = declaredKind(snap, string(sub.Rail), sub.RailSubscriptionID)
 	if d.EvidenceFloored {
 		recordEvidenceStaleFinding(ctx, logger, database.Gen(ctx), billing.MerchantID(sub.MerchantID), snap.Provider, sub.ID.String(), d.Reason)
 	}
@@ -162,8 +196,12 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 		if d.stale(cur) {
 			*sub = *cur
-			d = Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
+			if state, err = subscriptionStateFor(ctx, database, sub); err != nil {
+				return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+			}
+			d = Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 			d.Declared, d.Backfill = snap.Provider == ProviderDeclared, snapshotChargesFor(sub, snap)
+			d.DeclaredKind = declaredKind(snap, string(sub.Rail), sub.RailSubscriptionID)
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {
 				return out, err
@@ -180,7 +218,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	if applied && d.Reason == reasonRenewedBeforeDecline {
 		// The renewed row now ends where the later decline's period begins.
 		next := Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
-		next.Declared = d.Declared
+		next.Declared, next.DeclaredKind = d.Declared, d.DeclaredKind
 		if next.Kind == TransitionPastDue {
 			if _, err := ApplyDecision(ctx, database, lc, sub, next, now); err != nil {
 				return out, err

@@ -120,7 +120,7 @@ func (s *InvoiceAttemptService) resolveCapture(ctx context.Context, pspID uuid.U
 	if err != nil {
 		return state, nil, nil, err
 	}
-	client, err := railresolve.HyperSwitchClient(s.config, owner, custodian, controls.View{DB: s.db}.Posture(ctx, owner.UUID()).ReadOnly())
+	client, err := railresolve.HyperSwitchClient(ctx, s.config, controls.View{DB: s.db}, owner, custodian)
 	return state, client, sealer, err
 }
 func sameCaptureAccount(a, b models.CardCapture) bool {

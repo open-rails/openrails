@@ -198,6 +198,7 @@ live ([standalone.md](standalone.md#vault)). PostgreSQL never holds it.
 | `UpdatePSP` | rotate credentials, change public keys or custodian, or archive (Vault only); the last active PSP of a rail archives only with `AllowLast` (else `409 psp_last_active`) |
 | `PreviewPSPRouting` | which PSP a purchase would use, without charging |
 | `ListCustodians`, `SetCustodian` | card custodians (Basis Theory, HyperSwitch) a PSP charges through; `SetCustodian` (`SetCustodianParams`) needs Vault |
+| `GetMerchantControls`, `UpdateMerchantControls` | the operator controls: provider writes (`full`, `limited`, `readonly`), held rebills and destructive arming. A new merchant is `readonly`, rebills held and disarmed until they change; `UpdateMerchantControls` needs a `Reason`, a person or the in-process host (`403 person_required` for an API key) and records the change in `ListChanges` ([standalone.md](standalone.md#merchant-controls)) |
 | `GetPublicConfig` | the deployment's public `GET /v1/config`: route groups, currencies, rails, captcha, and `usage`, whether the deployment serves usage |
 | `GetAdminAccess` | what the credential may reach, and its merchant's `ScopeID` |
 | `ListChanges` | the configuration history: each change to a product, price, meter, limit or configuration document, who made it and how (`LogListParams` filters by object and time) |
@@ -276,6 +277,9 @@ behind it (`ListDisputePrograms` says whether any dispute was reported).
 
 Each NMI decline costs a fee; OpenRails retries renewals sparsely. A legacy NMI
 schedule keeps billing at NMI; OpenRails mirrors it and retries its declines.
+NMI files many declines under a catch-all code (200, 260, 300) and says what they mean only in the response text; OpenRails reads it, so an issuer that refuses your merchant category ("Issuer Declined MCC") or a stolen card is not retried.
+
+An expired or reissued card waits for a new one. NMI's Automatic Card Updater can supply it, but it is a paid add-on your reseller (ISO) enables on the gateway; ask them to enable it, then in the merchant portal (Options, Settings, Transaction Options, Automatic Card Updater) tick both the Customer Vault and "All Active Recurring Subscriptions": without the latter the updater never touches a schedule. Subscribe the webhook to the three `acu.summary` events above. It runs on its own schedule (monthly by default), not on a decline: when its summary names a card, OpenRails reads the vault, and a subscription waiting on that card resumes on the new one. A closed account or "contact customer" result asks the customer for another card and never cancels. NMI pauses that schedule; once its renewal goes uncharged, the subscription waits for another card (`awaiting_method`), as after a decline that needs one. NMI's API reports no updater setting: its Query API (`report_type=account_updater`) lists vault records the updater changed, which shows that it ran, not that it is enabled, so confirm the settings with your reseller.
 
 ### Stripe
 
@@ -544,7 +548,7 @@ provider's state; it keeps access until evidence arrives.
 | `ListSubscriptions`, `GetSubscription` | read them, with price, access, scheduled change, card and recovery; `Dunning: true` lists open renewal cases |
 | `GetSubscriptionHistory` | its status and billing changes |
 | `CancelSubscription` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop |
-| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot) |
+| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot); a merchant's or a chargeback's cancel, or one that ended the subscription at its provider, is final |
 | `ListSubscriptionChangeOptions`, `PreviewSubscriptionChange` | the tiers it can move to, priced |
 | `ChangeSubscription` | change tier or seats; takes `idempotencyKey`; staff changes never charge and take effect at the next renewal |
 | `SetSubscriptionPaymentMethod` | its own card, or none to follow the customer's default |
@@ -1011,12 +1015,12 @@ return nil
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
 | `ExportBillingArchive`, `ImportBillingArchive` | move one merchant's billing to another database |
 
-A **PSP import** needs only the PSP's credentials: the provider is the source of truth. Its differences from what OpenRails holds become proposals. It brings ended subscriptions as well as live ones: each lands canceled at the provider's own dates (Stripe's `ended_at`, CCBill's expire date) with its charges, and nothing is canceled at the provider. A CCBill import reads members who left only as far back as its `history_since`. NMI lists no deleted schedule: one is inferred from its recurring sales on a vault (`rail_subscription_id` `inferred:` and its first sale), ended only, when one provider price matches their amount and cadence; otherwise its sales land as historical payments. Everything an import lands adds MRR from its own start to its end, never at the import's instant; a subscription that paid for nothing adds none. A **billing import** is for a book only your legacy system has: hand over facts (who, which price, the provider's subscription id, paid-through evidence, explicit cancels, vault references), not classifications; OpenRails derives status and access, an evidence-starved subscription lands `unverified` with access kept, and missed periods are never back-billed. Imported members are entitled when the call returns. Provider schedules keep billing at the provider after the cutover.
+A **PSP import** needs only the PSP's credentials: the provider is the source of truth. Its differences from what OpenRails holds become proposals. It brings ended subscriptions as well as live ones: each lands canceled at the provider's own dates (Stripe's `ended_at`, CCBill's expire date) with its charges, and nothing is canceled at the provider. A CCBill import reads members who left only as far back as its `history_since`. NMI lists no deleted schedule: one is inferred from its recurring sales on a vault (`rail_subscription_id` `inferred:` and its first sale), ended only, when one provider price matches their amount and cadence; otherwise its sales land as historical payments. Everything an import lands adds MRR from its own start to its end, never at the import's instant; a subscription that paid for nothing adds none. A **billing import** is for a book only your legacy system has: hand over facts (who, which price, the provider's subscription id, paid-through evidence, ends, vault references), not classifications, and never invent one your system does not hold. An end's `reason` is `unknown` and its `canceled_at` omitted when your system did not record them; a paid-through no declared payment of its cycle covers is a claim the provider's read confirms or corrects; a charge known only by its id goes in `transaction_refs`, read from NMI. OpenRails derives status and access, an evidence-starved subscription lands `unverified` with access kept, and missed periods are never back-billed. Imported members are entitled when the call returns. Provider schedules keep billing at the provider after the cutover.
 
 An **archive** is one merchant's portable copy, ledger and access included and
 the event log excluded. Every writer must be stopped first; the source stays
-readonly afterwards and the import lands readonly until an operator arms it
-([standalone.md](standalone.md#backup-and-restore)).
+readonly afterwards and the import lands readonly, rebills held, until an
+operator turns them on ([standalone.md](standalone.md#backup-and-restore)).
 
 ```go guide:export-archive
 f, err := os.Create(path) // a JSON Lines stream; every writer must be stopped first
@@ -1059,6 +1063,14 @@ Payment health findings stay open while their condition holds:
 A proposal whose basis moved is superseded; one that ends access waits for the
 merchant's destructive actions to be armed ([standalone.md](standalone.md#merchant-controls)).
 
+`CancelProviderIntents` cancels the merchant's queued provider operations that never ran: those its `IDs`, `Type` and `OriginReason` name together, pending or waiting to retry. Each becomes `superseded` with who and why in the operations history; one in flight, unknown or past its submission is left and returned in `Skipped`. `DryRun` reports what it would cancel. Only a person, or the in-process host, cancels ([standalone.md](standalone.md#provider-intents)).
+
+## Forecast and pending actions
+
+`GetForecast` is everything OpenRails would do for the merchant at `At` (now by default) were its writes `full`, its rebills released and its destructive actions armed, computed from its current data without writing anything: each charge (customer, subscription, amount, card, PSP, why, when), end, provider write, customer message and change, with `Held` saying what would still stop it and `Blockers` the controls that hold it now, and `Totals` per category and currency. `ListPendingActions` pages the provider operations that have not run, each with its blockers.
+
+`ApprovePendingActions` makes waiting system operations the approver's requests: under `limited` writes each runs at once, held rebills no longer hold it, `readonly` still does, and destructive arming still holds a destructive one. `DenyPendingActions` cancels operations that never reached their provider, as `CancelProviderIntents` does. Each names 1 to 100 `IDs`, or a `Filter` with `Expect`, the number it decides; `DryRun` reports that number and changes nothing. Both need `merchant:pending-actions:manage` and a person, or the in-process host; reading needs `merchant:pending-actions:read` ([standalone.md](standalone.md#forecast-and-pending-actions)).
+
 ## Metrics
 
 | Method | Use it to |
@@ -1077,9 +1089,9 @@ return shop.QueryMetrics(ctx, billing.QueryMetricsParams{
 })
 ```
 
-A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
+A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `cmrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `cmrr` is MRR less the cancels and downgrades already scheduled, as known at each point; `expected_renewal_revenue` is `renewals_due` (the renewals due in the range, with `range.next`) × (1 − `expected_cancel_rate`) × `expected_rebill_rate`, the two rates over the three months before the range, each such column naming them as its `period`; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
 
-Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. `CompleteThrough` is the earliest such instant; when every PSP with data is stale, `KnownThrough` is what the data is as of. A stale PSP with data and no known-through (`Freshness` entry with a nil `KnownThrough`) dates neither: the whole range is incomplete for it. In a time series, `cash` and `payments` buckets after it are null (unknown, never zero), a renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
+Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. A figure or a series point summing several PSPs is known only through the earliest known-through of the stale PSPs holding records in the range that it sums (under the `psp` and `rail` filters, and its row's own `psp` or `rail`); a PSP with none there does not hold it back. A series reads null past it, never zero nor carried forward; a figure with no time is its last known value, read at it, and `KnownThrough` dates the result. Any range may be asked for. A stale PSP with no known-through leaves what it sums unknown throughout. A renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
 
 An unknown measure or a bad combination is a `400` naming what is wrong and what is allowed, so a caller (an agent included) can correct itself.
 

@@ -67,9 +67,9 @@ type subscriptionData struct {
 	StartedAt      time.Time  `json:"started_at"`
 	NextBillingAt  *time.Time `json:"next_billing_at,omitempty"`
 	// Ended is a subscription the provider no longer bills. EndedAt is when
-	// its paid service ended; CanceledAt when someone canceled it; EndKind
-	// why it ended (billing.CancelEvidence's kinds), "" for a cancel when
-	// CanceledAt is known, else a provider's end.
+	// its paid service ended; CanceledAt when someone canceled it, as the
+	// provider states it; EndKind why it ended (a billing.EndReason), ""
+	// when the provider states no reason.
 	Ended      bool       `json:"ended,omitempty"`
 	EndedAt    *time.Time `json:"ended_at,omitempty"`
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`

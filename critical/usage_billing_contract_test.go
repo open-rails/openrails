@@ -531,10 +531,13 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		occurred := a.clock.Now().UTC()
 		oneUsage(t, a.alpha, usageInput(customer, "in-its-period", 3))
+		// The usage reaches the credit line, so its bill is queued at once:
+		// the month ends before a worker runs, or the bill races the clock.
+		nextMonth(a.world)
 		fleet := startFleet(t, a.world)
 		// The close owes it at its pricing period's last instant; the invoice
 		// that bills it states the period its charge came from.
-		postUsageMonth(t, a.world, fleet)
+		postDays(t, fleet)
 		runUsageDue(t, fleet)
 		invoice := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 30_000_000, invoice.Total)

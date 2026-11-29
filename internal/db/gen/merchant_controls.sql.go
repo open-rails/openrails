@@ -55,8 +55,8 @@ func (q *Queries) GetBookTag(ctx context.Context) (GetBookTagRow, error) {
 
 const getMerchantControls = `-- name: GetMerchantControls :one
 SELECT
-    COALESCE(c.writes, 'full')::text AS writes,
-    COALESCE(c.rebills_held, false)::boolean AS rebills_held,
+    COALESCE(c.writes, 'readonly')::text AS writes,
+    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
     COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
     c.first_pull_completed_at,
     c.changed_by,
@@ -78,7 +78,7 @@ type GetMerchantControlsRow struct {
 	BookArmed            bool
 }
 
-// A merchant's controls (writes full, rebills released and destructive
+// A merchant's controls (writes readonly, rebills held and destructive
 // actions disarmed when it has no row) and whether this database is the one
 // the billing book was armed in.
 func (q *Queries) GetMerchantControls(ctx context.Context, merchantID uuid.UUID) (GetMerchantControlsRow, error) {
@@ -99,8 +99,8 @@ func (q *Queries) GetMerchantControls(ctx context.Context, merchantID uuid.UUID)
 
 const listMerchantControls = `-- name: ListMerchantControls :many
 SELECT m.id AS merchant_id, m.slug,
-    COALESCE(c.writes, 'full')::text AS writes,
-    COALESCE(c.rebills_held, false)::boolean AS rebills_held,
+    COALESCE(c.writes, 'readonly')::text AS writes,
+    COALESCE(c.rebills_held, true)::boolean AS rebills_held,
     COALESCE(c.destructive_armed, false)::boolean AS destructive_armed,
     c.first_pull_completed_at,
     c.changed_by,
@@ -167,7 +167,7 @@ func (q *Queries) LockMerchantControls(ctx context.Context, merchantID uuid.UUID
 
 const recordFirstPullCompleted = `-- name: RecordFirstPullCompleted :exec
 INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, first_pull_completed_at)
-VALUES ($1::uuid, 'full', false, false, $2::timestamptz)
+VALUES ($1::uuid, 'readonly', true, false, $2::timestamptz)
 ON CONFLICT (merchant_id) DO UPDATE SET
     first_pull_completed_at = COALESCE(billing.merchant_controls.first_pull_completed_at, EXCLUDED.first_pull_completed_at)
 `
@@ -179,7 +179,8 @@ type RecordFirstPullCompletedParams struct {
 
 // Stamped by the first completed pull, so an operator can see the merchant
 // has been surveyed and its findings are ready to review. Never overwritten;
-// the controls are left as they are.
+// the controls are left as they are (a merchant without a row keeps the
+// defaults).
 func (q *Queries) RecordFirstPullCompleted(ctx context.Context, arg RecordFirstPullCompletedParams) error {
 	_, err := q.db.Exec(ctx, recordFirstPullCompleted, arg.MerchantID, arg.CompletedAt)
 	return err

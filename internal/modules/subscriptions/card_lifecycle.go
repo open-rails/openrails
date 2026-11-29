@@ -35,7 +35,7 @@ func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *
 	case life.Change.NeedsCustomer():
 		return s.AskForCard(ctx, d, life.Method.MerchantID, life.Method.ID, now)
 	case life.Reissued:
-		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now)
+		return nil, WakeForReplacedMethod(ctx, d, life.Method.MerchantID, life.Method.ID, now, s.providerCancel)
 	}
 	return nil, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/vault"
+	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/shared/redact"
 )
 
@@ -16,6 +17,8 @@ import (
 // provider credential: it is logged, never answered.
 func solanaUnavailable(logger *slog.Logger, err error) *api.APIError {
 	switch {
+	case errors.Is(err, recurring.ErrWritesReadOnly):
+		return api.Coded(billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now")
 	case errors.Is(err, vault.ErrUnavailable):
 		return api.Coded(billing.CodeServiceUnavailable, "Solana signer is temporarily unavailable; please retry")
 	case errors.Is(err, solanarpc.ErrAllRPCEndpointsFailed):

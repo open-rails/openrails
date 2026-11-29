@@ -52,19 +52,17 @@ type MetricsResult struct {
 	Rows         [][]any             `json:"rows"`
 	CompareRange *MetricsResultRange `json:"compare_range,omitempty"`
 	CompareRows  [][]any             `json:"compare_rows,omitempty"`
-	// Freshness is each PSP's known-through at the read. After a stale PSP's,
-	// the result is incomplete: its cash and payments are missing (null,
-	// never zero) where no current PSP adds to them, its rebills due then are
-	// left out, and its subscriptions keep their last known state. A stale
-	// PSP with data and a null known-through leaves the whole range so.
+	// Freshness is each PSP's known-through at the read. A figure or a
+	// series point summing several PSPs is known only through the earliest
+	// known-through of the stale PSPs holding records in the range that it
+	// sums (under the psp and rail filters, and its row's psp or rail). A
+	// series reads null past it, never zero nor carried forward; a figure
+	// with no time is its last known value, read at it. A stale PSP with no
+	// known-through leaves what it sums unknown throughout.
 	Freshness []PSPKnownThrough `json:"freshness"`
-	// CompleteThrough is the earliest known-through of a stale PSP with data;
-	// null when none has one (every PSP with data current, or each stale one
-	// undated: see Freshness).
-	CompleteThrough *time.Time `json:"complete_through"`
-	// KnownThrough is, when every PSP with data is stale, the latest of their
-	// known-throughs: what the data is as of. Null otherwise, or when none
-	// has one.
+	// KnownThrough is, when the result is incomplete before its range's
+	// end, the earliest instant it is known through: a figure's as-of, and
+	// where a series' total turns unknown. Null when complete.
 	KnownThrough *time.Time `json:"known_through"`
 }
 
@@ -75,10 +73,13 @@ type MetricsResultRange struct {
 }
 
 // MetricsColumn names a result column: Kind is time, dimension or measure.
+// Period is what a measure's rates read when not the result's range: the
+// expected rates read the three months before it.
 type MetricsColumn struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Unit string `json:"unit,omitempty"`
+	Name   string              `json:"name"`
+	Kind   string              `json:"kind"`
+	Unit   string              `json:"unit,omitempty"`
+	Period *MetricsResultRange `json:"period,omitempty"`
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,

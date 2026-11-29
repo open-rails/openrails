@@ -3,7 +3,7 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type { ListPage } from "#orck/client/generated/wire"
+import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
   type AttemptFilters,
@@ -76,6 +76,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   const {
     getCustomer,
     getMerchantConfiguration,
+    getMerchantControls,
     getPayment,
     getPaymentAttempt,
     getPrice,
@@ -90,6 +91,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomers,
     listFindings,
     listDestructiveHolds,
+    getForecast,
+    listPendingActions,
     listPaymentAttempts,
     listPSPs,
     listRails,
@@ -461,6 +464,28 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled,
         meta: { errorAction: "Load holds" },
       }),
+    forecast: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "forecast"],
+        queryFn: ({ signal }) => getForecast(signal),
+        meta: { errorAction: "Load the forecast" },
+      }),
+    pendingActions: (
+      filter: PendingActionFilter,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.ops(),
+          "pending-actions",
+          { filter, limit, cursor },
+        ],
+        queryFn: ({ signal }) =>
+          listPendingActions(filter, { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load pending actions" },
+      }),
     findingSummary: () =>
       queryOptions({
         queryKey: [...queryKeys.ops(), "findings", "summary"],
@@ -490,6 +515,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: queryKeys.settings(),
         queryFn: ({ signal }) => getMerchantConfiguration(signal),
         meta: queryErrorMeta(errorAction),
+      }),
+    merchantControls: () =>
+      queryOptions({
+        queryKey: [...queryKeys.settings(), "controls"],
+        queryFn: ({ signal }) => getMerchantControls(signal),
+        meta: { errorAction: "Load the merchant's controls" },
       }),
     psps: () =>
       queryOptions({
@@ -548,11 +579,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             { measures: ["payments"], range: { last: "1d" } },
             signal
           )
-          return {
-            freshness: result.freshness ?? [],
-            completeThrough: result.complete_through ?? null,
-            knownThrough: result.known_through ?? null,
-          }
+          return { freshness: result.freshness ?? [] }
         },
         refetchInterval: 60_000,
         retry: false,

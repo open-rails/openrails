@@ -28,6 +28,12 @@
 //     amount_authorized differs, or with a partial_payment_balance, is not a
 //     payment and stays unknown for the operator.
 //
+// Pacing (pacing.go): NMI rate-limits without publishing its limits, so every
+// request is paced per account in the process, and across instances through
+// SharePacing. A rate-limit answer (code 301, HTTP 429) processed nothing: a
+// write is ErrNotDispatched with ErrRateLimited, a read is sent again after
+// the account's backoff.
+//
 // Exactly once: every attempt to pay one period shares one order id, read
 // before any send. An engine renewal with no receipt is never re-sent: it
 // stays pending until a read or operator resolution settles it (only Stripe

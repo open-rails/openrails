@@ -70,6 +70,7 @@ export function useRegistry(): Registry {
 const ACRONYMS: Record<string, string> = {
   psp: "PSP",
   mrr: "MRR",
+  cmrr: "CMRR",
   nrr: "NRR",
   grr: "GRR",
   arpa: "ARPA",

@@ -22,6 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -87,6 +89,15 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	if err := addWorker(workers, &riverjobs.StoredCardRefreshWorker{DB: r.DB, Clock: clock, Updaters: updaters, Intents: r.intentRunner(intentRegistry, clock), Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}); err != nil {
 		return fmt.Errorf("add stored card refresh worker: %w", err)
+	}
+	// Vaults an NMI Account Updater summary named, each read for its cards'
+	// new details.
+	var nmiClients railresolve.NMIClientResolver
+	if r.CollectionResolver != nil {
+		nmiClients = r.CollectionResolver
+	}
+	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
+		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
 	// A balance's look, queued by the change that crossed one of its lines
 	// and for the instant its last look named.
@@ -203,8 +214,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Every due scan, in turn, at the top of each hour. Renewals, retries,
 	// delinquency and lapses are critical: a day overdue fails job progress.
-	dunning := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
-		Readers: &r.Verifier.Builder, Log: r.Log}
+	dunning := r.DunningWorker(clock)
 	balances := &riverjobs.BalanceWatchWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
@@ -287,6 +297,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIRecurringConfirmationHandler(r.DB, r.Config, r.CollectionResolver, clock),
 		intents.NewNMIDeleteHandler(r.DB, r.Config, r.CollectionResolver, clock),
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
+		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
 		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
 		intents.NewStripeRefundHandler(r.DB, r.Config, r.RailConfigs, clock, r.StripeClients),
@@ -369,6 +380,16 @@ func (r *Runtime) StripeEngines() intents.StripeEngineServiceResolver {
 // Posture reads merchants' provider write postures.
 func (r *Runtime) Posture() controls.View {
 	return controls.View{DB: r.DB}
+}
+
+// DunningWorker is the billing pass's due scan, as the fleet runs it.
+func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+		DeferDelete: r.DeferredDeletes, Log: r.Log}
+	if r.Verifier != nil {
+		w.Readers = &r.Verifier.Builder
+	}
+	return w
 }
 
 // IntentRunner returns a Runner for synchronous enqueue+execute from request

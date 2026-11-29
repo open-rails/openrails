@@ -24,9 +24,11 @@ const (
 )
 
 // DefaultWidgets is the health overview served while a merchant has saved no
-// layout: KPI tiles, then a section of trend charts for each thing the
-// profile shows it sells. Sections without data are left out; an empty
-// merchant gets the tiles of a subscription business and no sections. Every
+// layout: KPI tiles, a subscription business's led by the renewals it
+// expects in the next 30 days and how MRR reaches them, then a section of
+// trend charts for each thing the profile shows it sells. Sections without
+// data are left out; an empty merchant gets the tiles of a subscription
+// business and no sections. Every
 // widget follows the range the viewer picks (its saved range, the last 30
 // days, is the default) at a grain that fits it. basis picks the revenue tile
 // and which view of revenue leads its section: recognised revenue (accrual)
@@ -41,10 +43,11 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	var l layout
 
 	if subscriptions {
-		l.tile("kpi-mrr", "MRR", "mrr", nil)
+		l.place(ExpectedRenewals(), 2)
 		l.tile("kpi-net-new-mrr", "Net new MRR", "mrr_movements", nil)
 		l.tile("kpi-subscribers", "Subscribers", "subscribers", nil)
-		l.tile("kpi-churn-rate", "Churn rate", "subscriber_churn_rate", nil)
+		l.tile("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}})
+		l.tile("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}})
 		l.tile("kpi-nrr", "Net revenue retention", "nrr", nil)
 		l.tile("kpi-at-risk", "At-risk MRR", "mrr_at_risk", nil)
 	}
@@ -185,23 +188,35 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	return l.widgets
 }
 
+// ExpectedRenewals is the forecast tile: the renewals expected in the next
+// 30 days and the chain from MRR that reaches them, each figure computed by
+// the one query.
+func ExpectedRenewals() Widget {
+	return Widget{ID: "kpi-expected-renewals", Title: "Expected renewal revenue, next 30 days", Viz: Forecast, FixedRange: true,
+		Query: metrics.Query{Measures: []string{"expected_renewal_revenue", "mrr", "cmrr", "renewals_due", "expected_cancel_rate", "expected_rebill_rate"},
+			Range: &metrics.QueryRange{Next: "30d"}}}
+}
+
 // layout places widgets row by row.
 type layout struct {
 	widgets []Widget
 	y       int
-	tiles   int // tiles placed in the current row of tiles
+	tiles   int // tile slots taken in the current row of tiles
 }
 
 func (l *layout) tile(id, title, measure string, filters map[string][]string) {
-	if l.tiles == cols/tileW {
+	l.place(Widget{ID: id, Title: title, Viz: "kpi",
+		Query: metrics.Query{Measures: []string{measure}, Filters: filters, Range: saved(), Compare: "previous_period"}}, 1)
+}
+
+// place puts w in the row of tiles, slots tiles wide.
+func (l *layout) place(w Widget, slots int) {
+	if l.tiles+slots > cols/tileW {
 		l.y, l.tiles = l.y+tileH, 0
 	}
-	l.widgets = append(l.widgets, Widget{
-		ID: id, Title: title, Viz: "kpi",
-		Query: metrics.Query{Measures: []string{measure}, Filters: filters, Range: saved(), Compare: "previous_period"},
-		Grid:  Grid{X: l.tiles * tileW, Y: l.y, W: tileW, H: tileH},
-	})
-	l.tiles++
+	w.Grid = Grid{X: l.tiles * tileW, Y: l.y, W: slots * tileW, H: tileH}
+	l.widgets = append(l.widgets, w)
+	l.tiles += slots
 }
 
 // section is a heading over its charts, two to a row, a wide one across;
