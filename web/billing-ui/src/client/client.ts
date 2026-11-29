@@ -752,11 +752,12 @@ export function createBillingClient(options: BillingClientOptions = {}) {
      */
     confirmInvoice(
       invoiceId: string,
-      input?: { signature?: string }
+      input?: { signature?: string; signal?: AbortSignal }
     ): Promise<InvoiceResult> {
       return invoiceResult(`/me/invoices/${id(invoiceId)}/confirm`, {
         method: "POST",
         body: input?.signature ? { signature: input.signature } : {},
+        signal: input?.signal,
       })
     },
 

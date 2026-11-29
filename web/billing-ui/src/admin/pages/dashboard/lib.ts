@@ -194,6 +194,21 @@ export interface Pivoted {
   series: PivotSeries[]
 }
 
+// Drawn is what a chart draws of a result. A refetch telling the same figures
+// keeps each of its parts (the query cache shares what did not change),
+// though the read's freshness moves: a current PSP is known through each
+// read's own instant.
+export interface Drawn {
+  columns: MetricsColumn[]
+  rows: MetricsCell[][]
+  grain?: string
+  timezone?: string
+  range: { from: string; to: string }
+  known_through?: string | null
+  // undated: a stale PSP with data has no known-through.
+  undated: boolean
+}
+
 // exactKey names the pivoted row field that keeps a series' exact wire cell
 // (a money decimal string) beside the Number recharts plots, so tooltips
 // format the exact value rather than a Number-coerced one.
@@ -233,13 +248,10 @@ export function undatedPSPs(result: MetricsResult): string[] {
 // A ratio with nothing to divide by is no data, not 0%: it stays null; so
 // does a value the server reports missing past a stale PSP's known-through,
 // or anywhere while one it sums has none.
-export function pivotTimeSeries(
-  result: MetricsResult,
-  currency?: string
-): Pivoted {
+export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
   const idx = indexColumns(result.columns)
   if (idx.time < 0) return { data: [], series: [] }
-  const undated = undatedPSPs(result).length > 0
+  const { undated } = result
   const buckets = new Map<string, Record<string, number | string | null>>()
   const series = new Map<string, PivotSeries>()
   for (const row of result.rows) {
@@ -308,7 +320,7 @@ export type DonutSlice = PivotSeries & {
 // donutSlices turns the result's rows into slices for the primary measure,
 // dropping zero slices.
 export function donutSlices(
-  result: MetricsResult,
+  result: Pick<MetricsResult, "columns" | "rows">,
   currency?: string,
   pspKey: (id: string) => string = (id) => id
 ): DonutSlice[] {

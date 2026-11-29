@@ -58,10 +58,18 @@ import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
 
+// PSPChoice is a PSP a widget's picker narrows to.
+export interface PSPChoice {
+  psp_id: string
+  key: string
+}
+
 interface TileProps {
   widget: Widget
   view: DashboardView
   registry: Registry
+  // psps are the merchant's PSPs, as the dashboard's reads report them.
+  psps?: PSPChoice[]
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
   // editable shows the drag handle and the edit and remove menu.
@@ -139,6 +147,7 @@ function QueryTile({
   widget,
   view,
   registry,
+  psps = [],
   empty = false,
   editable = true,
   onEdit,
@@ -150,10 +159,6 @@ function QueryTile({
   // A widget whose measures all take psp narrows to one PSP from its tile.
   const narrowable = pspNarrowable(widget.query, registry.dims)
   const [psp, setPSP] = useWidgetPSP(widget.id)
-  const psps = useQuery({
-    ...adminQueries.metricsFreshness(),
-    enabled: !empty && narrowable,
-  }).data?.freshness
   const viewed = widgetQuery(widget, view, registry.takesCurrency)
   const query =
     narrowable && psp
@@ -213,7 +218,7 @@ function QueryTile({
           >
             {widget.title}
           </span>
-          {narrowable && psps && psps.length > 1 ? (
+          {!empty && narrowable && psps.length > 1 ? (
             <Select
               items={[
                 { value: ALL_PSPS, label: adminText("All PSPs") },

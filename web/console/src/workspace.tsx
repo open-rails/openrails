@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { AccountSecurity, StepUpProvider } from "@openrails/auth-ui"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
@@ -21,6 +21,8 @@ import type { BootstrapConfig } from "./config"
 
 const requestedMerchant = takeMerchantFromHash()
 
+const BILLING_APPEARANCE = { theme: "inherit" } as const
+
 export function MerchantWorkspace({
   config,
   auth,
@@ -40,10 +42,13 @@ export function MerchantWorkspace({
   const merchant =
     directory.data?.merchants.find((item) => item.id === selected) ??
     directory.data?.merchants[0]
-  const selectMerchant = (id: string) => {
-    sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
-    setSelected(id)
-  }
+  const selectMerchant = useCallback(
+    (id: string) => {
+      sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
+      setSelected(id)
+    },
+    [subject]
+  )
   const props = {
     config,
     auth,
@@ -167,15 +172,25 @@ function Workspace({
     navigate = useNavigate(),
     redirect = useRedirect()
   const [theme, setTheme] = useState<"light" | "dark">("light")
-  const navigation = {
-    pathname: "/admin" + location.pathname,
-    search: location.search,
-    navigate(to: string, options?: { replace?: boolean }) {
-      const path = to.slice("/admin".length) || "/"
-      if (options?.replace) redirect(path)
-      else void navigate(path)
-    },
-  }
+  // Stable while the location holds: BillingAdmin re-renders its pages only
+  // when what it is given changes, not on every render of this shell (an
+  // identity refresh).
+  const navigation = useMemo(
+    () => ({
+      pathname: "/admin" + location.pathname,
+      search: location.search,
+      navigate(to: string, options?: { replace?: boolean }) {
+        const path = to.slice("/admin".length) || "/"
+        if (options?.replace) redirect(path)
+        else void navigate(path)
+      },
+    }),
+    [location.pathname, location.search, navigate, redirect]
+  )
+  const onMerchantChange = useCallback(
+    (item: BillingAdminMerchant) => selectMerchant(item.id),
+    [selectMerchant]
+  )
   const hasAccess = !!access?.any
   // Operators manage operators where the server runs its own accounts.
   const ownAccounts = useOwnAccounts()
@@ -247,12 +262,12 @@ function Workspace({
                     auth={auth}
                     merchant={merchant}
                     merchants={merchants}
-                    onMerchantChange={(item) => selectMerchant(item.id)}
+                    onMerchantChange={onMerchantChange}
                     basePath="/admin/billing"
                     navigation={navigation}
                     exchange={config.exchange ?? undefined}
                     newMerchantHref={root ? "/admin/merchants/new" : undefined}
-                    appearance={{ theme: "inherit" }}
+                    appearance={BILLING_APPEARANCE}
                   />
                 ) : (
                   <p className="console-empty">

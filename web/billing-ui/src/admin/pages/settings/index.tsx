@@ -95,7 +95,7 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams()
   const config = useMerchantConfig()
   const admin = useAdminArea()
-  const hosted = useAdminContext().props.settingsTabs ?? []
+  const hosted = useAdminContext().host.settingsTabs ?? []
   const values = hosted.map((h) => h.value)
   const first = settingsTab(null, config, admin, values)
   const tab = settingsTab(params.get("tab"), config, admin, values)
