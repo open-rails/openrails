@@ -453,9 +453,10 @@ func (c *NMIClient) GetCustomerForErasure(ctx context.Context, id string) (V5Cus
 }
 
 // VaultGone reports whether a sale refusal on a saved card means NMI no
-// longer holds its vault: a 300 "Invalid Customer Vault Id", which a
-// credential or account mix-up also answers, confirmed by NMI's own answer
-// that the vault is missing. A failed or unclear lookup is not proof.
+// longer holds its vault: a 300 "Invalid Customer Vault Id" confirmed by
+// NMI's own answer that the vault is missing. A failed or unclear lookup is
+// not proof. The lookup uses the same credentials as the sale, so a key for a
+// different gateway account still reads as a missing vault.
 func (c *NMIClient) VaultGone(ctx context.Context, refusal *CustomerVaultError, vaultID string) bool {
 	if refusal == nil || refusal.ResponseCode != 300 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(refusal.ResponseText)), "invalid customer vault id") {
 		return false
