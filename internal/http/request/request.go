@@ -104,7 +104,12 @@ func (r *Request) InternalError(msg string, cause error) {
 		return
 	}
 	requestID := r.RequestID()
-	r.Log.ErrorContext(r.Request.Context(), msg, logx.Err(cause), "request_id", requestID)
+	if errors.Is(cause, context.Canceled) && r.Request.Context().Err() != nil {
+		// The client went away: nothing failed here, and nobody reads the answer.
+		r.Log.DebugContext(r.Request.Context(), msg, logx.Err(cause), "request_id", requestID)
+	} else {
+		r.Log.ErrorContext(r.Request.Context(), msg, logx.Err(cause), "request_id", requestID)
+	}
 	response := api.SimpleErrorResponse(http.StatusInternalServerError, msg)
 	response.Error.RequestID = requestID
 	r.writeJSON(http.StatusInternalServerError, response)
