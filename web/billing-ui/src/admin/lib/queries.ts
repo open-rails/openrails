@@ -3,7 +3,7 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type { ListPage } from "#orck/client/generated/wire"
+import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
   type AttemptFilters,
@@ -91,6 +91,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomers,
     listFindings,
     listDestructiveHolds,
+    getForecast,
+    listPendingActions,
     listPaymentAttempts,
     listPSPs,
     listRails,
@@ -461,6 +463,28 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           ),
         enabled,
         meta: { errorAction: "Load holds" },
+      }),
+    forecast: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "forecast"],
+        queryFn: ({ signal }) => getForecast(signal),
+        meta: { errorAction: "Load the forecast" },
+      }),
+    pendingActions: (
+      filter: PendingActionFilter,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.ops(),
+          "pending-actions",
+          { filter, limit, cursor },
+        ],
+        queryFn: ({ signal }) =>
+          listPendingActions(filter, { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load pending actions" },
       }),
     findingSummary: () =>
       queryOptions({

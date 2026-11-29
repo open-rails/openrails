@@ -22,6 +22,8 @@ export function hasAnyArea(access: AdminAccess): boolean {
     access.catalog === "update" ||
     access.merchant_config === "read" ||
     access.merchant_config === "update" ||
+    access.pending_actions === "read" ||
+    access.pending_actions === "update" ||
     access.metrics === true
   )
 }
@@ -108,6 +110,26 @@ export function useMerchantConfig(): boolean {
 // including operational actions that do not edit its source document.
 export function useMerchantConfigUpdates(): boolean {
   return useAccess()?.merchant_config === "update"
+}
+
+// usePendingActions reports the forecast and the provider operations waiting
+// to run.
+export function usePendingActions(): boolean {
+  const level = useAccess()?.pending_actions
+  return level === "read" || level === "update"
+}
+
+// usePendingActionsUpdates reports authority to approve and deny them.
+export function usePendingActionsUpdates(): boolean {
+  return useAccess()?.pending_actions === "update"
+}
+
+// useOpsArea reports the Ops area: the merchant's configuration or its
+// pending actions.
+export function useOpsArea(): boolean {
+  const config = useMerchantConfig()
+  const pending = usePendingActions()
+  return config || pending
 }
 
 // useMetrics reports business metrics: the dashboard, its widgets, the Ops
