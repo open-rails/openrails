@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "scope": "critical-first public-contract scenarios; declarations are obligations, never passing evidence",
-  "scenario_count": 940,
+  "scenario_count": 941,
   "scenarios": [
     {
       "id": "OR-J01-S01",
@@ -4372,6 +4372,11 @@
       "id": "OR-J09-S77",
       "journey": "J09",
       "name": "A card payment of a sub-cent total is refused before any charge"
+    },
+    {
+      "id": "OR-J09-S78",
+      "journey": "J09",
+      "name": "A sub-cent hosted checkout is refused before any session"
     },
     {
       "id": "OR-J28-S17",
