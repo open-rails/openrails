@@ -142,7 +142,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n.a.clock.Advance(24 * time.Hour) // past the hold's next look
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "writes full, armed: NMI deletes the schedule")
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "succeeded"))
+		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 
 	t.Run("OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule", func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			subscriptionState(t, n.a, n.sub.ID, "awaiting_method")
 			wakeOperations(t, fleet)
 			n.paused(t, true, "NMI is told to stop charging the card")
-			require.Equal(t, 1, n.intents(t, "nmi_schedule_pause", "succeeded"))
+			require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
 
 			// Inside the wait, the customer puts a new card on it.
 			n.newCard(t)
@@ -163,6 +163,18 @@ func TestNMIScheduleEnds(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, fleet)
 			subscriptionState(t, n.a, n.sub.ID, "active")
+		})
+
+		t.Run("a-schedule-nmi-paused-resumes-on-a-new-card", func(t *testing.T) {
+			n := newNMIEnds(t)
+			fleet := startFleet(t, n.a.world)
+			// NMI's card updater paused the schedule on a closed account.
+			n.p.core.EditSchedule(n.schedule, func(s *nmimock.Schedule) { s.Paused = true })
+			n.newCard(t)
+			require.NotEqual(t, n.vault, n.p.core.Schedule(n.schedule).Vault, "the schedule moves to the new card first")
+			wakeOperations(t, fleet)
+			n.paused(t, false, "a schedule NMI paused resumes once a new card is on it")
+			require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond)
 		})
 
 		t.Run("an-expired-wait-ends-it-and-deletes-the-schedule", func(t *testing.T) {

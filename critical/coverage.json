@@ -4766,7 +4766,7 @@
     {
       "id": "OR-J16-S74",
       "journey": "J16",
-      "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it; a wait that outlives its window ends the subscription and deletes the schedule"
+      "name": "A renewal NMI declined with a card the customer must replace (222) pauses the NMI schedule, and NMI charges nothing more; a new card moves the schedule to it and resumes it, as it does a schedule NMI's card updater paused; a wait that outlives its window ends the subscription and deletes the schedule"
     }
   ]
 }
