@@ -1742,6 +1742,7 @@
       "type NMIDeletePayload struct {\n\tUserID             string `json:\"user_id\"`\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n}",
       "type NMIPaymentMethodDeletePayload struct {\n\tBillingEntryOnly bool      `json:\"billing_entry_only\"`\n\tUserID           string    `json:\"user_id\"`\n\tPaymentMethodID  uuid.UUID `json:\"payment_method_id\"`\n\tRailCustomerRef  string    `json:\"rail_customer_ref,omitempty\"`\n\tRailMethodRef    string    `json:\"rail_method_ref,omitempty\"`\n}",
       "type NMIPaymentSourceUpdatePayload struct {\n\tUserID             string     `json:\"user_id\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id,omitempty\"`\n\tNewPaymentMethodID uuid.UUID  `json:\"new_payment_method_id\"`\n\tNewRailCustomerRef string     `json:\"new_vault_id\"`\n\tNewPspID           uuid.UUID  `json:\"new_psp_id\"`\n\tOldPaymentMethodID *uuid.UUID `json:\"old_payment_method_id,omitempty\"`\n\tOldRailCustomerRef string     `json:\"old_vault_id,omitempty\"`\n\n\tFollow bool `json:\"follow,omitempty\"`\n\n\tVerifiedTransactionID string `json:\"verified_transaction_id,omitempty\"`\n}",
+      "type NMISchedulePausePayload struct {\n\tRailSubscriptionID string `json:\"rail_subscription_id\"`\n\tPaused             bool   `json:\"paused\"`\n}",
       "type PlatformMethodDeletePayload struct {\n\tCustomerID      uuid.UUID               `json:\"customer_id\"`\n\tPaymentMethodID uuid.UUID               `json:\"payment_method_id\"`\n\tInstrument      charge.FrozenInstrument `json:\"instrument\"`\n\tTenantID        string                  `json:\"tenant_id\"`\n\tEnvironment     string                  `json:\"environment\"`\n}",
       "type PriceMigrationPushPayload struct {\n\tScheduledChangeID uuid.UUID `json:\"scheduled_change_id\"`\n}",
       "type RefundPayload struct {\n\tOriginalPaymentID uuid.UUID `json:\"original_payment_id\"`\n\n\tReservationID uuid.UUID `json:\"reservation_id\"`\n\n\tAmountCents moneyutil.Cents `json:\"amount_cents\"`\n\tCurrency    string          `json:\"currency\"`\n\tReason      string          `json:\"reason,omitempty\"`\n\n\tRefundReason billing.RefundReason `json:\"refund_reason,omitempty\"`\n\tRevokeAccess bool                 `json:\"revoke_access\"`\n\n\tProviderTarget string `json:\"provider_target\"`\n\n\tProviderTransactionID string `json:\"provider_transaction_id,omitempty\"`\n}",
@@ -3344,6 +3345,7 @@
       "strings": "strings",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
+      "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
     "internal/intents/manual_rebill_preparation.go": {
@@ -3455,6 +3457,23 @@
       "time": "time",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
+    },
+    "internal/intents/nmi_schedule_pause.go": {
+      "clockwork": "github.com/jonboulle/clockwork",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "models": "github.com/open-rails/openrails/internal/db/models",
+      "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
+      "railresolve": "github.com/open-rails/openrails/internal/railresolve",
+      "strings": "strings",
+      "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
     },
     "internal/intents/nmi_vault_card.go": {
       "errors": "errors",
