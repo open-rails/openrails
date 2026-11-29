@@ -15,7 +15,7 @@ process instead, see [the embedded guide](embedded.md).
 |---|---|---|---|
 | PostgreSQL 18+ | yes | everything: the ledger, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
 | ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, meters, limits and usage history ([event store](#event-store)) | a ClickHouse without the store's identity is refused at boot: restore its backup |
-| Redis 6.2+, Valkey or Garnet | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
+| Redis 6.2+ (or a Redis-compatible server) | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
 | SMTP | optional | billing and operator mail, the server's own sign-in codes | no email; operator alerts still reach webhooks |
 
@@ -40,7 +40,7 @@ The server listens on loopback (`127.0.0.1`) unless `host` names another address
 
 ## Local development
 
-`task dev:services` starts the Compose dependencies (PostgreSQL, Redis as Valkey, ClickHouse and Vault, each on a loopback port) and mounts Vault's engines; `task dev:services:stop` stops them. `task dev` runs the server under Air on `127.0.0.1:3053` and the console under Vite at `http://localhost:3054/admin/`; it first checks the dependencies are up and Vault has its `kv` mount, and otherwise names `task dev:services` and exits. Air rebuilds the server on every change to a `.go` or `.sql` file, migrations included, and the server's output is also written to `tmp/dev.log`, replaced each start. Once the server is ready it seeds a local operator and a merchant named `sandbox`, and prints the sign-in; `task dev:login` prints it again. Ctrl+C stops the server and the console, not the dependencies.
+`task dev:services` starts the Compose dependencies (PostgreSQL, Redis, ClickHouse and Vault, each on a loopback port) and mounts Vault's engines; `task dev:services:stop` stops them. `task dev` runs the server under Air on `127.0.0.1:3053` and the console under Vite at `http://localhost:3054/admin/`; it first checks the dependencies are up and Vault has its `kv` mount, and otherwise names `task dev:services` and exits. Air rebuilds the server on every change to a `.go` or `.sql` file, migrations included, and the server's output is also written to `tmp/dev.log`, replaced each start. Once the server is ready it seeds a local operator and a merchant named `sandbox`, and prints the sign-in; `task dev:login` prints it again. Ctrl+C stops the server and the console, not the dependencies.
 
 | Sign-in | |
 |---|---|

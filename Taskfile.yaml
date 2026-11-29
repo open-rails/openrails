@@ -69,7 +69,7 @@ tasks:
           up() { (: </dev/tcp/127.0.0.1/"$1") 2>/dev/null; }
           down=()
           up 5434 || down+=("PostgreSQL :5434")
-          up 6380 || down+=("Valkey :6380")
+          up 6380 || down+=("Redis :6380")
           up 9000 || down+=("ClickHouse :9000")
           if ! up 8200; then
             down+=("Vault :8200")
@@ -93,9 +93,9 @@ tasks:
         vars: { PUBLIC_URL: "http://localhost:3054" }
 
   dev:services:
-    desc: Start the Compose dependencies (PostgreSQL, Valkey, ClickHouse, Vault) and mount Vault's engines; `task dev:services:stop` stops them, `docker compose down -v` discards them
+    desc: Start the Compose dependencies (PostgreSQL, Redis, ClickHouse, Vault) and mount Vault's engines; `task dev:services:stop` stops them, `docker compose down -v` discards them
     cmds:
-      - docker compose up -d --wait postgres valkey clickhouse vault
+      - docker compose up -d --wait postgres redis clickhouse vault
       - docker compose run --rm vault-init
 
   dev:services:stop:
