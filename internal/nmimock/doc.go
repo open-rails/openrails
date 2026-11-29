@@ -60,6 +60,8 @@
 //     on its own schedule) and returns the acu.summary event NMI would post;
 //     a closed-account or contact-customer result pauses every live schedule
 //     on the card's vault, or the one schedule named.
+//   - Rate limits: none unless injected (RateLimitPayments, TooManyRequests).
+//     Arrivals records every request on the wall clock, the clock pacing keeps.
 //   - No other webhooks, batching or chargebacks; Settle settles one sale. A
 //     settled or voided sale's report lists its settle or void action.
 //     Currency is whatever the request names (USD for schedule charges).

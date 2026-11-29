@@ -3140,6 +3140,15 @@
     ],
     "OR-J06-S96": [
       "TestPendingActions/OR-J06-S96/under-readonly-nothing-executes-an-approved-action-waits-for-writes-above-readonly"
+    ],
+    "OR-J15-S87": [
+      "TestNMIPacing/OR-J15-S87/a-burst-of-attribution-and-catch-up-reads-stays-paced"
+    ],
+    "OR-J15-S88": [
+      "TestNMIPacing/OR-J15-S88/a-query-api-429-backs-off-and-the-read-resumes"
+    ],
+    "OR-J26-S66": [
+      "TestNMIPacing/OR-J26-S66/a-renewal-sale-nmi-rate-limits-is-not-a-decline-and-waits-out-the-backoff"
     ]
   }
 }

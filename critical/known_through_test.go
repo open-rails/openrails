@@ -64,6 +64,14 @@ func importNMIBook(t *testing.T, a *authorityWorld, p *nmiJournal, offsets ...ti
 // importNMIBookAs is importNMIBook into alpha's NMI PSP key.
 func importNMIBookAs(t *testing.T, a *authorityWorld, p *nmiJournal, key string, offsets ...time.Duration) legacyNMIBook {
 	t.Helper()
+	return importNMIBookAttributing(t, a, p, key, 0, offsets...)
+}
+
+// importNMIBookAttributing is importNMIBookAs declaring, for each member,
+// attributed earlier sales of its schedule with no amount: charge
+// attributions the import's own job reads from NMI, which declined them.
+func importNMIBookAttributing(t *testing.T, a *authorityWorld, p *nmiJournal, key string, attributed int, offsets ...time.Duration) legacyNMIBook {
+	t.Helper()
 	p.core.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key + "-membership", DisplayName: "NMI membership", Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
@@ -90,6 +98,14 @@ func importNMIBookAs(t *testing.T, a *authorityWorld, p *nmiJournal, key string,
 			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: due}})
 		book.Transactions = append(book.Transactions, billing.DeclaredTransaction{SourceID: source + "-initial", RailSubscriptionID: schedule, TransactionID: initial.TransactionID,
 			Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due})
+		for j := range attributed {
+			at := started.Add(-time.Duration(j+1) * 24 * time.Hour)
+			earlier := p.core.AddScheduleSale(schedule, at)
+			p.core.EditSale(earlier.TransactionID, func(s *nmimock.Sale) { s.Declined = "200" })
+			// No source_id: an attribution is no receipt the import records.
+			book.Transactions = append(book.Transactions, billing.DeclaredTransaction{RailSubscriptionID: schedule,
+				TransactionID: earlier.TransactionID, Type: "sale", Success: true, Currency: "USD", OccurredAt: at})
+		}
 		b.customers, b.schedules, b.dues = append(b.customers, customer), append(b.schedules, schedule), append(b.dues, due)
 	}
 	require.NoError(t, p.persist(t.Context()))
