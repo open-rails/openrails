@@ -117,6 +117,11 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
+		// A charge Stripe made after a final cancel is a refund proposal,
+		// and a member's subscription is stopped there.
+		if err := reconcile.ProposeRefundsAfterCancel(ctx, s.DB, sub, now); err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: charges after cancel: %w", err)
+		}
 	}
 
 	snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)

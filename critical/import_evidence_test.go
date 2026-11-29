@@ -10,8 +10,10 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -419,5 +421,53 @@ func TestImportEvidence(t *testing.T) {
 		_, err := c.a.alpha.ImportBilling(t.Context(), book)
 		require.Error(t, err, "one with no source id to answer for is refused with the book")
 		require.Contains(t, err.Error(), "does not declare")
+	})
+
+	t.Run("OR-J55-S13/on-stripe-a-members-cancel-stands-against-a-later-paid-invoice-whose-refund-is-a-proposal", func(t *testing.T) {
+		a, accounts, sub := stripeMembership(t, func(w *world) { w.posture = "readonly" })
+		stripe := accounts.accounts["sk_test_old"].core
+		remote := *sub.RailSubscriptionID
+		fleet := startFleet(t, a.world)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Done with it"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		subscriptionState(t, a, sub.ID, "canceled")
+		// Stripe, which has not heard of the cancel, bills the next period.
+		a.clock.Advance(32 * 24 * time.Hour)
+		stripe.RenewSubscription(remote, true)
+		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+		defer unsubscribe()
+		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "stripe", SubscriptionReference: remote},
+			&river.InsertOpts{Queue: openrails.QueueBilling})
+		require.NoError(t, err)
+		deadline := time.After(20 * time.Second)
+	converged:
+		for {
+			select {
+			case event := <-events:
+				if event != nil && event.Job.ID == job.Job.ID {
+					require.Equal(t, river.EventKindJobCompleted, event.Kind, "%+v", event.Job.Errors)
+					break converged
+				}
+			case <-deadline:
+				t.Fatal("the subscription's convergence did not finish")
+			}
+		}
+		kept := subscriptionState(t, a, sub.ID, "canceled")
+		require.Equal(t, "user", *kept.CancelType, "Stripe's later charge revives no member's cancel")
+		open, err := a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		refunds := 0
+		for _, p := range open.Items {
+			if p.Change != nil && p.Change.Kind == billing.ChangeRefundChargeAfterCancel {
+				refunds++
+			}
+		}
+		require.Equal(t, 1, refunds, "the charge's refund is a proposal a person decides")
+		var auto, stops int
+		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type = 'stripe_refund'), count(*) FILTER (WHERE intent_type = 'stripe_cancel_subscription') FROM "+intents+
+			" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&auto, &stops))
+		require.Zero(t, auto, "nothing is refunded automatically")
+		require.NotZero(t, stops, "the member's Stripe subscription is stopped")
 	})
 }

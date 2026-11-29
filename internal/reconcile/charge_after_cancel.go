@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -86,6 +87,36 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Severity: string(f.Severity), Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
+}
+
+// ProposeRefundsAfterCancel raises the refund proposal of every charge
+// recorded on sub after it was canceled for good, and makes sure a member's
+// schedule is stopped: for a rail whose charges are recorded by its own
+// bills (Stripe). Idempotent per charge.
+func ProposeRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
+	if sub.Status != models.StatusCanceled || sub.CanceledAt == nil || sub.CancelType == nil ||
+		!chargedAfterCancel(string(sub.Status), string(*sub.CancelType), sub.CanceledAt, sub.CanceledAt.Add(time.Microsecond)) {
+		return nil
+	}
+	rows, err := database.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{MerchantID: sub.MerchantID,
+		SubscriptionIds: []uuid.UUID{sub.ID}, Since: *sub.CanceledAt})
+	if err != nil {
+		return err
+	}
+	charged := false
+	for _, r := range rows {
+		if r.Status != "succeeded" || !r.OccurredAt.After(*sub.CanceledAt) {
+			continue
+		}
+		if err := ProposeRefundAfterCancel(ctx, database, sub, r.TransactionID, now); err != nil {
+			return err
+		}
+		charged = true
+	}
+	if !charged {
+		return nil
+	}
+	return StopMemberCanceled(ctx, database, sub, now)
 }
 
 // StopMemberCanceled makes sure the provider stops billing a schedule its
