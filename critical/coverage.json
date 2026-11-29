@@ -4678,6 +4678,16 @@
       "name": "A card parked during the NMI vault read keeps its first park when the renewal ends"
     },
     {
+      "id": "OR-J14-S19",
+      "journey": "J14",
+      "name": "A key from another NMI account parks no card and the renewal keeps retrying"
+    },
+    {
+      "id": "OR-J14-S20",
+      "journey": "J14",
+      "name": "A vanished NMI vault with no other saved card to confirm the account parks nothing"
+    },
+    {
       "id": "OR-J04-S90",
       "journey": "J04",
       "name": "A submitted renewal with an unknown answer keeps access under suspend, including a late submission, then follows payment or dunning"

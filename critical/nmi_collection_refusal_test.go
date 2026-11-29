@@ -143,6 +143,27 @@ func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 	return row
 }
 
+func nmiReferenceCard(t *testing.T, a *authorityWorld, p *nmiJournal) string {
+	t.Helper()
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-reference-card", DisplayName: "NMI reference card"})
+	require.NoError(t, err)
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reference-once", UnitAmount: 10_000_000, Currency: "USD"})
+	require.NoError(t, err)
+	token := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1111"})
+	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "nmi-reference-card"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var invoice billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &invoice))
+	require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+	require.Nil(t, invoice.Lines[0].SubscriptionID)
+	sale := p.core.LastSale()
+	require.NotNil(t, sale)
+	require.Equal(t, "1111", sale.Card.Last4)
+	require.NotEmpty(t, sale.Vault)
+	return sale.Vault
+}
+
 func TestNMIEngineRenewalRecovery(t *testing.T) {
 	t.Run("OR-J14-S08/gateway-refusals-settle-through-dunning", func(t *testing.T) {
 		for _, code := range []int{300, 410, 411, 440, 441, 460, 461} {
@@ -503,13 +524,16 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 	t.Run("OR-J14-S16/a-vanished-vault-parks-the-card-and-ends-the-renewal", func(t *testing.T) {
 		var inbox *notifypg.Store
 		a, p, sub := nmiEngineMembership(t, accountInbox(t, &inbox))
+		referenceVault := nmiReferenceCard(t, a, p)
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
 		methodID := methods.Items[0].ID
-		vaults := p.core.Vaults()
-		require.Len(t, vaults, 1)
-		p.core.RemoveVault(vaults[0].ID)
+		for _, vault := range p.core.Vaults() {
+			if vault.ID != referenceVault {
+				p.core.RemoveVault(vault.ID)
+			}
+		}
 		attempts := len(p.core.Attempts())
 
 		row := executeEngineRenewal(t, a, sub)
@@ -526,7 +550,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Equal(t, "nmi_vault_missing", *parkReason)
 		require.NotNil(t, parkedAt)
 		require.Len(t, p.core.Attempts(), attempts)
-		p.money(t, 1, 1000)
+		p.money(t, 2, 2000)
 
 		reads := p.core.Reads()["v5:customers/{id}"]
 		rt := embedded.Graph(a.engine).Runtime
@@ -602,13 +626,16 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 	})
 	t.Run("OR-J14-S18/a-card-parked-meanwhile-keeps-its-first-park", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
+		referenceVault := nmiReferenceCard(t, a, p)
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
 		methodID := methods.Items[0].ID
-		vaults := p.core.Vaults()
-		require.Len(t, vaults, 1)
-		p.core.RemoveVault(vaults[0].ID)
+		for _, vault := range p.core.Vaults() {
+			if vault.ID != referenceVault {
+				p.core.RemoveVault(vault.ID)
+			}
+		}
 		parkedAt := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 		p.core.Intercept(func(r *http.Request) bool {
@@ -628,6 +655,61 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		var currentParkedAt time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT parked_at FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&currentParkedAt))
 		require.True(t, parkedAt.Equal(currentParkedAt))
+	})
+	t.Run("OR-J14-S19/a-wrong-account-key-parks-no-card", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, sub := nmiEngineMembership(t, accountInbox(t, &inbox))
+		referenceVault := nmiReferenceCard(t, a, p)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		for _, vault := range p.core.Vaults() {
+			p.core.RemoveVault(vault.ID)
+		}
+		attempts := len(p.core.Attempts())
+
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusPending, row.Status)
+		var parkReason *string
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+		require.Nil(t, parkReason)
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND rail_customer_ref=$2", a.alpha.MerchantID().UUID(), referenceVault).Scan(&parkReason))
+		require.Nil(t, parkReason)
+		require.Len(t, p.core.Attempts(), attempts)
+		subscriptionState(t, a, sub.ID, "active")
+
+		enableLifecycleMaintenance(t, a)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "active")
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+		require.Nil(t, parkReason)
+		require.Len(t, p.core.Attempts(), attempts)
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			require.Empty(t, accountNotices(t, inbox, a.alice.ID))
+		}
+	})
+	t.Run("OR-J14-S20/no-other-card-parks-nothing", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1)
+		methodID := methods.Items[0].ID
+		vaults := p.core.Vaults()
+		require.Len(t, vaults, 1)
+		p.core.RemoveVault(vaults[0].ID)
+		attempts := len(p.core.Attempts())
+
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusPending, row.Status)
+		var parkReason *string
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
+		require.Nil(t, parkReason)
+		require.Len(t, p.core.Attempts(), attempts)
+		subscriptionState(t, a, sub.ID, "active")
 	})
 }
 

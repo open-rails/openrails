@@ -259,6 +259,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text
   AND park_reason IS NULL;
 
+-- name: GetNMIReferenceVault :one
+-- Another saved card on the same NMI account, the one most recently approved,
+-- to confirm the account's key still sees its vaults before a vanished vault
+-- parks a card.
+SELECT pm.id, pm.rail_customer_ref::text AS rail_customer_ref, pm.rail_method_ref::text AS rail_method_ref
+FROM billing.payment_attempts a
+JOIN billing.payment_methods pm ON pm.merchant_id = a.merchant_id AND pm.id = a.payment_method_id
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid AND a.outcome = 'approved'
+  AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.rail = 'nmi' AND pm.custodian = 'psp' AND pm.custodian_id IS NULL
+  AND pm.status = 'active' AND pm.park_reason IS NULL
+  AND pm.id <> sqlc.arg(exclude_id)::uuid
+  AND pm.rail_customer_ref <> sqlc.arg(exclude_vault)::text AND pm.rail_method_ref IS NOT NULL
+ORDER BY a.attempted_at DESC, a.id DESC
+LIMIT 1;
+
 -- name: ListVaultPaymentMethods :many
 -- #1115: the stored cards on one NMI vault of one PSP.
 SELECT * FROM billing.payment_methods
