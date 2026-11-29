@@ -529,6 +529,20 @@ func TestDeclineCauses(t *testing.T) {
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
 		})
+		t.Run("a-bracketed-code-in-the-text-is-the-code", func(t *testing.T) {
+			a, p, sub, fleet, rebill := scheduleDecline(t, "[253] Pick up card - SF")
+			require.Equal(t, billing.DeclineFraudulent, rebill.Reason)
+			require.Equal(t, "non_recoverable", rebill.Action)
+			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
+			require.Eventually(t, func() bool {
+				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				return err == nil && (current.Status == billing.SubscriptionCanceled || current.Status == billing.SubscriptionUnverified)
+			}, 20*time.Second, 20*time.Millisecond)
+			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+			a.clock.Advance(2 * 24 * time.Hour)
+			runRegistered(t, fleet, "openrails.billing_pass", 1)
+			require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "the card is never charged again")
+		})
 		t.Run("a-daily-limit-is-retried", func(t *testing.T) {
 			a, _, sub, _, rebill := scheduleDecline(t, "Daily threshold exceeded")
 			require.Equal(t, billing.DeclineOverLimit, rebill.Reason)

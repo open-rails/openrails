@@ -2323,6 +2323,7 @@
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-lost-card-waits-for-its-reissue",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-stolen-card-is-never-charged-again",
+      "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-bracketed-code-in-the-text-is-the-code",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/a-daily-limit-is-retried",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/openrails-retry-reads-its-own-decline-text",
       "TestDeclineCauses/OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text/an-engine-renewal-reads-the-direct-post-text"

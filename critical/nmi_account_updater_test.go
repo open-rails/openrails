@@ -5,9 +5,6 @@ package critical_test
 import (
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,19 +15,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nmiACUNotice posts NMI's documented Account Updater summary from testdata
-// to the gateway account's webhook, naming vars in place of its placeholders;
-// the summary's merchant is the account, as on every NMI event.
-func nmiACUNotice(t *testing.T, a *authorityWorld, fixture string, vars map[string]string) {
+// runAccountUpdater runs NMI's Automatic Card Updater over cards and posts
+// its summary to the gateway account's webhook, as NMI does; it returns the
+// summary for a redelivery.
+func runAccountUpdater(t *testing.T, a *authorityWorld, p *nmiJournal, result nmimock.ACUResult, cards ...nmimock.ACUCard) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", fixture))
-	require.NoError(t, err)
-	body := strings.ReplaceAll(string(raw), "{{account}}", "critical-gateway")
-	for key, value := range vars {
-		body = strings.ReplaceAll(body, "{{"+key+"}}", value)
-	}
-	require.NotContains(t, body, "{{")
-	status, answer := nmiSignedBody(t, a, []byte(body), fmt.Sprint(time.Now().Unix()))
+	summary := p.core.RunAccountUpdater("critical-gateway", uuid.NewString(), result, cards...)
+	deliverACU(t, a, summary)
+	return summary
+}
+
+func deliverACU(t *testing.T, a *authorityWorld, summary []byte) {
+	t.Helper()
+	status, answer := nmiSignedBody(t, a, summary, fmt.Sprint(time.Now().Unix()))
 	require.Equal(t, http.StatusOK, status, answer)
 }
 
@@ -56,13 +53,13 @@ func TestNMIAccountUpdater(t *testing.T) {
 	t.Run("OR-J12-S20/an-nmi-updater-notice-resumes-a-schedule-waiting-on-an-expired-card", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
-			named func(vault, billingID, schedule string) map[string]string
+			named func(vault *nmimock.Vault, schedule string) nmimock.ACUCard
 		}{
-			{"named-by-its-vault", func(vault, billingID, _ string) map[string]string {
-				return map[string]string{"vault": vault, "billing": billingID, "schedule": "281474976710720"}
+			{"named-by-its-vault", func(vault *nmimock.Vault, _ string) nmimock.ACUCard {
+				return nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Last4: "1881", Exp: "0931"}
 			}},
-			{"named-by-its-schedule", func(_, _, schedule string) map[string]string {
-				return map[string]string{"vault": "1039486483", "billing": "1408598861", "schedule": schedule}
+			{"named-by-its-schedule", func(_ *nmimock.Vault, schedule string) nmimock.ACUCard {
+				return nmimock.ACUCard{Schedule: schedule, Last4: "1881", Exp: "0931"}
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -83,12 +80,11 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.NotNil(t, waiting.Dunning)
 				require.Nil(t, waiting.Dunning.NextRetryAt, "an expired card is not retried")
 
-				// The updater's monthly run replaces the vault's card.
+				// The updater's monthly run replaces the vault's card; it also
+				// reports a card OpenRails does not store.
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
-				p.core.EditVault(vault.ID, func(v *nmimock.Vault) { v.Card.Last4, v.Card.Exp = "1881", "0931" })
-				vars := tc.named(vault.ID, vault.BillingID, *sub.RailSubscriptionID)
-				vars["event"] = uuid.NewString()
-				nmiACUNotice(t, a, "nmi_acu_automaticallyupdated.json", vars)
+				other := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "0009"})
+				runAccountUpdater(t, a, p, nmimock.ACUUpdated, tc.named(vault, *sub.RailSubscriptionID), nmimock.ACUCard{Vault: other, Exp: "0150"})
 				require.Eventually(t, func() bool {
 					card := storedCard(t, a, sub).Card
 					return card != nil && card.Last4 != nil && *card.Last4 == "1881"
@@ -112,15 +108,16 @@ func TestNMIAccountUpdater(t *testing.T) {
 	})
 	t.Run("OR-J12-S21/an-nmi-updater-advice-asks-for-another-card-and-never-cancels", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, fixture string
-			named         func(vault, billingID, schedule string) map[string]string
-			status        billing.PaymentMethodStatus
+			name   string
+			result nmimock.ACUResult
+			named  func(vault *nmimock.Vault, schedule string) nmimock.ACUCard
+			status billing.PaymentMethodStatus
 		}{
-			{"a-closed-account-named-by-its-vault-closes-the-card", "nmi_acu_closedaccount.json", func(vault, billingID, _ string) map[string]string {
-				return map[string]string{"vault": vault, "billing": billingID, "schedule": "281474976710727"}
+			{"a-closed-account-named-by-its-vault-closes-the-card", nmimock.ACUClosedAccount, func(vault *nmimock.Vault, _ string) nmimock.ACUCard {
+				return nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID}
 			}, billing.PaymentMethodClosed},
-			{"contact-customer-named-by-its-schedule-keeps-a-visa-card", "nmi_acu_contactcustomer.json", func(_, _, schedule string) map[string]string {
-				return map[string]string{"vault": "40403043545", "billing": "34544356", "schedule": schedule}
+			{"contact-customer-named-by-its-schedule-keeps-a-visa-card", nmimock.ACUContactCustomer, func(_ *nmimock.Vault, schedule string) nmimock.ACUCard {
+				return nmimock.ACUCard{Schedule: schedule}
 			}, billing.PaymentMethodActive},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -130,16 +127,15 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 				require.NoError(t, fleet.Start(t.Context()))
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
-				vars := tc.named(vault.ID, vault.BillingID, *sub.RailSubscriptionID)
-				vars["event"] = uuid.NewString()
-				nmiACUNotice(t, a, tc.fixture, vars)
+				summary := runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))
+				require.True(t, p.core.Schedule(*sub.RailSubscriptionID).Paused, "NMI pauses the schedule")
 				card := storedCard(t, a, sub)
 				require.Equal(t, tc.status, card.Status)
 				if tc.status == billing.PaymentMethodActive {
 					require.NotNil(t, card.ContactCardholderAt, "the cardholder is to contact the issuer")
 				}
 				require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond, "the customer is asked for a card")
-				nmiACUNotice(t, a, tc.fixture, vars)
+				deliverACU(t, a, summary)
 				require.Equal(t, tc.status, storedCard(t, a, sub).Status, "a redelivered summary changes nothing")
 				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 				require.NoError(t, err)
@@ -149,14 +145,15 @@ func TestNMIAccountUpdater(t *testing.T) {
 	})
 	t.Run("OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, fixture string
-			named         func(vault, billingID, schedule string) map[string]string
+			name   string
+			result nmimock.ACUResult
+			named  func(vault *nmimock.Vault, schedule string) nmimock.ACUCard
 		}{
-			{"closed-account", "nmi_acu_closedaccount.json", func(vault, billingID, _ string) map[string]string {
-				return map[string]string{"vault": vault, "billing": billingID, "schedule": "281474976710727"}
+			{"closed-account", nmimock.ACUClosedAccount, func(vault *nmimock.Vault, _ string) nmimock.ACUCard {
+				return nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID}
 			}},
-			{"contact-customer", "nmi_acu_contactcustomer.json", func(_, _, schedule string) map[string]string {
-				return map[string]string{"vault": "40403043545", "billing": "34544356", "schedule": schedule}
+			{"contact-customer", nmimock.ACUContactCustomer, func(_ *nmimock.Vault, schedule string) nmimock.ACUCard {
+				return nmimock.ACUCard{Schedule: schedule}
 			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -166,11 +163,8 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 				require.NoError(t, fleet.Start(t.Context()))
 				vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
-				vars := tc.named(vault.ID, vault.BillingID, *sub.RailSubscriptionID)
-				vars["event"] = uuid.NewString()
-				nmiACUNotice(t, a, tc.fixture, vars)
-				// NMI's updater pauses the schedule: its renewal never charges.
-				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.Paused = true })
+				// The updater pauses the schedule: its renewal never charges.
+				runAccountUpdater(t, a, p, tc.result, tc.named(vault, *sub.RailSubscriptionID))
 				due := *sub.CurrentPeriodEndsAt
 				sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)

@@ -3706,7 +3706,7 @@
     {
       "id": "OR-J45-S17",
       "journey": "J45",
-      "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a daily limit is retried"
+      "name": "An NMI catch-all decline is classified by its response text on NMI's schedule charge, OpenRails' retry and an engine renewal: a lost card waits for its reissue, a stolen card is never charged again, a bracketed code in the text is the code, a daily limit is retried"
     },
     {
       "id": "OR-J41-S01",

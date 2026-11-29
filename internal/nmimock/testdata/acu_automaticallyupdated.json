@@ -1,10 +1,10 @@
 {
-  "event_id": "{{event}}",
+  "event_id": "7958c536-88f0-47f4-bb55-54575259a3be",
   "event_type": "acu.summary.automaticallyupdated",
   "event_body": {
     "updated_date": "2022-08-22",
     "merchant": {
-      "id": "{{account}}",
+      "id": 123456,
       "name": "Test Account"
     },
     "cards_checked": {
@@ -43,8 +43,8 @@
         "phone": ""
       },
       {
-        "customer_vault_id": "{{vault}}",
-        "billing_id": "{{billing}}",
+        "customer_vault_id": "1039486483",
+        "billing_id": "1408598861",
         "cc_number": "400000******1881",
         "cc_exp": "09/31",
         "first_name": "",
@@ -66,7 +66,7 @@
     "recurring_count_updated_cards": 2,
     "recurring_updated_cards": [
       {
-        "subscription_id": "{{schedule}}",
+        "subscription_id": "281474976710720",
         "cc_number": "445701******1881",
         "cc_exp": "09/31",
         "first_name": "",
