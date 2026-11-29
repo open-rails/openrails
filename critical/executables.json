@@ -3118,12 +3118,6 @@
     "OR-J15-S86": [
       "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
     ],
-    "OR-J15-S87": [
-      "TestImportUnknowns/OR-J15-S87/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown"
-    ],
-    "OR-J15-S88": [
-      "TestImportUnknowns/OR-J15-S88/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment"
-    ],
     "OR-J15-S89": [
       "TestImportUnknowns/OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it"
     ],
@@ -3132,6 +3126,12 @@
     ],
     "OR-J15-S91": [
       "TestImportUnknowns/OR-J15-S91/a-mandate-cites-the-agreement-a-book-names-only-once-nmi-confirms-it-stored-the-card"
+    ],
+    "OR-J15-S92": [
+      "TestImportUnknowns/OR-J15-S92/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown"
+    ],
+    "OR-J15-S93": [
+      "TestImportUnknowns/OR-J15-S93/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment"
     ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"

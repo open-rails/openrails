@@ -120,7 +120,7 @@ provider and queues no provider write: its lifecycle's provider-cancel scheduler
 Checks:
 - `internal/pspimport/pull.go` sets `ReadOnly` on the NMI and DataLink clients and reads Stripe through `ReadOnlyClient`.
 - OR-J15-S81 to S84: a claimed end NMI still charges lands live, one it holds without a charge is a proposal sent only once a person approves, one it no longer holds needs nothing, and a host book's end of no recorded reason lands `unknown`; OR-J15-S86: the upgrade supersedes the deletes earlier imports queued and claims their ends.
-- OR-J15-S87 to S91: an unknown end lands undated and churns `unknown`, a future cancel is refused; NMI's declines recover it as a failed payment; a claimed paid-through stays `unverified` until NMI's payments correct it; a transaction ref takes NMI's facts and its schedule by order id; a mandate cites a named agreement only once NMI confirms it.
+- OR-J15-S89 to S93: a claimed paid-through stays `unverified` until NMI's payments correct it (S89); a transaction ref takes NMI's facts and its schedule by order id, and another customer's is refused alone (S90); a mandate cites a named agreement only once NMI confirms it (S91); an unknown end lands undated and churns `unknown`, a future cancel is refused (S92); NMI's declines recover it as a failed payment (S93).
 - Every `TestPSPImport` case asserts the `stripemock` and `ccbillmock` fakes record no `Mutations` and NMI saw no write; OR-J38-S35 asserts the same for an applied correction.
 
 ### 2. Agreement with providers

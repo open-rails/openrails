@@ -4823,16 +4823,6 @@
       "name": "An upgrade supersedes the NMI deletes an import queued blind, saying why, claims their subscriptions' ends for a read, leaves one in flight and a customer's own cancel alone, lands a host book's terminated ends unknown, and finishes the actions that waited only for those deletes"
     },
     {
-      "id": "OR-J15-S87",
-      "journey": "J15",
-      "name": "An imported end its source gave no reason for lands canceled with cancel type unknown, no cancel date and its own end date, and its churn is unknown, not involuntary; a cancel dated after the book's as_of, or after the end it would have caused, is refused"
-    },
-    {
-      "id": "OR-J15-S88",
-      "journey": "J15",
-      "name": "An imported end of unknown reason on an NMI schedule the source says is dead is read for its reason without holding the product; NMI's declines before the end make it a failed payment (expired) and its churn involuntary"
-    },
-    {
       "id": "OR-J15-S89",
       "journey": "J15",
       "name": "An imported live NMI subscription whose paid-through no declared payment covers lands unverified with its access kept; the verifier's read of NMI corrects its period to what NMI's payments cover, confirms it from that payment and tells the merchant with a finding"
@@ -4846,6 +4836,16 @@
       "id": "OR-J15-S91",
       "journey": "J15",
       "name": "An imported NMI schedule's mandate cites the agreement the book names only once NMI's record shows it was an approved sale on the card that NMI's recurring engine did not make; a renewal named as the agreement stays uncited with a finding"
+    },
+    {
+      "id": "OR-J15-S92",
+      "journey": "J15",
+      "name": "An imported end its source gave no reason for lands canceled with cancel type unknown, no cancel date and its own end date, and its churn is unknown, not involuntary; a cancel dated after the book's as_of, or after the end it would have caused, is refused"
+    },
+    {
+      "id": "OR-J15-S93",
+      "journey": "J15",
+      "name": "An imported end of unknown reason on an NMI schedule the source says is dead is read for its reason without holding the product; NMI's declines before the end make it a failed payment (expired) and its churn involuntary"
     },
     {
       "id": "OR-J16-S73",

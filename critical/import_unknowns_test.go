@@ -72,7 +72,7 @@ func (c *claimWorld) findings(t *testing.T, kind string) []billing.Finding {
 }
 
 func TestImportUnknowns(t *testing.T) {
-	t.Run("OR-J15-S87/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown", func(t *testing.T) {
+	t.Run("OR-J15-S92/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown", func(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
 		c.p.core.DeleteSchedule(m.schedule)
@@ -101,7 +101,7 @@ func TestImportUnknowns(t *testing.T) {
 		require.Contains(t, res.Reasons["cancel-after-end"], "after end.at")
 	})
 
-	t.Run("OR-J15-S88/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment", func(t *testing.T) {
+	t.Run("OR-J15-S93/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment", func(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
 		// NMI's rebills of the member's card declined; legacy then deleted
