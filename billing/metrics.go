@@ -1,6 +1,10 @@
 package billing
 
-import "time"
+import (
+	"time"
+
+	"github.com/open-rails/openrails/catalog"
+)
 
 // QueryMetricsParams asks the merchant's metrics: measures, grouped By dimensions
 // (and "time" at Grain; "auto" picks day, week or month from the range), over
@@ -64,6 +68,51 @@ type MetricsResult struct {
 	// end, the earliest instant it is known through: a figure's as-of, and
 	// where a series' total turns unknown. Null when complete.
 	KnownThrough *time.Time `json:"known_through"`
+}
+
+// QueryMetricsBatchParams asks several metrics queries at once (a page's
+// widgets): each is answered as soon as it is computed, the first asked
+// first, on its own line.
+type QueryMetricsBatchParams struct {
+	// Page is the page the queries are shown on: its currency is applied to
+	// each query whose measures all take one and whose filters name none.
+	Page *MetricsPage `json:"page"`
+	// Queries are at most 64, each with an id unique in the batch; none
+	// asks the page alone.
+	Queries []MetricsBatchQuery `json:"queries"`
+}
+
+// MetricsPage is a page of metrics: its range, and the currency it shows;
+// empty, the range's with the most cash.
+type MetricsPage struct {
+	Range    MetricsRange     `json:"range"`
+	Currency catalog.Currency `json:"currency"`
+}
+
+// MetricsBatchQuery is one query of a batch, answered by its id.
+type MetricsBatchQuery struct {
+	ID    string             `json:"id"`
+	Query QueryMetricsParams `json:"query"`
+}
+
+// MetricsBatchAnswer is one line of a batch's answer: the page, first, when
+// one was asked; then each query's result or error by its id.
+type MetricsBatchAnswer struct {
+	Page *MetricsPageAnswer `json:"page"`
+	ID   *string            `json:"id"`
+	// Currency is the page's currency when it was applied to the query.
+	Currency *catalog.Currency `json:"currency"`
+	Result   *MetricsResult    `json:"result"`
+	Error    *ErrorDetails     `json:"error"`
+}
+
+// MetricsPageAnswer is a page as the server settled it: the currencies
+// with activity in its range, the most cash first, the one applied (null
+// when none has activity) and each PSP's known-through at the read.
+type MetricsPageAnswer struct {
+	Currencies []catalog.Currency `json:"currencies"`
+	Currency   *catalog.Currency  `json:"currency"`
+	Freshness  []PSPKnownThrough  `json:"freshness"`
 }
 
 // MetricsResultRange is the [From, To) a result covers.

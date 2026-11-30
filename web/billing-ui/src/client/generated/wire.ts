@@ -1796,6 +1796,19 @@ export type MeterRateCardParams = {
   allowance?: Allowance
 }
 
+export type MetricsBatchAnswer = {
+  page: MetricsPageAnswer | null
+  id: string | null
+  currency: string | null
+  result: MetricsResult | null
+  error: ErrorDetails | null
+}
+
+export type MetricsBatchQuery = {
+  id?: string
+  query?: QueryMetricsParams
+}
+
 export type MetricsColumn = {
   name: string
   kind: string
@@ -1841,6 +1854,17 @@ export type MetricsOrder = {
   measure?: string
   dimension?: string
   dir?: string
+}
+
+export type MetricsPage = {
+  range?: MetricsRange
+  currency?: string
+}
+
+export type MetricsPageAnswer = {
+  currencies: string[]
+  currency: string | null
+  freshness: PSPKnownThrough[]
 }
 
 export type MetricsRange = {
@@ -2582,6 +2606,11 @@ export type PublicMerchant = {
 export type Quantity = {
   min: number
   max: number
+}
+
+export type QueryMetricsBatchParams = {
+  page?: MetricsPage | null
+  queries?: MetricsBatchQuery[]
 }
 
 export type QueryMetricsParams = {

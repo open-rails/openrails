@@ -359,8 +359,12 @@ func newModel(fsys fs.FS, list []routes.Route) (*model, error) {
 				}
 			}
 			for _, reply := range r.Responses {
-				if reply.Body != nil {
-					if err := visit(reflect.TypeOf(reply.Body), false); err != nil {
+				body := reply.Body
+				if stream, ok := body.(routes.Stream); ok && stream.Item != nil {
+					body = stream.Item
+				}
+				if body != nil {
+					if err := visit(reflect.TypeOf(body), false); err != nil {
 						return fmt.Errorf("%s response: %w", r.Key(), err)
 					}
 				}

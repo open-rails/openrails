@@ -130,6 +130,8 @@ There is no revision check: the last save wins. Validation uses the wall clock
 
 **Draw.** The console's dashboard page (`web/billing-ui/src/admin/pages/dashboard`) reads `GET /v1/metrics/schema` once (`registry.ts`) for directions, thresholds and dimensions, runs each widget's query through `POST /v1/metrics/query` under the page's range, currency and comparison (`widgetQuery`), and adds and edits widgets (`widget-editor.tsx`) before a save. One note beside the range picker names each PSP whose data is behind or missing and, opened, its known-through, cause, fix and what awaits it (`freshness-note.tsx`). Any range may be picked. Charts hatch the buckets from `known_through` and draw missing values as gaps; a figure 24 hours or more past its `known_through` reads "As of" that date. The editor and the Reports page's explorer build queries from the schema (`query-builder.tsx`), so every measure can be charted by its dimensions without console changes.
 
+**Batch.** `POST /v1/metrics/batch` (`Client.QueryMetricsBatch`, `Service.Batch`) answers a page's queries in one request, each on its own line (`application/x-ndjson`, a `MetricsBatchAnswer`) as soon as it is computed: up to 64, four at a time in the order asked, identical ones once. With a `page` its range's currencies are settled first (activity in cash, usage, credits sold and MRR, the most cash in major units first, then those held in the merchant's own units), and the page's currency, or the first of them, is applied to each query whose measures all take one and whose filters name none. A query's refusal is its line's `error`. Metrics statements run with JIT off for their transaction: they read one merchant's facts in milliseconds, and compiling cost more.
+
 **Restore.** A merchant archive carries the MRR facts; nothing is derived from them to prove.
 
 **Storage.** One table, `dashboard_configs`: `merchant_id` (primary key),
@@ -137,8 +139,8 @@ There is no revision check: the last save wins. Validation uses the wall clock
 
 ## Interfaces
 
-- Go: `Client.QueryMetrics(ctx, billing.QueryMetricsParams)`, `Client.GetMetricsSchema`, `Client.GetDashboard(ctx)` and `Client.SetDashboard(ctx, billing.SetDashboardParams)`; types `billing.QueryMetricsParams`, `MetricsRange`, `MetricsOrder`, `MetricsResult`, `MetricsColumn`, `MetricsSchema`, `Dashboard`, `DashboardWidget`, `DashboardGrid`, `SetDashboardParams`.
-- HTTP: `POST /v1/metrics/query`, `GET /v1/metrics/schema` and
+- Go: `Client.QueryMetrics(ctx, billing.QueryMetricsParams)`, `Client.QueryMetricsBatch`, `Client.GetMetricsSchema`, `Client.GetDashboard(ctx)` and `Client.SetDashboard(ctx, billing.SetDashboardParams)`; types `billing.QueryMetricsParams`, `MetricsRange`, `MetricsOrder`, `MetricsResult`, `MetricsColumn`, `MetricsSchema`, `Dashboard`, `DashboardWidget`, `DashboardGrid`, `SetDashboardParams`.
+- HTTP: `POST /v1/metrics/query`, `POST /v1/metrics/batch`, `GET /v1/metrics/schema` and
   `GET /v1/metrics/dashboard`, in the `Metrics` route group (`merchant:metrics:read`
   or `root:metrics:read`), mounted only when the host turns on
   `RouteGroups.Metrics`; `PUT /v1/merchant/dashboard` (`MerchantConfig` group,

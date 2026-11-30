@@ -5048,6 +5048,11 @@
       "name": "A metrics read compiles nothing: on connections where PostgreSQL JIT-compiles every plan, the cohort retention read runs without JIT as the metrics service runs it, while the same statement on its own is compiled"
     },
     {
+      "id": "OR-J42-S52",
+      "journey": "J42",
+      "name": "A page's metrics queries in one batch (POST /v1/metrics/batch): the page's settlement comes first, its range's currencies the most cash first and the one applied; each query is answered on its own line as the same query alone answers, the page's currency applied where its measures take one; a query asked twice is answered twice, an invalid one refused on its own line"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"

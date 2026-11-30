@@ -127,6 +127,7 @@ pkg openrails, method (*Client) PreviewPSPRouting(context.Context, billing.Previ
 pkg openrails, method (*Client) PreviewPriceMigration(context.Context, billing.CreatePriceMigrationParams) (*billing.PriceMigrationPreview, error)
 pkg openrails, method (*Client) PreviewSubscriptionChange(context.Context, billing.SubscriptionID, billing.ChangeSubscriptionParams) (*billing.SubscriptionChangePreview, error)
 pkg openrails, method (*Client) QueryMetrics(context.Context, billing.QueryMetricsParams) (*billing.MetricsResult, error)
+pkg openrails, method (*Client) QueryMetricsBatch(context.Context, billing.QueryMetricsBatchParams, func(billing.MetricsBatchAnswer) error) error
 pkg openrails, method (*Client) RecordExternalPayment(context.Context, billing.RecordExternalPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) RefundPayment(context.Context, string, billing.PaymentID, billing.RefundPaymentParams) (*billing.Payment, error)
 pkg openrails, method (*Client) ReinstateCreditGrant(context.Context, string, billing.CreditGrantID, billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)
@@ -3181,6 +3182,15 @@ pkg openrails/billing, type MeterRateCardParams struct, Allowance *catalog.Allow
 pkg openrails/billing, type MeterRateCardParams struct, Filter map[string][]string `json:"filter,omitempty"`
 pkg openrails/billing, type MeterRateCardParams struct, Price catalog.RatePrice `json:"price"`
 pkg openrails/billing, type MeterRateCardParams struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type MetricsBatchAnswer struct
+pkg openrails/billing, type MetricsBatchAnswer struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type MetricsBatchAnswer struct, Error *ErrorDetails `json:"error"`
+pkg openrails/billing, type MetricsBatchAnswer struct, ID *string `json:"id"`
+pkg openrails/billing, type MetricsBatchAnswer struct, Page *MetricsPageAnswer `json:"page"`
+pkg openrails/billing, type MetricsBatchAnswer struct, Result *MetricsResult `json:"result"`
+pkg openrails/billing, type MetricsBatchQuery struct
+pkg openrails/billing, type MetricsBatchQuery struct, ID string `json:"id"`
+pkg openrails/billing, type MetricsBatchQuery struct, Query QueryMetricsParams `json:"query"`
 pkg openrails/billing, type MetricsClass string
 pkg openrails/billing, type MetricsColumn struct
 pkg openrails/billing, type MetricsColumn struct, Kind string `json:"kind"`
@@ -3219,6 +3229,13 @@ pkg openrails/billing, type MetricsOrder struct
 pkg openrails/billing, type MetricsOrder struct, Dimension string `json:"dimension,omitempty"`
 pkg openrails/billing, type MetricsOrder struct, Dir string `json:"dir,omitempty"`
 pkg openrails/billing, type MetricsOrder struct, Measure string `json:"measure,omitempty"`
+pkg openrails/billing, type MetricsPage struct
+pkg openrails/billing, type MetricsPage struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type MetricsPage struct, Range MetricsRange `json:"range"`
+pkg openrails/billing, type MetricsPageAnswer struct
+pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
+pkg openrails/billing, type MetricsPageAnswer struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type MetricsPageAnswer struct, Freshness []PSPKnownThrough `json:"freshness"`
 pkg openrails/billing, type MetricsRange struct
 pkg openrails/billing, type MetricsRange struct, From string `json:"from,omitempty"`
 pkg openrails/billing, type MetricsRange struct, Last string `json:"last,omitempty"`
@@ -4047,6 +4064,9 @@ pkg openrails/billing, type PurgeMerchantParams struct, Actor string
 pkg openrails/billing, type PurgeMerchantParams struct, ConfirmPhrase string
 pkg openrails/billing, type PurgeMerchantParams struct, ExpectRows int
 pkg openrails/billing, type PurgeMerchantParams struct, InventoryID RunID
+pkg openrails/billing, type QueryMetricsBatchParams struct
+pkg openrails/billing, type QueryMetricsBatchParams struct, Page *MetricsPage `json:"page"`
+pkg openrails/billing, type QueryMetricsBatchParams struct, Queries []MetricsBatchQuery `json:"queries"`
 pkg openrails/billing, type QueryMetricsParams struct
 pkg openrails/billing, type QueryMetricsParams struct, By []string `json:"by"`
 pkg openrails/billing, type QueryMetricsParams struct, Compare string `json:"compare"`
