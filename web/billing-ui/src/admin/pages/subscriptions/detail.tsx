@@ -191,8 +191,10 @@ export function SubscriptionDetailPage() {
           {sub.started_at ? formatDate(sub.started_at) : adminText("Unknown")}
         </Fact>
         <Fact label={adminText("Current period")}>
-          {formatDate(sub.current_period_starts_at)} →{" "}
-          {formatDate(sub.current_period_ends_at)}
+          {sub.current_period_starts_at || !sub.current_period_ends_at
+            ? formatDate(sub.current_period_starts_at)
+            : adminText("Unknown")}{" "}
+          → {formatDate(sub.current_period_ends_at)}
         </Fact>
         <Fact label={adminText("Price")}>
           <div className="flex flex-col gap-1">

@@ -8,19 +8,6 @@ button,
 input {
   font: inherit;
 }
-.console-header {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: 1rem;
-  border-bottom: 1px solid #ddd;
-  flex-wrap: wrap;
-}
-.console-header form {
-  display: flex;
-  gap: 0.5rem;
-  margin-left: auto;
-}
 .console-empty,
 #root > [role="alert"] {
   padding: 2rem;
@@ -92,27 +79,6 @@ input {
   --refunded: #83bbed;
   --refunded-surface: #24374b;
   color-scheme: dark;
-}
-.console-header,
-.console-tabs {
-  border-color: var(--border, #ddd);
-}
-.console-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.5rem;
-  border-bottom: 1px solid var(--border, #ddd);
-  padding: 1rem;
-}
-.console-tabs a,
-.console-header a {
-  color: inherit;
-  text-decoration: none;
-  font-weight: 600;
-}
-.console-tabs a:hover,
-.console-tabs a:focus-visible {
-  text-decoration: underline;
 }
 .console-section {
   margin: 0 auto;

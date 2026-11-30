@@ -1,11 +1,13 @@
 package middleware
 
 import (
+	"fmt"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
-	"github.com/open-rails/openrails/internal/logx"
 )
 
 // MerchantDBConnMW pins a merchant-scoped DB connection for the request (the
@@ -22,8 +24,7 @@ func MerchantDBConnMW(database *db.DB) router.Middleware {
 			}
 			ctx, release, err := database.WithMerchantConn(r.Request.Context())
 			if err != nil {
-				r.Log.ErrorContext(ctx, "merchant db connection setup failed", logx.Err(err))
-				r.AbortCode(billing.CodeInternalError, "")
+				r.APIError(api.Coded(billing.CodeInternalError, "").WithCause(fmt.Errorf("merchant db connection setup failed: %w", err)))
 				return
 			}
 			defer release()

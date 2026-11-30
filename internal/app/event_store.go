@@ -90,7 +90,7 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 		}
 	}
 	r.Log.WarnContext(ctx, "no event store (Deps.ClickHouse): these merchants' meters, limits and rate cards are dormant",
-		"merchants", strings.Join(merchants, ","), "meters", counts["meters"], "limits", counts["limits"],
+		"merchants", len(merchants), "merchant_ids", strings.Join(merchants[:min(5, len(merchants))], ","), "meters", counts["meters"], "limits", counts["limits"],
 		"rate_cards", counts["rate_cards"], "product_limits", counts["product_limits"])
 	for _, id := range merchants {
 		mid := billing.MerchantID(uuid.MustParse(id))

@@ -1,22 +1,28 @@
--- name: MarkSubscriptionStartUnknown :exec
--- Its source recorded no start: started_at is the earliest evidence of it.
-UPDATE billing.subscriptions SET start_known = false
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
-
 -- name: RecoverSubscriptionStart :execrows
 -- A start its source did not record, as its provider's record or a later
--- book states it.
-UPDATE billing.subscriptions
-SET started_at = sqlc.arg(started_at)::timestamptz, start_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND NOT start_known AND deleted_at IS NULL
-  AND (ended_at IS NULL OR ended_at >= sqlc.arg(started_at)::timestamptz);
+-- book states it: never after the evidence that it had begun (its
+-- first_seen_at, a paid bill of it).
+UPDATE billing.subscriptions s
+SET started_at = sqlc.arg(started_at)::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at >= sqlc.arg(started_at)::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
+                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz);
+
+-- name: BoundSubscriptionStart :execrows
+-- A date its provider states the subscription had begun by, which is not its
+-- start: an unknown start's bound moves no later than it.
+UPDATE billing.subscriptions s
+SET first_seen_at = sqlc.arg(at)::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at > sqlc.arg(at)::timestamptz;
 
 -- name: ListSubscriptionUnknowns :many
 -- The named subscriptions whose price, start or end is still unknown.
-SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known)
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL)
 ORDER BY id;
 
 -- name: RestateMRRHistory :exec

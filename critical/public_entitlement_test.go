@@ -898,8 +898,12 @@ func TestImportedAdminGrants(t *testing.T) {
 		staff := grant(longtime, "longtime-staff", map[string]any{"starts_at": recorded.Add(-48 * time.Hour)})
 		first := book(recorded, comp, grant(longtime, "longtime-comp", nil), staff)
 		require.Equal(t, []string{"legacy-member-comp", "longtime-comp", "longtime-staff"}, first.Imported, first.Reasons)
-		require.Equal(t, 2, count("event='grant' AND NOT start_known AND starts_at=$2", recorded), "stored as unknown, at the instant it was recorded")
-		require.Equal(t, 1, count("source_id='longtime-staff' AND start_known AND starts_at=$2", recorded.Add(-48*time.Hour)))
+		require.Equal(t, 2, count("event='grant' AND starts_at IS NULL AND first_seen_at=$2", recorded), "stored unknown, its bound the instant it was recorded")
+		require.Equal(t, 1, count("source_id='longtime-staff' AND starts_at=$2 AND first_seen_at IS NULL", recorded.Add(-48*time.Hour)))
+		var held int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
+			" WHERE merchant_id=$1 AND customer_id=$2 AND starts_at=$3 AND deleted_at IS NULL", a.alpha.MerchantID().UUID(), comped.UUID(), recorded).Scan(&held))
+		require.Equal(t, 1, held, "its window is held from the bound")
 
 		require.False(t, allowed(comped, recorded.Add(-time.Microsecond)), "no access is invented before the record")
 		require.True(t, allowed(comped, recorded))
@@ -936,7 +940,7 @@ func TestImportedAdminGrants(t *testing.T) {
 		require.Equal(t, []string{"legacy-member-comp"}, changed.Imported, changed.Reasons)
 		require.True(t, allowed(comped, recorded.Add(4*time.Hour)))
 		require.False(t, allowed(comped, recorded.Add(5*time.Hour)))
-		require.Equal(t, 2, count("source_id='legacy-member-comp' AND event='grant' AND NOT start_known AND starts_at=$2", recorded), "the replacement keeps the unknown start")
+		require.Equal(t, 2, count("source_id='legacy-member-comp' AND event='grant' AND starts_at IS NULL AND first_seen_at=$2", recorded), "the replacement keeps the unknown start")
 		for _, w := range windows(comped) {
 			require.Nil(t, w["starts_at"])
 		}

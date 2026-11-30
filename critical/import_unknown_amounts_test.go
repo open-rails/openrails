@@ -108,7 +108,7 @@ func TestImportUnknownAmounts(t *testing.T) {
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 	})
 
-	t.Run("OR-J15-S95/a-start-the-source-did-not-record-counts-from-the-earliest-evidence-until-nmi-states-it", func(t *testing.T) {
+	t.Run("OR-J15-S95/a-start-the-source-did-not-record-stays-unknown-until-nmi-states-it", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-40 * claimDay)
 		paid := c.now.Add(2 * claimDay)
@@ -137,9 +137,11 @@ func TestImportUnknownAmounts(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		id := uuid.UUID(sub.ID)
 		require.Nil(t, wire(t, sub, "started_at"), "no start is invented")
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND NOT start_known AND started_at BETWEEN $3 AND $4", id, renewed.Add(-time.Second), renewed.Add(time.Second)),
-			"it counts from the earliest evidence the book holds: its renewal")
-		require.WithinDuration(t, renewed, c.firstNewMRR(t, m.customer), time.Second, "its MRR history begins there, not at the import")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND started_at IS NULL AND first_seen_at BETWEEN $3 AND $4", id, renewed.Add(-time.Second), renewed.Add(time.Second)),
+			"its start is unknown; the earliest evidence the book holds is its renewal")
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'new'", m.customer.UUID()), "an unknown start is never new MRR")
+		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'opening' AND occurred_at BETWEEN $3 AND $4", m.customer.UUID(), renewed.Add(-time.Second), renewed.Add(time.Second)),
+			"its MRR opens at the evidence, not at the import")
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.start_unknown' AND subject_key = $2 AND resolved_at IS NULL", "subscription:"+id.String()))
 
 		// NMI's schedule states its start date: the history is written again
@@ -148,7 +150,7 @@ func TestImportUnknownAmounts(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.import_recovery")
 		began := start.UTC().Truncate(24 * time.Hour)
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "id = $2 AND start_known", id) == 1
+			return c.count(t, "subscriptions", "id = $2 AND started_at IS NOT NULL AND first_seen_at IS NULL", id) == 1
 		}, 20*time.Second, 20*time.Millisecond, "NMI states the start")
 		read := onlySubscription(t, c.a.alpha, m.customer)
 		stated, ok := wire(t, read, "started_at").(string)
@@ -158,6 +160,7 @@ func TestImportUnknownAmounts(t *testing.T) {
 		require.True(t, at.Equal(began), "it began when NMI says: %s", at)
 		require.True(t, c.firstNewMRR(t, m.customer).Equal(began), "its MRR history begins at its start")
 		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'new'", m.customer.UUID()), "once")
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'opening'", m.customer.UUID()), "the opening is restated")
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.start_unknown' AND subject_key = $2 AND resolved_at IS NOT NULL", "subscription:"+id.String()))
 	})
 

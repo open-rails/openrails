@@ -1,5 +1,11 @@
 /** English message keys. Override individual entries with BillingAdmin.messages. */
 export const billingAdminMessages = {
+  Account: "Account",
+  "Account settings": "Account settings",
+  Accounts: "Accounts",
+  "Dark theme": "Dark theme",
+  "Light theme": "Light theme",
+  "Sign out": "Sign out",
   "Sold by OpenRails": "Sold by OpenRails",
   "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
     "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
@@ -475,7 +481,6 @@ export const billingAdminMessages = {
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",
   Lines: "Lines",
-  "Loading billing permissions…": "Loading billing permissions…",
   "Loading billing…": "Loading billing…",
   "Loading grants…": "Loading grants…",
   "Loading invoice profile…": "Loading invoice profile…",
@@ -767,8 +772,6 @@ export const billingAdminMessages = {
   "Search customer email, ref, or id…": "Search customer email, ref, or id…",
   "Search email, username, name or id…": "Search email, username, name or id…",
   Seats: "Seats",
-  "Select a merchant to view its billing.":
-    "Select a merchant to view its billing.",
   "Select dimension": "Select dimension",
   "Select product": "Select product",
   "Send alerts to Discord, Slack, or your own endpoint.":
@@ -1302,6 +1305,11 @@ export const billingAdminMessages = {
   "Customers lost to a chargeback.": "Customers lost to a chargeback.",
   About: "About",
   "As of": "As of",
+  "From legacy records, not yet confirmed by NMI:":
+    "From legacy records, not yet confirmed by NMI:",
+  "renewals.": "renewals.",
+  "at risk, their renewal declined.": "at risk, their renewal declined.",
+  of: "of",
   "Window:": "Window:",
   "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).":
     "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).",
@@ -1329,8 +1337,8 @@ export const billingAdminMessages = {
     "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.",
   "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.":
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
-  "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
+  "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.":
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
   "Revenue earned in the window.": "Revenue earned in the window.",
   "Cash collected in the window, less refunds, chargebacks and fees.":
     "Cash collected in the window, less refunds, chargebacks and fees.",
@@ -1356,10 +1364,10 @@ export const billingAdminMessages = {
     "Customers lost to failed payments, of those subscribed as the window began.",
   "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.":
     "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
-  "Customers whose first subscription began in the window. What an import brought never counts, an unrecorded start above all.":
-    "Customers whose first subscription began in the window. What an import brought never counts, an unrecorded start above all.",
-  "Customers who came back: a subscription began after a time with none. What an import brought never counts.":
-    "Customers who came back: a subscription began after a time with none. What an import brought never counts.",
+  "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.":
+    "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
+  "Customers who came back: a subscription began after a time with none.":
+    "Customers who came back: a subscription began after a time with none.",
   "Needs renewal history": "Needs renewal history",
   "Needs subscriber history": "Needs subscriber history",
   "Cancel rate": "Cancel rate",

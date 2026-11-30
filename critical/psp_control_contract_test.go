@@ -28,8 +28,10 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -539,10 +541,12 @@ func TestPSPControls(t *testing.T) {
 	})
 }
 
-// stripeWebhookPasses are the River jobs of one Stripe PSP's endpoint pass.
+// stripeWebhookPasses are the River jobs of pspInput's endpoint pass.
 func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.JobState) []*rivertype.JobRow {
 	t.Helper()
-	params := river.NewJobListParams().Kinds("openrails.stripe_webhook_reconcile")
+	in := pspInput()
+	psp := merchants.PspID(string(in.Rail), string(in.Environment), in.AccountID)
+	params := river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile)
 	if len(states) > 0 {
 		params = params.States(states...)
 	}
@@ -550,7 +554,8 @@ func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...ri
 	require.NoError(t, err)
 	var out []*rivertype.JobRow
 	for _, job := range jobs.Jobs {
-		if strings.Contains(string(job.EncodedArgs), `"acct_e2e"`) {
+		var args riverjobs.StripeWebhookReconcileArgs
+		if json.Unmarshal(job.EncodedArgs, &args) == nil && args.PSPID == psp {
 			out = append(out, job)
 		}
 	}

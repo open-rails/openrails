@@ -307,6 +307,7 @@ export type BillingImportResult = {
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
+  reported_attempts: ReportedAttemptCounts
 }
 
 export type BillingPolicy = {
@@ -878,6 +879,7 @@ export type DeclaredBilling = {
   subscriptions?: DeclaredSubscription[]
   transactions?: DeclaredTransaction[]
   transaction_refs?: DeclaredTransactionRef[]
+  reported_attempts?: DeclaredReportedAttempt[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
   historical_payments?: DeclaredHistoricalPayment[]
@@ -962,6 +964,18 @@ export type DeclaredPurchase = {
   lines?: DeclaredInvoiceLine[]
   settlement?: DeclaredSettlement
   evidence?: unknown
+}
+
+export type DeclaredReportedAttempt = {
+  source_id?: string
+  customer?: string
+  psp?: PSPRef
+  kind?: "checkout" | "renewal"
+  rail_subscription_id?: string
+  transaction_id?: string
+  outcome?: "approved" | "declined" | "error" | "refused"
+  at?: string
+  currency?: string
 }
 
 export type DeclaredSettlement = {
@@ -1640,8 +1654,8 @@ export type LowBalanceLine = {
 }
 
 export type MRRRisk = {
-  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified")[]
-  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified"
+  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified")[]
+  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified"
   since: string
 }
 
@@ -1782,11 +1796,25 @@ export type MeterRateCardParams = {
   allowance?: Allowance
 }
 
+export type MetricsBatchAnswer = {
+  page: MetricsPageAnswer | null
+  id: string | null
+  currency: string | null
+  result: MetricsResult | null
+  error: ErrorDetails | null
+}
+
+export type MetricsBatchQuery = {
+  id?: string
+  query?: QueryMetricsParams
+}
+
 export type MetricsColumn = {
   name: string
   kind: string
   unit?: string
   period?: MetricsResultRange
+  reported?: MetricsReported
 }
 
 export type MetricsDimension = {
@@ -1828,11 +1856,27 @@ export type MetricsOrder = {
   dir?: string
 }
 
+export type MetricsPage = {
+  range?: MetricsRange
+  currency?: string
+}
+
+export type MetricsPageAnswer = {
+  currencies: string[]
+  currency: string | null
+  freshness: PSPKnownThrough[]
+}
+
 export type MetricsRange = {
   from?: string
   to?: string
   last?: string
   next?: string
+}
+
+export type MetricsReported = {
+  renewals: number
+  all: number
 }
 
 export type MetricsResult = {
@@ -2564,6 +2608,11 @@ export type Quantity = {
   max: number
 }
 
+export type QueryMetricsBatchParams = {
+  page?: MetricsPage | null
+  queries?: MetricsBatchQuery[]
+}
+
 export type QueryMetricsParams = {
   measures: string[]
   by: string[]
@@ -2652,6 +2701,14 @@ export type Renewal = {
   recovered_by: string
   closes_at: string
   attempts: PaymentAttempt[]
+}
+
+export type ReportedAttemptCounts = {
+  placed: number
+  confirmed: number
+  contradicted: number
+  unplaced: number
+  checkouts: number
 }
 
 export type ResolveFindingParams = {
@@ -2871,7 +2928,7 @@ export type SubscriptionAccess = {
   source_id?: string
   subscription_id?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  starts_at: string
+  starts_at: string | null
   ends_at?: string
 }
 

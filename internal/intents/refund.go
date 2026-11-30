@@ -453,12 +453,9 @@ func (h *NMIRefundHandler) Resolve(ctx context.Context, intent gen.BillingProvid
 	return Succeeded(map[string]any{"provider_refund_id": resolution.ProviderReference}), nil
 }
 
-// StripeRefundHandler executes refunds against Stripe. Effectively-once is
-// double-walled: the ledger dedupes intents AND every create carries the
-// intent's idempotency_key as the Stripe Idempotency-Key header, so even a
-// raced duplicate POST replays the original refund instead of minting a
-// second one. The verifier re-finds refunds via reads (GET /v1/refunds,
-// matched on the metadata mirror of the key).
+// StripeRefundHandler reuses the intent's idempotency key during Stripe's
+// retention window. The verifier finds receipts by the metadata copy of
+// that key and can settle them after the safe replay window closes.
 type StripeRefundHandler struct {
 	refundReservations
 	Config *billing.Config
@@ -487,10 +484,19 @@ func (h *StripeRefundHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return h.checkRelevance(ctx, intent)
 }
 
+func (h *StripeRefundHandler) replaySafe(intent gen.BillingProviderIntent) bool {
+	// Creation precedes the first possible send, so it provides a conservative
+	// bound for both old refunds and those without a provider receipt.
+	return (SubmissionHistory{First: intent.CreatedAt}).StripeReplaySafe(h.Clock.Now())
+}
+
 func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	p, err := DecodeRefundPayload(intent)
 	if err != nil {
 		return Terminal(err.Error())
+	}
+	if intent.Attempts > 1 && !h.replaySafe(intent) {
+		return h.Verify(ctx, intent)
 	}
 	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
@@ -501,12 +507,9 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 		return parkedBeforeEffect(err.Error())
 	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
-		ChargeID: p.ProviderTarget,
-		Amount:   p.AmountCents,
-		Reason:   stripeRefundReason(p),
-		// The Stripe Idempotency-Key IS the intent's identity: any replay of
-		// this intent (lease reclaim, verified-not-executed retry) returns the
-		// original refund.
+		ChargeID:       p.ProviderTarget,
+		Amount:         p.AmountCents,
+		Reason:         stripeRefundReason(p),
 		IdempotencyKey: intent.IdempotencyKey,
 	})
 	if err != nil {
@@ -563,6 +566,9 @@ func (h *StripeRefundHandler) Verify(ctx context.Context, intent gen.BillingProv
 		return Ambiguous("provider read failed: " + err.Error())
 	}
 	if !found {
+		if !h.replaySafe(intent) {
+			return Ambiguous("refund not visible and the safe Stripe replay window has closed")
+		}
 		return Retryable("refund not visible; retry through provider-enforced idempotency key")
 	}
 	if strings.EqualFold(result.Status, "failed") || strings.EqualFold(result.Status, "canceled") {

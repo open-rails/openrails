@@ -385,35 +385,12 @@ func (q *Queries) ConvergeObservedFrom(ctx context.Context) (time.Time, error) {
 	return observed_from, err
 }
 
-const correctSubscriptionStart = `-- name: CorrectSubscriptionStart :exec
-UPDATE billing.subscriptions SET started_at = $1::timestamptz, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-`
-
-type CorrectSubscriptionStartParams struct {
-	StartedAt  time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A correction adopts the provider's start date.
-func (q *Queries) CorrectSubscriptionStart(ctx context.Context, arg CorrectSubscriptionStartParams) error {
-	_, err := q.db.Exec(ctx, correctSubscriptionStart,
-		arg.StartedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	return err
-}
-
 const countSubscriptionFunnel = `-- name: CountSubscriptionFunnel :one
 SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(COALESCE(v.unverified_at, s.updated_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(v.unverified_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
 WHERE s.merchant_id = $2::uuid
@@ -648,6 +625,25 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 	return i, err
 }
 
+const insertNewSubscriptionFindings = `-- name: InsertNewSubscriptionFindings :exec
+INSERT INTO billing.reconciliation_findings (merchant_id, finding_type, subject_key, severity, status, recommended_action, evidence)
+SELECT $1::uuid, f.finding_type, f.subject_key, f.severity, f.status, f.recommended_action, f.evidence
+FROM jsonb_to_recordset($2::jsonb) AS f(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+ORDER BY f.ord
+`
+
+type InsertNewSubscriptionFindingsParams struct {
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// UpsertReconciliationFinding of PSP-less findings about subscriptions this
+// transaction created, which no finding can name yet: each inserts.
+func (q *Queries) InsertNewSubscriptionFindings(ctx context.Context, arg InsertNewSubscriptionFindingsParams) error {
+	_, err := q.db.Exec(ctx, insertNewSubscriptionFindings, arg.MerchantID, arg.Rows)
+	return err
+}
+
 const latestCardVersionID = `-- name: LatestCardVersionID :one
 SELECT COALESCE((SELECT v.id FROM billing.payment_method_versions v
     WHERE v.merchant_id = $1::uuid AND v.payment_method_id = $2::uuid
@@ -730,15 +726,15 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 
 const listAccessWindowsWiderThanGrant = `-- name: ListAccessWindowsWiderThanGrant :many
 SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
-       pa.starts_at, pa.ends_at, g.starts_at AS grant_starts_at, g.ends_at AS grant_ends_at,
-       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at))::boolean AS overlaps
+       pa.starts_at, pa.ends_at, COALESCE(g.starts_at, g.first_seen_at)::timestamptz AS grant_starts_at, g.ends_at AS grant_ends_at,
+       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR COALESCE(g.starts_at, g.first_seen_at) < pa.ends_at))::boolean AS overlaps
 FROM billing.product_access pa
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pa.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR pa.customer_id = $2::uuid)
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
+  AND (pa.starts_at < COALESCE(g.starts_at, g.first_seen_at) OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -904,8 +900,9 @@ WHERE s.merchant_id = $1::uuid
   AND s.status = 'active'
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at > $3::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour' > $3::timestamptz))
-  AND COALESCE(s.current_period_starts_at, s.started_at) <= $3::timestamptz
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') > $3::timestamptz))
+  AND COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at) <= $3::timestamptz
   AND EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
@@ -919,8 +916,10 @@ WHERE s.merchant_id = $1::uuid
         AND pa.deleted_at IS NULL
         AND (s.provider_access_default_snapshot AND pa.starts_at < s.current_period_ends_at
              OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-             pa.starts_at < COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour'))
-        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at, s.started_at))
+             pa.starts_at < COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                                     COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour')))
+        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at,
+             CASE WHEN s.current_period_ends_at IS NOT NULL THEN $3::timestamptz END, s.started_at, s.first_seen_at))
   )
 ORDER BY s.current_period_ends_at, s.id
 LIMIT $4::int
@@ -940,7 +939,7 @@ type ListActiveSubsMissingAccessProjectionRow struct {
 	Status                        string
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
@@ -950,7 +949,8 @@ type ListActiveSubsMissingAccessProjectionRow struct {
 // running period with a subscription grant but no subscription window (live or
 // revoked) of its product overlapping the period; a recorded revoke is never
 // re-granted. Subscriptions without a grant are derive.subscription.missing's.
-// NULL customer_id = merchant-wide.
+// A period whose start no source recorded is held from now to its end. NULL
+// customer_id = merchant-wide.
 func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg ListActiveSubsMissingAccessProjectionParams) ([]ListActiveSubsMissingAccessProjectionRow, error) {
 	rows, err := q.db.Query(ctx, listActiveSubsMissingAccessProjection,
 		arg.MerchantID,
@@ -1004,7 +1004,7 @@ WHERE s.merchant_id = $1::uuid
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
         AND g.kind = 'access' AND g.event = 'grant' AND g.source_type = 'subscription'
-        AND g.source_id = s.id::text AND g.starts_at >= s.canceled_at
+        AND g.source_id = s.id::text AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
         AND NOT EXISTS (
             SELECT 1 FROM billing.grants t
             WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -1800,7 +1800,7 @@ WHERE e.merchant_id = $1::uuid
         AND g.customer_id = e.customer_id
         AND g.event = 'grant' AND g.kind = 'access'
         AND (g.id = e.grant_id OR (g.source_id = e.source_id AND g.source_type = e.source_type))
-        AND g.starts_at <= $3::timestamptz
+        AND COALESCE(g.starts_at, g.first_seen_at) <= $3::timestamptz
         AND (g.ends_at IS NULL OR g.ends_at > $3::timestamptz)
         AND NOT EXISTS (
             SELECT 1 FROM billing.grants t
@@ -2160,7 +2160,7 @@ func (q *Queries) ListUnverifiedSubscriptionIDsIn(ctx context.Context, arg ListU
 
 const listUnverifiedSubscriptions = `-- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       COALESCE(v.unverified_at, s.updated_at)::timestamptz AS unverified_at,
+       v.unverified_at,
        COALESCE(v.reads, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
@@ -2183,13 +2183,13 @@ type ListUnverifiedSubscriptionsRow struct {
 	PspID            uuid.UUID
 	Rail             string
 	UnverifiedReason string
-	UnverifiedAt     time.Time
+	UnverifiedAt     *time.Time
 	Reads            int32
 	LastReadAt       *time.Time
 }
 
 // LIFE life.unverified.*: unverified subscriptions with the instant they became
-// unverified, oldest first, capped.
+// unverified (NULL when no record of it is kept), oldest first, capped.
 func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnverifiedSubscriptionsParams) ([]ListUnverifiedSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnverifiedSubscriptions, arg.MerchantID, arg.CustomerID, arg.RowLimit)
 	if err != nil {
@@ -2875,7 +2875,7 @@ type ReconcileListSubscriptionsByRailsRow struct {
 	PaymentMethodID               *uuid.UUID
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CanceledAt                    *time.Time
 	CancelType                    *string
@@ -3031,28 +3031,30 @@ const reconcileMaterializeSubscription = `-- name: ReconcileMaterializeSubscript
 
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
-    current_period_starts_at, current_period_ends_at, started_at,
+    current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $3, NULLIF($4::text, ''),
        $5::timestamptz,
        $6::timestamptz,
-       COALESCE($7::timestamptz, now()),
-       pr.access_duration_hours, pr.provider_access_default, $8, $9::uuid, COALESCE(NULLIF($10::text,''),'provider'),
-       COALESCE(NULLIF($11::text,''),'provider')
+       $7::timestamptz,
+       -- A start no source states is unknown, bounded by its earliest evidence.
+       CASE WHEN $7::timestamptz IS NULL THEN $8::timestamptz END,
+       pr.access_duration_hours, pr.provider_access_default, $9, $10::uuid, COALESCE(NULLIF($11::text,''),'provider'),
+       COALESCE(NULLIF($12::text,''),'provider')
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
-WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $12
+WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid
         AND s.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
         AND s.deleted_at IS NULL
-        AND s.rail = ANY ($13::text[])
+        AND s.rail = ANY ($14::text[])
         -- A provider subscription id is unique only within a gateway account,
         -- so the dedupe is PSP-scoped.
-        AND s.psp_id = $9::uuid
+        AND s.psp_id = $10::uuid
   )
 RETURNING id, product_id, access_duration_hours_snapshot,
           provider_access_default_snapshot, current_period_ends_at
@@ -3066,6 +3068,7 @@ type ReconcileMaterializeSubscriptionParams struct {
 	PeriodStartsAt     *time.Time
 	PeriodEndsAt       *time.Time
 	StartedAt          *time.Time
+	FirstSeenAt        *time.Time
 	CustomerID         uuid.UUID
 	PspID              uuid.UUID
 	CollectionPolicy   string
@@ -3097,6 +3100,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.StartedAt,
+		arg.FirstSeenAt,
 		arg.CustomerID,
 		arg.PspID,
 		arg.CollectionPolicy,

@@ -163,13 +163,16 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 	return classify(err)
 }
 
-// Restore validates and inserts in one transaction. Footer failure, disconnect,
-// mismatched identity, unsupported state or integrity errors roll back all rows.
+// Restore validates and inserts billing rows in one PostgreSQL transaction.
+// It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
 func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
+	}
+	if database.DataPool() == nil {
+		return result, db.ErrCallerTransaction
 	}
 	if clock == nil {
 		return result, errors.New("merchantarchive: a restore needs the deployment's clock")
@@ -279,10 +282,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		uid := id.UUID()
-		if err := q.RaiseInvoiceNumberSequence(ctx, &uid); err != nil {
-			return err
-		}
 		// A running charge restored is watched again, due at once.
 		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
@@ -315,10 +314,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
 			return err
 		}
-		return q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows})
+		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {
+			return err
+		}
+		return restartInvoiceNumbers(ctx, tx, q, id)
 	})
 	if err != nil {
-		usage.discard(ctx)
+		if cleanupErr := usage.discard(ctx, database, id); cleanupErr != nil {
+			return Result{}, &Error{Code: "database", Err: errors.Join(err, fmt.Errorf("discard failed restore usage: %w", cleanupErr))}
+		}
 		return Result{}, classify(err)
 	}
 	return result, nil

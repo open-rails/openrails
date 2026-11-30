@@ -326,8 +326,20 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 			out["price_id"] = row.PublicID
 		}
 		if c.StartedAt != nil {
-			if err := x.q.CorrectSubscriptionStart(ctx, gen.CorrectSubscriptionStartParams{MerchantID: x.mid, ID: sub.ID, StartedAt: c.StartedAt.UTC(), Now: x.now}); err != nil {
+			// A start no source recorded is filled as a recovery read fills
+			// it: never after its evidence, its MRR history restated from it.
+			// A recorded start stands.
+			if sub.StartedAt != nil {
+				return nil, superseded{"start_recorded"}
+			}
+			if _, err := reconcile.FillSubscriptionUnknowns(ctx, x.d, sub.ID, nil, c.StartedAt, nil, x.now, x.clock()); err != nil {
 				return nil, err
+			}
+			if sub, err = repo.GetByIDForUpdate(ctx, sub.ID); err != nil {
+				return nil, err
+			}
+			if sub.StartedAt == nil {
+				return nil, superseded{"start_after_evidence"}
 			}
 			out["started_at"] = c.StartedAt.UTC().Format(time.RFC3339)
 		}
@@ -360,7 +372,7 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 // its provider ended, as the decider read it.
 func (x *execution) correctPaidThrough(ctx context.Context, sub *models.Subscription, c *reconcile.CorrectSubscriptionAction, out map[string]any) (map[string]any, error) {
 	lc := x.lifecycle()
-	corrected, err := reconcile.CorrectPaidThrough(ctx, x.d, lc, sub, *c.PaidThrough, x.now)
+	corrected, err := reconcile.CorrectPaidThrough(ctx, x.d, lc, sub, c.PaidFrom, *c.PaidThrough, x.now)
 	if errors.Is(err, reconcile.ErrNothingPaid) {
 		return nil, superseded{"nothing_paid: " + err.Error()}
 	}

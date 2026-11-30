@@ -3027,6 +3027,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -12958,6 +12959,72 @@
         ]
       }
     },
+    "/v1/metrics/batch": {
+      "post": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "QueryMetricsBatch",
+        "description": "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first and identical ones once. A page's currency, or its range's with the most cash, is applied to each query whose measures all take one and whose filters name none; its settlement is the first line. A query's refusal is its own line.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryMetricsBatchParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-item-schema": {
+                  "$ref": "#/components/schemas/MetricsBatchAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:metrics:read",
+          "root": "root:metrics:read"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "metrics_query_invalid",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/metrics/schema": {
       "get": {
         "tags": [
@@ -16490,13 +16557,17 @@
                 "type": "null"
               }
             ]
+          },
+          "reported_attempts": {
+            "$ref": "#/components/schemas/ReportedAttemptCounts"
           }
         },
         "required": [
           "imported",
           "skipped",
           "blocked",
-          "reasons"
+          "reasons",
+          "reported_attempts"
         ]
       },
       "BillingPolicy": {
@@ -18933,6 +19004,12 @@
               "$ref": "#/components/schemas/DeclaredTransactionRef"
             }
           },
+          "reported_attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredReportedAttempt"
+            }
+          },
           "admin_grants": {
             "type": "array",
             "items": {
@@ -19205,6 +19282,49 @@
             "$ref": "#/components/schemas/DeclaredSettlement"
           },
           "evidence": {}
+        }
+      },
+      "DeclaredReportedAttempt": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "psp": {
+            "$ref": "#/components/schemas/PSPRef"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "checkout",
+              "renewal"
+            ]
+          },
+          "rail_subscription_id": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "declined",
+              "error",
+              "refused"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
+          }
         }
       },
       "DeclaredSettlement": {
@@ -22968,6 +23088,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -22979,6 +23100,7 @@
               "delinquent",
               "needs_payment_method",
               "past_due",
+              "renewal_declined",
               "unverified"
             ]
           },
@@ -23679,6 +23801,79 @@
           }
         }
       },
+      "MetricsBatchAnswer": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MetricsPageAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MetricsResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "page",
+          "id",
+          "currency",
+          "result",
+          "error"
+        ]
+      },
+      "MetricsBatchQuery": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/QueryMetricsParams"
+          }
+        }
+      },
       "MetricsColumn": {
         "type": "object",
         "properties": {
@@ -23693,6 +23888,9 @@
           },
           "period": {
             "$ref": "#/components/schemas/MetricsResultRange"
+          },
+          "reported": {
+            "$ref": "#/components/schemas/MetricsReported"
           }
         },
         "required": [
@@ -23842,6 +24040,49 @@
           }
         }
       },
+      "MetricsPage": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MetricsRange"
+          },
+          "currency": {
+            "type": "string"
+          }
+        }
+      },
+      "MetricsPageAnswer": {
+        "type": "object",
+        "properties": {
+          "currencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PSPKnownThrough"
+            }
+          }
+        },
+        "required": [
+          "currencies",
+          "currency",
+          "freshness"
+        ]
+      },
       "MetricsRange": {
         "type": "object",
         "properties": {
@@ -23858,6 +24099,21 @@
             "type": "string"
           }
         }
+      },
+      "MetricsReported": {
+        "type": "object",
+        "properties": {
+          "renewals": {
+            "type": "integer"
+          },
+          "all": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "renewals",
+          "all"
+        ]
       },
       "MetricsResult": {
         "type": "object",
@@ -28225,6 +28481,27 @@
           "max"
         ]
       },
+      "QueryMetricsBatchParams": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MetricsPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricsBatchQuery"
+            }
+          }
+        }
+      },
       "QueryMetricsParams": {
         "type": "object",
         "properties": {
@@ -28663,6 +28940,33 @@
           "recovered_by",
           "closes_at",
           "attempts"
+        ]
+      },
+      "ReportedAttemptCounts": {
+        "type": "object",
+        "properties": {
+          "placed": {
+            "type": "integer"
+          },
+          "confirmed": {
+            "type": "integer"
+          },
+          "contradicted": {
+            "type": "integer"
+          },
+          "unplaced": {
+            "type": "integer"
+          },
+          "checkouts": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "placed",
+          "confirmed",
+          "contradicted",
+          "unplaced",
+          "checkouts"
         ]
       },
       "ResolveFindingParams": {
@@ -29607,8 +29911,15 @@
             ]
           },
           "starts_at": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ends_at": {
             "type": "string",

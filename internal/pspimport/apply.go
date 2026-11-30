@@ -492,6 +492,12 @@ func (l *lander) declare(groups []customerGroup, known map[string]bool) (declara
 			}
 			if data.Currency == "" {
 				price := priced[subRef]
+				if l.scope.Rail == "ccbill" {
+					if reason := ccbillAccountingMismatch(price.currency); reason != "" {
+						d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
+						continue
+					}
+				}
 				amount, reason := denominate(price, data.Decimal)
 				if reason != "" {
 					d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
@@ -610,8 +616,8 @@ func (l *lander) declarePSPCustomer(d *declaration, customer billing.CustomerID,
 }
 
 // subscription declares one staged subscription; reason says why it cannot.
-// served is when its latest paid service ended, as its receipts show.
-func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImportRecord, vaults map[string]customerData, rebill rebills, served time.Time) (billing.DeclaredSubscription, priceTerms, string, error) {
+// served is what its receipts show of its paid service.
+func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImportRecord, vaults map[string]customerData, rebill rebills, served served) (billing.DeclaredSubscription, priceTerms, string, error) {
 	var data subscriptionData
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return billing.DeclaredSubscription{}, priceTerms{}, "", err
@@ -620,7 +626,7 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 	switch {
 	case reason != "":
 		return billing.DeclaredSubscription{}, price, reason, nil
-	case data.StartedAt.IsZero():
+	case data.StartedAt.IsZero() && !data.Inferred:
 		return billing.DeclaredSubscription{}, price, "the provider states no start date", nil
 	}
 	switch {
@@ -631,8 +637,29 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 		}
 		data.Amount, data.Currency = amount, price.currency
 	case data.Amount == 0:
-		// The provider's record states no terms: the declared price does.
-		data.Amount, data.Currency, data.IntervalHours, data.IntervalMonths = price.amount, price.currency, price.hours, price.months
+		// The provider's record states no terms (CCBill): its schedule bills
+		// what it states, its latest rebill, else its signup's recurring
+		// amount, every day count it states, else the days it rebills at.
+		// The price's own terms are not the provider's.
+		data.Currency = price.currency
+		decimal, days := rebill.decimal, 0
+		if st := data.Stated; st != nil {
+			if decimal == "" {
+				decimal = st.Decimal
+			}
+			days = st.IntervalHours / 24
+		}
+		if days <= 0 {
+			days = int(rebill.cadence(data.NextBillingAt) / (24 * time.Hour))
+		}
+		// DataLink's amounts are USD accounting amounts: no billed amount in
+		// another currency.
+		if decimal != "" && (l.scope.Rail != "ccbill" || ccbillAccountingMismatch(price.currency) == "") {
+			if amount, why := denominate(price, decimal); why == "" {
+				data.Amount = amount
+			}
+		}
+		data.IntervalHours, data.IntervalMonths = max(days, 0)*24, 0
 	}
 	sub := billing.DeclaredSubscription{Customer: customer, Price: price.id, Rail: billing.Rail(l.scope.Rail), RailSubscriptionID: r.Ref, StartedAt: data.StartedAt,
 		PaidThrough: data.NextBillingAt, Evidence: data.Evidence}
@@ -651,18 +678,26 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 	switch {
 	case data.Ended:
 		// History: it ends where its paid service did, and nothing is
-		// canceled at the provider.
-		end := data.ended(served)
-		if data.Inferred && data.LastPaidAt != nil {
-			end = price.through(*data.LastPaidAt)
-		}
+		// canceled at the provider. An end nothing dates stays undated,
+		// bounded by its last charge.
+		fromStart := !data.StartedAt.IsZero() && l.row.HistorySince != nil && !l.row.HistorySince.After(data.StartedAt)
+		end := data.ended(served, fromStart)
 		// A Stripe subscription that paid nothing the history read served
 		// nothing: it adds no MRR, whatever date Stripe dropped it.
-		if l.scope.Rail == "stripe" && served.IsZero() && l.row.HistorySince != nil && !l.row.HistorySince.After(data.StartedAt) {
+		if l.scope.Rail == "stripe" && !served.paid && fromStart {
 			end = data.StartedAt
 		}
-		sub.PaidThrough, sub.End = &end, data.endEvidence(end, l.asOf)
-	case scheduled && data.NextBillingAt != nil && (data.IntervalHours > 0) != (data.IntervalMonths > 0):
+		sub.End = data.endEvidence(end, l.asOf)
+		if !end.IsZero() {
+			sub.PaidThrough = &end
+		}
+		if data.Inferred && data.LastPaidAt != nil {
+			// Its last sale paid one interval of its price; when it ended
+			// after that is unknown.
+			through := price.through(*data.LastPaidAt)
+			sub.PaidThrough = &through
+		}
+	case scheduled && data.NextBillingAt != nil && data.Amount > 0 && (data.IntervalHours > 0) != (data.IntervalMonths > 0):
 		sub.AcceptedSchedule = &billing.DeclaredProviderSchedule{SourceReference: l.scope.Rail + "_subscription:" + r.Ref, Amount: data.Amount, Currency: catalog.Currency(data.Currency),
 			IntervalHours: data.IntervalHours, IntervalMonths: data.IntervalMonths, FirstDueAt: *data.NextBillingAt}
 	}
@@ -670,36 +705,48 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 }
 
 // ended is when an ended subscription's paid service ended: as the provider
-// states it, else its latest paid service's end, else its start (it never
-// paid).
-func (d subscriptionData) ended(served time.Time) time.Time {
+// states it, else as its latest paid invoice's period does, else its start
+// when a history read from its start shows it paid nothing (it served
+// nothing); zero when nothing dates it: the end stays undated.
+func (d subscriptionData) ended(served served, fromStart bool) time.Time {
 	switch {
 	case d.EndedAt != nil:
 		return *d.EndedAt
-	case !served.IsZero():
-		return served
+	case !served.through.IsZero():
+		return served.through
+	case fromStart && !served.paid:
+		return d.StartedAt
 	}
-	return d.StartedAt
+	return time.Time{}
 }
 
 // endEvidence is the end as the provider states it: its reason (unknown
-// when it states none) and its cancel's decision when it dates one.
+// when it states none) and its cancel's decision when it dates one. A zero
+// end is undated.
 func (d subscriptionData) endEvidence(end, read time.Time) *billing.DeclaredEnd {
 	e := &billing.DeclaredEnd{At: end, Reason: billing.EndReason(d.EndKind)}
 	if e.Reason == "" {
 		e.Reason = billing.EndUnknown
 	}
-	if d.CanceledAt != nil && !d.CanceledAt.After(end) && !d.CanceledAt.After(read) {
+	if d.CanceledAt != nil && (end.IsZero() || !d.CanceledAt.After(end)) && !d.CanceledAt.After(read) {
 		at := *d.CanceledAt
 		e.CanceledAt = &at
 	}
 	return e
 }
 
-// servedThrough is when each subscription's latest paid service ended, by
-// subscription ref: a Stripe invoice's latest line period, else the charge.
-func servedThrough(records []gen.BillingPspImportRecord) map[string]time.Time {
-	out := map[string]time.Time{}
+// served is what a subscription's receipts show of its paid service: the end
+// of its latest paid invoice's period (zero when no invoice states one), and
+// whether any approved charge of it was read.
+type served struct {
+	through time.Time
+	paid    bool
+}
+
+// servedThrough is each subscription's served service, by subscription ref.
+// A bare charge's instant is no service end: its cycle is unknown here.
+func servedThrough(records []gen.BillingPspImportRecord) map[string]served {
+	out := map[string]served{}
 	for _, r := range records {
 		if r.Kind != string(billing.PSPImportTransaction) || r.SubscriptionRef == nil {
 			continue
@@ -708,17 +755,16 @@ func servedThrough(records []gen.BillingPspImportRecord) map[string]time.Time {
 		if json.Unmarshal(r.Data, &data) != nil || !data.Success || data.Type != "sale" && data.Type != "" {
 			continue
 		}
-		end := data.OccurredAt
+		s := out[*r.SubscriptionRef]
+		s.paid = true
 		if inv := data.StripeInvoice; inv != nil {
 			for _, line := range inv.Lines {
-				if line.PeriodEnd.After(end) {
-					end = line.PeriodEnd
+				if line.PeriodEnd.After(s.through) {
+					s.through = line.PeriodEnd
 				}
 			}
 		}
-		if end.After(out[*r.SubscriptionRef]) {
-			out[*r.SubscriptionRef] = end
-		}
+		out[*r.SubscriptionRef] = s
 	}
 	return out
 }
@@ -842,9 +888,11 @@ func (t priceTerms) agrees(cadence time.Duration) bool {
 // priceOf is the provider price a subscription lands on, or why it has none.
 // A plan lands on the live provider price mapping it. A plan-less (CCBill)
 // subscription lands on the price picked for it by hand, else on the one
-// recurring provider price of the PSP its latest rebill equals, read in that
-// price's currency, whose interval agrees with the cadence it rebills at
-// when that is known; one that never rebilled, on the terms it signed up for.
+// recurring provider price of the PSP its latest rebill's USD accounting
+// amount equals, whose interval agrees with the cadence it rebills at when
+// that is known; one that never rebilled, on the terms it signed up for. A
+// PSP with a price in another currency matches none: an accounting amount
+// cannot tell which it bills.
 func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *statedTerms, rebill rebills, cadence time.Duration) (priceTerms, string) {
 	if inferred(r.Ref) {
 		return l.inferredPrice(r)
@@ -874,6 +922,9 @@ func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *stat
 	}
 	var match []priceTerms
 	for _, t := range l.pspPrices {
+		if why := ccbillAccountingMismatch(t.currency); why != "" {
+			return priceTerms{}, why + "; " + pick
+		}
 		minor, err := moneyutil.DecimalToRailMinor(t.currency, rebill.decimal)
 		if err != nil {
 			continue

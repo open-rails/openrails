@@ -5,6 +5,7 @@ import { ConsoleSession, createConsoleSession } from "./lib/session"
 import { useIdentity } from "./lib/identity"
 import { Redirect } from "./lib/redirect"
 import { MerchantWorkspace } from "./workspace"
+import { ConsoleLoading } from "./frame"
 import type { BootstrapConfig } from "./config"
 
 // Sign-in, setup and account links are AuthKit's pages, loaded when opened.
@@ -20,6 +21,25 @@ const SetupPage = lazy(() =>
 const InvitePage = lazy(() =>
   import("./pages/staff").then((m) => ({ default: m.InvitePage }))
 )
+
+// Before the configuration arrives a signed-in page shows its frame.
+export function ConsoleBoot() {
+  return (
+    <Routes>
+      {[
+        "/login",
+        "/setup",
+        "/invite",
+        "/reset",
+        "/verify",
+        "/passwordless",
+      ].map((path) => (
+        <Route key={path} path={path} element={null} />
+      ))}
+      <Route path="*" element={<ConsoleLoading />} />
+    </Routes>
+  )
+}
 
 export function ConsoleApp({ config }: { config: BootstrapConfig }) {
   const auth = useMemo(() => createConsoleSession(config), [config])
@@ -67,24 +87,14 @@ function SignedIn({
 }) {
   const identity = useIdentity()
   const location = useLocation()
-  if (identity.status === "loading" || identity.status === "restoring")
-    return (
-      <p role="status" className="console-empty">
-        Restoring your session…
-      </p>
-    )
-  if (identity.status !== "signed_in")
+  if (identity.status === "signed_out")
     return (
       <Redirect
         to={`/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}
       />
     )
-  if (!identity.user)
-    return (
-      <p role="status" className="console-empty">
-        Loading your account…
-      </p>
-    )
+  // The session restores beneath the frame, which fills in once it is back.
+  if (!identity.user) return <ConsoleLoading />
   return (
     <MerchantWorkspace
       key={identity.user.id}

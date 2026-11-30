@@ -21,3 +21,9 @@ export function useAdminUI() {
 export function AdminMessage({ id }: { id: string }) {
   return useAdminUI().text(id)
 }
+
+// PortalContext is the scope root overlays render into: dialogs, menus,
+// tooltips and popovers stay inside the admin's styles.
+export const PortalContext = createContext<HTMLElement | null>(null)
+
+export const usePortal = () => useContext(PortalContext)

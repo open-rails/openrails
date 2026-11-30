@@ -73,14 +73,14 @@ var merchantRoutes = []Route{
 			"The writer may contain incomplete bytes when an error is returned; publish a file only after " +
 			"success. The Client verifies the archive's integrity footer, and uses the same credential, merchant " +
 			"binding and timeout as other methods.",
-		Responses: []Reply{{200, Stream{"application/x-ndjson"}}}, Errors: codes("billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state"), Handler: h(handlers.ExportBillingArchive)},
+		Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson"}}}, Errors: codes("billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state"), Handler: h(handlers.ExportBillingArchive)},
 	{Method: POST, Path: "/v1/merchant/billing-archive", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "ImportBillingArchive", NoConn: true,
 		Client: HandWritten,
 		Doc: "ImportBillingArchive atomically restores an archive into an empty destination with the same merchant " +
 			"UUID. Provision destination authority separately and keep destination workers stopped through " +
 			"restoration and reconfiguration. No provider call is made. A lost response can be retried with the " +
 			"same archive.",
-		Request: Stream{"application/x-ndjson"}, Responses: []Reply{{200, billing.BillingArchiveImport{}}},
+		Request: Stream{ContentType: "application/x-ndjson"}, Responses: []Reply{{200, billing.BillingArchiveImport{}}},
 		Errors: codes("billing_archive_integrity", "billing_archive_invalid_artifact", "billing_archive_merchant_mismatch", "billing_archive_not_empty", "billing_archive_platform_cards", "billing_archive_unavailable", "billing_archive_unsupported_state", "request_body_too_large"), Handler: h(handlers.ImportBillingArchive)},
 	// #737: the DeclaredBilling import door. A bulk book import rewrites
 	// subscriptions, payments and payment methods wholesale, so it is the

@@ -18,10 +18,16 @@ import (
 // id; NEW 4 = timestamp, 7 = username, 14 = email, 17/18 = initial amount and
 // days, 19/20 = recurring amount and days; REBILL 5 = transaction id,
 // 6 = amount; REFUND/CHARGEBACK 5 = amount; CANCELLATION/EXPIRE 4 = expire
-// date, 5 = cancel date. An account can customize them. Unvalidated against a
-// live account: the typed accessors are best-effort, the verbatim Fields
-// authoritative.
+// date, 5 = cancel date; CHARGEBACK 4 = timestamp. Amounts are accounting
+// amounts, which the guide defines in USD whatever the member was billed in;
+// recurring and initial periods are days. An account can customize the
+// columns. Unvalidated against a live account: the typed accessors are
+// best-effort, the verbatim Fields authoritative.
 type DataLinkTxnType string
+
+// DataLinkAccountingCurrency is the currency of the default export's
+// accounting amounts. The member's billed amount and currency are separate.
+const DataLinkAccountingCurrency = "USD"
 
 const (
 	DataLinkTxnNew          DataLinkTxnType = "NEW"
@@ -115,8 +121,8 @@ func (r DataLinkExportRow) CancelDate() string {
 	}
 }
 
-// Signup is a NEW row's member and terms: amounts are decimals in major
-// units with no currency, periods whole days.
+// Signup is a NEW row's member and terms: USD accounting amounts in major
+// units and periods in whole days.
 type Signup struct {
 	Username, Email                string
 	InitialAmount, RecurringAmount string
@@ -148,7 +154,7 @@ func (r DataLinkExportRow) TransactionID() string {
 	return ""
 }
 
-// Amount returns the row's money amount as the raw decimal string: column 6
+// Amount returns the row's USD accounting amount as the raw decimal: column 6
 // for REBILL, column 5 for REFUND/CHARGEBACK, "" for types without an amount.
 func (r DataLinkExportRow) Amount() string {
 	switch r.TransactionType {

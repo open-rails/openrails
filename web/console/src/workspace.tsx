@@ -1,18 +1,17 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react"
-import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom"
+import { lazy, Suspense, useCallback, useState, type ReactNode } from "react"
+import { Link, Route, Routes } from "react-router-dom"
 import { AuthUiProvider } from "@openrails/auth-ui/provider"
 import { useGroupAdminAccess } from "@openrails/auth-ui/admin"
 import {
-  BillingAdmin,
+  AdminShell,
+  BillingAdminPages,
+  BillingAdminProvider,
+  BillingNotifications,
   useBillingAdminAccess,
+  useBillingNav,
   type AdminAccess,
+  type AdminNavSection,
+  type AdminShellProps,
   type BillingAdminMerchant,
 } from "@openrails/billing-ui/admin"
 import type { AuthClient } from "@openrails/auth-ui/client"
@@ -21,7 +20,14 @@ import { useMerchantDirectory } from "./lib/directory"
 import { NewMerchantPage } from "./pages/new-merchant"
 import { useOwnAccounts } from "./lib/own-accounts"
 import { takeMerchantFromHash } from "./lib/merchant"
-import { Redirect, useRedirect } from "./lib/redirect"
+import { Redirect } from "./lib/redirect"
+import {
+  BILLING_APPEARANCE,
+  ConsoleFrame,
+  ConsoleLoading,
+  PageLoading,
+  useShellNavigation,
+} from "./frame"
 import type { BootstrapConfig } from "./config"
 
 const requestedMerchant = takeMerchantFromHash()
@@ -36,8 +42,6 @@ const TeamPage = lazy(() =>
 const AccountPage = lazy(() =>
   import("./pages/account").then((m) => ({ default: m.AccountPage }))
 )
-
-const BILLING_APPEARANCE = { theme: "inherit" } as const
 
 export function MerchantWorkspace({
   config,
@@ -55,9 +59,9 @@ export function MerchantWorkspace({
       sessionStorage.getItem(`openrails.console.merchant.${subject}`) ??
       ""
   )
+  const merchants = directory.data?.merchants
   const merchant =
-    directory.data?.merchants.find((item) => item.id === selected) ??
-    directory.data?.merchants[0]
+    merchants?.find((item) => item.id === selected) ?? merchants?.[0]
   const selectMerchant = useCallback(
     (id: string) => {
       sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
@@ -65,38 +69,54 @@ export function MerchantWorkspace({
     },
     [subject]
   )
-  const props = {
-    config,
+  // Read once per merchant: the read that chose the Billing tab opens it.
+  const billingAccess = useBillingAdminAccess({
+    baseUrl: config.api_base_url,
     auth,
     merchant,
-    merchants: directory.data?.merchants ?? [],
-    root: directory.data?.root ?? false,
-    selectMerchant,
-    // A merchant just created: read the directory again and act on it.
-    merchantCreated(created: BillingAdminMerchant) {
-      selectMerchant(created.id)
-      directory.retry()
-    },
-  }
+    exchange: config.exchange ?? undefined,
+  })
+  // Until the directory first answers the frame shows: it decides the group
+  // whose access the tabs read.
+  if (!directory.data) return <ConsoleLoading />
+  const data = billingAccess.data
+  const billing =
+    !!data &&
+    (data.admin === "read" ||
+      data.admin === "update" ||
+      data.catalog === "read" ||
+      data.catalog === "update" ||
+      data.merchant_config === "read" ||
+      data.merchant_config === "update" ||
+      data.metrics === true)
+  const alert = directory.data.error ? (
+    <div role="alert" className="console-empty">
+      {directory.data.error.message}{" "}
+      <button onClick={directory.retry}>Try again</button>
+    </div>
+  ) : billingAccess.error ? (
+    <div role="alert" className="console-empty">
+      {billingAccess.error.message}{" "}
+      <button onClick={billingAccess.refetch}>Try again</button>
+    </div>
+  ) : null
   return (
-    <>
-      {directory.data?.error && (
-        <div role="alert" className="console-empty">
-          {directory.data.error.message}{" "}
-          <button onClick={directory.retry}>Try again</button>
-        </div>
-      )}
-      <BillingCapability {...props}>
-        {(billing, pending, access) => (
-          <Workspace
-            {...props}
-            billing={billing}
-            billingAccess={access}
-            loading={directory.pending || pending}
-          />
-        )}
-      </BillingCapability>
-    </>
+    <Workspace
+      config={config}
+      auth={auth}
+      merchant={merchant}
+      merchants={directory.data.merchants}
+      root={directory.data.root}
+      selectMerchant={selectMerchant}
+      merchantCreated={(created) => {
+        selectMerchant(created.id)
+        directory.retry()
+      }}
+      billing={billing}
+      billingAccess={data}
+      loading={directory.pending || billingAccess.isPending}
+      alert={alert}
+    />
   )
 }
 
@@ -110,65 +130,8 @@ interface WorkspaceProps {
   merchantCreated(merchant: BillingAdminMerchant): void
   billing: boolean
   billingAccess?: AdminAccess
-  loading?: boolean
-}
-
-type Capability = (
-  billing: boolean,
-  pending: boolean,
-  access?: AdminAccess
-) => ReactNode
-
-function BillingCapability(
-  props: Omit<WorkspaceProps, "billing"> & { children: Capability }
-) {
-  if (!props.merchant) return props.children(false, false)
-  return <ReadBillingCapability {...props} merchant={props.merchant} />
-}
-
-function ReadBillingCapability({
-  config,
-  auth,
-  merchant,
-  children,
-}: Omit<WorkspaceProps, "billing"> & {
-  merchant: BillingAdminMerchant
-  children: Capability
-}) {
-  const access = useBillingAdminAccess({
-    baseUrl: config.api_base_url,
-    auth,
-    merchant,
-    exchange: config.exchange ?? undefined,
-  })
-  const data = access.data
-  return (
-    <>
-      {access.isPending && (
-        <p role="status" className="console-empty">
-          Loading billing permissions…
-        </p>
-      )}
-      {access.error && (
-        <div role="alert" className="console-empty">
-          {access.error.message}{" "}
-          <button onClick={access.refetch}>Try again</button>
-        </div>
-      )}
-      {children(
-        !!data &&
-          (data.admin === "read" ||
-            data.admin === "update" ||
-            data.catalog === "read" ||
-            data.catalog === "update" ||
-            data.merchant_config === "read" ||
-            data.merchant_config === "update" ||
-            data.metrics === true),
-        access.isPending,
-        data
-      )}
-    </>
-  )
+  loading: boolean
+  alert: ReactNode
 }
 
 function Workspace({
@@ -182,6 +145,7 @@ function Workspace({
   billing,
   billingAccess,
   loading,
+  alert,
 }: WorkspaceProps) {
   const identity = useIdentity()
   const [rootGroup, setRootGroup] = useState<boolean>()
@@ -192,25 +156,8 @@ function Workspace({
     baseUrl: config.auth_base_url,
     group,
   })
-  const location = useLocation(),
-    navigate = useNavigate(),
-    redirect = useRedirect()
+  const navigation = useShellNavigation()
   const [theme, setTheme] = useState<"light" | "dark">("light")
-  // Stable while the location holds: BillingAdmin re-renders its pages only
-  // when what it is given changes, not on every render of this shell (an
-  // identity refresh).
-  const navigation = useMemo(
-    () => ({
-      pathname: "/admin" + location.pathname,
-      search: location.search,
-      navigate(to: string, options?: { replace?: boolean }) {
-        const path = to.slice("/admin".length) || "/"
-        if (options?.replace) redirect(path)
-        else void navigate(path)
-      },
-    }),
-    [location.pathname, location.search, navigate, redirect]
-  )
   const onMerchantChange = useCallback(
     (item: BillingAdminMerchant) => selectMerchant(item.id),
     [selectMerchant]
@@ -220,192 +167,225 @@ function Workspace({
   const ownAccounts = useOwnAccounts()
   const team = root && ownAccounts.team
   const initial = billing ? "/billing" : hasAccess ? "/access" : "/account"
-  return (
+  const user = identity.user
+  const shell = {
+    navigation,
+    merchants,
+    merchant,
+    onMerchantChange,
+    newMerchantHref: root ? "/admin/merchants/new" : undefined,
+    account: {
+      name: user?.username || user?.email || "Account",
+      detail: user?.username ? user.email : undefined,
+      settingsHref: "/admin/account",
+      onSignOut: () => void identity.signOut(),
+    },
+    onThemeChange: setTheme,
+    appearance: BILLING_APPEARANCE,
+  }
+  // The operator's people, roles and keys at the merchant (or root), and
+  // the operators.
+  const teamSection: AdminNavSection = {
+    label: "Team",
+    items: [
+      ...(hasAccess
+        ? [
+            access.members.read || access.invite
+              ? { title: "People", href: "/admin/access/members" }
+              : null,
+            access.roles.read
+              ? { title: "Roles", href: "/admin/access/roles" }
+              : null,
+            access.credentials.read
+              ? { title: "API keys", href: "/admin/access/keys" }
+              : null,
+            access.credentials.read
+              ? { title: "Signing keys", href: "/admin/access/applications" }
+              : null,
+          ].filter((item) => item !== null)
+        : []),
+      ...(team ? [{ title: "Operators", href: "/admin/team" }] : []),
+    ],
+  }
+  const pages = (
     <AuthUiProvider appearance={{ theme }}>
-      <div
-        className={`console-shell ${theme === "dark" ? "dark" : ""}`}
-        data-theme={theme}
-      >
-        <header className="console-header">
-          <Link to="/">OpenRails</Link>
-          {merchants.length > 0 && (
-            <label>
-              Merchant{" "}
-              <select
-                value={merchant?.id ?? ""}
-                onChange={(event) => selectMerchant(event.target.value)}
-              >
-                {merchants.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.display_name || item.slug}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {root && <Link to="/merchants/new">New merchant</Link>}
-          <button
-            onClick={() =>
-              setTheme((value) => (value === "light" ? "dark" : "light"))
+      {alert}
+      <Suspense fallback={<PageLoading />}>
+        <Routes>
+          <Route
+            index
+            element={
+              loading || access?.status === "loading" ? (
+                <PageLoading />
+              ) : (
+                <Redirect to={initial} />
+              )
             }
-          >
-            {theme === "light" ? "Dark" : "Light"} theme
-          </button>
-          <button onClick={() => void identity.signOut()}>Sign out</button>
-        </header>
-        <nav className="console-tabs" aria-label="Console">
-          {billing && <Link to="/billing">Billing</Link>}
-          {hasAccess && <Link to="/access">Access</Link>}
-          {team && <Link to="/team">Team</Link>}
-          <Link to="/account">Account</Link>
-        </nav>
-        <Suspense
-          fallback={
-            <p role="status" className="console-empty">
-              Loading…
-            </p>
-          }
-        >
-          <Routes>
-            <Route
-              index
-              element={
-                loading || access?.status === "loading" ? (
-                  <p role="status" className="console-empty">
-                    Loading console access…
-                  </p>
-                ) : (
-                  <Redirect to={initial} />
-                )
-              }
-            />
-            <Route
-              path="billing/*"
-              element={
-                loading ? (
-                  <p role="status" className="console-empty">
-                    Loading billing…
-                  </p>
-                ) : billing && merchant ? (
-                  <BillingAdmin
-                    baseUrl={config.api_base_url}
-                    auth={auth}
-                    merchant={merchant}
-                    merchants={merchants}
-                    onMerchantChange={onMerchantChange}
-                    basePath="/admin/billing"
-                    navigation={navigation}
-                    exchange={config.exchange ?? undefined}
-                    access={billingAccess}
-                    newMerchantHref={root ? "/admin/merchants/new" : undefined}
-                    appearance={BILLING_APPEARANCE}
-                  />
-                ) : (
-                  <p className="console-empty">
-                    No billing access. Choose a merchant where you hold a
-                    billing role.
-                  </p>
-                )
-              }
-            />
-            <Route
-              path="access/*"
-              element={
-                <>
-                  {root && (
-                    <label className="console-scope">
-                      Manage access for{" "}
-                      <select
-                        value={group}
-                        onChange={(event) => setGroup(event.target.value)}
-                      >
-                        {merchant && (
-                          <option value={merchant.id}>
-                            {merchant.display_name || merchant.slug}
-                          </option>
-                        )}
-                        <option value="root">All-merchants staff</option>
-                      </select>
-                    </label>
-                  )}
-                  {access && (
-                    <AccessPage
-                      auth={auth}
-                      baseUrl={config.auth_base_url}
-                      group={group}
-                      access={access}
-                      navigation={navigation}
-                    />
-                  )}
-                </>
-              }
-            />
-            <Route
-              path="team/*"
-              element={
-                team ? (
-                  <TeamPage
+          />
+          <Route
+            path="billing/*"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : billing && merchant ? (
+                <BillingAdminPages />
+              ) : (
+                <p className="console-empty">
+                  No billing access. Choose a merchant where you hold a billing
+                  role.
+                </p>
+              )
+            }
+          />
+          <Route
+            path="access/*"
+            element={
+              <>
+                {root && (
+                  <label className="console-scope">
+                    Manage access for{" "}
+                    <select
+                      value={group}
+                      onChange={(event) => setGroup(event.target.value)}
+                    >
+                      {merchant && (
+                        <option value={merchant.id}>
+                          {merchant.display_name || merchant.slug}
+                        </option>
+                      )}
+                      <option value="root">All-merchants staff</option>
+                    </select>
+                  </label>
+                )}
+                {access && (
+                  <AccessPage
                     auth={auth}
                     baseUrl={config.auth_base_url}
+                    group={group}
+                    access={access}
                     navigation={navigation}
                   />
-                ) : (
-                  <p className="console-empty">No access to the team.</p>
-                )
-              }
-            />
-            <Route
-              path="merchants/new"
-              element={
-                loading ? (
-                  <p role="status" className="console-empty">
-                    Loading the merchant directory…
-                  </p>
-                ) : (
-                  <NewMerchantPage
-                    auth={auth}
-                    apiBaseURL={config.api_base_url}
-                    root={root}
-                    onCreated={merchantCreated}
-                  />
-                )
-              }
-            />
-            {/* The first run's second step, after the owner's setup: only
-                while the directory is empty. */}
-            <Route
-              path="setup/merchant"
-              element={
-                loading ? (
-                  <p role="status" className="console-empty">
-                    Loading the merchant directory…
-                  </p>
-                ) : root && merchants.length === 0 ? (
-                  <NewMerchantPage
-                    auth={auth}
-                    apiBaseURL={config.api_base_url}
-                    root={root}
-                    firstRun
-                    onCreated={merchantCreated}
-                  />
-                ) : (
-                  <Redirect to="/" />
-                )
-              }
-            />
-            <Route path="account" element={<AccountPage />} />
-            <Route
-              path="*"
-              element={
-                <p className="console-empty">
-                  That console page does not exist.{" "}
-                  <Link to="/">Open the console</Link>
-                </p>
-              }
-            />
-          </Routes>
-        </Suspense>
-      </div>
+                )}
+              </>
+            }
+          />
+          <Route
+            path="team/*"
+            element={
+              team ? (
+                <TeamPage
+                  auth={auth}
+                  baseUrl={config.auth_base_url}
+                  navigation={navigation}
+                />
+              ) : (
+                <p className="console-empty">No access to the team.</p>
+              )
+            }
+          />
+          <Route
+            path="merchants/new"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : (
+                <NewMerchantPage
+                  auth={auth}
+                  apiBaseURL={config.api_base_url}
+                  root={root}
+                  onCreated={merchantCreated}
+                />
+              )
+            }
+          />
+          {/* The first run's second step, after the owner's setup: only
+              while the directory is empty. */}
+          <Route
+            path="setup/merchant"
+            element={
+              loading ? (
+                <PageLoading />
+              ) : root && merchants.length === 0 ? (
+                <NewMerchantPage
+                  auth={auth}
+                  apiBaseURL={config.api_base_url}
+                  root={root}
+                  firstRun
+                  onCreated={merchantCreated}
+                />
+              ) : (
+                <Redirect to="/" />
+              )
+            }
+          />
+          <Route path="account" element={<AccountPage />} />
+          <Route
+            path="*"
+            element={
+              <p className="console-empty">
+                That console page does not exist.{" "}
+                <Link to="/">Open the console</Link>
+              </p>
+            }
+          />
+        </Routes>
+      </Suspense>
     </AuthUiProvider>
+  )
+  return (
+    <ConsoleFrame theme={theme}>
+      {billing && merchant && !loading ? (
+        <BillingAdminProvider
+          baseUrl={config.api_base_url}
+          auth={auth}
+          merchant={merchant}
+          basePath="/admin/billing"
+          navigation={navigation}
+          exchange={config.exchange ?? undefined}
+          access={billingAccess}
+          appearance={BILLING_APPEARANCE}
+        >
+          <BillingShell {...shell} team={teamSection}>
+            {pages}
+          </BillingShell>
+        </BillingAdminProvider>
+      ) : (
+        <AdminShell
+          {...shell}
+          loading={loading}
+          sections={loading ? [] : sections(teamSection)}
+        >
+          {pages}
+        </AdminShell>
+      )}
+    </ConsoleFrame>
+  )
+}
+
+// sections is the sidebar: Billing's pages, the Team and Settings.
+function sections(
+  team: AdminNavSection,
+  billing?: ReturnType<typeof useBillingNav>
+): AdminNavSection[] {
+  return [
+    ...(billing ? [{ label: "Billing", items: billing.items }] : []),
+    ...(team.items.length ? [team] : []),
+    ...(billing ? [{ label: "Settings", items: [billing.settings] }] : []),
+  ]
+}
+
+// BillingShell is the shell with billing's pages and bell.
+function BillingShell({
+  team,
+  ...shell
+}: Omit<AdminShellProps, "sections"> & { team: AdminNavSection }) {
+  const billing = useBillingNav()
+  return (
+    <AdminShell
+      {...shell}
+      loading={!billing}
+      sections={billing ? sections(team, billing) : []}
+      actions={<BillingNotifications />}
+    />
   )
 }

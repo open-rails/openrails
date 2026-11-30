@@ -16,7 +16,7 @@ import "react-grid-layout/css/styles.css"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { Button } from "#orck/admin/components/ui/button"
-import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import { DashboardSkeleton } from "#orck/admin/components/page-skeleton"
 import {
   Select,
   SelectContent,
@@ -24,14 +24,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orck/admin/components/ui/select"
-import type {
-  Compare,
-  PSPKnownThrough,
-  Widget,
-} from "#orck/admin/lib/api/metrics"
+import type { Compare, Widget } from "#orck/admin/lib/api/metrics"
 import { currencyScale } from "#orck/admin/lib/format"
 
-import { metricsRange, type DashboardRange } from "./range"
+import { metricsRange, resolvedDates, type DashboardRange } from "./range"
 import { FreshnessNote } from "./freshness-note"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
@@ -146,12 +142,6 @@ function reflowHeight(widget: Widget): string {
   if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
-// The loading skeleton's rows: auto-fit, so a few placeholders spread over
-// the row rather than leaving empty tracks.
-const TILE_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3"
-const CHART_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3"
 
 // stackedWidgets orders widgets by their grid position (top-left first) for
 // the single-column mobile flow.
@@ -189,11 +179,7 @@ function firstArea(access: AdminAccess): string {
 // the note beside the range and the PSP pickers take them from it, so they
 // say what the figures shown knew, and nothing polls them. known: both reads
 // have answered, so the page's currency is settled.
-function useCurrencies(range: DashboardRange): {
-  currencies: string[]
-  known: boolean
-  freshness?: PSPKnownThrough[]
-} {
+function useCurrencies(range: DashboardRange) {
   const { adminQueries } = useAdminServices()
   const { data, isPending } = useQuery(
     adminQueries.widgetMetrics({
@@ -223,10 +209,15 @@ function useCurrencies(range: DashboardRange): {
     }
     return listed
   }, [data, held])
+  const dates = React.useMemo(
+    () => (data ? resolvedDates(data) : undefined),
+    [data]
+  )
   return {
     currencies,
     known: !isPending && !holding,
     freshness: data?.freshness,
+    dates,
   }
 }
 
@@ -284,14 +275,17 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  const { currencies, known, freshness } = useCurrencies(view.range)
+  const { currencies, known, freshness, dates } = useCurrencies(view.range)
   // The page's currency: the one picked if it has activity, else the one
   // with the most cash.
   const currency =
     view.currency && currencies.includes(view.currency)
       ? view.currency
       : currencies[0]
-  const shown = React.useMemo(() => ({ ...view, currency }), [view, currency])
+  const shown = React.useMemo(
+    () => ({ ...view, currency, dates }),
+    [view, currency, dates]
+  )
   const psps = React.useMemo<PSPChoice[]>(
     () => (freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key })),
     [freshness]
@@ -371,7 +365,7 @@ function MetricsDashboard() {
       <h1 className="text-2xl font-semibold tracking-tight">
         <AdminMessage id={"Dashboard"} />
       </h1>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3" data-page-controls="">
         {currencies.length > 1 ? (
           <Select
             items={currencies.map((c) => ({ value: c, label: c }))}
@@ -419,7 +413,7 @@ function MetricsDashboard() {
           </SelectContent>
         </Select>
         {freshness ? <FreshnessNote freshness={freshness} /> : null}
-        <RangePicker />
+        <RangePicker dates={dates} />
         {editable && widgets ? (
           <Button
             size="sm"
@@ -456,23 +450,17 @@ function MetricsDashboard() {
     [widgets]
   )
 
-  if (loading && !widgets) {
+  if (loading && !widgets)
     return (
-      <div className="flex flex-col gap-4">
-        {header}
-        <PaymentSetup />
-        <div className={TILE_FLOW}>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[164px]" />
-          ))}
-        </div>
-        <div className={CHART_FLOW}>
-          <Skeleton className="h-64" />
-          <Skeleton className="h-64" />
-        </div>
-      </div>
+      <DashboardSkeleton
+        before={
+          <>
+            {header}
+            <PaymentSetup />
+          </>
+        }
+      />
     )
-  }
   if (!widgets)
     return (
       <div className="flex flex-col gap-4">

@@ -515,12 +515,15 @@ func (s *Server) Close(ctx context.Context) error {
 }
 
 // customerDirectory is the engine's directory of customers: each
-// merchant's, per issuer, in AuthKit (identity.IssuerLookup).
+// merchant's, per issuer, in AuthKit, and AuthKit's own accounts
+// (identity.IssuerLookup).
 type customerDirectory struct{ s *Server }
 
 func (d customerDirectory) ForIssuer(mid billing.MerchantID, issuer string) userinfo.Lookup {
 	return d.s.cp.Customers(mid, issuer)
 }
+
+func (d customerDirectory) Accounts() userinfo.Lookup { return d.s.cp.Accounts() }
 
 func (d customerDirectory) Issuers(ctx context.Context, mid billing.MerchantID) ([]string, error) {
 	return d.s.cp.TrustedIssuers(ctx, mid)

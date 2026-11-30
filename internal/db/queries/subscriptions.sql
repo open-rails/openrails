@@ -10,12 +10,12 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, end_known
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
     sqlc.narg(access_duration_hours_snapshot)::int, sqlc.arg(provider_access_default_snapshot)::boolean,
     COALESCE(NULLIF(sqlc.arg(status)::text, ''), 'pending'),
-    sqlc.arg(started_at),
+    sqlc.narg(started_at)::timestamptz,
     sqlc.narg(ended_at), sqlc.narg(current_period_starts_at), sqlc.narg(current_period_ends_at),
     sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
     sqlc.narg(payment_method_id), sqlc.narg(last_retry_at),
@@ -28,7 +28,7 @@ INSERT INTO billing.subscriptions (
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'),
     sqlc.narg(quantity)::int,
     COALESCE(NULLIF(sqlc.arg(facts_authority)::text, ''), 'provider'),
-    NOT sqlc.arg(end_unknown)::boolean
+    sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(last_seen_at)::timestamptz
 FROM history;
 
 -- name: UpdateSubscriptionAt :execrows
@@ -40,7 +40,7 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = sqlc.narg(access_duration_hours_snapshot)::int,
     provider_access_default_snapshot = sqlc.arg(provider_access_default_snapshot)::boolean,
     status = sqlc.arg(status),
-    started_at = sqlc.arg(started_at),
+    started_at = sqlc.narg(started_at)::timestamptz,
     ended_at = sqlc.narg(ended_at),
     current_period_starts_at = sqlc.narg(current_period_starts_at),
     current_period_ends_at = sqlc.narg(current_period_ends_at),
@@ -81,7 +81,7 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = sqlc.narg(access_duration_hours_snapshot)::int,
     provider_access_default_snapshot = sqlc.arg(provider_access_default_snapshot)::boolean,
     status = sqlc.arg(status),
-    started_at = sqlc.arg(started_at),
+    started_at = sqlc.narg(started_at)::timestamptz,
     ended_at = sqlc.narg(ended_at),
     current_period_starts_at = sqlc.narg(current_period_starts_at),
     current_period_ends_at = sqlc.narg(current_period_ends_at),
@@ -175,6 +175,14 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(ps
   AND sub.deleted_at IS NULL
 LIMIT 1
 FOR UPDATE;
+
+-- name: ListSubscriptionsByPSPSubIDs :many
+-- GetSubscriptionByPSPSubID for many provider ids, each row with the id it
+-- was asked by.
+SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sqlc.embed(sub)
+FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(refs)::text[]) AS r(psp_id, rail, ref)
+JOIN billing.subscriptions sub ON sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
+    AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL;
 
 -- name: ListRespelledSubscriptions :many
 -- The rows naming these provider ids by identity but spelled otherwise: ref
@@ -713,6 +721,53 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
 UPDATE billing.subscriptions SET payment_method_id = sqlc.arg(payment_method_id)::uuid
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id IS NULL
   AND deleted_at IS NULL;
+
+-- name: ImportEndedSubscriptions :many
+-- CreateSubscription for a book's ended subscriptions, in its order (ord):
+-- canceled, as their source ended them. One a unique key refuses is left
+-- out, its id not returned.
+WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', sqlc.arg(history_attribution)::text, true))
+INSERT INTO billing.subscriptions (
+    id, merchant_id, customer_id, product_id, price_id,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
+    ended_at, current_period_starts_at, current_period_ends_at, rail,
+    rail_subscription_id, payment_method_id, last_retry_at,
+    retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
+    cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
+) SELECT
+    r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, 'canceled', r.started_at,
+    r.ended_at, r.current_period_starts_at, r.current_period_ends_at, r.rail,
+    r.rail_subscription_id, NULL, NULL,
+    NULL, NULL, NULL, r.cancel_feedback,
+    r.cancel_type, r.canceled_at, NULL, NULL,
+    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.first_seen_at, r.last_seen_at
+FROM history, jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, started_at timestamptz, ended_at timestamptz,
+    current_period_starts_at timestamptz, current_period_ends_at timestamptz, rail text, rail_subscription_id text,
+    cancel_feedback text, cancel_type text, canceled_at timestamptz, created_at timestamptz, updated_at timestamptz,
+    psp_id uuid, collection_policy text, facts_authority text, first_seen_at timestamptz, last_seen_at timestamptz)
+ORDER BY r.ord
+ON CONFLICT DO NOTHING
+RETURNING id;
+
+-- name: StampImportedSubscriptionsEvidence :exec
+-- StampImportedSubscriptionEvidence for many: each row's legacy payload
+-- (gateway_response), retry count and last retry.
+UPDATE billing.subscriptions s
+SET gateway_response = COALESCE(r.gateway_response::jsonb, s.gateway_response),
+    retry_attempts = GREATEST(s.retry_attempts, r.retry_attempts),
+    last_retry_at = COALESCE(r.last_retry_at, s.last_retry_at)
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, gateway_response text, retry_attempts bigint, last_retry_at timestamptz)
+WHERE s.id = r.id AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL;
+
+-- name: LinkImportedSubscriptionsPaymentMethods :exec
+-- LinkImportedSubscriptionPaymentMethod for many.
+UPDATE billing.subscriptions s SET payment_method_id = r.payment_method_id
+FROM unnest(sqlc.arg(ids)::uuid[], sqlc.arg(payment_method_ids)::uuid[]) AS r(id, payment_method_id)
+WHERE s.id = r.id AND s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.payment_method_id IS NULL
+  AND s.deleted_at IS NULL;
 
 -- A cancel about to end the subscription at its provider is made final first,
 -- under the row lock, so no resume is answered for an ended subscription. No

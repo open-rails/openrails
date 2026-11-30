@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/psphold"
 )
 
 // NMIFactory is the only way OpenRails builds an NMI client for a PSP. The
@@ -67,8 +68,9 @@ func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSec
 		return nil, fmt.Errorf("merchant %s: %w", mid.String(), scope.ErrUndeclared())
 	}
 	if securityKey == "" {
+		// A declared account never falls back to boot rails.
 		name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, "security_key")
-		return nil, fmt.Errorf("merchant %s rail %s: secret %s missing (a declared account never falls back to boot rails)", mid.String(), scope.Rail, name)
+		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
 	}
 	webhookSecret, _ := read("webhook_signing_secret")
 	if _, err := config.CardEntry(scope.Rail, scope.Settings, scope.CustodianID != nil); err != nil {

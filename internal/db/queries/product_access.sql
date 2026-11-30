@@ -110,7 +110,7 @@ SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.sour
 FROM billing.grants g
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.kind = 'access' AND g.event = 'grant'
   AND g.source_type = 'subscription' AND g.source_id = sqlc.arg(source_id)::text
-  AND (g.id IN (SELECT grant_id FROM retracted) OR g.starts_at >= sqlc.arg(ends_at)::timestamptz)
+  AND (g.id IN (SELECT grant_id FROM retracted) OR COALESCE(g.starts_at, g.first_seen_at) >= sqlc.arg(ends_at)::timestamptz)
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
@@ -258,7 +258,7 @@ SELECT EXISTS (
 -- One keyset page of windows, newest first, of the named customers and
 -- products (null: any): live at at_time when live_only, else every window
 -- that was not removed.
-SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
+SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.starts_at AS grant_starts_at
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -274,7 +274,7 @@ ORDER BY pa.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
 
 -- name: ListProductAccessViews :many
-SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
+SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.starts_at AS grant_starts_at
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -292,8 +292,10 @@ SELECT candidate.product_id::uuid AS product_id, (
 FROM unnest(sqlc.arg(product_ids)::uuid[]) AS candidate(product_id);
 
 -- name: ListLiveAccessBySubscriptions :many
--- The live windows the listed subscriptions give at at_time.
-SELECT * FROM billing.product_access pa
+-- The live windows the listed subscriptions give at at_time, with their
+-- grants' starts (NULL: no source recorded it).
+SELECT pa.*, g.starts_at AS grant_starts_at FROM billing.product_access pa
+JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pa.source_type IN ('subscription', 'grace') AND pa.source_id = ANY(sqlc.arg(source_ids)::text[])
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
@@ -317,7 +319,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.grant_id = sqlc.arg(gr
 -- Cuts a live window that overlaps its live grant back to the grant's dates.
 -- The conditions are rechecked on the row as it is when written.
 UPDATE billing.product_access pa SET
-    starts_at = GREATEST(pa.starts_at, g.starts_at),
+    starts_at = GREATEST(pa.starts_at, COALESCE(g.starts_at, g.first_seen_at)),
     ends_at = CASE WHEN g.ends_at IS NULL THEN pa.ends_at
                    WHEN pa.ends_at IS NULL THEN g.ends_at
                    ELSE LEAST(pa.ends_at, g.ends_at) END,
@@ -326,8 +328,8 @@ FROM billing.grants g
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uuid
   AND g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
-  AND (g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at)
+  AND (pa.starts_at < COALESCE(g.starts_at, g.first_seen_at) OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
+  AND (g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR COALESCE(g.starts_at, g.first_seen_at) < pa.ends_at)
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id

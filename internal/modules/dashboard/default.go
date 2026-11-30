@@ -25,20 +25,20 @@ const (
 
 // DefaultWidgets is the health overview served while a merchant has saved no
 // layout. A subscription business's leads with the tiles its owner reads
-// first: the renewals it expects in the next 30 days, MRR, who holds access
-// now, who joined and came back in the last 24 hours, churn by its two
-// causes, and what is at risk. Unconfirmed MRR is a widget to add, not a
-// default: it reads stale or imported records, not the business. Then
-// sections, each its tiles then its charts: Members (who holds access, in
-// which state, today and each day of the range), Revenue (led by MRR over the
-// range), Retention, Payment
-// health and what else the profile shows it sells. Sections without data are
-// left out; an empty merchant gets the tiles of a subscription business and
-// no charts. A widget follows the range the viewer picks (its saved range,
-// the last 30 days, is the default) at a grain that fits it, but those that
-// say now or a window of their own. basis picks which view of revenue leads
-// the Revenue charts: recognised revenue (accrual) or cash collected; the
-// section shows both.
+// first, each over the page's range and against the period before it: the
+// renewals it expects over as long again ahead, MRR, who holds access, who
+// joined and came back, churn by its two causes, and what is at risk.
+// Unconfirmed MRR is a widget to add, not a default: it reads stale or
+// imported records, not the business. Then sections, each its tiles then its
+// charts: Members (who holds access, in which state, today and each day of
+// the range, and who joined or came back each day), Revenue (led by MRR over
+// the range), Retention, Payment health and what else the profile shows it
+// sells. Sections without data are left out; an empty merchant gets the
+// tiles of a subscription business and no charts. A widget follows the range
+// the viewer picks (its saved range, the last 30 days, is the default) at a
+// grain that fits it, but those that say now or a window of their own. basis
+// picks which view of revenue leads the Revenue charts: recognised revenue
+// (accrual) or cash collected; the section shows both.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	empty := Empty(p)
 	revenue := []string{"recognized_revenue", "cash"}
@@ -51,19 +51,20 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	if subscriptions {
 		l.row(ExpectedRenewals(),
 			kpi("kpi-mrr", "MRR", "mrr", nil),
-			now("kpi-members", "Members now", "members", nil),
-			lastDay("kpi-new-customers", "New customers, last 24 h", "new"),
-			lastDay("kpi-reactivated-customers", "Reactivated customers, last 24 h", "reactivation"),
-			fixedKPI("kpi-voluntary-churn", "Voluntary churn, 30 days", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}),
-			fixedKPI("kpi-involuntary-churn", "Involuntary churn, 30 days", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
+			kpi("kpi-members", "Members", "members", nil),
+			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
+			kpi("kpi-reactivated-customers", "Reactivated customers", "subscriber_movements", map[string][]string{"movement": {"reactivation"}}),
+			kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}),
+			kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
 			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
-			now("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
+			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
 		var members []Widget
 		if !empty {
 			members = []Widget{
 				fixed("members-today", "Members by state today", "donut", metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}),
 				chart("members-by-day", "Members by state over time", "area", series([]string{"members"}, "member_state")),
+				wide(CustomersGained()),
 			}
 		}
 		l.section("members", "Members", []Widget{Members()}, members...)
@@ -209,17 +210,31 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	return l.widgets
 }
 
-// AtRiskReasons are the reasons the overview counts MRR at risk: dunning and
-// a card expiring before its renewal. Unverified is unconfirmed, not risk.
-var AtRiskReasons = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
+// AtRiskReasons are the reasons the overview counts MRR at risk: dunning, a
+// renewal legacy records report declined, and a card expiring before its
+// renewal. Unverified is unconfirmed, not risk.
+var AtRiskReasons = []string{"past_due", "needs_payment_method", "renewal_declined", "delinquent", "card_expiring"}
 
-// ExpectedRenewals is the forecast tile: the renewals expected in the next
-// 30 days and the figures that reach them from MRR, each computed by the
-// one query; the rates it assumes ride in the figure's tooltip.
+// ExpectedRenewals is the forecast tile: the renewals expected over as long
+// ahead as the page's range (30 days by default), what they are due, what
+// scheduled and expected cancels and failed payments take off, and the rates
+// assumed, each computed by the one query; the console compares it with the
+// renewal revenue collected over the range.
 func ExpectedRenewals() Widget {
-	return Widget{ID: "kpi-expected-renewals", Title: "Expected renewal revenue, next 30 days", Viz: Forecast, FixedRange: true, Grid: Grid{W: 2 * tileW},
-		Query: metrics.Query{Measures: []string{"expected_renewal_revenue", "mrr", "cmrr", "renewals_due", "expected_cancel_rate", "expected_rebill_rate"},
-			Range: &metrics.QueryRange{Next: "30d"}}}
+	return Widget{ID: "kpi-expected-renewals", Title: "Expected renewal revenue", Viz: Forecast, Grid: Grid{W: 2 * tileW},
+		Query: metrics.Query{Measures: ForecastMeasures, Range: &metrics.QueryRange{Next: "30d"}}}
+}
+
+// ForecastMeasures are the forecast tile's: the figure, then the amounts it
+// is reached from and the rates it assumes.
+var ForecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "scheduled_renewal_loss", "expected_renewal_loss",
+	"expected_cancel_rate", "expected_rebill_rate", "expected_involuntary_rate"}
+
+// CustomersGained is the customers who joined and came back each day of the
+// range: the new and reactivated tiles by day.
+func CustomersGained() Widget {
+	return chart("customers-gained-by-day", "New and reactivated customers by day", "bar", metrics.Query{Measures: []string{"subscriber_movements"},
+		By: []string{"time", "movement"}, Grain: "day", Filters: map[string][]string{"movement": {"new", "reactivation"}}})
 }
 
 // Members is the members breakdown: everyone holding access now, then how
@@ -230,34 +245,10 @@ func Members() Widget {
 }
 
 // kpi is a tile following the page's range, compared with the period
-// before.
+// before: a flow's total or rate over it, a level at its end.
 func kpi(id, title, measure string, filters map[string][]string) Widget {
 	return Widget{ID: id, Title: title, Viz: "kpi", Grid: Grid{W: tileW},
 		Query: metrics.Query{Measures: []string{measure}, Filters: filters, Range: saved(), Compare: "previous_period"}}
-}
-
-// fixedKPI is a kpi over the last 30 days whatever the page's range.
-func fixedKPI(id, title, measure string, filters map[string][]string) Widget {
-	w := kpi(id, title, measure, filters)
-	w.FixedRange = true
-	return w
-}
-
-// now is a kpi of a measure today, compared with yesterday; its sparkline
-// reads the last 30 days by day.
-func now(id, title, measure string, filters map[string][]string) Widget {
-	w := fixedKPI(id, title, measure, filters)
-	w.Query.Range = today()
-	return w
-}
-
-// lastDay is the customers whose MRR began (movement new: their first ever;
-// reactivation: again after none) in the last 24 hours, live: what an import
-// brought, a start it did not record above all, is never a new customer.
-func lastDay(id, title, movement string) Widget {
-	w := fixedKPI(id, title, "subscriber_movements", map[string][]string{"movement": {movement}, "recorded": {"live"}})
-	w.Query.Range = &metrics.QueryRange{Last: "24h"}
-	return w
 }
 
 // layout places widgets row by row.

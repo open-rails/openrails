@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -63,80 +64,7 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		sel += ", (" + b.arg(MemberStates) + "::text[])[grid.rank] AS dim_member_state"
 		group += ", grid.rank"
 	}
-	sql := `WITH e AS (
-  SELECT u.k, least(u.edge, ` + asOf + `) AS at FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
-), g AS (
-  SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
-), w AS MATERIALIZED (
-  SELECT x.customer_id, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews
-  FROM (
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
-           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
-           least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at
-    FROM billing.product_access pa, g
-    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)
-      AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > g.lo
-    UNION ALL
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
-           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity'
-    FROM billing.product_access pa, g
-    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi
-  ) x
-  WHERE x.starts_at < x.closes_at
-    AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
-), s AS MATERIALIZED (
-  SELECT x.id, x.started_at, x.start_known AND x.period_start_known AS start_known, x.canceled_at,
-         CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
-  FROM billing.subscriptions x
-  LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
-  LEFT JOIN billing.money_settings ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
-   AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
-  WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
-), ` + subscriptionHistory + `, cards AS MATERIALIZED (
-  SELECT v.payment_method_id AS method, v.effective_at AS a,
-         COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
-         (make_date(v.card_exp_year, v.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
-  FROM billing.payment_method_versions v
-  WHERE v.merchant_id = @m AND v.payment_method_id IN (SELECT s.method FROM s)
-), c AS MATERIALIZED (
-  SELECT m.customer_id, least(fa.first_at, fs.first_at) AS first_at, COALESCE(fs.unknown_start, false) AS unknown_start, d.entered_at AS delinquent_at
-  FROM (SELECT DISTINCT w.customer_id FROM w) m
-  CROSS JOIN LATERAL (SELECT min(pa.starts_at) AS first_at FROM billing.product_access pa
-    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL) fa
-  CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(NOT x.start_known) AS unknown_start FROM billing.subscriptions x
-    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL) fs
-  LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
-    WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
-), pts AS (
-  SELECT DISTINCT p.customer_id, greatest(p.at, g.lo) AS at
-  FROM (
-    SELECT w.customer_id, w.a AS at FROM w
-    UNION ALL SELECT w.customer_id, w.b FROM w
-    UNION ALL SELECT w.customer_id, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
-    UNION ALL SELECT w.customer_id, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
-    UNION ALL SELECT c.customer_id, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
-  ) p, g
-  WHERE p.at <= g.hi
-), seg AS (
-  SELECT pts.customer_id, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id ORDER BY pts.at), 'infinity') AS q FROM pts
-), st AS (
-  SELECT seg.p, seg.q, least(min(CASE
-      WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
-      WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews THEN 1
-      WHEN h.status = 'canceled' THEN 2
-      WHEN h.status = 'unverified' THEN 3
-      WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
-        CASE WHEN NOT s.start_known THEN 6 WHEN c.first_at < s.started_at THEN 5 WHEN c.unknown_start THEN 6 ELSE 4 END
-      WHEN w.subscription_id IS NOT NULL THEN 7
-      ELSE 8 END), CASE WHEN c.delinquent_at <= seg.p THEN 1 END) AS rank
-  FROM seg
-  JOIN w ON w.customer_id = seg.customer_id AND w.a <= seg.p AND w.b > seg.p
-  JOIN c ON c.customer_id = seg.customer_id
-  LEFT JOIN s ON s.id = w.subscription_id
-  LEFT JOIN hist h ON h.subscription_id = w.subscription_id AND h.a <= seg.p AND h.b > seg.p
-  LEFT JOIN cards cv ON cv.method = s.method AND cv.a <= seg.p AND cv.b > seg.p
-  GROUP BY seg.customer_id, seg.p, seg.q, c.delinquent_at
-), dl AS (
+	sql := memberSegments(edges, asOf) + `, dl AS (
   SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank, 1 AS d FROM st, g
   UNION ALL
   SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank, -1 FROM st, g WHERE st.q <> 'infinity'
@@ -152,6 +80,157 @@ CROSS JOIN g
 LEFT JOIN grid ON grid.m = array_position(g.edges, e.at)
 GROUP BY ` + group
 	return stmt{family: FamMembers, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// memberSegments is the CTEs through st: each customer's stretches between
+// the edges' first and last instant (an edge after the query's instant reads
+// it) over which its member_state holds, its rank (MemberStates' order, from
+// 1), and opening: the windows beginning at its start all have no recorded
+// start.
+func memberSegments(edges, asOf string) string {
+	return `WITH e AS (
+  SELECT u.k, least(u.edge, ` + asOf + `) AS at FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
+), g AS (
+  SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
+), w AS MATERIALIZED (
+  SELECT x.customer_id, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown
+  FROM (
+    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
+           least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at,
+           (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id) AS start_unknown
+    FROM billing.product_access pa, g
+    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)
+      AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > g.lo
+    UNION ALL
+    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity',
+           (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id)
+    FROM billing.product_access pa, g
+    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi
+  ) x
+  WHERE x.starts_at < x.closes_at
+    AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
+), s AS MATERIALIZED (
+  SELECT x.id, x.started_at, x.canceled_at,
+         CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
+  FROM billing.subscriptions x
+  LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
+  LEFT JOIN billing.money_settings ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
+   AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
+  WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
+), rd AS MATERIALIZED (
+  SELECT d.subscription_id, d.declined_at AS a, COALESCE(d.settled_at, 'infinity') AS b
+  FROM billing.renewal_declines d
+  WHERE d.merchant_id = @m AND d.subscription_id IN (SELECT w.subscription_id FROM w)
+), ` + subscriptionHistory + `, cards AS MATERIALIZED (
+  SELECT v.payment_method_id AS method, v.effective_at AS a,
+         COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
+         (make_date(v.card_exp_year, v.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
+  FROM billing.payment_method_versions v
+  WHERE v.merchant_id = @m AND v.payment_method_id IN (SELECT s.method FROM s)
+), c AS MATERIALIZED (
+  SELECT m.customer_id, least(fa.first_at, fs.first_at) AS first_at, COALESCE(fs.unknown_start, false) AS unknown_start, d.entered_at AS delinquent_at
+  FROM (SELECT DISTINCT w.customer_id FROM w) m
+  CROSS JOIN LATERAL (SELECT min(pa.starts_at) AS first_at FROM billing.product_access pa
+    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL) fa
+  CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(x.started_at IS NULL) AS unknown_start FROM billing.subscriptions x
+    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL) fs
+  LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
+    WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
+), pts AS (
+  SELECT DISTINCT p.customer_id, greatest(p.at, g.lo) AS at
+  FROM (
+    SELECT w.customer_id, w.a AS at FROM w
+    UNION ALL SELECT w.customer_id, w.b FROM w
+    UNION ALL SELECT w.customer_id, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
+    UNION ALL SELECT w.customer_id, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
+    UNION ALL SELECT w.customer_id, x.at FROM w JOIN rd ON rd.subscription_id = w.subscription_id CROSS JOIN LATERAL (VALUES (rd.a), (rd.b)) x(at)
+      WHERE x.at > w.a AND x.at < w.b
+    UNION ALL SELECT c.customer_id, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
+  ) p, g
+  WHERE p.at <= g.hi
+), seg AS (
+  SELECT pts.customer_id, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id ORDER BY pts.at), 'infinity') AS q FROM pts
+), st AS (
+  SELECT seg.customer_id, seg.p, seg.q,
+         COALESCE(bool_and(w.start_unknown) FILTER (WHERE w.a = seg.p), false) AS opening,
+         least(min(CASE
+      WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
+      WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews THEN 1
+      WHEN w.source_type = 'subscription' AND h.status IN ('active', 'unverified')
+        AND EXISTS (SELECT 1 FROM rd WHERE rd.subscription_id = w.subscription_id AND rd.a <= seg.p AND rd.b > seg.p) THEN 1
+      WHEN h.status = 'canceled' THEN 2
+      WHEN h.status = 'unverified' THEN 3
+      WHEN w.source_type = 'subscription' AND w.start_unknown THEN 6
+      WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
+        CASE WHEN c.first_at < s.started_at THEN 5 WHEN c.unknown_start THEN 6 ELSE 4 END
+      WHEN w.subscription_id IS NOT NULL THEN 7
+      ELSE 8 END), CASE WHEN c.delinquent_at <= seg.p THEN 1 END) AS rank
+  FROM seg
+  JOIN w ON w.customer_id = seg.customer_id AND w.a <= seg.p AND w.b > seg.p
+  JOIN c ON c.customer_id = seg.customer_id
+  LEFT JOIN s ON s.id = w.subscription_id
+  LEFT JOIN hist h ON h.subscription_id = w.subscription_id AND h.a <= seg.p AND h.b > seg.p
+  LEFT JOIN cards cv ON cv.method = s.method AND cv.a <= seg.p AND cv.b > seg.p
+  GROUP BY seg.customer_id, seg.p, seg.q, c.delinquent_at
+)`
+}
+
+// compileMemberStateMoves is net_new_members by member_state: each
+// customer's entries into a state less its leaves of it in the range, from
+// its stretches. A run of access beginning is an entry into its first state,
+// unless it opens on windows of unrecorded start (an opening, no entry); a
+// change of state within a run is a leave of one and an entry into the next;
+// a run ending is a leave. The stretches start a microsecond before the
+// range, so its first instant's changes are its own.
+func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+	if len(leaves) != 1 || leaves[0].Name != "net_new_members" {
+		return stmt{}, fmt.Errorf("metrics: member moves compile net_new_members alone (registry bug)")
+	}
+	b := &binder{}
+	m := b.arg(merchantID)
+	edges, asOf := b.arg([]time.Time{plan.From.Add(-time.Microsecond), plan.To}), b.arg(plan.AsOf)
+	from, to := b.arg(plan.From), b.arg(plan.To)
+	var sel, group, where []string
+	if plan.HasTime {
+		sel, group = append(sel, "date_trunc("+b.arg(plan.Grain)+", x.at, "+b.arg(plan.zone().String())+") AS bucket"), append(group, "1")
+	}
+	if slices.Contains(plan.Dims, "member_state") {
+		sel, group = append(sel, "("+b.arg(MemberStates)+"::text[])[x.rank] AS dim_member_state"), append(group, fmt.Sprint(len(sel)+1))
+	}
+	if f := plan.Filters["member_state"]; f != nil {
+		var ranks []int
+		for i, s := range MemberStates {
+			if slices.Contains(f, s) {
+				ranks = append(ranks, i+1)
+			}
+		}
+		where = append(where, "x.rank = ANY("+b.arg(ranks)+"::int[])")
+	}
+	sel = append(sel, "COALESCE(sum(x.d), 0)::bigint AS m_net_new_members")
+	where = append(where, "x.at >= "+from, "x.at < "+to, "x.at <= "+asOf)
+	sql := memberSegments(edges, asOf) + `, run AS (
+  SELECT st.p, st.q, st.rank, st.opening, g.lo,
+         lag(st.q) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_q,
+         lag(st.rank) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_rank,
+         lead(st.p) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS next_p
+  FROM st, g
+), x AS (
+  SELECT run.p AS at, run.rank, 1 AS d FROM run
+   WHERE run.p > run.lo AND (CASE WHEN run.prev_q = run.p THEN run.prev_rank <> run.rank ELSE NOT run.opening END)
+  UNION ALL
+  SELECT run.p, run.prev_rank, -1 FROM run WHERE run.p > run.lo AND run.prev_q = run.p AND run.prev_rank <> run.rank
+  UNION ALL
+  SELECT run.q, run.rank, -1 FROM run WHERE run.q <> 'infinity' AND run.next_p IS DISTINCT FROM run.q
+)
+SELECT ` + strings.Join(sel, ", ") + `
+FROM x
+WHERE ` + strings.Join(where, " AND ")
+	if len(group) > 0 {
+		sql += "\nGROUP BY " + strings.Join(group, ", ")
+	}
+	return stmt{family: FamMemberMoves, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
 }
 
 // compileUnconfirmed is the MRR at each edge of the subscriptions unverified
@@ -200,3 +279,25 @@ SELECT ` + sel + `,
 FROM ` + from
 	return stmt{family: FamUnconfirmed, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
+
+// memberMovesSQL is each customer's joins and leaves of holding access: the
+// runs of the union of its live windows of products granting a key. A run's
+// start is an opening when no window of a recorded start begins there.
+const memberMovesSQL = `SELECT r.merchant_id, r.customer_id, x.at, x.delta, x.opening
+  FROM (
+    SELECT pa.merchant_id, pa.customer_id,
+           range_agg(tstzrange(pa.starts_at, least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')), '[)')) AS held
+    FROM billing.product_access pa
+    WHERE pa.deleted_at IS NULL
+      AND pa.starts_at < least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity'))
+      AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id)
+    GROUP BY pa.merchant_id, pa.customer_id
+  ) r
+  CROSS JOIN LATERAL unnest(r.held) AS run(span)
+  CROSS JOIN LATERAL (VALUES
+    (lower(run.span), 1, NOT EXISTS (SELECT 1 FROM billing.product_access k
+       JOIN billing.grants g ON g.merchant_id = k.merchant_id AND g.customer_id = k.customer_id AND g.id = k.grant_id
+       WHERE k.merchant_id = r.merchant_id AND k.customer_id = r.customer_id AND k.deleted_at IS NULL
+         AND k.starts_at = lower(run.span) AND g.starts_at IS NOT NULL)),
+    (upper(run.span), -1, false)) AS x(at, delta, opening)
+  WHERE x.at < 'infinity'`

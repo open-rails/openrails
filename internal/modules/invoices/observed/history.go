@@ -124,7 +124,8 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, err
 	}
 	kind := "renewal"
-	if at.Truncate(24 * time.Hour).Equal(sub.StartedAt.UTC().Truncate(24 * time.Hour)) {
+	// A receipt is the initial bill only on a recorded start's day.
+	if sub.StartedAt != nil && at.Truncate(24*time.Hour).Equal(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
 		kind = "initial"
 	}
 	seats := int64(1)

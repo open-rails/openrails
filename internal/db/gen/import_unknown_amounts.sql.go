@@ -12,6 +12,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const boundSubscriptionStart = `-- name: BoundSubscriptionStart :execrows
+UPDATE billing.subscriptions s
+SET first_seen_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at > $1::timestamptz
+`
+
+type BoundSubscriptionStartParams struct {
+	At         time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A date its provider states the subscription had begun by, which is not its
+// start: an unknown start's bound moves no later than it.
+func (q *Queries) BoundSubscriptionStart(ctx context.Context, arg BoundSubscriptionStartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, boundSubscriptionStart,
+		arg.At,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getUnpricedPurchase = `-- name: GetUnpricedPurchase :one
 SELECT merchant_id, id, source_id, customer_id, psp_id, rail, transaction_id, currency, paid_at, lines, settlement, evidence, payment_id, priced_at, created_at, updated_at FROM billing.unpriced_purchases
 WHERE merchant_id = $1::uuid
@@ -117,10 +146,10 @@ func (q *Queries) InsertUnpricedPurchase(ctx context.Context, arg InsertUnpriced
 }
 
 const listSubscriptionUnknowns = `-- name: ListSubscriptionUnknowns :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known)
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL)
 ORDER BY id
 `
 
@@ -138,10 +167,10 @@ type ListSubscriptionUnknownsRow struct {
 	Rail               string
 	RailSubscriptionID *string
 	Status             string
-	StartKnown         bool
-	StartedAt          time.Time
-	EndKnown           bool
+	StartedAt          *time.Time
+	FirstSeenAt        *time.Time
 	EndedAt            *time.Time
+	LastSeenAt         *time.Time
 }
 
 // The named subscriptions whose price, start or end is still unknown.
@@ -163,10 +192,10 @@ func (q *Queries) ListSubscriptionUnknowns(ctx context.Context, arg ListSubscrip
 			&i.Rail,
 			&i.RailSubscriptionID,
 			&i.Status,
-			&i.StartKnown,
 			&i.StartedAt,
-			&i.EndKnown,
+			&i.FirstSeenAt,
 			&i.EndedAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -227,22 +256,6 @@ func (q *Queries) ListUnpricedPurchases(ctx context.Context, arg ListUnpricedPur
 	return items, nil
 }
 
-const markSubscriptionStartUnknown = `-- name: MarkSubscriptionStartUnknown :exec
-UPDATE billing.subscriptions SET start_known = false
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-`
-
-type MarkSubscriptionStartUnknownParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// Its source recorded no start: started_at is the earliest evidence of it.
-func (q *Queries) MarkSubscriptionStartUnknown(ctx context.Context, arg MarkSubscriptionStartUnknownParams) error {
-	_, err := q.db.Exec(ctx, markSubscriptionStartUnknown, arg.MerchantID, arg.ID)
-	return err
-}
-
 const priceUnpricedPurchase = `-- name: PriceUnpricedPurchase :execrows
 UPDATE billing.unpriced_purchases
 SET payment_id = $1::uuid, priced_at = $2::timestamptz, updated_at = $2::timestamptz
@@ -271,10 +284,12 @@ func (q *Queries) PriceUnpricedPurchase(ctx context.Context, arg PriceUnpricedPu
 }
 
 const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :execrows
-UPDATE billing.subscriptions
-SET started_at = $1::timestamptz, start_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND NOT start_known AND deleted_at IS NULL
-  AND (ended_at IS NULL OR ended_at >= $1::timestamptz)
+UPDATE billing.subscriptions s
+SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at >= $1::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
+                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < $1::timestamptz)
 `
 
 type RecoverSubscriptionStartParams struct {
@@ -285,7 +300,8 @@ type RecoverSubscriptionStartParams struct {
 }
 
 // A start its source did not record, as its provider's record or a later
-// book states it.
+// book states it: never after the evidence that it had begun (its
+// first_seen_at, a paid bill of it).
 func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubscriptionStartParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recoverSubscriptionStart,
 		arg.StartedAt,

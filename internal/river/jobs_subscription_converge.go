@@ -30,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
+	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/wakejobs"
@@ -143,6 +144,10 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 	})
 	if err == nil {
 		return nil
+	}
+	// A held PSP waits for its configuration to change, which wakes it.
+	if h, ok := psphold.As(err); ok {
+		return psphold.Park(ctx, w.Log, h)
 	}
 	// Retryable: provider API down / transient DB failure — the job IS the
 	// dirty mark; River backoff re-fetches and converges later. Access intact.

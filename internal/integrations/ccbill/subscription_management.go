@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,6 +41,10 @@ var ErrDataLinkAuth = errors.New("ccbill datalink: authentication or access reje
 
 // ErrDataLinkIndeterminate does not establish whether a mutation executed.
 var ErrDataLinkIndeterminate = errors.New("ccbill datalink: indeterminate provider error")
+
+// ErrStatusUnanswered is a status read CCBill answered with a code instead of
+// the subscription's record: a definite answer naming nothing, never a state.
+var ErrStatusUnanswered = errors.New("ccbill viewSubscriptionStatus: no status record")
 
 // ErrCancelRejected requires a provider-state read before any retry or completion.
 var ErrCancelRejected = errors.New("ccbill datalink: cancelSubscription rejected")
@@ -117,6 +122,40 @@ func (r SubscriptionStatusResult) ExpiresAt() (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// The CCBill API guide's status fields: signupDate (YYYYMMDDHHMMSS) and
+// cancelDate and expirationDate (YYYYMMDD); chargebacksIssued, refundsIssued,
+// voidsIssued and timesRebilled are counts.
+const (
+	StatusChargebacks = "chargebacksIssued"
+	StatusRefunds     = "refundsIssued"
+	StatusVoids       = "voidsIssued"
+)
+
+// SignedUpAt is when the subscription began (signupDate).
+func (r SubscriptionStatusResult) SignedUpAt() (time.Time, bool) {
+	t, err := ParseTime(r.Fields["signupDate"])
+	return t, err == nil
+}
+
+// CanceledOn is the day CCBill recorded the subscription's cancel
+// (cancelDate): false when it records none.
+func (r SubscriptionStatusResult) CanceledOn() (time.Time, bool) {
+	t, err := ParseTime(r.Fields["cancelDate"])
+	return dayStart(t), err == nil
+}
+
+// ExpiresOn is the day its paid time ends or ended (expirationDate).
+func (r SubscriptionStatusResult) ExpiresOn() (time.Time, bool) {
+	t, err := ParseTime(r.Fields["expirationDate"])
+	return dayStart(t), err == nil
+}
+
+// Count is one of the status read's counts; false when absent or no number.
+func (r SubscriptionStatusResult) Count(field string) (int, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(r.Fields[field]))
+	return n, err == nil && n >= 0
+}
+
 // CancelResult carries the verbatim provider answer to cancelSubscription.
 type CancelResult struct {
 	Results string // verbatim results token ("1" on success)
@@ -143,7 +182,7 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 		if err := classifyResultsCode(bare); err != nil {
 			return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 		}
-		return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: provider answered bare code %q instead of a status document", bare)
+		return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered bare code %q", ErrStatusUnanswered, bare)
 	}
 	raw, ok := fields["subscriptionStatus"]
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -151,7 +190,7 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 			if err := classifyResultsCode(code); err != nil {
 				return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 			}
-			return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: provider answered results=%q instead of a status document", code)
+			return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered results=%q", ErrStatusUnanswered, code)
 		}
 		return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: response is missing subscriptionStatus")
 	}

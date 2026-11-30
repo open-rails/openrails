@@ -152,6 +152,17 @@ func schedulesLive(t *testing.T, p *nmiJournal, schedules []string) {
 	}
 }
 
+// parkedUntil reports a pending operation of alpha's parked with a reason
+// beginning prefix until at least until.
+func parkedUntil(t *testing.T, w *world, until time.Time, prefix string) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND status = 'pending' AND next_attempt_at >= $2 AND starts_with(last_failure_reason, $3)",
+		w.alpha.MerchantID().UUID(), until, prefix).Scan(&n))
+	return n > 0
+}
+
 // schedulesDeleted reports every one of schedules deleted at NMI.
 func schedulesDeleted(p *nmiJournal, schedules []string) bool {
 	for _, schedule := range schedules {
@@ -462,5 +473,29 @@ func TestMerchantControls(t *testing.T) {
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
 		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+	})
+	t.Run("OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-a-day-and-arming-runs-it", func(t *testing.T) {
+		n := newNMIEnds(t)
+		fleet := startFleet(t, n.a.world)
+		n.declineRenewal(t, fleet, "202")
+		n.dunToEnd(t, fleet)
+		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "ending it queues the NMI schedule's delete")
+		operator(t, n.a.world, "destructive", "disarm", "alpha", "review the deletes")
+		n.a.clock.Advance(8 * 24 * time.Hour)
+		heldAt := n.a.clock.Now()
+		wakeOperations(t, fleet)
+		require.Eventually(t, func() bool {
+			return parkedUntil(t, n.a.world, heldAt.Add(23*time.Hour), "destructive actions are not armed for merchant ")
+		}, 20*time.Second, 50*time.Millisecond,
+			"the delete waits a day for the arming, not a retry")
+		// Woken before the arming, it stays held.
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		require.True(t, n.p.core.ScheduleLive(n.schedule), "disarmed: nothing is sent")
+
+		// Arming runs it; nothing else is asked to.
+		operator(t, n.a.world, "destructive", "arm", "alpha", "deletes reviewed")
+		require.Eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
+		require.Eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 }

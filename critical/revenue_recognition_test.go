@@ -524,7 +524,9 @@ func TestRevenueRecognition(t *testing.T) {
 		a.clock.Advance(revoked.Sub(a.clock.Now()))
 		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		require.Equal(t, &revoked, scheduleOfLine(t, a.world, line).EndedAt)
-		fleet := startFleet(t, a.world)
+		// A reinstatement is dated by the pass that takes it back: no pass of
+		// the fleet's own schedule may run between this scenario's steps.
+		fleet := quietFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
 		earned := recognized(sched.ID, line, "recognition", revoked, revoked.Add(-time.Microsecond), 1_500_000)
 		forfeited := recognized(sched.ID, line, "termination", revoked, revoked.Add(-time.Microsecond), 7_500_000)
@@ -549,6 +551,9 @@ func TestRevenueRecognition(t *testing.T) {
 			return glRow{Type: "revenue_recognized", Operation: "reinstatement", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + revoked.Format(time.RFC3339Nano) + "#" + strconv.Itoa(gen),
 				Debit: "one_time_revenue", Amount: 7_500_000, At: at, InvoiceLine: &line, Schedule: &sched.ID}
 		}
+		passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass"))
+		require.NoError(t, err)
+		require.Len(t, passes.Jobs, 5, "only the scenario's five passes ran")
 		require.Equal(t, []glRow{earned, forfeited, reinstated(1, undone.Add(time.Hour)), inGeneration(forfeited, 1), reinstated(2, undone.Add(3*time.Hour)),
 			recognized(sched.ID, line, "recognition", june, june.Add(-time.Microsecond), 4_975_000)}, recognitions(t, a.world, sched.ID))
 		done := scheduleOfLine(t, a.world, line)

@@ -199,7 +199,7 @@ run a server on this machine against the repository's Compose dependencies
 | `host` | `127.0.0.1` | the address both listeners bind (`HOST`), an IP literal. The loopback default reaches nothing off this machine; a container sets `0.0.0.0` (the image, the chart and Compose do) and its platform decides exposure. Off loopback the server refuses to start while the development operator `operator@localhost.test` exists ([local development](#local-development)) |
 | `port` | `3053` | the public listener: API, console, payment page, webhooks |
 | `metrics_port` | unset | the metrics listener: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), on its own port so it is never public; unset serves none, and the chart sets 9090. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port` |
-| `logger.level` | `info` | `debug`, `info`, `warn` or `error`; logs go to stderr, text on a terminal and JSON otherwise |
+| `logger.level` | `info` | `debug`, `info`, `warn` or `error`; logs go to stderr, text on a terminal and JSON otherwise. At `info` a standing state (a PSP held without credentials, a readonly merchant, a parked operation) logs once per change, a loop's failures as one line with a count per cause; each request logs at `debug`, one that took 5s or more at `warn` |
 
 **Routes**
 
@@ -584,7 +584,7 @@ There is no exchange at the server: the token is bound to its issuer's merchant 
 
 ### Customer contacts
 
-The server mounts none of OpenRails' own SCIM routes (`/v1/app/scim/v2`, [client](client.md#customers)); AuthKit's directory at `/directory/scim/v2` is mounted instead. A customer of the server's own accounts is read from them; a trusted issuer's customer from the merchant's directory in the server's AuthKit, which the issuer pushes to over SCIM at `/directory/scim/v2` with a directory key (an API key of the merchant's group bound to its application, `provisions_for` on `POST /auth/v1/groups/{merchant_id}/api-keys`) or its own client-credentials token, and from the verified contact claims of its tokens (an AuthKit issuer adds `email` to a token asked for with the `email` scope). Each customer is read from its own issuer's directory, newest write winning. A customer your backend names in an assertion (`CreateCustomerToken`) is the merchant's own, and its contact is what that application pushed or asserted for it. OpenRails emails a customer only at an address the issuer proved.
+The server mounts none of OpenRails' own SCIM routes (`/v1/app/scim/v2`, [client](client.md#customers)); AuthKit's directory at `/directory/scim/v2` is mounted instead. A customer of the server's own accounts is read from them once it has signed in at the merchant itself, with a token the server issued to that account; until then (a customer the merchant made by API, import or archive, or one its backend asserts) it has only what the merchant's applications pushed or asserted for it. A trusted issuer's customer is read from the merchant's directory in the server's AuthKit, which the issuer pushes to over SCIM at `/directory/scim/v2` with a directory key (an API key of the merchant's group bound to its application, `provisions_for` on `POST /auth/v1/groups/{merchant_id}/api-keys`) or its own client-credentials token, and from the verified contact claims of its tokens (an AuthKit issuer adds `email` to a token asked for with the `email` scope). Each customer is read from its own issuer's directory, newest write winning. A customer your backend names in an assertion (`CreateCustomerToken`) is the merchant's own, and its contact is what that application pushed or asserted for it. OpenRails emails a customer only at an address the issuer proved.
 
 ## The payment page
 
@@ -1018,7 +1018,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 | Table | Deleted |
 |---|---|
-| `subscription_status_transitions`, `subscription_billing_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
+| `subscription_status_transitions`, `subscription_billing_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` (with their `reported_attempts`) | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `reconciliation_findings` | resolved ones, 12 months after resolved and last seen |
 | `invoice_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |

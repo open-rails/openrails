@@ -61,6 +61,7 @@ var kinds = map[string]time.Duration{
 	KindMerchantHealth:                   time.Hour,
 	reconcile.KindChargeAttributions:     time.Hour,
 	reconcile.KindImportRecovery:         time.Hour,
+	KindCCBillHistory:                    time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),

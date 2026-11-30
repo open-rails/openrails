@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -267,7 +268,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				// One PSP's credential check failing never takes the others
 				// down: it is listed as temporarily unavailable, without the
 				// values a browser would drive it with.
-				s.Log.WarnContext(ctx, "payment config: PSP credentials could not be checked; listed as temporarily unavailable", logx.Err(err), "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
+				s.notePSP(ctx, slog.LevelWarn, scope.ID, "unchecked", "payment config: PSP credentials could not be checked; listed as temporarily unavailable", logx.Err(err), "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
 				cfg, _, _ := PublicPSPConfigFor(scope, custodian)
 				if cfg.PSPID.IsZero() {
 					cfg.PSPID, cfg.Rail, cfg.Key = billing.PSPID(scope.ID), billing.Rail(strings.ToLower(scope.Rail)), strings.ToLower(scope.Key)
@@ -278,7 +279,7 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				continue
 			}
 			if !ok {
-				s.Log.InfoContext(ctx, "payment config: declared PSP is not armed", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
+				s.notePSP(ctx, slog.LevelInfo, scope.ID, "unarmed", "payment config: declared PSP is not armed", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key)
 				continue
 			}
 		}
@@ -289,14 +290,16 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 			} else {
 				cfg.Config = map[string]string{"public_api_key": platformConfig.PublicAPIKey}
 			}
+			pspNoted.Clear(scope.ID)
 			out = append(out, cfg)
 			continue
 		}
 		cfg, reason, ok := PublicPSPConfigFor(scope, custodian)
 		if !ok {
-			s.Log.WarnContext(ctx, "payment config: armed PSP withheld from browsers", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key, "reason", reason)
+			s.notePSP(ctx, slog.LevelWarn, scope.ID, "withheld: "+reason, "payment config: armed PSP withheld from browsers", "merchant_id", id.String(), "rail", scope.Rail, "psp", scope.Key, "reason", reason)
 			continue
 		}
+		pspNoted.Clear(scope.ID)
 		out = append(out, cfg)
 	}
 	selectors, err := s.pspSelectors(ctx, id)
@@ -391,4 +394,16 @@ func storeFailure(err error) bool {
 	var connectErr *pgconn.ConnectError
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.As(err, &pgErr) || errors.As(err, &connectErr) || pgconn.Timeout(err)
+}
+
+// pspNoted is the state each PSP's public config last logged.
+var pspNoted logx.States
+
+// notePSP logs a PSP the public config degrades or leaves out, at level once
+// per state of the PSP and at debug while the state holds.
+func (s *Service) notePSP(ctx context.Context, level slog.Level, psp uuid.UUID, state, msg string, args ...any) {
+	if !pspNoted.Changed(psp, state) {
+		level = slog.LevelDebug
+	}
+	s.Log.Log(ctx, level, msg, args...)
 }

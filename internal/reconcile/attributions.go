@@ -324,6 +324,10 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 			}
 			continue
 		}
+		// NMI's answer replaces what the book reported of it.
+		if err := confirmReported(ctx, database, r, t, named[r.TransactionID]); err != nil {
+			return err
+		}
 		sale := chargeAction(t)
 		reason := ""
 		switch {

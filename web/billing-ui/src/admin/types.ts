@@ -45,8 +45,6 @@ export interface BillingAdminProps {
   basePath?: string
   navigation?: BillingAdminNavigation
   merchant?: string | BillingAdminMerchant
-  merchants?: BillingAdminMerchant[]
-  onMerchantChange?: (merchant: BillingAdminMerchant) => void
   /** The standalone server's resource; each selected merchant supplies group. */
   exchange?: Omit<BillingAdminResource, "group">
   /**
@@ -57,10 +55,6 @@ export interface BillingAdminProps {
   settingsTabs?: BillingAdminSettingsTab[]
   customerPanels?: (customer: Customer) => ReactNode
   userHref?: (id: string) => string
-  /** The host's New merchant page, outside basePath: opened through
-   * navigation when one is given, else loaded. */
-  newMerchantHref?: string
-  emptyState?: ReactNode
   appearance?: BillingAppearance
   className?: string
   style?: CSSProperties

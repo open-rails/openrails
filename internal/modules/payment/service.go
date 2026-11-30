@@ -548,10 +548,10 @@ func (s *PurchaseService) processTierChangeStripe(
 		if existingSub.CurrentPeriodEndsAt == nil || existingSub.CurrentPeriodEndsAt.IsZero() {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription missing current period end"}
 		}
-		periodStart := existingSub.StartedAt
-		if existingSub.CurrentPeriodStartsAt != nil && !existingSub.CurrentPeriodStartsAt.IsZero() {
-			periodStart = *existingSub.CurrentPeriodStartsAt
+		if existingSub.CurrentPeriodStartsAt == nil || existingSub.CurrentPeriodStartsAt.IsZero() {
+			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription's current period start is unknown"}
 		}
+		periodStart := *existingSub.CurrentPeriodStartsAt
 		if !existingSub.CurrentPeriodEndsAt.After(periodStart) {
 			return nil, &TierChangeError{Code: billing.CodeSubscriptionChangePeriodUnknown, Message: "subscription current period is not open"}
 		}

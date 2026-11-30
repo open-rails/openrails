@@ -13,7 +13,7 @@ SET watermark_at = GREATEST(billing.psp_refresh_watermarks.watermark_at, EXCLUDE
 -- Only live obligations and unresolved accepted operations require recovery.
 -- Historical completed payments do not make a healthy current book scan years.
 SELECT COALESCE(min(at), sqlc.arg(fallback)::timestamptz)::timestamptz AS oldest_at FROM (
-  SELECT COALESCE(current_period_starts_at, started_at) AS at FROM billing.subscriptions
+  SELECT COALESCE(current_period_starts_at, started_at, first_seen_at) AS at FROM billing.subscriptions
     WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid
       AND status IN ('active','past_due','awaiting_method','unverified') AND deleted_at IS NULL
   UNION ALL

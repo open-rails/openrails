@@ -185,8 +185,10 @@ func (b *DeclaredBook) cancel(ctx context.Context, database *db.DB, lc *subscrip
 		return false, nil
 	}
 	ctx, hold := b.effect(ctx, database, sub)
-	if hold.Reason != "" {
-		database.Log.WarnContext(ctx, "declared cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", hold.Reason)
+	if hold.Reason == "" {
+		heldNoted.Clear(heldNote{sub.MerchantID, "declared"})
+	} else {
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "declared", hold.Reason), "declared cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", hold.Reason)
 		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 			return false, nil
 		}

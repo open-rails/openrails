@@ -16,12 +16,12 @@ DELETE FROM billing.subscription_paid_through_claims
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid;
 
 -- name: RecoverEndReason :execrows
--- An end whose reason was unknown takes the one its provider's records show,
--- and the cancel's decision when they date it.
+-- An end whose reason was unknown takes the one its records show (note says
+-- whose), and the cancel's decision when they date it.
 UPDATE billing.subscriptions
 SET cancel_type = sqlc.arg(cancel_type)::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
-    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || 'reason recovered from the provider''s declines',
+    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || sqlc.arg(note)::text,
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown';
 
@@ -58,25 +58,22 @@ LIMIT 1000;
 
 -- name: RedateDeclaredEnd :execrows
 -- A book's end of a row an earlier book held live, as the book records it:
--- its end, its decision (NULL when not recorded) and its reason.
+-- its end (NULL when undated: it ended by now, last_seen_at bounds it), its
+-- decision (NULL when not recorded) and its reason.
 UPDATE billing.subscriptions
-SET ended_at = sqlc.arg(ended_at)::timestamptz, canceled_at = sqlc.narg(canceled_at)::timestamptz, cancel_type = sqlc.arg(cancel_type)::text,
-    end_known = NOT sqlc.arg(end_unknown)::boolean,
-    current_period_starts_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
-    current_period_ends_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
+SET ended_at = sqlc.narg(ended_at)::timestamptz, last_seen_at = sqlc.narg(last_seen_at)::timestamptz,
+    canceled_at = sqlc.narg(canceled_at)::timestamptz, cancel_type = sqlc.arg(cancel_type)::text,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= COALESCE(sqlc.narg(ended_at)::timestamptz, sqlc.arg(now)::timestamptz) THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= COALESCE(sqlc.narg(ended_at)::timestamptz, sqlc.arg(now)::timestamptz) THEN NULL
+        WHEN current_period_ends_at > COALESCE(sqlc.narg(ended_at)::timestamptz, sqlc.arg(now)::timestamptz) THEN COALESCE(sqlc.narg(ended_at)::timestamptz, sqlc.arg(now)::timestamptz)
+        ELSE current_period_ends_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL;
 
--- name: MarkSubscriptionPeriodStartDerived :exec
--- The import derived the period's start; a later write of it states it.
-UPDATE billing.subscriptions SET period_start_known = false
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND current_period_starts_at = sqlc.arg(period_starts_at)::timestamptz;
-
 -- name: RecoverSubscriptionEnd :execrows
 -- An end its source did not date, as its provider's record dates it: never
--- before its start or its cancel's decision.
+-- before the latest evidence it was live or its cancel's decision.
 UPDATE billing.subscriptions
-SET ended_at = sqlc.arg(ended_at)::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
-  AND started_at <= sqlc.arg(ended_at)::timestamptz AND (canceled_at IS NULL OR canceled_at <= sqlc.arg(ended_at)::timestamptz);
+SET ended_at = sqlc.arg(ended_at)::timestamptz, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND last_seen_at IS NOT NULL AND status = 'canceled' AND deleted_at IS NULL
+  AND last_seen_at <= sqlc.arg(ended_at)::timestamptz AND (canceled_at IS NULL OR canceled_at <= sqlc.arg(ended_at)::timestamptz);

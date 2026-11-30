@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 var (
@@ -235,7 +236,7 @@ func Prepare(ctx context.Context, pool *db.Pool, logger *slog.Logger, merchant u
 		return
 	}
 	if err := Open(ctx, pool, merchant, currencies...); err != nil && !errors.Is(err, db.ErrCallerTransaction) && logger != nil {
-		logger.WarnContext(ctx, "books: the general ledger was not opened; its first posting will open it", "merchant_id", merchant, "error", err)
+		logger.WarnContext(ctx, "books: the general ledger was not opened; its first posting will open it", "merchant_id", merchant, logx.Err(err))
 	}
 }
 

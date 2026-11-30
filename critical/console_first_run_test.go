@@ -22,19 +22,7 @@ import (
 // (web/console/critical): a fresh server's first run.
 func TestConsoleFirstRun(t *testing.T) {
 	t.Run("OR-J01-S41/the-setup-link-creates-the-owner-then-the-first-merchant-and-asks-for-a-payment-provider", func(t *testing.T) {
-		w := bareWorld(t)
-		keys := staffKeys(t)
-		base, log, _ := runServerAt(t, w, keys, true)
-		s := &staffServer{base: base, log: log}
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
-		links := s.setupLinks()
-		require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)
-		require.True(t, strings.HasPrefix(links[0], base+"/admin/setup#token="), links[0])
-
-		directory, err := filepath.Abs("../web/console")
-		require.NoError(t, err)
-		playwright(t, directory, "playwright.config.ts", []string{"OPENRAILS_BROWSER_URL=" + base, "OPENRAILS_SETUP_LINK=" + links[0]},
-			"first-run-owner-then-merchant-then-payment-provider")
+		w, keys := consoleFirstRun(t, "first-run-owner-then-merchant-then-payment-provider")
 
 		out, err := staffCLI(t, w, keys, nil, "merchants", "get", "first-shop").Output()
 		require.NoError(t, err, string(out))
@@ -47,6 +35,31 @@ func TestConsoleFirstRun(t *testing.T) {
 		require.NoError(t, err, string(listing))
 		require.Regexp(t, `first-shop\s+readonly\s+held\s+disarmed`, string(listing), "the console's merchant writes nothing until an operator turns writes on")
 	})
+	t.Run("OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it", func(t *testing.T) {
+		consoleFirstRun(t, "reload-shows-the-frame-while-the-session-restores")
+	})
+	t.Run("OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu", func(t *testing.T) {
+		consoleFirstRun(t, "one-merchant-switcher-and-the-profile-menu")
+	})
+}
+
+// consoleFirstRun starts a fresh server and runs browser cases that begin
+// with its setup link.
+func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
+	t.Helper()
+	w := bareWorld(t)
+	keys := staffKeys(t)
+	base, log, _ := runServerAt(t, w, keys, true)
+	s := &staffServer{base: base, log: log}
+	require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
+	links := s.setupLinks()
+	require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)
+	require.True(t, strings.HasPrefix(links[0], base+"/admin/setup#token="), links[0])
+
+	directory, err := filepath.Abs("../web/console")
+	require.NoError(t, err)
+	playwright(t, directory, "playwright.config.ts", []string{"OPENRAILS_BROWSER_URL=" + base, "OPENRAILS_SETUP_LINK=" + links[0]}, cases...)
+	return w, keys
 }
 
 // bareWorld is a schema nothing has touched: a fresh server's database. The

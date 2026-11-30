@@ -20,6 +20,8 @@ type stmt struct {
 	hasTime  bool
 	snapshot bool // snapshot/depletion: bucket column is the edge; balance: cumulative
 	balance  bool
+	// unknownNull: a NULL leaf is unknown, not zero.
+	unknownNull bool
 }
 
 // Statement is one SQL statement Execute runs for a plan, in the billing
@@ -77,7 +79,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 	for _, k := range famOrder {
 		fam := k.fam
 		leaves := famLeaves[k]
-		if storeFamily(fam) || fam == FamRunoff {
+		if storeFamily(fam) || fam == FamRunoff || fam == FamForecast {
 			continue
 		}
 		spec := families[fam]
@@ -94,6 +96,14 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
 		case "risk":
 			st, err = compileRisk(plan, merchantID, leaves)
+		case "risk_moves":
+			// A case's episode of reason any counts its subscription once; by
+			// reason, each status reason's episodes (they exclude each other).
+			spec.BaseWhere = "x.reason = 'any'"
+			if slices.Contains(plan.Dims, "risk_reason") || plan.Filters["risk_reason"] != nil {
+				spec.BaseWhere = "x.reason <> 'any'"
+			}
+			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 		case "mrr":
 			mrr, merr := compileMRR(plan, merchantID, leaves)
 			if merr != nil {
@@ -115,6 +125,12 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileUnconfirmed(plan, merchantID, leaves)
 		case "members":
 			st, err = compileMembers(plan, merchantID, leaves)
+		case "member_moves":
+			if slices.Contains(plan.Dims, "member_state") || plan.Filters["member_state"] != nil {
+				st, err = compileMemberStateMoves(plan, merchantID, leaves)
+			} else {
+				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+			}
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
@@ -155,6 +171,7 @@ var merchantCols = map[Family]string{
 	FamNetworkPrior:   "nap.merchant_id",
 	FamRisk:           "e.merchant_id",
 	FamRiskFlows:      "c.merchant_id",
+	FamRiskMoves:      "x.merchant_id",
 	FamMRR:            "m.merchant_id",
 	FamMRRTrailing:    "m.merchant_id",
 	FamMRRFlows:       "m.merchant_id",
@@ -163,9 +180,11 @@ var merchantCols = map[Family]string{
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",
 	FamMembers:        "pa.merchant_id",
+	FamMemberMoves:    "mm.merchant_id",
 	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
 	FamRenewalsDue:    "s.merchant_id",
+	FamForecast:       "s.merchant_id",
 	FamUnpriced:       "up.merchant_id",
 }
 
@@ -230,9 +249,13 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 	if len(group) > 0 {
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
-	// @to is the range end, for states settled as of the query.
+	// @to is the range end, for states settled as of the query; @as_of the
+	// query's instant.
 	if strings.Contains(sql, "@to") {
 		sql = strings.ReplaceAll(sql, "@to", arg(plan.To)+"::timestamptz")
+	}
+	if strings.Contains(sql, "@as_of") {
+		sql = strings.ReplaceAll(sql, "@as_of", arg(plan.AsOf)+"::timestamptz")
 	}
 	// @period_start is the start of the row's bucket, or of the range.
 	if strings.Contains(sql, "@period_start") {

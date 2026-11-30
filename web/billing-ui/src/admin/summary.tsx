@@ -38,7 +38,8 @@ function useAPI(options: Connection) {
   )
 }
 
-function useRead<T>(load: (signal: AbortSignal) => Promise<T>) {
+// A null load waits: nothing is read and nothing is pending.
+function useRead<T>(load: ((signal: AbortSignal) => Promise<T>) | null) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{
     load: typeof load
@@ -47,6 +48,7 @@ function useRead<T>(load: (signal: AbortSignal) => Promise<T>) {
     error?: Error
   }>()
   useEffect(() => {
+    if (!load) return
     const abort = new AbortController()
     load(abort.signal).then(
       (data) => {
@@ -68,17 +70,23 @@ function useRead<T>(load: (signal: AbortSignal) => Promise<T>) {
   return {
     data: current?.data,
     error: current?.error,
-    isPending: !current,
+    isPending: !!load && !current,
     refetch: () => setAttempt((n) => n + 1),
   }
 }
 
-/** Reads tab permissions without requiring a BillingAdmin or QueryClient provider. */
+/**
+ * Reads tab permissions without requiring a BillingAdmin or QueryClient
+ * provider. With an exchange it waits for the merchant to exchange for.
+ */
 export function useBillingAdminAccess(options: Connection) {
   const api = useAPI(options)
-  return useRead<AdminAccess>(
-    useCallback((signal) => api.getAdminAccess(signal), [api])
+  const waiting = !!options.exchange && !options.merchant
+  const read = useCallback(
+    (signal: AbortSignal) => api.getAdminAccess(signal),
+    [api]
   )
+  return useRead<AdminAccess>(waiting ? null : read)
 }
 
 export interface BillingCustomerSummaryProps extends Connection {

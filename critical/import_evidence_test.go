@@ -170,7 +170,7 @@ func TestImportEvidence(t *testing.T) {
 		require.Equal(t, billing.SubscriptionCanceled, landed.Status)
 		require.True(t, entitled(t, c.a.alpha, long.customer, "nmi:member"), "access is kept while the runway is a claim")
 		require.Equal(t, 1, c.count(t, "subscription_end_claims", "subscription_id = $2", landed.ID.UUID()), "the runway is the source's claim")
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND NOT period_start_known", landed.ID.UUID()), "the period's start is the import's derivation, recorded as one")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_starts_at IS NULL", landed.ID.UUID()), "the import derives no period start: it is unknown")
 
 		fleet := quietFleet(t, c.a.world)
 		var jobErrors []string
@@ -364,7 +364,7 @@ func TestImportEvidence(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.import_recovery")
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "id = $2 AND end_known AND start_known", sub.ID.UUID()) == 1
+			return c.count(t, "subscriptions", "id = $2 AND ended_at IS NOT NULL AND started_at IS NOT NULL AND first_seen_at IS NULL AND last_seen_at IS NULL", sub.ID.UUID()) == 1
 		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start and its end")
 		dated := onlySubscription(t, c.a.alpha, m.customer)
 		require.NotNil(t, dated.EndedAt)
@@ -476,6 +476,52 @@ func TestImportEvidence(t *testing.T) {
 			" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&auto, &stops))
 		require.Zero(t, auto, "nothing is refunded automatically")
 		require.NotZero(t, stops, "the member's Stripe subscription is stopped")
+	})
+	t.Run("OR-J55-S15/a-receipt-shared-by-two-psps-is-refused-before-the-book-writes", func(t *testing.T) {
+		a, p := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["nmi-secondary"] = openrails.NMIPSP{GatewayID: "critical-secondary-gateway", Environment: billing.EnvironmentTest}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "receipt-scope", DisplayName: "Receipt scope"})
+		require.NoError(t, err)
+		priceAt := func(psp string) billing.PriceID {
+			price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{
+				ProductID: product.ID, Key: psp + "-weekly", PSP: psp, PlanID: "weekly", Currency: "USD",
+				UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(168),
+			})
+			require.NoError(t, err)
+			return price.ID
+		}
+		c := &claimWorld{a: a, p: p, now: a.clock.Now()}
+		start := c.now.Add(-60 * claimDay)
+		end := start.Add(7 * claimDay)
+		customers := []billing.CustomerID{billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())}
+		const transaction, schedule = "90012301", "fixture-shared-schedule"
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "original", Customer: customers[0], Price: priceAt("nmi"), Rail: "nmi", RailSubscriptionID: schedule,
+					StartedAt: start, PaidThrough: &end, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled}},
+				{SourceID: "other", Customer: customers[1], Price: priceAt("nmi-secondary"), Rail: "nmi", RailSubscriptionID: schedule,
+					PSP: billing.PSPRef{Key: "nmi-secondary"}, StartedAt: start, PaidThrough: &end, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled}},
+			},
+			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: schedule, TransactionID: transaction, Type: "sale",
+				Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start}},
+		}
+		_, err = a.alpha.ImportBilling(t.Context(), book)
+		require.ErrorContains(t, err, "ambiguous")
+		require.Zero(t, c.count(t, "subscriptions", "true"))
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
+
+		book.Subscriptions = book.Subscriptions[:1]
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.importBook(t, book)
+		require.Equal(t, 1, c.count(t, "subscriptions", "true"))
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", transaction))
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND customer_id = $3", transaction, customers[0].UUID()))
 	})
 }
 

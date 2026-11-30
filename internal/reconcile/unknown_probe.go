@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -231,6 +232,7 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 		RailSubscriptionID: railSubID,
 		Status:             stripeRemoteStatus(rec.Status, rec.LatestInvoiceRetryExhausted),
 		RawStatus:          rec.Status,
+		Paused:             rec.Status == "paused",
 		CustomerID:         rec.CustomerID,
 		PlanID:             rec.PriceID,
 	}
@@ -321,6 +323,14 @@ func (p *CCBillSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 		// runway end for a canceled one.
 		e := exp
 		sub.NextBillingAt = &e
+	}
+	// An end is the member's only where the read says so; otherwise its
+	// reason is unknown, never a failed payment.
+	if sub.Status == SubscriptionStatusCanceled || sub.Status == SubscriptionStatusExpired {
+		sub.CancelKind = string(models.CancelTypeUnknown)
+		if on, member := ccbillStatusMemberCancel(res); member {
+			sub.CancelKind, sub.CanceledAt = string(models.CancelTypeUser), on
+		}
 	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	return snap, nil

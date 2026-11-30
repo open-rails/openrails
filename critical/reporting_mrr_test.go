@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -17,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -33,6 +36,104 @@ func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J42-S30/every-mrr-measure-reads-its-facts-in-one-index-only-range-scan-bounded-by-their-instant", mrrOnFacts)
 	t.Run("OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles", mrrLeaves)
 	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
+	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
+	t.Run("OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first", metricsBatch)
+}
+
+// A page's queries in one batch: the page's settlement comes first (its
+// range's currencies, the most cash first, and the one applied); each
+// query is answered on its own line as the same query alone answers, the
+// page's currency applied where its measures take one; a query asked twice
+// is answered twice; an invalid one is refused on its own line.
+func metricsBatch(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	month := &billing.MetricsRange{Last: "30d"}
+	mrr := billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: month}
+	byTime := billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: month}
+	var lines []billing.MetricsBatchAnswer
+	require.NoError(t, a.alpha.QueryMetricsBatch(t.Context(), billing.QueryMetricsBatchParams{
+		Page: &billing.MetricsPage{Range: *month},
+		Queries: []billing.MetricsBatchQuery{
+			{ID: "tile", Query: mrr}, {ID: "chart", Query: byTime}, {ID: "again", Query: mrr},
+			{ID: "bad", Query: billing.QueryMetricsParams{Measures: []string{"mrrr"}, Range: month}},
+		},
+	}, func(line billing.MetricsBatchAnswer) error {
+		lines = append(lines, line)
+		return nil
+	}))
+	require.Len(t, lines, 5)
+	page := lines[0].Page
+	require.NotNil(t, page, "the page's settlement comes first")
+	require.Nil(t, lines[0].ID)
+	require.Equal(t, []catalog.Currency{"USD"}, page.Currencies)
+	require.NotNil(t, page.Currency)
+	require.Equal(t, catalog.Currency("USD"), *page.Currency)
+	answers := map[string]billing.MetricsBatchAnswer{}
+	for _, line := range lines[1:] {
+		require.Nil(t, line.Page)
+		require.NotNil(t, line.ID)
+		answers[*line.ID] = line
+	}
+	require.Len(t, answers, 4)
+	alone := func(q billing.QueryMetricsParams) *billing.MetricsResult {
+		q.Filters = map[string][]string{"currency": {"USD"}}
+		res, err := a.alpha.QueryMetrics(t.Context(), q)
+		require.NoError(t, err)
+		return res
+	}
+	for id, q := range map[string]billing.QueryMetricsParams{"tile": mrr, "chart": byTime, "again": mrr} {
+		answer := answers[id]
+		require.Nil(t, answer.Error, id)
+		require.NotNil(t, answer.Currency, id)
+		require.Equal(t, catalog.Currency("USD"), *answer.Currency, id)
+		want := alone(q)
+		require.Equal(t, want.Columns, answer.Result.Columns, id)
+		require.Equal(t, fmt.Sprint(want.Rows), fmt.Sprint(answer.Result.Rows), id)
+	}
+	bad := answers["bad"]
+	require.Nil(t, bad.Result)
+	require.NotNil(t, bad.Error)
+	require.Equal(t, billing.CodeMetricsQueryInvalid, bad.Error.Code)
+}
+
+// A metrics read compiles nothing: on connections where PostgreSQL JIT-
+// compiles every plan, the cohort read (whose estimate is the board's
+// costliest) runs without it as Execute runs it, while the same statement
+// on its own is compiled.
+func metricsWithoutJIT(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	cfg := a.pool.Config().Copy()
+	for name, value := range map[string]string{"jit": "on", "jit_above_cost": "0", "jit_inline_above_cost": "0", "jit_optimize_above_cost": "0"} {
+		cfg.ConnConfig.RuntimeParams[name] = value
+	}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	database, err := db.NewWithPGXPool(slog.Default(), pool, a.schema)
+	require.NoError(t, err)
+	q := billing.QueryMetricsParams{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"},
+		Range: &billing.MetricsRange{Last: "12m"}}
+	plan, refused := metrics.ValidateIn(&q, a.clock.Now(), time.UTC)
+	require.Nil(t, refused)
+	jitted := func(explained string) bool {
+		var plans []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(explained), &plans))
+		_, ok := plans[0]["JIT"]
+		return ok
+	}
+	statements, err := metrics.Statements(plan, a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	require.Len(t, statements, 1)
+	sql, err := sqlschema.Rewrite(statements[0].SQL, a.schema)
+	require.NoError(t, err)
+	var alone string
+	require.NoError(t, pool.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, statements[0].Args...).Scan(&alone))
+	require.True(t, jitted(alone), "these connections JIT-compile every plan: %s", alone)
+	explained, err := metrics.NewService(database).Explain(merchant.WithID(t.Context(), a.alpha.MerchantID()), plan)
+	require.NoError(t, err)
+	require.Len(t, explained, 1)
+	require.False(t, jitted(explained[0]), "a metrics read compiled its plan: %s", explained[0])
 }
 
 // distinctCustomers is the merchant's customers with MRR now, each once: the
@@ -212,6 +313,31 @@ func recurringMeasures(t *testing.T) {
 		bucket(2) + " churn": -alice, bucket(3) + " churn": -30_000_000, bucket(3) + " reactivation": 20_000_000}, amounts)
 	require.Equal(t, map[string]int64{bucket(0) + " new": 2, bucket(2) + " churn": -1, bucket(3) + " churn": -2, bucket(3) + " reactivation": 2}, logos)
 
+	// The Reports page's daily query is one row a day, so a year fits the
+	// 1,000-row limit (by time and movement it would not), and sums to the
+	// movements above: gained new and reactivation, lost churn.
+	lastDay := ended.Add(72 * time.Hour)
+	daily := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"subscribers_gained", "subscribers_lost", "subscriber_net_change"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Range:    &billing.MetricsRange{From: lastDay.AddDate(0, 0, -364).Format(time.DateOnly), To: lastDay.Format(time.DateOnly)},
+		Filters:  usd,
+	})
+	require.Len(t, daily, 365)
+	last := daily[len(daily)-1]
+	require.Equal(t, lastDay.Truncate(24*time.Hour).Format(time.RFC3339), last["time"])
+	require.EqualValues(t, 1, whole(t, last["subscribers_gained"]))
+	require.EqualValues(t, 0, whole(t, last["subscribers_lost"]))
+	require.EqualValues(t, 1, whole(t, last["subscriber_net_change"]))
+	sums := map[string]int64{}
+	for _, row := range daily {
+		for _, m := range []string{"subscribers_gained", "subscribers_lost", "subscriber_net_change"} {
+			sums[m] += whole(t, row[m])
+		}
+	}
+	require.Equal(t, map[string]int64{"subscribers_gained": 4, "subscribers_lost": 3, "subscriber_net_change": 1}, sums)
+
 	// Each month's MRR, customers and ratios as it began. A month's churn
 	// counts only its opening base: Bob's second loss in M3 is not churn of
 	// the base he began it in. LTV divides ARPA by the monthly churn of the
@@ -363,9 +489,11 @@ func recurringMeasures(t *testing.T) {
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
-	chain := only(t, answers["kpi-expected-renewals"])
-	require.EqualValues(t, 10_000_000, whole(t, chain["mrr"]))
-	require.EqualValues(t, 10_000_000, whole(t, chain["cmrr"]), "Bob's resume took back his cancel")
+	require.NotEmpty(t, answers["kpi-expected-renewals"])
+	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-mrr"])["mrr"]))
+	committed := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cmrr"}, Range: &billing.MetricsRange{Last: "1d"},
+		Filters: map[string][]string{"currency": {"USD"}}}))
+	require.EqualValues(t, 10_000_000, whole(t, committed["cmrr"]), "Bob's resume took back his cancel")
 	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
 		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
 	require.NotContains(t, answers, "kpi-subscribers")

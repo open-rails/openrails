@@ -137,7 +137,7 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 		return nil, fmt.Errorf("nmi provider '%s' environment %q must be live, test or sandbox", provider, cfg.Environment)
 	}
 
-	logger.Info("NMI endpoint selection", "provider", provider, "environment", cfg.Environment, "v5", v5BaseURL, "direct_post", directPostURL, "query", queryURL)
+	logger.Debug("NMI endpoint selection", "provider", provider, "environment", cfg.Environment, "v5", v5BaseURL, "direct_post", directPostURL, "query", queryURL)
 
 	return &NMIClient{
 		providerName:  provider,
@@ -341,7 +341,7 @@ func (c *NMIClient) sendDirectRequest(ctx context.Context, data url.Values) (str
 // ErrRateLimited: NMI processed nothing.
 func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body []byte) (_ string, err error) {
 	if c.ReadOnly {
-		c.Log.WarnContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
+		c.Log.DebugContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
@@ -407,7 +407,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 // was processed.
 func (c *NMIClient) rateLimited(ctx context.Context, pace *pacer, header http.Header, api, request string) error {
 	wait := pace.limited(ctx, header)
-	c.Log.WarnContext(ctx, "NMI rate limit: the account backs off", "provider", c.providerName, "api", api, "request", request, "backoff", wait)
+	c.noteBackoff(ctx, pace, "api", api, "request", request, "backoff", wait)
 	return errors.Join(ErrNotDispatched, fmt.Errorf("%w: backing off %s", ErrRateLimited, wait))
 }
 
@@ -443,7 +443,7 @@ func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (stri
 			return raw, err
 		}
 		wait := pace.limited(ctx, header)
-		c.Log.WarnContext(ctx, "NMI rate limit: the account backs off", "provider", c.providerName, "api", "query", "request", data.Get("report_type"), "backoff", wait, "attempt", attempt)
+		c.noteBackoff(ctx, pace, "api", "query", "request", data.Get("report_type"), "backoff", wait, "attempt", attempt)
 		if attempt == readAttempts {
 			return "", fmt.Errorf("unexpected status code: %d: %w", http.StatusTooManyRequests, ErrRateLimited)
 		}

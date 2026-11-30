@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -201,7 +203,23 @@ func (p *pacer) limited(ctx context.Context, header http.Header) time.Duration {
 }
 
 // answered ends a rate-limit streak.
-func (p *pacer) answered() { p.streak.Store(0) }
+func (p *pacer) answered() {
+	p.streak.Store(0)
+	backoffNoted.Clear(p.key)
+}
+
+// backoffNoted holds the accounts in a rate-limit backoff: an account's first
+// rate-limit answer warns, the rest until one is answered are debug.
+var backoffNoted logx.States
+
+// noteBackoff logs a rate-limit answer, once per backoff of the account.
+func (c *NMIClient) noteBackoff(ctx context.Context, pace *pacer, args ...any) {
+	level := slog.LevelDebug
+	if backoffNoted.Changed(pace.key, "backing off") {
+		level = slog.LevelWarn
+	}
+	c.Log.Log(ctx, level, "NMI rate limit: the account backs off", append([]any{"provider", c.providerName}, args...)...)
+}
 
 // retryAfter is the wait a Retry-After header names, in seconds or as a date;
 // zero when absent or past.
@@ -233,7 +251,7 @@ func (c *NMIClient) PaceForward(ctx context.Context) (done func(error), err erro
 		switch {
 		case errors.Is(answer, ErrRateLimited):
 			wait := pace.limited(ctx, nil)
-			c.Log.WarnContext(ctx, "NMI rate limit: the account backs off", "provider", c.providerName, "api", "forwarded", "backoff", wait)
+			c.noteBackoff(ctx, pace, "api", "forwarded", "backoff", wait)
 		case answer == nil:
 			pace.answered()
 		}

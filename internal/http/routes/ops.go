@@ -36,6 +36,13 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
 		Doc:     "QueryMetrics runs one metrics query.",
 		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsQuery)},
+	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch", Client: HandWritten,
+		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
+			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +
+			"and identical ones once. A page's currency, or its range's with the most cash, is applied to each query " +
+			"whose measures all take one and whose filters name none; its settlement is the first line. A query's " +
+			"refusal is its own line.",
+		Request: billing.QueryMetricsBatchParams{}, Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson", Item: billing.MetricsBatchAnswer{}}}}, Errors: codes("invalid_param", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsBatch)},
 	{Method: GET, Path: "/v1/metrics/schema", Group: Metrics, Auth: AuthMerchant, Name: "GetMetricsSchema",
 		Doc:       "GetMetricsSchema lists every measure, dimension and grain a query may use.",
 		Responses: []Reply{{200, billing.MetricsSchema{}}}, Handler: h(handlers.MerchantMetricsSchema)},

@@ -262,6 +262,8 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     access_duration_hours_snapshot   = (b.before->>'access_duration_hours_snapshot')::integer,
     provider_access_default_snapshot = (b.before->>'provider_access_default_snapshot')::boolean,
     started_at               = (b.before->>'started_at')::timestamptz,
+    first_seen_at            = (b.before->>'first_seen_at')::timestamptz,
+    last_seen_at             = (b.before->>'last_seen_at')::timestamptz,
     updated_at               = $1::timestamptz
 FROM restorable b
 WHERE s.merchant_id = $2::uuid

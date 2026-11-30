@@ -347,7 +347,7 @@ func TestProviderTime(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, reservation.Status)
 		p.core.ClearIntercepts()
-		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiRefundOperation(t, a, pendingCharge, "unknown", false).Status)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, refundOperation(t, a, pendingCharge, "unknown", false).Status)
 
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)

@@ -3,11 +3,14 @@ import { AdminMessage } from "#orck/admin/ui-context"
 // overview. Each has a finding at its threshold; this page shows how they
 // move.
 import { Navigate } from "#orck/admin/router"
+import { useQuery } from "@tanstack/react-query"
+import { useAdminServices } from "#orck/admin/context"
 import { useAccess } from "#orck/admin/lib/capabilities"
 import { STAT_TILES_4 } from "#orck/admin/lib/tile-grids"
 import type { Widget } from "#orck/admin/lib/api/metrics"
 
 import { RangePicker } from "#orck/admin/pages/dashboard/range-picker"
+import { resolvedDates, widgetQuery } from "#orck/admin/pages/dashboard/range"
 import { useRegistry } from "#orck/admin/pages/dashboard/registry"
 import { useDashboardView } from "#orck/admin/pages/dashboard/use-range"
 import { WidgetTile } from "#orck/admin/pages/dashboard/widget-tile"
@@ -84,6 +87,14 @@ export function SignalsPage() {
   const access = useAccess()
   const [view] = useDashboardView()
   const registry = useRegistry()
+  const { adminQueries } = useAdminServices()
+  const { data } = useQuery(
+    adminQueries.widgetMetrics(
+      access?.metrics && registry.loaded
+        ? widgetQuery(SIGNAL_TILES[0], view, registry.takesCurrency)
+        : undefined
+    )
+  )
   if (!access) return null
   if (!access.metrics) return <Navigate to="/ops" replace />
   const draw = (w: Widget) => (
@@ -103,7 +114,7 @@ export function SignalsPage() {
         <h1 className="text-2xl font-semibold tracking-tight">
           <AdminMessage id={"Signals"} />
         </h1>
-        <RangePicker />
+        <RangePicker dates={data ? resolvedDates(data) : undefined} />
       </div>
       <div className={STAT_TILES_4}>
         {SIGNAL_TILES.map((w) => (

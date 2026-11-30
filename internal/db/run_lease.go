@@ -96,6 +96,8 @@ func holdRunLease(ctx context.Context, log *slog.Logger, ttl time.Duration, clai
 		defer renew.Stop()
 		lapse := time.NewTimer(time.Until(confirmed.Add(ttl - margin)))
 		defer lapse.Stop()
+		// failing counts the renewals failed since the last one held.
+		failing := 0
 		for {
 			select {
 			case <-quit:
@@ -116,11 +118,16 @@ func holdRunLease(ctx context.Context, log *slog.Logger, ttl time.Duration, clai
 					cancel(ErrLeaseLost)
 					return
 				case err != nil:
-					if run.Err() == nil {
-						log.WarnContext(run, "run lease renewal failed; retrying", logx.Err(err))
+					if failing++; run.Err() == nil {
+						level := slog.LevelDebug
+						if failing == 1 {
+							level = slog.LevelWarn
+						}
+						log.Log(run, level, "run lease renewal failed; retrying", logx.Err(err), "failures", failing)
 					}
 					continue
 				}
+				failing = 0
 				confirmed = sent
 				lapse.Reset(time.Until(confirmed.Add(ttl - margin)))
 			}

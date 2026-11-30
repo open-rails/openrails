@@ -61,9 +61,9 @@ func (q *Queries) DeleteRebillCyclesBefore(ctx context.Context, arg DeleteRebill
 
 const listRebillCycles = `-- name: ListRebillCycles :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $12::uuid
+     WHERE c.merchant_id = $12::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -108,9 +108,17 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $15::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
+                                FROM billing.payment_attempts pa
+                              UNION ALL
+                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
+                                FROM billing.reported_attempts r) a
                           WHERE a.merchant_id = $12::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
+                                FROM billing.payment_attempts pa
+                              UNION ALL
+                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
+                                FROM billing.reported_attempts r) a
                           WHERE a.merchant_id = $12::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $12::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
@@ -174,8 +182,9 @@ type ListRebillCyclesRow struct {
 // is first. Outcome is collected, unobserved (a provider's cycle with no
 // attempt and no recorded miss: nothing says how it ended), lost (closed by
 // now uncollected) or open; a text filter matches any of its values; a page
-// continues after its cursor. The metrics rebill_cycles family derives the
-// same facts.
+// continues after its cursor. A cycle's attempts include those a host
+// reported; a cycle with no terms (no amount) is not listed. The metrics
+// rebill_cycles family derives the same facts.
 func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesParams) ([]ListRebillCyclesRow, error) {
 	rows, err := q.db.Query(ctx, listRebillCycles,
 		arg.Owners,
@@ -231,9 +240,9 @@ func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesPara
 
 const listRebillCyclesByIDs = `-- name: ListRebillCyclesByIDs :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $1::uuid
+     WHERE c.merchant_id = $1::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -278,9 +287,17 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $4::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
+                                FROM billing.payment_attempts pa
+                              UNION ALL
+                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
+                                FROM billing.reported_attempts r) a
                           WHERE a.merchant_id = $1::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
+                                FROM billing.payment_attempts pa
+                              UNION ALL
+                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
+                                FROM billing.reported_attempts r) a
                           WHERE a.merchant_id = $1::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
@@ -482,7 +499,7 @@ type UpsertRebillCycleParams struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         int64
+	Amount         *int64
 	Currency       string
 	Quantity       *int32
 }

@@ -74,10 +74,13 @@ type SubscriptionState struct {
 	Status             string // subscriptions.status
 	Rail               string
 	RailSubscriptionID string
-	PeriodStart        *time.Time // current_period_starts_at: bounds the period's cadence
+	PeriodStart        *time.Time // current_period_starts_at
 	PeriodEnd          *time.Time // current_period_ends_at
-	GraceEndsAt        *time.Time
-	NextRetryScheduled bool // next_retry_at IS NOT NULL
+	// CycleHours or CycleMonths is the price's billing cycle, both zero when
+	// unknown: a period's width is no cycle (an import's runway spans many).
+	CycleHours, CycleMonths int
+	GraceEndsAt             *time.Time
+	NextRetryScheduled      bool // next_retry_at IS NOT NULL
 	// AdviceDeferred: the network's advice deferred the case to the next
 	// renewal, where the due pass ends it.
 	AdviceDeferred bool
@@ -356,7 +359,7 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	// Stage 1: provider truth.
 	var carried Decision // backfill/customer-id survive an inconclusive snapshot
 	if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
-		d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, periodEnd, ev.Snapshot, now, dunningWindow)
+		d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, billingCycle{sub.CycleHours, sub.CycleMonths}, periodEnd, ev.Snapshot, now, dunningWindow)
 		if d.Kind == TransitionAdoptPeriodEnd && sub.Status == string(models.StatusPastDue) {
 			// A recorded decline stands until a verified charge renews the row.
 			// A future provider date is not payment: NMI advances it on a decline too.
@@ -475,7 +478,7 @@ func EvidenceFloorFor(ctx context.Context, database *db.DB, merchantID uuid.UUID
 // decideFromSnapshot is the provider-truth law. TransitionNone = inconclusive.
 // The snapshot names the subscription by its identity on the rail: a CCBill
 // roster may spell an id with the leading zero a stored id lost.
-func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time, periodEnd time.Time, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) Decision {
+func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time, cycle billingCycle, periodEnd time.Time, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) Decision {
 	// This subscription's charge events + roster entry from the pull.
 	var txns []RemoteTransaction
 	for i := range snap.Transactions {
@@ -540,9 +543,9 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 		if declineTxn != nil && declineTxn.OccurredAt.After(renewTxn.OccurredAt) {
 			// A later decline: NMI's next date runs past the unpaid period.
 			// Renew only the periods the charges paid; the decline then dunns.
-			return with(renewPaidPeriods(txns, chargeCutoff, declineTxn.OccurredAt, localStart, localEnd, base))
+			return with(renewPaidPeriods(txns, chargeCutoff, declineTxn.OccurredAt, localEnd, cycle, base))
 		}
-		start, end := paidPeriod(txns, chargeCutoff, localStart, localEnd, remoteSub)
+		start, end := paidPeriod(txns, chargeCutoff, localEnd, cycle, remoteSub)
 		if end == nil {
 			base.Reason = "renewal_period_unknown"
 			return base
@@ -629,14 +632,19 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			// chargeback in the read reverses paid for nothing.
 			paid := remoteSub.NextBillingAt
 			if kept := unreversedSales(txns); renewedSince(kept, chargeCutoff) {
-				if _, end := paidPeriod(kept, chargeCutoff, localStart, localEnd, remoteSub); end != nil && (paid == nil || end.After(*paid)) {
+				if _, end := paidPeriod(kept, chargeCutoff, localEnd, cycle, remoteSub); end != nil && (paid == nil || end.After(*paid)) {
 					paid = end
 				}
 			}
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
 				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
+		dead := Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"}
+		if snap.Provider == ProviderCCBill {
+			// CCBill's end carries whose it was only where CCBill says.
+			dead.ProviderKind, dead.ProviderCanceledAt = lifecycle.CancelKind(remoteSub.CancelKind), remoteSub.CanceledAt
+		}
+		return with(dead)
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).
@@ -692,11 +700,24 @@ func decideFromFirstParty(sub SubscriptionState, ev EvidenceBundle, now time.Tim
 	}
 }
 
-// renewPaidPeriods renews one local period per verified charge between the
-// cutoff and a later decline, from the local end. Without a known period
-// length it is inconclusive.
-func renewPaidPeriods(txns []RemoteTransaction, cutoff, declinedAt time.Time, start, end *time.Time, base Decision) Decision {
-	if start == nil || end == nil || !end.After(*start) {
+// billingCycle is a price's billing cycle: hours, or calendar months.
+type billingCycle struct{ hours, months int }
+
+func (c billingCycle) known() bool { return c.hours > 0 || c.months > 0 }
+
+// add moves t by n cycles.
+func (c billingCycle) add(t time.Time, n int) time.Time {
+	if c.months > 0 {
+		return t.AddDate(0, n*c.months, 0)
+	}
+	return t.Add(time.Duration(n*c.hours) * time.Hour)
+}
+
+// renewPaidPeriods renews one cycle of its price per verified charge between
+// the cutoff and a later decline, from the local end. Without its price's
+// cycle it is inconclusive.
+func renewPaidPeriods(txns []RemoteTransaction, cutoff, declinedAt time.Time, end *time.Time, cycle billingCycle, base Decision) Decision {
+	if end == nil || !cycle.known() {
 		base.Reason = "renewal_before_decline_cycle_unknown"
 		return base
 	}
@@ -707,9 +728,8 @@ func renewPaidPeriods(txns []RemoteTransaction, cutoff, declinedAt time.Time, st
 			paid[t.TransactionID] = true
 		}
 	}
-	cycle := end.Sub(*start)
-	newEnd := end.Add(time.Duration(len(paid)) * cycle)
-	newStart := newEnd.Add(-cycle)
+	newEnd := cycle.add(*end, len(paid))
+	newStart := cycle.add(newEnd, -1)
 	return Decision{Kind: TransitionRenew, NewPeriodStart: &newStart, NewPeriodEnd: &newEnd, Reason: reasonRenewedBeforeDecline}
 }
 
@@ -721,19 +741,19 @@ const reasonRenewedBeforeDecline = "verified_renewal_before_decline"
 const reasonAbsentFromRoster = "absent_from_exhaustive_roster"
 
 // paidPeriod is the period the verified charges since cutoff paid for: one
-// local cycle per distinct charge, from the local end. The provider's next
-// billing date is adopted when it lands on that many cycles (within half a
-// cycle, which absorbs calendar months, or on that boundary's day) or falls
-// short of them (a charge in the alignment slack paid an earlier period); a
-// date moved on by a later decline is not payment. Without a known cycle only
-// the provider's date can bound it.
-func paidPeriod(txns []RemoteTransaction, cutoff time.Time, start, end *time.Time, remote *RemoteSubscription) (*time.Time, *time.Time) {
+// cycle of its price per distinct charge, from the local end. The provider's
+// next billing date is adopted when it lands on that many cycles (within half
+// a cycle, or on that boundary's day) or falls short of them (a charge in the
+// alignment slack paid an earlier period); a date moved on by a later decline
+// is not payment. Without its price's cycle only the provider's date can
+// bound it.
+func paidPeriod(txns []RemoteTransaction, cutoff time.Time, end *time.Time, cycle billingCycle, remote *RemoteSubscription) (*time.Time, *time.Time) {
 	next := remoteNextEnd(remote)
 	var remoteStart *time.Time
 	if remote != nil {
 		remoteStart = remote.PeriodStart
 	}
-	if start == nil || end == nil || !end.After(*start) {
+	if end == nil || !cycle.known() {
 		if next == nil {
 			return nil, nil
 		}
@@ -749,13 +769,12 @@ func paidPeriod(txns []RemoteTransaction, cutoff time.Time, start, end *time.Tim
 			seen[t.TransactionID] = true
 		}
 	}
-	cycle := end.Sub(*start)
-	paid := time.Duration(max(len(seen), 1))
-	from, to := *end, end.Add(paid*cycle)
+	from, to := *end, cycle.add(*end, max(len(seen), 1))
+	span := to.Sub(cycle.add(to, -1))
 	switch {
-	case next == nil || next.After(to.Add(cycle/2)):
+	case next == nil || next.After(to.Add(span/2)):
 		// No date, or one a later decline moved on: the charges bound it.
-	case next.After(to.Add(-cycle/2)) || next.Equal(to.Truncate(24*time.Hour)):
+	case next.After(to.Add(-span/2)) || next.Equal(to.Truncate(24*time.Hour)):
 		to = *next // NMI states a date: the boundary's own day counts
 	case next.After(from):
 		to = *next // a charge in the alignment slack paid an earlier period
@@ -767,8 +786,8 @@ func paidPeriod(txns []RemoteTransaction, cutoff time.Time, start, end *time.Tim
 	// missed boundary and could already be expired despite the latest charge.
 	if remoteStart != nil && !remoteStart.Before(from) && remoteStart.Before(to) {
 		from = *remoteStart
-	} else if to.Sub(from) > cycle+cycle/2 {
-		from = to.Add(-cycle)
+	} else if to.Sub(from) > span+span/2 {
+		from = cycle.add(to, -1)
 	}
 	return &from, &to
 }

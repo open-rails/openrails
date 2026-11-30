@@ -329,6 +329,8 @@ type BillingCustomer struct {
 	LastSeenAt time.Time
 	// The billing policy staff assigned this customer, by its name in the merchant's settings; NULL follows the tier, then the default.
 	BillingPolicy *string
+	// When the customer first signed in here with a credential its issuer gave it: never a merchant's assertion, a pay URL or a host's mapping. NULL until then. A standalone server names a customer from its own accounts only once it is set. An archive never carries it.
+	SignedInAt *time.Time
 }
 
 // A customer's contact as the merchant's directory last reported it, when OpenRails is not embedded beside that directory: pushed over SCIM, or recorded from a verified access token's claims. Newest wins by directory_updated_at. Erasure keeps the row without its values, so an older report cannot restore them.
@@ -670,10 +672,11 @@ type BillingGrant struct {
 	SupersedesID *uuid.UUID
 	// The keys a historical entitlement grant carried; NULL on access grants.
 	SpecSnapshot []byte
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	Reason       *string
-	CreatedAt    time.Time
+	// A grant's start, NULL when no source recorded it (first_seen_at then bounds it); a revoke, expire or supersede event's valid-time instant.
+	StartsAt  *time.Time
+	EndsAt    *time.Time
+	Reason    *string
+	CreatedAt time.Time
 	// Who granted a free product: the operator or credential. Required on grant-sourced access grants.
 	Actor *string
 	// Why a free product was granted: comp, staff, import or migration. Required on grant-sourced access grants; reason stays a free-text note.
@@ -684,8 +687,8 @@ type BillingGrant struct {
 	ImportAsOf *time.Time
 	// Original imported admin grant for a replacement window. Replacements take effect no earlier than import_as_of; the root retains the permanent source key.
 	ImportRootID *uuid.UUID
-	// false: the import that declared this comp recorded no start. starts_at is then when OpenRails first recorded it (its first import's as_of): access runs from there, reads show no start and access tenure through it is unknown. Nothing fills it in.
-	StartKnown bool
+	// Set exactly when a grant's start is unknown: the earliest evidence it was held (an imported comp's first as_of, a period's import as_of). Its window is known held from there; nothing reads it as the start.
+	FirstSeenAt *time.Time
 }
 
 // Internal typed financial emission and deduplication journal; the public feed is eventlog_events, read through GET /v1/app/events. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
@@ -1190,7 +1193,7 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// One change of a customer's MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
+// One change of a customer's MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel), correction (a prune or an undo) or opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, the business did not change). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
 type BillingMrrMovement struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1202,7 +1205,7 @@ type BillingMrrMovement struct {
 	MrrAfter   int64
 	// 1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.
 	LogoDelta int32
-	// When the customer first had MRR in the currency: its cohort.
+	// When the customer first had MRR in the currency in the record: its cohort, unknown when its movements include an opening.
 	CohortAt  time.Time
 	Cause     string
 	Voluntary *bool
@@ -1734,8 +1737,9 @@ type BillingProductAccess struct {
 	GrantID    uuid.UUID
 	SourceType string
 	// The source's own id: the payment of a purchase, the subscription of a period or grace allowance, the idempotency key of a free grant.
-	SourceID     string
-	PaymentID    *uuid.UUID
+	SourceID  string
+	PaymentID *uuid.UUID
+	// When the window is known held from: its grant's start, or for a grant whose start no source recorded, its grant's first_seen_at. Readers of the start itself read the grant.
 	StartsAt     time.Time
 	EndsAt       *time.Time
 	RevokedAt    *time.Time
@@ -2059,18 +2063,18 @@ type BillingPspImportRecord struct {
 	ManualPriceID *uuid.UUID
 }
 
-// PSP refresh cursors: the exclusive lower bound of the next bounded event window, per (merchant, PSP, domain). A failed or partial provider read never advances watermark_at.
+// PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target. None is provider finality or a cross-database clone fence.
+	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read for what imported subscriptions did not record (CCBill DataLink), history_rows the start of the earliest window of it the provider answered any row in. None is provider finality or a cross-database clone fence.
 	EventDomain string
 	WatermarkAt time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
 
-// One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
+// One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
 type BillingRebillCycle struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
@@ -2080,9 +2084,10 @@ type BillingRebillCycle struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         int64
-	Currency       string
-	CreatedAt      time.Time
+	// What the cycle bills. NULL on a cycle a host's reported attempts make of a subscription with no price or accepted schedule: a run of its attempts closed by an approval or its end, due_at its first attempt, counted in the outcome rates only, never in revenue or MRR and not listed among the renewals.
+	Amount    *int64
+	Currency  string
+	CreatedAt time.Time
 	// When the cycle passed its owner's deadline with no attempt; a later attempt still attaches to the cycle.
 	MissedAt   *time.Time
 	MissReason *string
@@ -2142,6 +2147,34 @@ type BillingReconciliationState struct {
 	SourceDomain    string
 	FullyReconciled bool
 	UpdatedAt       time.Time
+}
+
+// A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
+type BillingRenewalDecline struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PeriodEndsAt   time.Time
+	DeclinedAt     time.Time
+	SettledAt      *time.Time
+}
+
+// A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.
+type BillingReportedAttempt struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Rail       string
+	// The source's own record of the attempt (a declared transaction's is transaction:<id>).
+	SourceID       string
+	Kind           string
+	TransactionID  *string
+	CustomerID     uuid.UUID
+	SubscriptionID *uuid.UUID
+	CycleID        *uuid.UUID
+	Outcome        string
+	// When the source recorded the attempt.
+	ReportedAt time.Time
+	CreatedAt  time.Time
 }
 
 // One row per paid invoice line, and per currency its money was paid in, whose revenue the general ledger defers: what was funded (credited to deferred_revenue), what has been recognised, and over what service. A line priced in a merchant's own unit is funded by its lots' money, in each lot's paid currency. A ratable schedule recognises by elapsed service at every midnight on the 1st in the merchant's accounting timezone and at its end; a point-in-time one at once. Retention: permanent, never pruned.
@@ -2345,15 +2378,18 @@ type BillingSubscription struct {
 	CollectionPolicy   string
 	RailSubscriptionID *string
 	// The subscription's own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card for the currency of its price.
-	PaymentMethodID       *uuid.UUID
+	PaymentMethodID *uuid.UUID
+	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	StartedAt             time.Time
-	EndedAt               *time.Time
-	GraceEndsAt           *time.Time
-	LastRetryAt           *time.Time
-	RetryAttempts         *int32
-	NextRetryAt           *time.Time
+	// When it began; NULL when no source recorded it (first_seen_at then bounds it). Its provider's record or a later book fills it in.
+	StartedAt *time.Time
+	// When it ended or ends; NULL on a canceled row whose source recorded that it ended, not when (last_seen_at then bounds it).
+	EndedAt       *time.Time
+	GraceEndsAt   *time.Time
+	LastRetryAt   *time.Time
+	RetryAttempts *int32
+	NextRetryAt   *time.Time
 	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
 	CanceledAt *time.Time
 	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
@@ -2396,12 +2432,10 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import's as_of), its MRR history begins there, and the API shows no start; its provider's record or a later book replaces it.
-	StartKnown bool
-	// false: its source recorded that it ended, not when. ended_at is then the latest evidence OpenRails holds that it was live (its last recorded charge attempt, its cancel, else its start); it grants nothing, adds no MRR and no churn, and the API shows no end, until its provider's record or a later book dates it.
-	EndKnown bool
-	// false: current_period_starts_at is what an import derived (the paid-through less one cycle of its price, or the book's as_of for a period the member is in), not a provider receipt's: access runs from it, and no reader takes it for a paid cycle's start. The next write of the period clears it.
-	PeriodStartKnown bool
+	// Set exactly when started_at is NULL: the earliest evidence OpenRails holds that it had begun (a recorded charge of it, its cancel decision, its end, else its import's as_of). Readers of when it is known to exist take COALESCE(started_at, first_seen_at); nothing reads it as the start. Its MRR opens there.
+	FirstSeenAt *time.Time
+	// Set exactly when a canceled row's end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider's record or a later book dates the end.
+	LastSeenAt *time.Time
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.

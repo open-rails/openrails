@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,16 +15,19 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // A paid-through its source claimed with no recorded payment behind it is
 // settled by the verifier's read of the provider before the row is decided:
-// a payment of the claimed cycle confirms it; positive evidence of less (an
-// approved charge's cycle, the schedule's declines or deletion) corrects it
-// to what the provider's payments cover, through the pass's cancel gate, and
-// a finding says so. A read that shows nothing leaves the claim standing.
+// a payment of the claimed cycle confirms it; an earlier approved charge
+// corrects it to that charge's cycle, through the pass's cancel gate, and a
+// finding says so. A read with no approved charge is read back to the
+// schedule's start: its floor is no paid-through. A read that shows nothing,
+// or a schedule whose whole record holds no approved charge, leaves the claim
+// standing.
 
 // FindingPaidThroughRefuted is a subscription whose source claimed a
 // paid-through its provider's payments do not cover.
@@ -101,27 +105,49 @@ func addCycle(t time.Time, hours, months int) time.Time {
 	return t.Add(time.Duration(hours) * time.Hour)
 }
 
-// providerPaidThrough is what the provider's read says the row is paid
-// through, from positive evidence only: on NMI, whose next charge date is no
-// proof of payment, its latest approved charge's cycle (to its next charge
-// date when that charge paid the cycle ending there), or the read's start
-// when none was approved and the schedule's own declines, or its deletion
-// tombstone, show none was; elsewhere the provider's own paid-through. known
-// is false when the read cannot tell: a schedule NMI says it never held
-// under this key is no evidence.
-func providerPaidThrough(provider Provider, snap *RemoteSnapshot, hours, months int, since time.Time) (paid time.Time, known bool) {
+// paidCover is what a provider's read says its payments cover: through end,
+// paid by the approved charge at start (zero when the provider states no
+// start). none is a read that holds no approved charge since its floor while
+// the schedule's declines, or its deletion record, show it billed: what paid
+// it is earlier, and the floor is no paid-through.
+type paidCover struct {
+	start, end time.Time
+	none       bool
+}
+
+// startPtr is the cover's start, nil when unknown.
+func (c paidCover) startPtr() *time.Time {
+	if c.start.IsZero() {
+		return nil
+	}
+	at := c.start.UTC()
+	return &at
+}
+
+// providerCover is what the provider's read says the row is paid through,
+// from positive evidence only: on NMI, whose next charge date is no proof of
+// payment, its latest approved charge's cycle from that charge (to its next
+// charge date when that charge paid the cycle ending there); elsewhere the
+// provider's own paid-through and period start. known is false when the read
+// cannot tell: a schedule NMI says it never held under this key is no
+// evidence.
+func providerCover(provider Provider, snap *RemoteSnapshot, hours, months int) (cover paidCover, known bool) {
 	var remote *RemoteSubscription
 	if len(snap.Subscriptions) == 1 {
 		remote = &snap.Subscriptions[0]
 	}
 	if provider != ProviderNMI {
 		if remote == nil || remote.NextBillingAt == nil {
-			return time.Time{}, false
+			return paidCover{}, false
 		}
-		return remote.NextBillingAt.UTC(), true
+		cover.end = remote.NextBillingAt.UTC()
+		if s := remote.PeriodStart; s != nil && s.Before(cover.end) {
+			cover.start = s.UTC()
+		}
+		return cover, true
 	}
 	if hours <= 0 && months <= 0 {
-		return time.Time{}, false
+		return paidCover{}, false
 	}
 	var latest *RemoteTransaction
 	declined := false
@@ -140,32 +166,65 @@ func providerPaidThrough(provider Provider, snap *RemoteSnapshot, hours, months 
 	}
 	if latest == nil {
 		if declined || remote == nil && snap.Capabilities.Subscriptions {
-			return since, true
+			return paidCover{none: true}, true
 		}
-		return time.Time{}, false
+		return paidCover{}, false
 	}
-	through := addCycle(latest.OccurredAt.UTC(), hours, months)
+	cover.start = latest.OccurredAt.UTC()
+	cover.end = addCycle(cover.start, hours, months)
 	if remote != nil && remote.NextBillingAt != nil {
 		next := remote.NextBillingAt.UTC()
-		if next.After(latest.OccurredAt) && !next.After(through.Add(claimSlack)) {
-			through = next
+		if next.After(latest.OccurredAt) && !next.After(cover.end.Add(claimSlack)) {
+			cover.end = next
 		}
 	}
-	return through, true
+	return cover, true
+}
+
+// historyFloor is where a read of a schedule's whole record starts: the
+// earliest date NMI's Query API documentation names (its sample query's
+// start_date=20060913), which states no earlier bound.
+var historyFloor = time.Date(2006, time.September, 13, 0, 0, 0, 0, time.UTC)
+
+// readBack reads again each schedule whose read held no approved charge, from
+// its known start or, when its start is unknown, over its whole record: the
+// latest approved charge pays its period, wherever it falls. A nil snapshot is
+// a schedule this read could not reach.
+func readBack(ctx context.Context, database *db.DB, client *nmi.NMIClient, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*RemoteSnapshot, time.Time, error) {
+	from := now
+	for _, s := range subs {
+		if s.StartedAt == nil {
+			from = historyFloor
+			break
+		}
+		from = minTime(from, s.StartedAt.UTC().Add(-claimSlack))
+	}
+	out := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
+	var errs error
+	for len(subs) > 0 {
+		n := min(len(subs), nmi.MaxQueryIDs)
+		snaps, err := readNMISchedules(ctx, database, client, subs[:n], from, now)
+		errs = errors.Join(errs, err)
+		maps.Copy(out, snaps)
+		subs = subs[n:]
+	}
+	return out, from, errs
 }
 
 // refutedClaim is a claim the provider's read refutes, and the paid period
 // that read covers.
 type refutedClaim struct {
-	sub        *models.Subscription
-	claim      gen.BillingSubscriptionPaidThroughClaim
-	start, end time.Time
-	readAt     time.Time
+	sub    *models.Subscription
+	claim  gen.BillingSubscriptionPaidThroughClaim
+	cover  paidCover
+	readAt time.Time
 }
 
 // planPaidThroughClaims settles the claims the read rows' provider confirms
-// and returns those it refutes, uncorrected.
-func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provider, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) ([]refutedClaim, error) {
+// and returns those it refutes, uncorrected. A read with no approved charge
+// reads its schedules back (nmi): a claim NMI's whole record holds no
+// approved charge of stands, its finding saying so.
+func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provider, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, client *nmi.NMIClient) ([]refutedClaim, error) {
 	q := database.Gen(ctx)
 	claims, err := paidThroughClaims(ctx, q, subs)
 	if err != nil || len(claims) == 0 {
@@ -173,6 +232,23 @@ func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provid
 	}
 	var refuted []refutedClaim
 	var errs error
+	plan := func(sub *models.Subscription, claim gen.BillingSubscriptionPaidThroughClaim, cover paidCover, readAt time.Time) {
+		if !cover.end.Before(claim.PaidThrough.Add(-claimSlack)) {
+			_, err := q.SettlePaidThroughClaim(ctx, gen.SettlePaidThroughClaimParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+			errs = errors.Join(errs, err)
+			return
+		}
+		if sub.StartedAt != nil && !cover.end.After(*sub.StartedAt) {
+			// No covered period to place: the claim stands for a later read.
+			return
+		}
+		if sub.StartedAt != nil && !cover.start.IsZero() && cover.start.Before(*sub.StartedAt) {
+			cover.start = sub.StartedAt.UTC()
+		}
+		refuted = append(refuted, refutedClaim{sub: sub, claim: claim, cover: cover, readAt: readAt})
+	}
+	var back []*models.Subscription
+	cycles := map[uuid.UUID][2]int{}
 	for _, sub := range subs {
 		claim, ok := claims[sub.ID]
 		snap := snaps[sub.ID]
@@ -184,24 +260,36 @@ func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provid
 			errs = errors.Join(errs, err)
 			continue
 		}
-		paid, known := providerPaidThrough(provider, snap, hours, months, claimReadSince(claim.PaidThrough, cycleSpan(hours, months), now))
-		if !known {
+		cycles[sub.ID] = [2]int{hours, months}
+		cover, known := providerCover(provider, snap, hours, months)
+		switch {
+		case !known:
+		case cover.none && client != nil:
+			back = append(back, sub)
+		case cover.none:
+		default:
+			plan(sub, claim, cover, snap.FetchedAt)
+		}
+	}
+	if len(back) == 0 {
+		return refuted, errs
+	}
+	older, floor, err := readBack(ctx, database, client, back, now)
+	errs = errors.Join(errs, err)
+	for _, sub := range back {
+		snap := older[sub.ID]
+		if snap == nil {
 			continue
 		}
-		if !paid.Before(claim.PaidThrough.Add(-claimSlack)) {
-			_, err := q.SettlePaidThroughClaim(ctx, gen.SettlePaidThroughClaimParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
-			errs = errors.Join(errs, err)
-			continue
+		claim, cycle := claims[sub.ID], cycles[sub.ID]
+		cover, known := providerCover(provider, snap, cycle[0], cycle[1])
+		switch {
+		case !known:
+		case cover.none:
+			errs = errors.Join(errs, recordPaidThroughUnpaid(ctx, q, sub, claim, floor))
+		default:
+			plan(sub, claim, cover, snap.FetchedAt)
 		}
-		if !paid.After(sub.StartedAt) {
-			// No covered period to place: the claim stands for a later read.
-			continue
-		}
-		start := addCycle(paid, -hours, -months)
-		if start.Before(sub.StartedAt) {
-			start = sub.StartedAt.UTC()
-		}
-		refuted = append(refuted, refutedClaim{sub: sub, claim: claim, start: start, end: paid, readAt: snap.FetchedAt})
 	}
 	return refuted, errs
 }
@@ -214,7 +302,7 @@ func correctRefutedClaims(ctx context.Context, database *db.DB, lc *subscription
 	var errs error
 	for _, r := range refuted {
 		sub, claim := r.sub, r.claim
-		start, end := r.start, r.end
+		end := r.cover.end
 		read := subscriptions.WithProviderRead(ctx, sub.PspID, r.readAt)
 		held, err := cancelHeld(read, database, sub, Decision{Kind: TransitionCancel, Reason: "paid_through_refuted"}, now)
 		if err != nil {
@@ -232,7 +320,7 @@ func correctRefutedClaims(ctx context.Context, database *db.DB, lc *subscription
 			if err != nil || cur.Status != models.StatusUnverified {
 				return err
 			}
-			corrected, err := lc.CorrectPaidThrough(ctx, txdb, sub.ID, start, end, now)
+			corrected, err := lc.CorrectPaidThrough(ctx, txdb, sub.ID, r.cover.startPtr(), end, now)
 			if err != nil || corrected == nil {
 				return err
 			}
@@ -265,6 +353,29 @@ func recordPaidThroughRefuted(ctx context.Context, q *gen.Queries, sub *models.S
 		action = fmt.Sprintf("the import said subscription %s is paid through %s, but its provider's payments cover only through %s. The correction, which ends access beyond it, is held by the cancel gate (the merchant's destructive posture or the pass's budget): the claim and its access stand until a later pass may apply it.",
 			billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), covered)
 	}
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
+		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+	return err
+}
+
+// recordPaidThroughUnpaid tells the merchant its provider records no
+// approved charge of the schedule since from (its start, or ever): what paid
+// the claimed period is unknown, so nothing is corrected.
+func recordPaidThroughUnpaid(ctx context.Context, q *gen.Queries, sub *models.Subscription, claim gen.BillingSubscriptionPaidThroughClaim, from time.Time) error {
+	ev := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
+		"claimed_paid_through": claim.PaidThrough.UTC().Format(time.RFC3339), "claimed_at": claim.ClaimedAt.UTC().Format(time.RFC3339), "provider_paid_through": nil, "held": false}
+	since := "in its whole record (since " + historyFloor.Format(time.DateOnly) + ")"
+	if !from.Equal(historyFloor) {
+		ev["no_approved_charge_since"] = from.UTC().Format(time.RFC3339)
+		since = "since " + from.UTC().Format(time.RFC3339)
+	}
+	evidence, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("the import said subscription %s is paid through %s, but its provider records no approved charge of its schedule %s. What paid its period is unknown, so nothing is corrected: the claim and its access stand until a read shows what paid it, or a later import corrects the source.",
+		billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), since)
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
 		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
 		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})

@@ -78,7 +78,7 @@ type subscriptionData struct {
 	// which price a subscription that never rebilled.
 	Stated *statedTerms `json:"stated,omitempty"`
 	// Inferred is a deleted NMI schedule read from its recurring sales: its
-	// last paid one at LastPaidAt.
+	// start and end unknown, its last paid one at LastPaidAt.
 	Inferred   bool       `json:"inferred,omitempty"`
 	LastPaidAt *time.Time `json:"last_paid_at,omitempty"`
 	// MethodRef is the saved card the provider bills, when it names one.
@@ -88,7 +88,8 @@ type subscriptionData struct {
 	Remote *reconcile.RemoteSubscription `json:"remote,omitempty"`
 }
 
-// statedTerms are recurring terms a provider states without a currency.
+// statedTerms are the recurring terms a CCBill signup states: a USD
+// accounting amount and a period.
 type statedTerms struct {
 	Decimal       string `json:"decimal"`
 	IntervalHours int    `json:"interval_hours"`
@@ -106,8 +107,8 @@ type transactionData struct {
 	Amount                int64     `json:"amount,string"`
 	Currency              string    `json:"currency"`
 	OccurredAt            time.Time `json:"occurred_at"`
-	// Decimal is a major-unit amount a provider reports without a currency;
-	// the subscription's price denominates it.
+	// Decimal is the major-unit amount provided without a billed currency.
+	// CCBill's Remote carries the accounting currency of that amount.
 	Decimal string `json:"decimal,omitempty"`
 	// Recurring is a charge a provider's schedule made (NMI's source
 	// recurring).

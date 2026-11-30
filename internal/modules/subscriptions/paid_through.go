@@ -17,7 +17,7 @@ import (
 // it, an ended row ends at end or now, whichever is later, and access beyond
 // that ends. A paid-through its source claimed is settled with it. nil when
 // the row is gone.
-func (s *SubscriptionLifecycleService) CorrectPaidThrough(ctx context.Context, d *db.DB, id uuid.UUID, start, end, now time.Time) (*models.Subscription, error) {
+func (s *SubscriptionLifecycleService) CorrectPaidThrough(ctx context.Context, d *db.DB, id uuid.UUID, start *time.Time, end, now time.Time) (*models.Subscription, error) {
 	repo := NewSubscriptionRepo(d)
 	sub, err := repo.GetByIDForUpdate(ctx, id)
 	if err != nil {

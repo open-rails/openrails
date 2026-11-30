@@ -156,7 +156,7 @@ func (s *SubscriptionLifecycleService) CreateMembership(ctx context.Context, par
 
 	procSubID := normalize.FromPtr(params.RailSubscriptionID)
 
-	s.Log.InfoContext(ctx, "Starting membership creation flow", "user_id", params.UserID, "price_id", params.PriceID, "rail", params.Rail, "rail_subscription_id", procSubID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency))
+	s.Log.DebugContext(ctx, "Starting membership creation flow", "user_id", params.UserID, "price_id", params.PriceID, "rail", params.Rail, "rail_subscription_id", procSubID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency))
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		dbb := db.NewWithPgxTx(s.Log, tx)
@@ -314,7 +314,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	if params.CanonicalPriceID != nil {
 		canonicalPriceID = *params.CanonicalPriceID
 	}
-	s.Log.InfoContext(ctx, "Loaded price for membership creation", "user_id", params.UserID, "price_id", price.ID, "product_id", price.ProductID)
+	s.Log.DebugContext(ctx, "Loaded price for membership creation", "user_id", params.UserID, "price_id", price.ID, "product_id", price.ProductID)
 
 	var existingPendingSub *models.Subscription
 	if params.RailSubscriptionID != nil && strings.TrimSpace(*params.RailSubscriptionID) != "" {
@@ -377,7 +377,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			}
 			switch existingSubscription.Status {
 			case models.StatusActive, models.StatusPastDue:
-				s.Log.InfoContext(ctx, "Membership payment already exists; skipping duplicate membership creation", "subscription_id", existingSubscription.ID, "user_id", params.UserID, "payment_id", existingPayment.ID, "transaction_id", params.TransactionID)
+				s.Log.DebugContext(ctx, "Membership payment already exists; skipping duplicate membership creation", "subscription_id", existingSubscription.ID, "user_id", params.UserID, "payment_id", existingPayment.ID, "transaction_id", params.TransactionID)
 				return existingSubscription, nil, nil
 			case models.StatusPending:
 				// Continue below and activate the paid pending subscription.
@@ -390,7 +390,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if existingSubscription.ProductID != price.ProductID {
 				return nil, nil, fmt.Errorf("payment transaction subscription belongs to a different product")
 			}
-			s.Log.InfoContext(ctx, "Membership payment already exists for pending subscription; activating it", "subscription_id", existingSubscription.ID, "user_id", params.UserID, "payment_id", existingPayment.ID, "transaction_id", params.TransactionID)
+			s.Log.DebugContext(ctx, "Membership payment already exists for pending subscription; activating it", "subscription_id", existingSubscription.ID, "user_id", params.UserID, "payment_id", existingPayment.ID, "transaction_id", params.TransactionID)
 			existingPendingSub = existingSubscription
 			paymentRecorded = true
 		}
@@ -442,7 +442,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.CurrentPeriodEndsAt = &periodEndsAt
 		// The pending membership already accepted its benefits. An empty
 		// snapshot is not permission to adopt today's product declaration.
-		existingPendingSub.StartedAt = periodStartsAt
+		existingPendingSub.StartedAt = &periodStartsAt
 		existingPendingSub.CanceledAt = nil
 		existingPendingSub.CancelType = nil
 		existingPendingSub.CancelFeedback = nil
@@ -452,7 +452,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if err := subService.Update(ctx, existingPendingSub); err != nil {
 			return nil, nil, fmt.Errorf("failed to update subscription: %w", err)
 		}
-		s.Log.InfoContext(ctx, "Activating existing pending subscription record for membership creation", "subscription_id", existingPendingSub.ID, "user_id", existingPendingSub.CustomerID.String(), "price_id", existingPendingSub.PriceID, "rail", existingPendingSub.Rail, "rail_subscription_id", existingPendingSub.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
+		s.Log.DebugContext(ctx, "Activating existing pending subscription record for membership creation", "subscription_id", existingPendingSub.ID, "user_id", existingPendingSub.CustomerID.String(), "price_id", existingPendingSub.PriceID, "rail", existingPendingSub.Rail, "rail_subscription_id", existingPendingSub.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
 		subscription = existingPendingSub
 	} else {
 		subscription = &models.Subscription{
@@ -472,7 +472,15 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			}(),
 			CurrentPeriodStartsAt: &periodStartsAt,
 			CurrentPeriodEndsAt:   &periodEndsAt,
-			StartedAt:             periodStartsAt,
+			StartedAt:             &periodStartsAt,
+		}
+		switch {
+		case params.StartUnknown:
+			seen := periodStartsAt
+			subscription.StartedAt, subscription.FirstSeenAt = nil, &seen
+		case params.StartedAt != nil && params.StartedAt.Before(periodStartsAt):
+			started := params.StartedAt.UTC()
+			subscription.StartedAt = &started
 		}
 		// OpenRails' cranker collects every Solana membership.
 		if params.Rail == models.RailSolana {
@@ -534,7 +542,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 				return nil, nil, err
 			}
 		}
-		s.Log.InfoContext(ctx, "Created new subscription record for membership", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "price_id", subscription.PriceID, "rail", subscription.Rail, "rail_subscription_id", subscription.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
+		s.Log.DebugContext(ctx, "Created new subscription record for membership", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "price_id", subscription.PriceID, "rail", subscription.Rail, "rail_subscription_id", subscription.RailSubscriptionID, "period_start", periodStartsAt, "period_end", periodEndsAt)
 	}
 
 	subscription.Price = price
@@ -554,7 +562,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// A membership created with an ALREADY-elapsed period (stale import /
 		// backfill shapes) grants no access window — the period is over.
 		elapsed := false
-		if end := subscriptionAccessEnd(subscription, periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now().UTC()) {
+		if end := subscriptionAccessEnd(subscription, &periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now().UTC()) {
 			s.Log.WarnContext(ctx, "Membership period already elapsed; creating lifecycle records without granting access", "subscription_id", subscription.ID, "period_end", periodEndsAt)
 			elapsed = true
 		}
@@ -569,14 +577,14 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 					return nil, nil, fmt.Errorf("failed to grant subscription access: %w", err)
 				}
 				if window != nil {
-					s.Log.InfoContext(ctx, "Granted subscription access", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "product_id", subscription.ProductID, "window_start", window.StartsAt, "window_end", window.EndsAt)
+					s.Log.DebugContext(ctx, "Granted subscription access", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "product_id", subscription.ProductID, "window_start", window.StartsAt, "window_end", window.EndsAt)
 				}
 			}
 			var graceErr error
 			if params.Prepared != nil && params.Prepared.AwaitingMethod {
 				graceErr = s.dunningAccess(ctx, dbb, entitlementService, subscription, now)
 			} else {
-				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, periodStartsAt, periodEndsAt)
+				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, &periodStartsAt, periodEndsAt)
 			}
 			if graceErr != nil {
 				return nil, nil, graceErr
@@ -584,9 +592,10 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		}
 	}
 
-	if params.InitialPaymentReversal == "" {
+	if params.InitialPaymentReversal == "" && !params.StartUnknown && (params.StartedAt == nil || !params.StartedAt.Before(periodStartsAt)) {
 		// The first period and, when it was charged, what was paid: the
-		// customer's receipt.
+		// customer's receipt. A subscription that began before OpenRails
+		// recorded it starts nothing here.
 		start, end := periodStartsAt.UTC(), periodEndsAt.UTC()
 		data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
 		amount, currency := membershipCharge(params, price)
@@ -657,7 +666,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			s.Log.ErrorContext(ctx, "failed to create payment record for new membership", logx.Err(err), "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
 			return nil, nil, fmt.Errorf("failed to create payment record for new membership: %w", err)
 		} else {
-			s.Log.InfoContext(ctx, "Recorded payment for membership creation", "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "amount", moneyutil.FormatAmount(amount, currency))
+			s.Log.DebugContext(ctx, "Recorded payment for membership creation", "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "amount", moneyutil.FormatAmount(amount, currency))
 		}
 	}
 
@@ -796,7 +805,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 	}
 	renewalApplied := false
 
-	s.Log.InfoContext(ctx, "Starting membership renewal flow", "rail", params.Rail, "rail_subscription_id", params.RailSubscriptionID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency), "allow_terminal_reactivate", params.AllowTerminalReactivation)
+	s.Log.DebugContext(ctx, "Starting membership renewal flow", "rail", params.Rail, "rail_subscription_id", params.RailSubscriptionID, "transaction_id", params.TransactionID, "amount", suppliedAmount(params.Amount, params.Currency), "allow_terminal_reactivate", params.AllowTerminalReactivation)
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
@@ -962,7 +971,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 						return fmt.Errorf("failed to get the scheduled product: %w", err)
 					}
 				}
-				s.Log.InfoContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "source", change.Source, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
+				s.Log.DebugContext(ctx, "Applying the scheduled change on renewal", "subscription_id", subscription.ID, "scheduled_change_id", change.ID, "source", change.Source, "old_price_id", subscription.PriceID, "new_price_id", price.ID)
 				if err := ApplyChange(ctx, db, change.ID, s.now()); err != nil {
 					return fmt.Errorf("failed to mark the scheduled change applied: %w", err)
 				}
@@ -1046,7 +1055,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				if err := validateCompletedPayment(existingPayment, amount, currency); err != nil {
 					return err
 				}
-				s.Log.InfoContext(ctx, "Renewal payment already recorded", "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "rail", params.Rail)
+				s.Log.DebugContext(ctx, "Renewal payment already recorded", "transaction_id", params.TransactionID, "subscription_id", subscription.ID, "rail", params.Rail)
 				if params.Prepared == nil {
 					return nil
 				}
@@ -1221,8 +1230,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			}
 		}
 		entSvc := s.newLifecycleEntitlementService(txdb)
-		if subscription.CurrentPeriodStartsAt != nil && subscription.CurrentPeriodEndsAt != nil {
-			if err := pushRenewalGrace(ctx, txdb, entSvc, subscription, *subscription.CurrentPeriodStartsAt, *subscription.CurrentPeriodEndsAt); err != nil {
+		if subscription.CurrentPeriodEndsAt != nil {
+			if err := pushRenewalGrace(ctx, txdb, entSvc, subscription, subscription.CurrentPeriodStartsAt, *subscription.CurrentPeriodEndsAt); err != nil {
 				return fmt.Errorf("resume membership: %w", err)
 			}
 		}
@@ -1257,7 +1266,7 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		return nil, fmt.Errorf("reactivation requires a future paid-through period end")
 	}
 
-	s.Log.InfoContext(ctx, "Starting membership reactivation flow", "rail", params.Rail, "rail_subscription_id", railSubID, "has_period_override", params.CurrentPeriodEndsAt != nil, "allow_terminal_reactivate", params.AllowTerminalReactivation)
+	s.Log.DebugContext(ctx, "Starting membership reactivation flow", "rail", params.Rail, "rail_subscription_id", railSubID, "has_period_override", params.CurrentPeriodEndsAt != nil, "allow_terminal_reactivate", params.AllowTerminalReactivation)
 
 	var reactivated *models.Subscription
 
@@ -1278,18 +1287,24 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 			return err
 		}
 
-		// Reactivation buys no period: the paid period keeps its start.
-		periodStartsAt := now
+		// Reactivation buys no period: the paid period keeps its start, which
+		// stays unknown when no source recorded it.
+		var periodStartsAt *time.Time
 		if start := subscription.CurrentPeriodStartsAt; start != nil && start.Before(now) {
-			periodStartsAt = start.UTC()
+			at := start.UTC()
+			periodStartsAt = &at
 		}
 		periodEndsAt := params.CurrentPeriodEndsAt.UTC()
 
 		// An explicit reactivation decision; it is not a payment fact.
-		if _, err := Transition(subscription, lifecycle.Reinstate{PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt}, now); err != nil {
+		reinstate := lifecycle.Reinstate{PeriodEnd: periodEndsAt}
+		if periodStartsAt != nil {
+			reinstate.PeriodStart = *periodStartsAt
+		}
+		if _, err := Transition(subscription, reinstate, now); err != nil {
 			return fmt.Errorf("reactivate membership %s: %w", subscription.ID, err)
 		}
-		subscription.CurrentPeriodStartsAt = &periodStartsAt
+		subscription.CurrentPeriodStartsAt = periodStartsAt
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
 		subscription.CancelFeedback = nil
 		subscription.ClearRetrySchedule()
@@ -1322,7 +1337,7 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		return nil, err
 	}
 
-	s.Log.InfoContext(ctx, "Membership reactivation flow completed", "subscription_id", reactivated.ID, "user_id", reactivated.CustomerID.String(), "rail", reactivated.Rail, "rail_subscription_id", reactivated.RailSubscriptionID, "current_period_ends_at", reactivated.CurrentPeriodEndsAt)
+	s.Log.DebugContext(ctx, "Membership reactivation flow completed", "subscription_id", reactivated.ID, "user_id", reactivated.CustomerID.String(), "rail", reactivated.Rail, "rail_subscription_id", reactivated.RailSubscriptionID, "current_period_ends_at", reactivated.CurrentPeriodEndsAt)
 
 	return reactivated, nil
 }
@@ -1339,7 +1354,7 @@ func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, par
 		subID = params.SubscriptionID.String()
 	}
 	cancelFeedback := normalize.FromPtr(params.CancelFeedback)
-	s.Log.InfoContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess, "cancel_feedback_provided", cancelFeedback != "")
+	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess, "cancel_feedback_provided", cancelFeedback != "")
 
 	var result *CancelMembershipTxResult
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1351,7 +1366,7 @@ func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, par
 		return err
 	}
 
-	s.Log.InfoContext(ctx, "Membership cancellation flow completed", "subscription_id", result.SubscriptionID, "user_id", result.UserID)
+	s.Log.DebugContext(ctx, "Membership cancellation flow completed", "subscription_id", result.SubscriptionID, "user_id", result.UserID)
 
 	return nil
 }
@@ -1495,7 +1510,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	if subscription.LifecycleRev == previousRevision {
 		return result, nil // the locked lifecycle already reflects this cancellation
 	}
-	s.Log.InfoContext(ctx, "Updated subscription record during cancellation", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "ended_at", subscription.EndedAt, "period_end", subscription.CurrentPeriodEndsAt)
+	s.Log.DebugContext(ctx, "Updated subscription record during cancellation", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "ended_at", subscription.EndedAt, "period_end", subscription.CurrentPeriodEndsAt)
 
 	reason := params.EndedReason
 	if reason == "" {
@@ -1836,7 +1851,7 @@ func resumeSolanaSubscription(ctx context.Context, d *db.DB, subscriptionID uuid
 func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, subscriptionID uuid.UUID) error {
 	notifications := make([]*models.NotificationEvent, 0, 1)
 
-	s.Log.InfoContext(ctx, "Starting membership expiration flow", "subscription_id", subscriptionID)
+	s.Log.DebugContext(ctx, "Starting membership expiration flow", "subscription_id", subscriptionID)
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
@@ -1870,7 +1885,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 			s.Log.ErrorContext(ctx, "Failed to update subscription during expiration", logx.Err(err), "subscription_id", subscription.ID)
 			return fmt.Errorf("failed to update subscription: %w", err)
 		}
-		s.Log.InfoContext(ctx, "Marked subscription as expired", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
+		s.Log.DebugContext(ctx, "Marked subscription as expired", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String())
 
 		// Provider expiration stops billing and renewal grace, preserving paid access.
 		if entSvc != nil {
@@ -1912,7 +1927,7 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 		return err
 	}
 
-	s.Log.InfoContext(ctx, "Membership expiration flow completed", "subscription_id", subscriptionID)
+	s.Log.DebugContext(ctx, "Membership expiration flow completed", "subscription_id", subscriptionID)
 
 	return nil
 }
@@ -1942,7 +1957,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 	var needsPaymentMethodUpdate bool
 	var unknownCycle uuid.UUID
 
-	s.Log.WarnContext(ctx, "Starting membership failure flow", "rail", params.Rail, "rail_subscription_id", params.SubscriptionID, "failure_reason", normalize.FromPtr(params.FailureReason), "failure_code", normalize.FromPtr(params.FailureCode))
+	s.Log.DebugContext(ctx, "Starting membership failure flow", "rail", params.Rail, "rail_subscription_id", params.SubscriptionID, "failure_reason", normalize.FromPtr(params.FailureReason), "failure_code", normalize.FromPtr(params.FailureCode))
 
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		db := db.NewWithPgxTx(s.Log, tx)
@@ -2274,7 +2289,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
 			}
 		}
-		s.Log.WarnContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "retry_attempts", subscription.RetryAttempts, "next_retry_at", subscription.NextRetryAt)
+		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "retry_attempts", subscription.RetryAttempts, "next_retry_at", subscription.NextRetryAt)
 
 		// A terminal billing failure stops renewal grace; paid access keeps
 		// its own expiry.
@@ -2434,7 +2449,7 @@ func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceSer
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
 func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
-	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
 	policy, err := CasePolicy(ctx, d, sub)
@@ -2447,7 +2462,7 @@ func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.
 		}
 		return nil
 	}
-	start := *subscriptionAccessEnd(sub, *sub.CurrentPeriodStartsAt)
+	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)
 	if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}); err != nil {
 		return fmt.Errorf("keep access through dunning for %s: %w", sub.ID, err)
 	}

@@ -1026,11 +1026,10 @@ func (s *PriceMigrationService) pushStripe(ctx context.Context, sub *models.Subs
 	if deferredPushRequired(change.EffectiveAt, sub) {
 		return fmt.Errorf("stripe_deferred_push_required: effective_at %s is beyond the current period end %s", change.EffectiveAt.UTC().Format(time.RFC3339), sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339))
 	}
-	periodStart := sub.StartedAt
-	if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.IsZero() {
-		periodStart = *sub.CurrentPeriodStartsAt
+	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
+		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
 	}
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, periodStart, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
 }
 
 // applyNow moves the subscription to the target now and marks the change

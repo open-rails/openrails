@@ -55,7 +55,7 @@ type LocalSubscription struct {
 	CurrentPeriodEndsAt           *time.Time
 	ProviderAccessDefaultSnapshot bool
 	AccessDurationHoursSnapshot   *int
-	StartedAt                     time.Time
+	StartedAt                     *time.Time // nil: no source recorded it
 	EndedAt                       *time.Time
 	CanceledAt                    *time.Time
 	CancelType                    string

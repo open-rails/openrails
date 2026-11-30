@@ -225,27 +225,45 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
-  // The overview leads with the owner's tiles, each one headline number with
-  // its info: the renewals it expects alone on its tile, and in its info
-  // how it is reached (MRR, committed MRR, what is due, the rates) with
-  // their window, or what it needs when unknown.
+  // The overview leads with the owner's tiles, each one headline number over
+  // the page's range with its info: the renewals it expects over as long
+  // ahead alone on its tile, and in its info how it is reached (what is
+  // due, less what is scheduled, less what is expected) and the rates it
+  // assumes, or what it needs when unknown.
   const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
   await expect(forecast.locator("[data-headline]")).toBeVisible()
   await expect(forecast.locator("[data-figure]")).toHaveCount(0)
   await expect(forecast).not.toContainText("→")
-  await expect(forecast).not.toContainText("%")
+  await expect(forecast).not.toContainText("next 30 days")
   await forecast.locator("[data-tile-info]").hover()
   const info = page.locator("[data-tile-info-content]")
-  await expect(info).toContainText("Renewals due")
+  await expect(info).toContainText("Next 30 days")
   await expect(info.locator("[data-figure] dt")).toContainText([
-    "MRR",
-    "Committed MRR",
     "Due",
+    "Scheduled cancels and downgrades",
+    "Expected cancels and failed payments",
+    "Expected",
     "Cancel rate",
-    "Renewals paid",
+    /Renewals paid|Failed payments/,
+    "Collected over the range",
   ])
   await page.mouse.move(0, 0)
   await expect(info).toHaveCount(0)
+  // Titles name no window: the page's range is every tile's.
+  for (const [tile, title] of [
+    ["kpi-members", "Members"],
+    ["kpi-new-customers", "New customers"],
+    ["kpi-reactivated-customers", "Reactivated customers"],
+    ["kpi-voluntary-churn", "Voluntary churn"],
+    ["kpi-involuntary-churn", "Involuntary churn"],
+  ])
+    await expect(
+      page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
+    ).toHaveText(title)
+  // A level says how it moved from the business, against the period before.
+  await expect(
+    page.locator('[data-widget="kpi-mrr"] [data-change]')
+  ).toContainText("vs previous period")
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
@@ -269,14 +287,19 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(card).toBeVisible()
     await expect(card.locator("[data-tile-info]")).toBeVisible()
   }
-  // Members: the breakdown's states add up to Members now.
+  // Members: the breakdown's states add up to Members at the range's end.
   const breakdown = page.locator('[data-widget="members-by-state"]')
   await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
   const total = await breakdown.locator("[data-headline]").innerText()
   await expect(
     page.locator('[data-widget="kpi-members"] .text-2xl').first()
   ).toHaveText(total)
-  for (const chart of ["members-today", "members-by-day", "mrr"])
+  for (const chart of [
+    "members-today",
+    "members-by-day",
+    "customers-gained-by-day",
+    "mrr",
+  ])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   await expect(

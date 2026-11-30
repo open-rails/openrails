@@ -373,6 +373,7 @@ type stripeSubscriptionJSON struct {
 	DefaultPaymentMethod json.RawMessage   `json:"default_payment_method"`
 	LatestInvoice        json.RawMessage   `json:"latest_invoice"`
 	Created              int64             `json:"created"`
+	StartDate            int64             `json:"start_date"`
 	Metadata             map[string]string `json:"metadata"`
 	CanceledAt           int64             `json:"canceled_at"`
 	CancellationDetails  struct {
@@ -390,16 +391,17 @@ type stripePaymentMethodJSON struct {
 }
 
 // stripeRemoteStatus maps a Stripe-owned subscription's status. Stripe runs
-// the retries of the subscriptions it owns, so its word is final: unpaid and
-// paused grant nothing, and past_due is live only while Stripe will still
-// retry the open invoice.
+// the retries of the subscriptions it owns, so its word is final: unpaid
+// grants nothing, and past_due is live only while Stripe will still retry the
+// open invoice. A paused subscription is not ended (a payment method resumes
+// it): neither live nor terminal, so nothing is decided from it (Paused).
 func stripeRemoteStatus(status string, retryExhausted bool) SubscriptionStatus {
 	switch status {
 	case "active", "trialing":
 		return SubscriptionStatusActive
 	case "canceled":
 		return SubscriptionStatusCanceled
-	case "incomplete_expired", "unpaid", "paused":
+	case "incomplete_expired", "unpaid":
 		return SubscriptionStatusExpired
 	case "past_due":
 		if retryExhausted {
@@ -448,6 +450,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 		RailSubscriptionID: s.ID,
 		Status:             stripeRemoteStatus(s.Status, stripeInvoiceRetryExhausted(s.LatestInvoice)),
 		RawStatus:          s.Status,
+		Paused:             s.Status == "paused",
 		CustomerID:         s.Customer,
 		Currency:           strings.ToUpper(s.Currency),
 		BookID:             strings.TrimSpace(s.Metadata[booktag.StripeKey]),
@@ -455,6 +458,10 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 	}
 	if s.Created > 0 {
 		sub.CreatedAt = time.Unix(s.Created, 0).UTC()
+	}
+	if s.StartDate > 0 {
+		at := time.Unix(s.StartDate, 0).UTC()
+		sub.StartedAt = &at
 	}
 	// Only a subscription Stripe ended states a cancel: an unpaid or paused
 	// one, or one with a cancel scheduled, carries canceled_at while it lives.

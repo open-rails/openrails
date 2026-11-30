@@ -220,6 +220,40 @@ func (q *Queries) RecordEndClaim(ctx context.Context, arg RecordEndClaimParams) 
 	return err
 }
 
+const recordEndClaims = `-- name: RecordEndClaims :exec
+INSERT INTO billing.subscription_end_claims (merchant_id, subscription_id, psp_id, kind, ended_at, claimed_at, due_at)
+SELECT $1::uuid, c.subscription_id, c.psp_id, c.kind, c.ended_at, $2::timestamptz, $3::timestamptz
+FROM unnest($4::uuid[], $5::uuid[], $6::text[], $7::timestamptz[])
+    AS c(subscription_id, psp_id, kind, ended_at)
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE SET
+    psp_id = EXCLUDED.psp_id, kind = EXCLUDED.kind, ended_at = EXCLUDED.ended_at,
+    claimed_at = EXCLUDED.claimed_at, due_at = EXCLUDED.due_at, read_at = NULL, updated_at = now()
+`
+
+type RecordEndClaimsParams struct {
+	MerchantID      uuid.UUID
+	ClaimedAt       time.Time
+	DueAt           time.Time
+	SubscriptionIds []uuid.UUID
+	PspIds          []uuid.UUID
+	Kinds           []string
+	EndedAts        []time.Time
+}
+
+// RecordEndClaim for many subscriptions, claimed and due at once.
+func (q *Queries) RecordEndClaims(ctx context.Context, arg RecordEndClaimsParams) error {
+	_, err := q.db.Exec(ctx, recordEndClaims,
+		arg.MerchantID,
+		arg.ClaimedAt,
+		arg.DueAt,
+		arg.SubscriptionIds,
+		arg.PspIds,
+		arg.Kinds,
+		arg.EndedAts,
+	)
+	return err
+}
+
 const settleEndClaim = `-- name: SettleEndClaim :execrows
 DELETE FROM billing.subscription_end_claims
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
