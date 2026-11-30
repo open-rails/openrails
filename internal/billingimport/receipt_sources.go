@@ -4,11 +4,54 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-func validateReceiptSources(book billing.DeclaredBilling, history *reconcile.DeclaredHistory) error {
+// receiptRails binds the legacy receipt's bare subscription reference to one
+// declared subscription and therefore one PSP. A CCBill reference can also
+// match without its leading zeros when the declared snapshot is reconciled.
+func receiptRails(book billing.DeclaredBilling) (map[string]string, error) {
+	if len(book.Transactions) == 0 {
+		return nil, nil
+	}
+	type match struct {
+		rail string
+		n    int
+	}
+	const ccbill = string(billing.RailCCBill)
+	exact := make(map[string]match, len(book.Subscriptions))
+	ccbillRefs := map[string]int{}
+	for _, s := range book.Subscriptions {
+		ref := s.RailSubscriptionID
+		m := exact[ref]
+		m.rail, m.n = strings.ToLower(strings.TrimSpace(string(s.Rail))), m.n+1
+		exact[ref] = m
+		if m.rail == ccbill {
+			ccbillRefs[rails.SubscriptionKey(ccbill, ref)]++
+		}
+	}
+	out := make(map[string]string, len(book.Transactions))
+	for _, t := range book.Transactions {
+		ref := t.RailSubscriptionID
+		m, ok := exact[ref]
+		if !ok {
+			return nil, apperr.Invalidf("transaction %s names subscription %q, which this book does not declare: declare the subscription in the same book, or the charge as a transaction ref", t.TransactionID, ref).WithParam("transactions")
+		}
+		aliases := ccbillRefs[rails.SubscriptionKey(ccbill, ref)]
+		if m.rail == ccbill {
+			aliases-- // the exact match is already counted
+		}
+		if m.n > 1 || aliases > 0 {
+			return nil, apperr.Invalidf("transaction %s names subscription %q, which is ambiguous across this book. Submit its receipt in a book with only one matching subscription", t.TransactionID, ref).WithParam("transactions")
+		}
+		out[ref] = m.rail
+	}
+	return out, nil
+}
+
+func validateReceiptSources(book billing.DeclaredBilling, receiptRail map[string]string, history *reconcile.DeclaredHistory) error {
 	sources := map[string]bool{}
 	for _, s := range book.Subscriptions {
 		sources[s.SourceID] = true
@@ -26,17 +69,8 @@ func validateReceiptSources(book billing.DeclaredBilling, history *reconcile.Dec
 		if t.SourceID == "" && t.OriginalTransactionID == "" {
 			continue
 		}
-		var matches int
-		for _, s := range book.Subscriptions {
-			if s.RailSubscriptionID == t.RailSubscriptionID && s.Rail == "nmi" {
-				matches++
-			}
-			if s.RailSubscriptionID == t.RailSubscriptionID && s.Rail != "nmi" {
-				return apperr.Invalidf("named receipts and original transaction links require NMI")
-			}
-		}
-		if matches != 1 {
-			return apperr.Invalidf("receipt %s requires one unambiguous NMI subscription", t.TransactionID)
+		if receiptRail[t.RailSubscriptionID] != string(billing.RailNMI) {
+			return apperr.Invalidf("named receipts and original transaction links require NMI")
 		}
 		if t.SourceID != "" && t.Type == "refund" && t.Success && t.OriginalTransactionID == "" {
 			return apperr.Invalidf("named refund %s requires its original payment ID", t.TransactionID)

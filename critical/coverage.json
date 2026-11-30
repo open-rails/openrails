@@ -5153,6 +5153,11 @@
       "name": "A schedule the whole NMI roster omits ends only on its deletion tombstone; one NMI holds no record of keeps its claim and access, and the merchant is told"
     },
     {
+      "id": "OR-J55-S15",
+      "journey": "J55",
+      "name": "An ordinary historical receipt shared by subscriptions on different PSPs refuses the book before it writes and a uniquely scoped receipt records one payment through replay"
+    },
+    {
       "id": "OR-J55-S25",
       "journey": "J55",
       "name": "A legacy NMI book of members with cards, current and earlier schedules and charges known by id lands at a bounded number of database statements per row, the same for a batch twice the size, with every row, ref, unknown, end claim and paid-through claim the per-row import keeps"

@@ -3324,6 +3324,9 @@
     "OR-J55-S14": [
       "TestNMIRoster/OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found"
     ],
+    "OR-J55-S15": [
+      "TestImportEvidence/OR-J55-S15/a-receipt-shared-by-two-psps-is-refused-before-the-book-writes"
+    ],
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
     ],

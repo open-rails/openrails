@@ -120,6 +120,10 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		return res, err
 	}
 	opts.Book = book
+	railOf, err := receiptRails(book)
+	if err != nil {
+		return res, err
+	}
 	// The book's cancels and provider stops are its admitted effects.
 	effects := reconcile.NewDeclaredBook(opts.Admissions, opts.Actor, asOf)
 	release, err := reconcile.LockDeclaredBooks(ctx, database, merchantID)
@@ -309,19 +313,10 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		// id is evidence, never a payment. An approved one without an amount
 		// is read from the provider after the import, as is a transaction ref
 		// (one known only by its id and customer).
-		railOf := map[string]string{}
-		for _, s := range opts.Book.Subscriptions {
-			railOf[s.RailSubscriptionID] = strings.ToLower(strings.TrimSpace(string(s.Rail)))
-		}
 		txns := make([]reconcile.RemoteTransaction, 0, len(opts.Book.Transactions))
 		var unverified, attributed []DeclaredTransaction
 		invoiceSnapshots := map[string][]byte{}
 		for _, t := range opts.Book.Transactions {
-			// Nothing checks or records a charge of a subscription outside
-			// the book: it is refused, never dropped.
-			if _, declared := railOf[t.RailSubscriptionID]; !declared {
-				return apperr.Invalidf("transaction %s names subscription %q, which this book does not declare: declare the subscription in the same book, or the charge as a transaction ref", t.TransactionID, t.RailSubscriptionID).WithParam("transactions")
-			}
 			typ := reconcile.TransactionType(t.Type)
 			if t.Type == "" {
 				typ = reconcile.TransactionTypeSale
@@ -601,7 +596,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		res = Result{Reasons: map[string]string{}}
 		plans, historical = nil, nil
 		history = reconcile.NewDeclaredHistory()
-		if err := validateReceiptSources(opts.Book, history); err != nil {
+		if err := validateReceiptSources(opts.Book, railOf, history); err != nil {
 			return res, err
 		}
 		// A valid batch's currencies are opened before any of it posts; a

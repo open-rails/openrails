@@ -477,6 +477,52 @@ func TestImportEvidence(t *testing.T) {
 		require.Zero(t, auto, "nothing is refunded automatically")
 		require.NotZero(t, stops, "the member's Stripe subscription is stopped")
 	})
+	t.Run("OR-J55-S15/a-receipt-shared-by-two-psps-is-refused-before-the-book-writes", func(t *testing.T) {
+		a, p := newNMIWorld(t, func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["nmi-secondary"] = openrails.NMIPSP{GatewayID: "critical-secondary-gateway", Environment: billing.EnvironmentTest}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "receipt-scope", DisplayName: "Receipt scope"})
+		require.NoError(t, err)
+		priceAt := func(psp string) billing.PriceID {
+			price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{
+				ProductID: product.ID, Key: psp + "-weekly", PSP: psp, PlanID: "weekly", Currency: "USD",
+				UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(168),
+			})
+			require.NoError(t, err)
+			return price.ID
+		}
+		c := &claimWorld{a: a, p: p, now: a.clock.Now()}
+		start := c.now.Add(-60 * claimDay)
+		end := start.Add(7 * claimDay)
+		customers := []billing.CustomerID{billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())}
+		const transaction, schedule = "90012301", "fixture-shared-schedule"
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "original", Customer: customers[0], Price: priceAt("nmi"), Rail: "nmi", RailSubscriptionID: schedule,
+					StartedAt: start, PaidThrough: &end, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled}},
+				{SourceID: "other", Customer: customers[1], Price: priceAt("nmi-secondary"), Rail: "nmi", RailSubscriptionID: schedule,
+					PSP: billing.PSPRef{Key: "nmi-secondary"}, StartedAt: start, PaidThrough: &end, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled}},
+			},
+			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: schedule, TransactionID: transaction, Type: "sale",
+				Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start}},
+		}
+		_, err = a.alpha.ImportBilling(t.Context(), book)
+		require.ErrorContains(t, err, "ambiguous")
+		require.Zero(t, c.count(t, "subscriptions", "true"))
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
+
+		book.Subscriptions = book.Subscriptions[:1]
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.importBook(t, book)
+		require.Equal(t, 1, c.count(t, "subscriptions", "true"))
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", transaction))
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND customer_id = $3", transaction, customers[0].UUID()))
+	})
 }
 
 // catchUpErrors are the errors the PSP catch-up jobs recorded, for a failure
