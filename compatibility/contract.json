@@ -2094,6 +2094,7 @@
       "type PSPBinding struct {\n\tID        uuid.UUID `json:\"id\"`\n\tRail      string    `json:\"rail\"`\n\tAccountID string    `json:\"account_id\"`\n}",
       "type PSPHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
+      "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n}",
       "type ProviderReport struct {\n\tProvider Provider `json:\"provider\"`\n\tPspID    string   `json:\"psp_id,omitempty\"`\n\n\tDestructiveRunID     string           `json:\"destructive_run_id,omitempty\"`\n\tAborted              bool             `json:\"aborted,omitempty\"`\n\tError                string           `json:\"error,omitempty\"`\n\tCoverage             SnapshotCoverage `json:\"coverage\"`\n\tRemoteSubscriptions  int              `json:\"remote_subscriptions\"`\n\tRemoteTransactions   int              `json:\"remote_transactions\"`\n\tRemotePaymentMethods int              `json:\"remote_vault_entries\"`\n\tLocalSubscriptions   int              `json:\"local_subscriptions\"`\n\tFindingsByType       map[string]int   `json:\"findings_by_type,omitempty\"`\n\tFindingsBySeverity   map[string]int   `json:\"findings_by_severity,omitempty\"`\n\tNewFindings          int              `json:\"new_findings\"`\n\tUpdatedFindings      int              `json:\"updated_findings\"`\n\tRequiresReview       int              `json:\"requires_review\"`\n\tAdminRequired        int              `json:\"-\"`\n\tAutoResolved         int64            `json:\"auto_resolved\"`\n\tAutoFixed            int              `json:\"auto_fixed\"`\n\tApplySkipped         int              `json:\"apply_skipped,omitempty\"`\n\tWithheldChanges      int              `json:\"withheld_changes,omitempty\"`\n\tApplyErrors          []string         `json:\"apply_errors,omitempty\"`\n}",
       "type RemotePaymentMethod struct {\n\tRailCustomerRef string `json:\"customer_vault_id\"`\n\n\tRailMethodRef string `json:\"billing_id,omitempty\"`\n\n\tCardLast4  string          `json:\"card_last4,omitempty\"`\n\tCardExpiry string          `json:\"card_expiry,omitempty\"`\n\tEmail      string          `json:\"email,omitempty\"`\n\tRaw        json.RawMessage `json:\"raw,omitempty\"`\n}",
       "type RemoteSnapshot struct {\n\tBillsRecorded bool `json:\"-\"`\n\n\tReversalsOnly  bool                  `json:\"-\"`\n\tProvider       Provider              `json:\"provider\"`\n\tPspID          string                `json:\"psp_id,omitempty\"`\n\tFetchedAt      time.Time             `json:\"fetched_at\"`\n\tSubscriptions  []RemoteSubscription  `json:\"subscriptions\"`\n\tTransactions   []RemoteTransaction   `json:\"transactions\"`\n\tPaymentMethods []RemotePaymentMethod `json:\"vault_entries\"`\n\n\tDisputes     []json.RawMessage `json:\"-\"`\n\tCapabilities Capabilities      `json:\"capabilities\"`\n\tCoverage     SnapshotCoverage  `json:\"coverage\"`\n}",
@@ -5278,6 +5279,19 @@
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
       "v5": "github.com/jackc/pgx/v5"
+    },
+    "internal/reconcile/psp_transactions.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
     },
     "internal/reconcile/recommend/recommend.go": {
       "billing": "github.com/open-rails/openrails/billing",

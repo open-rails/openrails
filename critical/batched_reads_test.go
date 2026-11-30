@@ -285,3 +285,40 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
 }
+
+// Once a day each armed NMI PSP's new transactions are read forward from its
+// mark in date windows and recorded, writing nothing to NMI.
+func TestDailyTransactionsRead(t *testing.T) {
+	t.Run("OR-J60-S21/the-daily-read-records-a-renewal-nmi-took-since-the-last-read", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), c.liveBook(m, c.now.Add(2*claimDay)))
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		fleet := quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "psp_refresh_watermarks", "event_domain = 'transactions'") == 1
+		}, 2*time.Minute, 100*time.Millisecond, "the bootstrap marks where the daily read begins")
+
+		// NMI renews the member after the read began.
+		advanceTo(c.a.world, c.a.clock.Now().Add(2*time.Hour))
+		renewal := c.p.core.AddScheduleSale(m.schedule, c.a.clock.Now().Add(-time.Hour).Truncate(time.Second))
+		require.NoError(t, c.p.persist(t.Context()))
+		searches := len(c.p.core.Searches())
+		runRegistered(t, fleet, "openrails.psp_transactions", 1)
+		require.Eventually(t, func() bool {
+			return c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND amount = 10000000 AND status = 'succeeded'", renewal.TransactionID, id) == 1
+		}, time.Minute, 100*time.Millisecond, "the renewal is the member's payment, $10.00 exactly")
+
+		for _, form := range c.p.core.Searches()[searches:] {
+			require.Empty(t, form.Get("customer_vault_id"), "no vault is searched")
+			require.NotEmpty(t, form.Get("start_date"), "the read is a date window from its mark")
+		}
+		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+}

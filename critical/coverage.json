@@ -5556,6 +5556,11 @@
       "id": "OR-J60-S14",
       "journey": "J60",
       "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end; the read records NMI's terms, and a price they differ from raises catalog.price.mismatch for an operator (possible misconfiguration), one that agrees none"
+    },
+    {
+      "id": "OR-J60-S21",
+      "journey": "J60",
+      "name": "Once a day each armed NMI PSP's new transactions are read forward from its transactions mark in date windows and recorded through the history read's attachment rule, writing nothing to NMI"
     }
   ]
 }

@@ -20,6 +20,7 @@ migration 0017_returning_is_reactivation.up.sql sha256:63e048261cd3c247c2f1a23a3
 migration 0019_plan_move_reads.up.sql sha256:a7ea26d3bf0e087b0cb472a8f0588d67880c5a883e90f9a40474efcbf257fb3f
 migration 0020_provider_terms.up.sql sha256:d60f42c1188b442687ee3ef06bfa3cf5276fe95eca40c1e114323022c797614a
 migration 0021_psp_reads.up.sql sha256:03b7970fb3d46aa619c55b59922f341dcea60ca35dda67fea7bc085673dad77b
+migration 0024_psp_transactions_mark.up.sql sha256:487046cf25210b4115e7572268185dfce972d922772298614358027fa532ed10
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2898,7 +2899,7 @@ table billing.psp_refresh_watermarks
   column watermark_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text, 'history'::text, 'history_rows'::text])))
+  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text, 'history'::text, 'history_rows'::text, 'transactions'::text])))
   constraint psp_refresh_watermarks_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psp_refresh_watermarks_pkey PRIMARY KEY (merchant_id, psp_id, event_domain)
   constraint psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT

@@ -3573,6 +3573,9 @@
     ],
     "OR-J60-S14": [
       "TestBatchedProviderReads/OR-J60-S14/a-read-writes-mrr-history-at-what-the-provider-charged-and-flags-a-price-that-differs"
+    ],
+    "OR-J60-S21": [
+      "TestDailyTransactionsRead/OR-J60-S21/the-daily-read-records-a-renewal-nmi-took-since-the-last-read"
     ]
   }
 }
