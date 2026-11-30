@@ -2373,6 +2373,11 @@
       "name": "Units a settled refund gives back to an arrears customer's lot still expire at its lapse"
     },
     {
+      "id": "OR-J22-S58",
+      "journey": "J22",
+      "name": "A reinstatement posts the usage of the revoked time first, from the lots live then, as a revocation does: the reinstated lot funds none of it"
+    },
+    {
       "id": "OR-J26-S54",
       "journey": "J26",
       "name": "A running charge is billed through the bill date before any daily posting runs"

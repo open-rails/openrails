@@ -44,4 +44,26 @@ func TestCreditRevocation(t *testing.T) {
 		require.EqualValues(t, 1000, final.SpentAmount+final.RemainingAmount+final.RevokedAmount+final.ExpiredAmount)
 		balance(t, w.alpha, customer, 0, 0, 0)
 	})
+	t.Run("OR-J22-S58/a-reinstatement-posts-the-usage-of-the-revoked-time-first", func(t *testing.T) {
+		w := newWorld(t)
+		meterForCapture(t, w)
+		customer, grant := fundedCustomer(t, w)
+		_, err := w.alpha.RevokeCreditGrant(t.Context(), "", grant.ID, billing.RevokeCreditGrantParams{Reason: "grant under review"})
+		require.NoError(t, err)
+		// Usage while the lot is revoked is pending; the lot funded none of it.
+		spend(t, w.alpha, customer, "while-revoked", 300)
+		reinstated, err := w.alpha.ReinstateCreditGrant(t.Context(), "", grant.ID, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
+		require.NoError(t, err)
+		require.Zero(t, reinstated.SpentAmount, "the usage of the revoked time posted before the lot came back")
+		require.EqualValues(t, 1000, reinstated.RemainingAmount)
+		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.EqualValues(t, 300, b.OwedAmount, "the usage of the revoked time is owed, as a posting during the revocation leaves it")
+		require.EqualValues(t, 1000, b.BalanceAmount)
+		// A later posting finds nothing of it left to draw from the lot.
+		revoked, err := w.alpha.RevokeCreditGrant(t.Context(), "", grant.ID, billing.RevokeCreditGrantParams{Reason: "grant under review again"})
+		require.NoError(t, err)
+		require.Zero(t, revoked.SpentAmount)
+		require.EqualValues(t, 1000, revoked.RevokedAmount)
+	})
 }
