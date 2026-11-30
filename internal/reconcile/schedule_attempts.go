@@ -17,30 +17,31 @@ import (
 // recordScheduleAttempts records a provider schedule's own charges as rebill
 // attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
 // provider-owned one. The first charge at or after the paid period's end is
-// that cycle's rebill, later ones its retries. OpenRails' own retries share
-// these transaction ids and are recorded when they complete. The cycles it
-// records on drop what a host reported of them without NMI's id.
+// that cycle's rebill, later ones its retries; a cycle is its price's, never
+// the period's width, and without one only the first cycle is placed. An
+// attempt's amount and currency are the provider's (an accounting amount in
+// its own currency), unknown when it states none, its cycle then billing the
+// price. OpenRails' own retries
+// share these transaction ids and are recorded when they complete. The
+// cycles it records on drop what a host reported of them without NMI's id.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := attempts.OwnerOf(sub.CollectionPolicy)
 	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	due := sub.CurrentPeriodEndsAt.UTC()
-	// The cycle is the period's own, else (its start unknown) its price's.
-	var period time.Duration
-	months := 0
-	switch p := sub.Price; {
-	case sub.CurrentPeriodStartsAt != nil:
-		if !due.After(*sub.CurrentPeriodStartsAt) {
-			return nil
+	hours, months := 0, 0
+	var terms *attempts.CycleTerms
+	if p := sub.Price; p != nil {
+		switch {
+		case p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
+			months = *p.BillingIntervalMonths
+		case p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
+			hours = *p.BillingIntervalHours
 		}
-		period = due.Sub(sub.CurrentPeriodStartsAt.UTC())
-	case p != nil && p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
-		months = *p.BillingIntervalMonths
-	case p != nil && p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
-		period = time.Duration(*p.BillingIntervalHours) * time.Hour
-	default:
-		return nil
+		if amount, err := subscriptions.SeatAmount(p.Amount, sub.Quantity); err == nil {
+			terms = &attempts.CycleTerms{Amount: &amount, Currency: p.Currency}
+		}
 	}
 	cutoff := due.Add(-AlignmentSlack(sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt))
 	var charges []RemoteTransaction
@@ -53,16 +54,27 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	via := attempts.ObservedFrom(ctx, "pull")
 	var read []time.Time
 	for _, t := range charges {
-		currency := money.NormalizeCurrency(t.Currency)
-		if currency == "" && sub.Price != nil {
-			currency = money.NormalizeCurrency(sub.Price.Currency)
-		}
+		// The provider's billed currency, else the one its amount is
+		// accounted in (CCBill DataLink's USD).
+		currency, amount := money.NormalizeCurrency(t.Currency), int64(0)
 		if currency == "" {
-			continue
+			currency = money.NormalizeCurrency(t.AccountingCurrency)
 		}
-		amount, _ := t.nativeIn(currency)
-		if amount == 0 && sub.Price != nil && money.NormalizeCurrency(sub.Price.Currency) == currency {
-			amount = sub.Price.Amount
+		if currency != "" {
+			if n, err := t.nativeIn(currency); err == nil {
+				amount = n
+			} else {
+				currency = ""
+			}
+		}
+		// A charge of stated terms makes its cycle's; one stating none takes
+		// the price's.
+		var cycle *attempts.CycleTerms
+		if currency == "" {
+			if terms == nil {
+				continue // nothing denominates its cycle
+			}
+			cycle = terms
 		}
 		answer := t.Evidence("")
 		charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
@@ -74,7 +86,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			Kind: attempts.Rebill, Owner: owner, ProviderSchedule: true, ObservedVia: via,
 			Approved: t.Success, Answer: answer,
 			TransactionID: t.TransactionID, Amount: amount, Currency: currency, At: t.OccurredAt,
-			Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity}, PaymentMethodID: charged,
+			Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity, Terms: cycle}, PaymentMethodID: charged,
 		}
 		if owner == attempts.OwnerNMISchedule {
 			a.TokenType = charge.TokenTypePSPToken
@@ -86,11 +98,10 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			read = append(read, due)
 		}
 		if t.Success {
-			if months > 0 {
-				due = due.AddDate(0, months, 0)
-			} else {
-				due = due.Add(period)
+			if hours <= 0 && months <= 0 {
+				break // the next cycle's due date is unknown
 			}
+			due = addCycle(due, hours, months)
 		}
 	}
 	if len(read) == 0 {

@@ -123,10 +123,15 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	} else if err != nil && !db.IsNotFound(err) {
 		return History{}, err
 	}
-	kind := "renewal"
-	// A receipt is the initial bill only on a recorded start's day.
-	if sub.StartedAt != nil && at.Truncate(24*time.Hour).Equal(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
+	// A receipt is the initial bill only on a recorded start's day. Of an
+	// unknown start, one on or before the earliest evidence it had begun may
+	// be the initial: its kind is unknown.
+	kind, day := "renewal", at.Truncate(24*time.Hour)
+	switch {
+	case sub.StartedAt != nil && day.Equal(sub.StartedAt.UTC().Truncate(24*time.Hour)):
 		kind = "initial"
+	case sub.StartedAt == nil && (sub.FirstSeenAt == nil || !day.After(sub.FirstSeenAt.UTC().Truncate(24*time.Hour))):
+		kind = KindUnknown
 	}
 	seats := int64(1)
 	if sub.Quantity != nil && *sub.Quantity > 0 {

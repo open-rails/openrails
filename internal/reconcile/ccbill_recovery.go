@@ -330,13 +330,11 @@ func applyCCBillStatus(ctx context.Context, d *db.DB, r gen.ListCCBillUnknownsRo
 	return recoverCCBillEndReason(ctx, d.Gen(ctx), r.ID, kind, canceledOn, note)
 }
 
-// ccbillStatusReason is the end reason a status read states: on an inactive
-// subscription a chargeback CCBill issued, else the member's cancel as
-// ccbillStatusMemberCancel reads it. Anything else states no reason.
+// ccbillStatusReason is the end reason a status read states: the member's
+// cancel as ccbillStatusMemberCancel reads it. Its chargeback count dates no
+// chargeback, so it states none: DataLink's dated row may. Anything else
+// states no reason.
 func ccbillStatusReason(status ccbill.SubscriptionStatusResult) (models.CancelType, *time.Time, string, bool) {
-	if n, ok := status.Count(ccbill.StatusChargebacks); ok && n > 0 && status.RawStatus == "0" {
-		return models.CancelTypeChargeback, nil, "CCBill's status read records a chargeback", true
-	}
 	on, member := ccbillStatusMemberCancel(status)
 	if !member {
 		return "", nil, "", false
@@ -374,7 +372,8 @@ var CCBillHistoryTypes = []ccbill.DataLinkTxnType{ccbill.DataLinkTxnNew, ccbill.
 // ApplyCCBillHistory fills in what one day of DataLink's history states of
 // the PSP's subscriptions whose source left a fact unknown: a signup its start
 // and, by its terms, its price; a rebill, by its amount, its price; a
-// chargeback, or a cancel dated before its expiry, its end's reason.
+// chargeback dated within its last paid period, or a cancel dated before its
+// expiry, its end's reason.
 func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
 	byKey := map[string][]ccbill.DataLinkExportRow{}
 	var keys []string
@@ -447,14 +446,18 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 				return err
 			}
 		case ccbill.DataLinkTxnChargeback:
-			if !endedUnknown(sub) {
+			// A chargeback ended it only when dated within its last paid
+			// period: an earlier one's member renewed after it.
+			at, err := ccbill.ParseTime(row.Timestamp())
+			if err != nil || !endedUnknown(sub) {
 				continue
 			}
-			var on *time.Time
-			if at, err := ccbill.ParseTime(row.Timestamp()); err == nil {
-				on = &at
+			if within, err := inLastPaidPeriod(ctx, d, sub, at); err != nil {
+				return err
+			} else if !within {
+				continue
 			}
-			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, on, "CCBill's DataLink lists a chargeback"); err != nil {
+			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly)); err != nil {
 				return err
 			}
 		case ccbill.DataLinkTxnCancellation, ccbill.DataLinkTxnExpire:
@@ -469,6 +472,33 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 		}
 	}
 	return nil
+}
+
+// inLastPaidPeriod reports whether at falls within the subscription's last
+// paid period, to a day past its end: from its recorded period start, else a
+// cycle of its price before the end, else the day before the end (within any
+// period). Without an end it is not.
+func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (bool, error) {
+	end := sub.EndedAt
+	if end == nil {
+		end = sub.CurrentPeriodEndsAt
+	}
+	if end == nil {
+		return false, nil
+	}
+	start := end.Add(-claimSlack)
+	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodStartsAt.Before(*end) {
+		start = *sub.CurrentPeriodStartsAt
+	} else if sub.PriceID != uuid.Nil {
+		hours, months, err := cycleOf(ctx, d, sub)
+		if err != nil {
+			return false, err
+		}
+		if hours > 0 || months > 0 {
+			start = addCycle(end.UTC(), -hours, -months)
+		}
+	}
+	return !at.Before(start) && !at.After(end.Add(claimSlack)), nil
 }
 
 func endedUnknown(sub *models.Subscription) bool {

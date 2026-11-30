@@ -260,10 +260,52 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A level says how it moved from the business, against the period before.
+  // A change reads as one line: how far and from what, when; never a bare
+  // amount beside a percentage. A level compares with a range ago, a flow
+  // with the window before.
+  const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
+  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).not.toContainText("vs ")
+  const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
+  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
+  await expect(joined).not.toContainText(/^[+−]\d/)
+  // The sparkline is a shape: nothing follows the pointer over it.
+  const newTile = page.locator('[data-widget="kpi-new-customers"]')
+  const line = (await newTile.locator("[data-sparkline]").boundingBox())!
+  await page.mouse.move(line.x + line.width / 2, line.y + line.height / 2)
+  await expect(newTile.locator(".recharts-active-dot")).toHaveCount(0)
+  // A tile opens large by click or keyboard: each day with axes and a
+  // tooltip of its date and value, the figure and its change above.
+  await newTile.locator("[data-expand]").focus()
+  await page.keyboard.press("Enter")
+  const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
+  await expect(expanded).toBeVisible()
+  await expect(expanded.getByRole("heading")).toHaveText("New customers")
+  await expect(expanded.locator("[data-change]")).toContainText(
+    "in the previous 30 days"
+  )
+  const chart = expanded.locator("[data-expanded-chart]")
   await expect(
-    page.locator('[data-widget="kpi-mrr"] [data-change]')
-  ).toContainText("vs previous period")
+    chart.locator(".recharts-xAxis .recharts-cartesian-axis-tick")
+  ).not.toHaveCount(0)
+  await expect(
+    chart.locator(".recharts-yAxis .recharts-cartesian-axis-tick")
+  ).not.toHaveCount(0)
+  const box = (await chart.locator(".recharts-surface").boundingBox())!
+  await page.mouse.move(box.x + box.width - 24, box.y + box.height / 2)
+  await expect(chart.locator(".recharts-tooltip-wrapper")).toContainText(
+    /\w{3} \d{1,2}/
+  )
+  await page.keyboard.press("Escape")
+  await expect(expanded).toHaveCount(0)
+  await page.locator('[data-widget="kpi-mrr"] [data-expand]').click()
+  // A level draws a line (flat when it held: no box to be visible in).
+  await expect(
+    page.locator(
+      '[data-expanded-widget="kpi-mrr"] [data-expanded-chart] .recharts-line'
+    )
+  ).toHaveCount(1)
+  await page.keyboard.press("Escape")
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
@@ -657,13 +699,9 @@ async function idle(page: Page) {
   const seen = { inflight: 0, metrics: 0, bell: 0 }
   page.on("request", (request) => {
     seen.inflight++
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === "/v1/metrics/query"
-    ) {
-      seen.metrics++
-      if (request.postData()?.includes('"finding_status"')) seen.bell++
-    }
+    const reads = metricsReads(request)
+    seen.metrics += reads.length
+    if (reads.some((body) => body.includes('"finding_status"'))) seen.bell++
   })
   const done = () => seen.inflight--
   page.on("requestfinished", done)
@@ -781,6 +819,23 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   await expect(note).toContainText("Out of date: nmi")
 })
 
+// metricsReads are the metrics queries a request asks: a query's body, or
+// each query of a batch.
+function metricsReads(request: {
+  method(): string
+  url(): string
+  postData(): string | null
+}): string[] {
+  if (request.method() !== "POST") return []
+  const path = new URL(request.url()).pathname
+  if (path === "/v1/metrics/query") return [request.postData() ?? ""]
+  if (path !== "/v1/metrics/batch") return []
+  const batch = JSON.parse(request.postData() ?? "{}") as {
+    queries?: { query: unknown }[]
+  }
+  return (batch.queries ?? []).map((q) => JSON.stringify(q.query))
+}
+
 // shape is a metrics read without the currency it names, its keys in order:
 // one figure, whatever currency it is read in.
 function shape(body: string): string {
@@ -802,35 +857,43 @@ function shape(body: string): string {
   return JSON.stringify(sorted(query))
 }
 
+// The overview asks its figures in one request: the page and every
+// widget's reads, each answered on its own line as it is computed.
+test("console-dashboard-loads-in-one-request", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "POST" && path.startsWith("/v1/metrics/"))
+      asked.push(path)
+  })
+  await open(page, "/")
+  await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
+  await expect(
+    page.locator('[data-widget] [data-slot="skeleton"]')
+  ).toHaveCount(0)
+  await page.waitForLoadState("networkidle")
+  expect(asked, "the overview's metrics requests").toEqual([
+    "/v1/metrics/batch",
+  ])
+})
+
 test("console-dashboard-reads-each-figure-once", async ({ page }) => {
   test.setTimeout(120_000)
   const watch = await idle(page)
   // Each metrics read sent, and whether OpenRails failed it: a retry of a
-  // failed read is the same read.
+  // failed read is the same read. The page settles its currency on the
+  // server, in the batch its widgets read in, so none waits for it.
   const sent: { body: string; failed: boolean }[] = []
-  const reads = new Map<object, { body: string; failed: boolean }>()
-  const metrics = (request: { method(): string; url(): string }) =>
-    request.method() === "POST" &&
-    new URL(request.url()).pathname === "/v1/metrics/query"
+  const reads = new Map<object, { body: string; failed: boolean }[]>()
   page.on("request", (request) => {
-    if (!metrics(request)) return
-    const read = { body: request.postData() ?? "", failed: false }
-    reads.set(request, read)
-    sent.push(read)
+    const asked = metricsReads(request).map((body) => ({ body, failed: false }))
+    if (!asked.length) return
+    reads.set(request, asked)
+    sent.push(...asked)
   })
   page.on("response", (response) => {
-    const read = reads.get(response.request())
-    if (read && response.status() >= 500) read.failed = true
-  })
-  // The currencies with activity answer a second late, as over a slow
-  // network: the tiles are on the page before the page knows its currency.
-  await page.route("**/v1/metrics/query", async (route) => {
-    const by = (
-      JSON.parse(route.request().postData() ?? "{}") as { by?: string[] }
-    ).by
-    if (by?.length === 1 && by[0] === "currency")
-      await new Promise((resolve) => setTimeout(resolve, 1_000))
-    await route.continue()
+    for (const read of reads.get(response.request()) ?? [])
+      if (response.status() >= 500) read.failed = true
   })
   await open(page, "/")
   await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()

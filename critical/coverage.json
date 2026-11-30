@@ -1805,7 +1805,7 @@
     {
       "id": "OR-J38-S16",
       "journey": "J38",
-      "name": "An NMI schedule paused long ago lands canceled where its paid time ended, not at the import"
+      "name": "A paused NMI schedule lands live, paid through its next billing date, with no end or churn: NMI may resume it and a read of it decides"
     },
     {
       "id": "OR-J38-S17",
@@ -1815,7 +1815,7 @@
     {
       "id": "OR-J38-S18",
       "journey": "J38",
-      "name": "A deleted NMI schedule is inferred from its recurring sales: ended only, marked inferred, priced by the one provider price they match, its sales its payments; a run no price matches stays history"
+      "name": "A deleted NMI schedule is inferred from its recurring sales, ended with its start and end unknown (bounded by its first and last sale), marked inferred, priced by the one provider price they match, its sales its payments and no MRR; a run no price matches stays history"
     },
     {
       "id": "OR-J38-S42",
@@ -1925,7 +1925,7 @@
     {
       "id": "OR-J38-S21",
       "journey": "J38",
-      "name": "A pull after a host's legacy book corrects price, schedule and start; ending access waits for a person"
+      "name": "A pull after a host's legacy book corrects price and schedule, never the start the book recorded; ending access waits for a person"
     },
     {
       "id": "OR-J38-S22",
@@ -3525,7 +3525,7 @@
     {
       "id": "OR-J53-S19",
       "journey": "J53",
-      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision and the second from the import until they end, and cancel decisions count the two, not the undated end"
+      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision and the second from the import until they end, and cancel decisions count only the dated one"
     },
     {
       "id": "OR-J53-S20",
@@ -3561,6 +3561,11 @@
       "id": "OR-J53-S26",
       "journey": "J53",
       "name": "Six legacy CCBill members and no renewal outcome known: two renew in the next 30 days, one's cancel ends her in them, and in the three months before one canceled, one was lost to a failed payment and one ended on a cancel decided before them: expected_rebill_rate is null, the cancel and involuntary rates are one of the five not already scheduled, and expected_renewal_revenue is what is due less the scheduled end less those rates applied to each renewal, read the same by the overview"
+    },
+    {
+      "id": "OR-J53-S27",
+      "journey": "J53",
+      "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due counts the first; undated_renewals names the three by the PSP whose read would date them, and the forecast counts their MRR over the window (estimated_renewals_due), never a guessed date"
     },
     {
       "id": "OR-J43-S01",
@@ -5048,6 +5053,11 @@
       "name": "An idle dashboard makes no metrics read, no React commit and no chart change for over a minute while OpenRails' clock moves (a current PSP is known through each read's instant); back on the page every widget reads again and, its figures the same, no chart is drawn again, the note beside the range still naming the PSP out of date"
     },
     {
+      "id": "OR-J42-S50",
+      "journey": "J42",
+      "name": "The dashboard's first load reads each figure once: the page's currency is settled on the server in the batch its widgets read in, so no widget reads without it and again with it, and the layout is read once"
+    },
+    {
       "id": "OR-J42-S51",
       "journey": "J42",
       "name": "A metrics read compiles nothing: on connections where PostgreSQL JIT-compiles every plan, the cohort retention read runs without JIT as the metrics service runs it, while the same statement on its own is compiled"
@@ -5056,6 +5066,11 @@
       "id": "OR-J42-S52",
       "journey": "J42",
       "name": "A page's metrics queries in one batch (POST /v1/metrics/batch): the page's settlement comes first, its range's currencies the most cash first and the one applied; each query is answered on its own line as the same query alone answers, the page's currency applied where its measures take one; a query asked twice is answered twice, an invalid one refused on its own line"
+    },
+    {
+      "id": "OR-J42-S53",
+      "journey": "J42",
+      "name": "The console's overview asks its figures in one request: the page and every widget's reads go in one POST /v1/metrics/batch, answered line by line, and no figure is asked on its own"
     },
     {
       "id": "OR-J38-S50",
@@ -5130,7 +5145,7 @@
     {
       "id": "OR-J55-S09",
       "journey": "J55",
-      "name": "An ended subscription its source names without a start or an end lands canceled with both unknown, adds no MRR or churn and grants nothing; NMI's record dates its start and its end (its last approved charge's cycle), and its MRR history is written then"
+      "name": "An ended subscription its source names without a start or an end lands canceled with both unknown, adds no MRR or churn and grants nothing; NMI's record dates its start, never its end (it records none of a deleted schedule)"
     },
     {
       "id": "OR-J55-S10",
@@ -5245,7 +5260,7 @@
     {
       "id": "OR-J57-S01",
       "journey": "J57",
-      "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known and the expected renewal revenue is too; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"
+      "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known, the renewal itself undated until NMI is read; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"
     },
     {
       "id": "OR-J57-S02",
@@ -5255,7 +5270,7 @@
     {
       "id": "OR-J57-S03",
       "journey": "J57",
-      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary"
+      "name": "An imported end of unknown reason stays unknown whatever declines legacy reported: only a provider's read or a source records a reason"
     },
     {
       "id": "OR-J58-S01",
@@ -5280,7 +5295,7 @@
     {
       "id": "OR-J58-S05",
       "journey": "J58",
-      "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end, until NMI's record dates it and the churn lands then"
+      "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end; NMI's later charge raises that bound and dates no end, which waits for a later book"
     },
     {
       "id": "OR-J58-S06",
@@ -5316,6 +5331,126 @@
       "id": "OR-J57-S07",
       "journey": "J57",
       "name": "A charge a book declares on a subscription with no price or terms names its currency: beside the attempts legacy logged, the same charge reported again counts once and the renewal is recovered, with no payment or ledger entry"
+    },
+    {
+      "id": "OR-J59-S01",
+      "journey": "J59",
+      "name": "A later book's dated end of a subscription an earlier book held live churns at that end, of the reason the book records, and its cancel is decided when the book says, never at the book's as_of"
+    },
+    {
+      "id": "OR-J59-S02",
+      "journey": "J59",
+      "name": "A later book's undated end adds no churn and no MRR (the subscription's history is a first import's of an undated end), and its cancel decision is undated, known by the book's as_of"
+    },
+    {
+      "id": "OR-J59-S03",
+      "journey": "J59",
+      "name": "An imported cancel at period end whose decision date the source did not record is undated (decided_at NULL, first_seen_at the as_of) and counts in no range's cancellations"
+    },
+    {
+      "id": "OR-J59-S04",
+      "journey": "J59",
+      "name": "A live schedule's terms are derived from the book only on an approved charge on its billing day; a charge mid-cycle anchors nothing and the schedule stays unresolved"
+    },
+    {
+      "id": "OR-J59-S05",
+      "journey": "J59",
+      "name": "The book's first sale of an NMI schedule is its dunning anchor at once only on the recorded start's day; any other is cited only once NMI confirms it stored the card, and a renewal NMI's engine made never is"
+    },
+    {
+      "id": "OR-J59-S06",
+      "journey": "J59",
+      "name": "An imported recurring mandate records no consent date: no source recorded when the customer gave it"
+    },
+    {
+      "id": "OR-J59-S07",
+      "journey": "J59",
+      "name": "A declared transaction that names no type refuses the book: its kind is never assumed a sale"
+    },
+    {
+      "id": "OR-J59-S08",
+      "journey": "J59",
+      "name": "An imported subscription's MRR history values each receipt at what it paid, not its price today: it begins at the lower amount and expands when it first paid more"
+    },
+    {
+      "id": "OR-J59-S09",
+      "journey": "J59",
+      "name": "Of a subscription whose start is unknown, a receipt on or before its earliest evidence is of unknown kind (no attempt kind, no bill kind); a later one is a renewal"
+    },
+    {
+      "id": "OR-J59-S10",
+      "journey": "J59",
+      "name": "NRR and GRR lose at most what a base customer held at the period's start when an opening raised its MRR in the period: neither goes below zero"
+    },
+    {
+      "id": "OR-J59-S11",
+      "journey": "J59",
+      "name": "A card expiring before a renewal its source only claims (an unverified provider-run subscription's paid-through) puts nothing at risk: no card_expiring, member unconfirmed, not at_risk"
+    },
+    {
+      "id": "OR-J60-S01",
+      "journey": "J60",
+      "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"
+    },
+    {
+      "id": "OR-J60-S02",
+      "journey": "J60",
+      "name": "A schedule whose whole NMI record holds no approved charge corrects nothing: no paid-through is made up, the claim and its access stand and the finding says NMI records no payment"
+    },
+    {
+      "id": "OR-J60-S03",
+      "journey": "J60",
+      "name": "A claimed end NMI charged after, on a schedule its record shows deleted, is not made live on a computed period: it stays ended at its own end and the finding says so"
+    },
+    {
+      "id": "OR-J60-S04",
+      "journey": "J60",
+      "name": "NMI's schedule start after an earlier sale of its customer is not the subscription's start: the start stays unknown, the bound moves to it, the opening with it, and the finding names the earlier sale"
+    },
+    {
+      "id": "OR-J60-S05",
+      "journey": "J60",
+      "name": "A deleted NMI schedule's declined month splits no inferred run, the inferred schedule's end stays of unknown reason, and a vault NMI lists a live schedule on infers no twin of it"
+    },
+    {
+      "id": "OR-J60-S06",
+      "journey": "J60",
+      "name": "An ended Stripe subscription none of whose charges the history read holds ends undated, bounded by its last evidence, never at its start"
+    },
+    {
+      "id": "OR-J60-S07",
+      "journey": "J60",
+      "name": "A CCBill member's accepted schedule bills every day count CCBill states, never the matched price's interval"
+    },
+    {
+      "id": "OR-J60-S08",
+      "journey": "J60",
+      "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
+    },
+    {
+      "id": "OR-J57-S08",
+      "journey": "J57",
+      "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
+    },
+    {
+      "id": "OR-J60-S09",
+      "journey": "J60",
+      "name": "Reconcile's create-subscription takes Stripe's start for a subscription Stripe began months before, never its current period's start"
+    },
+    {
+      "id": "OR-J60-S10",
+      "journey": "J60",
+      "name": "A resume of a subscription whose period start no source recorded leaves it unknown, never the instant of the resume"
+    },
+    {
+      "id": "OR-J60-S11",
+      "journey": "J60",
+      "name": "CCBill's RenewalFailure states no amount or currency: the decline's attempt records none, never the price's, and its cycle bills the price"
+    },
+    {
+      "id": "OR-J60-S12",
+      "journey": "J60",
+      "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
     }
   ]
 }

@@ -786,7 +786,7 @@ type BillingInvoice struct {
 	NextCollectionAttemptAt *time.Time
 	// Frozen collection authority: engine, NMI schedule with existing OpenRails dunning, or provider billing. A provider bill is never a generic local charge command.
 	CollectionOwner string
-	// Initial observed enrollment, renewal, or a separate adjustment bill. Provider bills use scoped provider identity rather than period timestamps as document identity.
+	// Initial observed enrollment, renewal, or a separate adjustment bill; NULL on a provider receipt of a subscription whose start no source recorded, on or before its earliest evidence (it may be the initial). Provider bills use scoped provider identity rather than period timestamps as document identity.
 	SubscriptionBillKind *string
 	// sha256 of a customer invoice's lines (prices, quantities, amounts), which POST /v1/me/invoices finds its open invoice by. NULL on a cart's invoice and every other origin.
 	LinesDigest []byte
@@ -1102,8 +1102,8 @@ type BillingMandate struct {
 	TransactionLinkID *string
 	// The payment attempt of the storing transaction, while it is retained.
 	StoringAttemptID *uuid.UUID
-	// When the customer gave the consent.
-	AcceptedAt time.Time
+	// When the customer gave the consent; NULL when no source recorded it (an imported agreement).
+	AcceptedAt *time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
@@ -2149,6 +2149,15 @@ type BillingReconciliationState struct {
 	UpdatedAt       time.Time
 }
 
+// A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
+type BillingRenewalDecline struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PeriodEndsAt   time.Time
+	DeclinedAt     time.Time
+	SettledAt      *time.Time
+}
+
 // A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.
 type BillingReportedAttempt struct {
 	ID         uuid.UUID
@@ -2456,14 +2465,17 @@ type BillingSubscriptionBillingChange struct {
 	OperationID          *uuid.UUID
 }
 
-// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
+// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CancelType     *string
-	DecidedAt      time.Time
-	ReversedAt     *time.Time
+	// When the cancel was decided; NULL when no source recorded it (first_seen_at then bounds it). Counted in the cancellations of a range only when dated.
+	DecidedAt  *time.Time
+	ReversedAt *time.Time
+	// Set exactly when decided_at is NULL: the earliest evidence that the cancel had been decided (the as_of of the import that recorded it). Readers of whether it was decided by an instant take COALESCE(decided_at, first_seen_at).
+	FirstSeenAt *time.Time
 }
 
 // A source's claim that a subscription ended while its provider schedule may still bill, or for a reason it did not record: an import's terminal fact, never a provider's word. A read of the provider settles it and deletes the row: approved charges after the claimed end make the subscription live again with a finding; a schedule with no approved charge a dunning window past the claimed end becomes a proposal to delete it; a schedule the provider no longer holds needs nothing. An unknown reason takes the provider's evidence: declines before the end are a failed payment.

@@ -252,12 +252,14 @@ func TestUnknownStarts(t *testing.T) {
 		require.Equal(t, []string{"opening"}, kindsOf(c.movementKinds(t, m.customer)), "nothing is restated")
 	})
 
-	t.Run("OR-J58-S05/an-undated-end-is-stored-unknown-and-churns-when-nmi-dates-it", func(t *testing.T) {
+	t.Run("OR-J58-S05/an-undated-end-is-stored-unknown-and-nmis-later-charge-raises-its-bound-not-its-end", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-120 * claimDay)
 		m := c.schedule(t, start, start.Add(7*claimDay))
 		first := c.p.core.AddScheduleSale(m.schedule, start)
 		last := c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
+		// NMI charged it once more than legacy logged.
+		later := c.p.core.AddScheduleSale(m.schedule, start.Add(14*claimDay))
 		c.p.core.DeleteSchedule(m.schedule)
 		// Legacy logged the member's two charges, not when the subscription
 		// began or ended.
@@ -282,16 +284,14 @@ func TestUnknownStarts(t *testing.T) {
 
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.import_recovery")
-		end := last.At.Add(7 * claimDay)
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "id = $2 AND ended_at IS NOT NULL AND last_seen_at IS NULL", id) == 1
-		}, 20*time.Second, 20*time.Millisecond, "NMI dates the end; the bound goes with the unknown")
-		dated := onlySubscription(t, c.a.alpha, m.customer)
-		require.NotNil(t, dated.EndedAt)
-		require.WithinDuration(t, end, *dated.EndedAt, time.Second, "it ended with the cycle its last approved charge paid")
-		kinds := c.movementKinds(t, m.customer)
-		require.Contains(t, kinds, "churn")
-		require.WithinDuration(t, end, kinds["churn"], time.Second, "the churn lands at the dated end")
+			return c.count(t, "subscriptions", "id = $2 AND started_at IS NOT NULL", id) == 1
+		}, 20*time.Second, 20*time.Millisecond, "NMI's record is read")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND ended_at IS NULL AND last_seen_at"+near, id, later.At),
+			"NMI records its last charge, not when the schedule ended: the bound rises, the end stays unknown")
+		require.Nil(t, wire(t, onlySubscription(t, c.a.alpha, m.customer), "ended_at"))
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "still no MRR and no churn")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NULL"), "its end waits for a later book")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 	})
 	t.Run("OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements", func(t *testing.T) {

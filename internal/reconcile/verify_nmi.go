@@ -166,7 +166,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	// whose claim stands is decided as claimed, and adopts nothing. A
 	// refuted claim's correction ends access: it passes the pass's cancel
 	// gate with the pass's cancels.
-	refuted, errs := planPaidThroughClaims(ctx, database, provider, subs, snaps, now)
+	refuted, errs := planPaidThroughClaims(ctx, database, provider, subs, snaps, now, nmiClient)
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
 	cancels := len(refuted)
 	for _, sub := range subs {

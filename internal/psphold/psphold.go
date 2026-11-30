@@ -78,8 +78,11 @@ func Missing(merchantID, pspID uuid.UUID, key, rail, secret string) *Held {
 	return &Held{MerchantID: merchantID, PSPID: pspID, Key: key, Rail: rail, State: CredentialsMissing, Detail: secret}
 }
 
-// held is each PSP this process last noted held.
+// held is each merchant's PSP this process last noted held: a PSP id is
+// unique only within its merchant.
 var held sync.Map
+
+type heldKey struct{ merchant, psp uuid.UUID }
 
 // Note records h and logs it once per PSP and state, again when its state or
 // detail changes.
@@ -87,7 +90,7 @@ func Note(ctx context.Context, log *slog.Logger, h *Held) {
 	if h == nil {
 		return
 	}
-	prev, ok := held.Swap(h.PSPID, *h)
+	prev, ok := held.Swap(heldKey{h.MerchantID, h.PSPID}, *h)
 	if ok && prev.(Held).State == h.State && prev.(Held).Detail == h.Detail {
 		return
 	}
@@ -98,9 +101,10 @@ func Note(ctx context.Context, log *slog.Logger, h *Held) {
 	log.WarnContext(ctx, msg, "merchant_id", h.MerchantID, "psp_id", h.PSPID, "psp", h.Key, "rail", h.Rail, "detail", h.Detail)
 }
 
-// Clear records psp usable again, logging once when it was held.
-func Clear(ctx context.Context, log *slog.Logger, psp uuid.UUID) {
-	if prev, ok := held.LoadAndDelete(psp); ok {
+// Clear records the merchant's psp usable again, logging once when it was
+// held.
+func Clear(ctx context.Context, log *slog.Logger, merchant, psp uuid.UUID) {
+	if prev, ok := held.LoadAndDelete(heldKey{merchant, psp}); ok {
 		h := prev.(Held)
 		log.InfoContext(ctx, "PSP no longer held", "merchant_id", h.MerchantID, "psp_id", h.PSPID, "psp", h.Key, "rail", h.Rail)
 	}

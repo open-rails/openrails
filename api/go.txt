@@ -871,6 +871,7 @@ pkg openrails/billing, const MRRRiskCardExpiring MRRRiskReason = "card_expiring"
 pkg openrails/billing, const MRRRiskDelinquent MRRRiskReason = "delinquent"
 pkg openrails/billing, const MRRRiskNeedsPaymentMethod MRRRiskReason = "needs_payment_method"
 pkg openrails/billing, const MRRRiskPastDue MRRRiskReason = "past_due"
+pkg openrails/billing, const MRRRiskRenewalDeclined MRRRiskReason = "renewal_declined"
 pkg openrails/billing, const MRRRiskUnverified MRRRiskReason = "unverified"
 pkg openrails/billing, const MandateActive MandateStatus = "active"
 pkg openrails/billing, const MandateCardOnFile MandateKind = "card_on_file"
@@ -1508,7 +1509,7 @@ pkg openrails/billing, type AdmitParams struct, Source string `json:"source,omit
 pkg openrails/billing, type AdmitParams struct, TrustLevel string `json:"trust_level,omitempty"`
 pkg openrails/billing, type AdmitParams struct, Usage *UsageEstimate `json:"usage,omitempty"`
 pkg openrails/billing, type Agreement struct
-pkg openrails/billing, type Agreement struct, AcceptedAt time.Time `json:"accepted_at"`
+pkg openrails/billing, type Agreement struct, AcceptedAt *time.Time `json:"accepted_at"`
 pkg openrails/billing, type Agreement struct, Card *CardDetails `json:"card"`
 pkg openrails/billing, type Agreement struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Agreement struct, EndedAt *time.Time `json:"ended_at"`
@@ -2237,7 +2238,7 @@ pkg openrails/billing, type DeclaredTransaction struct, SourceID string `json:"s
 pkg openrails/billing, type DeclaredTransaction struct, StripeInvoice *DeclaredStripeInvoice `json:"stripe_invoice,omitempty"`
 pkg openrails/billing, type DeclaredTransaction struct, Success bool `json:"success"`
 pkg openrails/billing, type DeclaredTransaction struct, TransactionID string `json:"transaction_id"`
-pkg openrails/billing, type DeclaredTransaction struct, Type string `json:"type,omitempty"`
+pkg openrails/billing, type DeclaredTransaction struct, Type string `json:"type"`
 pkg openrails/billing, type DeclaredTransactionRef struct
 pkg openrails/billing, type DeclaredTransactionRef struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredTransactionRef struct, PSP PSPRef `json:"psp,omitzero"`
@@ -2906,7 +2907,7 @@ pkg openrails/billing, type MRRRisk struct, Reasons []MRRRiskReason `json:"reaso
 pkg openrails/billing, type MRRRisk struct, Since time.Time `json:"since"`
 pkg openrails/billing, type MRRRiskReason string
 pkg openrails/billing, type Mandate struct
-pkg openrails/billing, type Mandate struct, AcceptedAt time.Time `json:"accepted_at"`
+pkg openrails/billing, type Mandate struct, AcceptedAt *time.Time `json:"accepted_at"`
 pkg openrails/billing, type Mandate struct, CardBrand *string `json:"card_brand"`
 pkg openrails/billing, type Mandate struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Mandate struct, Currency *catalog.Currency `json:"currency"`
@@ -3236,6 +3237,8 @@ pkg openrails/billing, type MetricsPageAnswer struct
 pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
 pkg openrails/billing, type MetricsPageAnswer struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MetricsPageAnswer struct, Freshness []PSPKnownThrough `json:"freshness"`
+pkg openrails/billing, type MetricsPageAnswer struct, Range MetricsResultRange `json:"range"`
+pkg openrails/billing, type MetricsPageAnswer struct, Timezone string `json:"timezone"`
 pkg openrails/billing, type MetricsRange struct
 pkg openrails/billing, type MetricsRange struct, From string `json:"from,omitempty"`
 pkg openrails/billing, type MetricsRange struct, Last string `json:"last,omitempty"`

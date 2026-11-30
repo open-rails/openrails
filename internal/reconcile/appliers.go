@@ -195,6 +195,9 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if err != nil {
 		return MaterializeResult{}, err
 	}
+	if a.StartedAt == nil && a.FirstSeenAt == nil {
+		return MaterializeResult{}, errors.New("a subscription of unknown start needs the evidence that bounds it: read it again")
+	}
 	rows, err := w.DB.Gen(ctx).ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
 		MerchantID:         tid.UUID(),
 		Status:             string(a.Status),
@@ -203,6 +206,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		PeriodStartsAt:     a.PeriodStartsAt,
 		PeriodEndsAt:       a.PeriodEndsAt,
 		StartedAt:          a.StartedAt,
+		FirstSeenAt:        a.FirstSeenAt,
 		CustomerID:         a.CustomerID,
 		PriceID:            a.PriceID,
 		Rails:              localRailNames(a.Provider),
@@ -218,22 +222,10 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 
 	// Explicit access is independent of billing; a provider DEFAULT requires
 	// this observed service period's verified end and never means indefinite.
+	// A period of unknown start is held from now, its end the provider's.
 	now := w.now()
-	start := now
-	if a.StartedAt != nil {
-		start = *a.StartedAt
-	}
-	if a.PeriodStartsAt != nil {
-		start = *a.PeriodStartsAt
-	}
-	var accessEnd *time.Time
-	if rows[0].ProviderAccessDefaultSnapshot {
-		accessEnd = rows[0].CurrentPeriodEndsAt
-	} else if rows[0].AccessDurationHoursSnapshot != nil {
-		end := start.Add(time.Duration(*rows[0].AccessDurationHoursSnapshot) * time.Hour)
-		accessEnd = &end
-	}
-	if !rows[0].ProviderAccessDefaultSnapshot && accessEnd == nil || accessEnd != nil && accessEnd.After(now) {
+	start, accessEnd, ok := grants.SubscriptionWindow(a.StartedAt, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+	if ok && (accessEnd == nil || accessEnd.After(now)) {
 		granted, err := w.GrantAccess(ctx, GrantAccessAction{
 			SubscriptionID: res.SubscriptionID,
 			CustomerID:     a.CustomerID,

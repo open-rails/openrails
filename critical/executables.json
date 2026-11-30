@@ -1039,13 +1039,13 @@
       "TestPSPImportHistory/OR-J38-S15/ccbill-members-who-left-land-from-signup-to-expiry-with-their-rebills"
     ],
     "OR-J38-S16": [
-      "TestPSPImportHistory/OR-J38-S16/an-nmi-schedule-paused-long-ago-ends-where-its-paid-time-ended"
+      "TestPSPImportHistory/OR-J38-S16/a-paused-nmi-schedule-lands-live-paid-through-its-next-billing-date"
     ],
     "OR-J38-S17": [
       "TestPSPImportHistory/OR-J38-S17/a-stripe-subscription-that-paid-for-nothing-ends-at-its-start-and-adds-no-mrr"
     ],
     "OR-J38-S18": [
-      "TestPSPImportHistory/OR-J38-S18/a-deleted-nmi-schedule-is-inferred-from-its-recurring-sales-ended-only"
+      "TestPSPImportHistory/OR-J38-S18/a-deleted-nmi-schedule-is-inferred-ended-its-start-and-end-unknown"
     ],
     "OR-J38-S42": [
       "TestPSPImport/OR-J38-S42/nmi-amounts-land-in-the-mapped-price-currency"
@@ -1978,6 +1978,9 @@
     ],
     "OR-J53-S26": [
       "TestOverviewRange/OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before"
+    ],
+    "OR-J53-S27": [
+      "TestOverviewRange/OR-J53-S27/a-provider-run-renewal-no-read-dates-counts-from-its-mrr-and-is-named-undated"
     ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
@@ -3261,11 +3264,17 @@
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
     ],
+    "OR-J42-S50": [
+      "TestConsoleRefresh/OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows"
+    ],
     "OR-J42-S51": [
       "TestReportingMRR/OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan"
     ],
     "OR-J42-S52": [
       "TestReportingMRR/OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first"
+    ],
+    "OR-J42-S53": [
+      "TestConsoleRefresh/OR-J42-S53/the-overview-asks-its-figures-in-one-request"
     ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
@@ -3310,7 +3319,7 @@
       "TestImportEvidence/OR-J55-S08/on-ccbill-a-members-cancel-stands-against-a-rebill-and-a-lapse-yields-to-it"
     ],
     "OR-J55-S09": [
-      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it"
+      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-and-nmi-dates-only-its-start"
     ],
     "OR-J55-S10": [
       "TestImportEvidence/OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates"
@@ -3388,7 +3397,7 @@
       "TestReportedAttempts/OR-J57-S02/nmis-record-of-a-reported-charge-confirms-it-or-corrects-it-and-wins"
     ],
     "OR-J57-S03": [
-      "TestReportedAttempts/OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records"
+      "TestReportedAttempts/OR-J57-S03/an-unknown-ends-reason-stays-unknown-whatever-declines-legacy-reported"
     ],
     "OR-J58-S01": [
       "TestUnknownStarts/OR-J58-S01/a-book-without-starts-stores-them-unknown-and-access-runs-to-the-paid-through"
@@ -3403,7 +3412,7 @@
       "TestUnknownStarts/OR-J58-S04/a-provider-start-after-a-charge-the-record-holds-is-not-its-start"
     ],
     "OR-J58-S05": [
-      "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-churns-when-nmi-dates-it"
+      "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-nmis-later-charge-raises-its-bound-not-its-end"
     ],
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
@@ -3425,6 +3434,78 @@
     ],
     "OR-J57-S07": [
       "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
+    ],
+    "OR-J59-S01": [
+      "TestImportInventsNothing/OR-J59-S01/a-later-books-dated-end-churns-at-that-end-of-its-reason-decided-when-the-book-says"
+    ],
+    "OR-J59-S02": [
+      "TestImportInventsNothing/OR-J59-S02/a-later-books-undated-end-adds-no-churn-and-its-decision-stays-undated"
+    ],
+    "OR-J59-S03": [
+      "TestImportInventsNothing/OR-J59-S03/an-imported-cancel-of-no-recorded-date-is-undated-and-counts-in-no-range"
+    ],
+    "OR-J59-S04": [
+      "TestImportInventsNothing/OR-J59-S04/a-derived-schedule-anchors-only-on-a-charge-on-its-billing-day"
+    ],
+    "OR-J59-S05": [
+      "TestImportInventsNothing/OR-J59-S05/a-first-sale-off-the-recorded-starts-day-is-cited-only-once-nmi-confirms-it"
+    ],
+    "OR-J59-S06": [
+      "TestImportInventsNothing/OR-J59-S06/an-imported-mandate-records-no-consent-date"
+    ],
+    "OR-J59-S07": [
+      "TestImportInventsNothing/OR-J59-S07/a-transaction-of-no-type-refuses-the-book"
+    ],
+    "OR-J59-S08": [
+      "TestImportInventsNothing/OR-J59-S08/a-receipts-mrr-is-what-it-paid-not-its-price-today"
+    ],
+    "OR-J59-S09": [
+      "TestImportInventsNothing/OR-J59-S09/a-receipt-that-may-be-an-unknown-starts-first-is-of-unknown-kind"
+    ],
+    "OR-J59-S10": [
+      "TestImportInventsNothing/OR-J59-S10/retention-loses-at-most-what-the-base-held-when-an-opening-came-in-the-period"
+    ],
+    "OR-J59-S11": [
+      "TestImportInventsNothing/OR-J59-S11/a-card-expiring-before-a-claimed-renewal-puts-nothing-at-risk"
+    ],
+    "OR-J60-S01": [
+      "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
+    ],
+    "OR-J60-S02": [
+      "TestProviderReads/OR-J60-S02/a-schedule-whose-whole-record-holds-no-approved-charge-leaves-the-claim-standing"
+    ],
+    "OR-J60-S03": [
+      "TestProviderReads/OR-J60-S03/a-claimed-end-nmi-charged-after-on-a-deleted-schedule-is-not-revived"
+    ],
+    "OR-J60-S04": [
+      "TestProviderReads/OR-J60-S04/nmis-schedule-start-after-an-earlier-sale-of-its-customer-is-a-bound-not-the-start"
+    ],
+    "OR-J60-S05": [
+      "TestPSPImportReads/OR-J60-S05/an-inferred-schedule-spans-its-declined-months-and-a-vault-nmi-lists-infers-none"
+    ],
+    "OR-J60-S06": [
+      "TestPSPImportReads/OR-J60-S06/a-stripe-subscription-that-ended-before-the-history-read-ends-undated-not-at-its-start"
+    ],
+    "OR-J60-S07": [
+      "TestPSPImportReads/OR-J60-S07/a-ccbill-members-accepted-schedule-bills-every-day-count-ccbill-states"
+    ],
+    "OR-J60-S08": [
+      "TestPSPImportReads/OR-J60-S08/a-stripe-subscription-recorded-late-keeps-stripes-start-and-announces-nothing"
+    ],
+    "OR-J57-S08": [
+      "TestReportedAttempts/OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it"
+    ],
+    "OR-J60-S09": [
+      "TestPSPImportReads/OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods"
+    ],
+    "OR-J60-S10": [
+      "TestProviderReads/OR-J60-S10/a-resume-leaves-a-period-start-no-source-recorded-unknown"
+    ],
+    "OR-J60-S11": [
+      "TestProviderReads/OR-J60-S11/a-ccbill-decline-states-no-amount-and-its-attempt-records-none"
+    ],
+    "OR-J60-S12": [
+      "TestPSPImportReads/OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise"
     ]
   }
 }

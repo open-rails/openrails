@@ -51,14 +51,19 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			granted = &e
 			// A paid period replaces every prior renewal allowance, including
 			// benefits removed by a scheduled tier change. Purchased grants keep
-			// their own independent expiry.
-			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, e.Start, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
+			// their own independent expiry. A period no evidence dates is held
+			// from now.
+			start, from := periodStart(e), now
+			if start != nil {
+				from = *start
+			}
+			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, from, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
 				return nil, fmt.Errorf("end superseded renewal grace %s: %w", sub.ID, err)
 			}
-			if _, err := ents.PushAccess(ctx, subscriptionAccessForPeriod(sub, e.Start, &e.End)); err != nil {
+			if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
 				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
 			}
-			if err := pushRenewalGrace(ctx, d, ents, sub, &e.Start, e.End); err != nil {
+			if err := pushRenewalGrace(ctx, d, ents, sub, start, e.End); err != nil {
 				return nil, err
 			}
 
@@ -195,9 +200,12 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 	}
 	if granted != nil {
 		start, end := granted.Start, granted.End
-		data.PeriodStartsAt, data.PeriodEndsAt = &start, &end
+		data.PeriodStartsAt, data.PeriodEndsAt = periodStart(*granted), &end
 		if kind == lifecycle.NoticeRenewed {
 			key, at = renewalNoticeKey(start, end), start
+			if start.IsZero() {
+				at = end
+			}
 		}
 	}
 	return &models.NotificationEvent{ID: uuidutil.DerivedV7(at, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
@@ -246,4 +254,13 @@ func (s *SubscriptionLifecycleService) CheckEnding(ctx context.Context, d *db.DB
 		}
 	}
 	return checkRecordKnown(ctx, d, sub, at)
+}
+
+// periodStart is a granted period's start, nil when no evidence dates it.
+func periodStart(g lifecycle.GrantPeriod) *time.Time {
+	if g.Start.IsZero() {
+		return nil
+	}
+	at := g.Start
+	return &at
 }

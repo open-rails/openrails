@@ -77,7 +77,7 @@ type QueryMetricsBatchParams struct {
 	// Page is the page the queries are shown on: its currency is applied to
 	// each query whose measures all take one and whose filters name none.
 	Page *MetricsPage `json:"page"`
-	// Queries are at most 64, each with an id unique in the batch; none
+	// Queries are at most 256, each with an id unique in the batch; none
 	// asks the page alone.
 	Queries []MetricsBatchQuery `json:"queries"`
 }
@@ -106,10 +106,13 @@ type MetricsBatchAnswer struct {
 	Error    *ErrorDetails     `json:"error"`
 }
 
-// MetricsPageAnswer is a page as the server settled it: the currencies
-// with activity in its range, the most cash first, the one applied (null
-// when none has activity) and each PSP's known-through at the read.
+// MetricsPageAnswer is a page as the server settled it: its range as
+// resolved in the merchant's timezone, the currencies with activity there,
+// the most cash first, the one applied (null when none has activity) and
+// each PSP's known-through at the read.
 type MetricsPageAnswer struct {
+	Range      MetricsResultRange `json:"range"`
+	Timezone   string             `json:"timezone"`
 	Currencies []catalog.Currency `json:"currencies"`
 	Currency   *catalog.Currency  `json:"currency"`
 	Freshness  []PSPKnownThrough  `json:"freshness"`

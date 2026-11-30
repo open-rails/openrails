@@ -130,7 +130,7 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 	due := sub.CurrentPeriodEndsAt.UTC()
 	params := gen.UpsertRebillCycleParams{
 		ID: uuidutil.NewV7(), MerchantID: sub.MerchantID, SubscriptionID: sub.ID, CustomerID: sub.CustomerID, PspID: sub.PspID, Rail: string(sub.Rail),
-		Owner: string(attempts.OwnerOf(sub.CollectionPolicy)), DueAt: due, Amount: amount, Currency: sub.Price.Currency, Quantity: models.IntPtrTo32(sub.Quantity),
+		Owner: string(attempts.OwnerOf(sub.CollectionPolicy)), DueAt: due, Amount: &amount, Currency: sub.Price.Currency, Quantity: models.IntPtrTo32(sub.Quantity),
 	}
 	collect := reason == missProviderSkipped && !(controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

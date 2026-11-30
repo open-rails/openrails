@@ -116,6 +116,16 @@ type Cycle struct {
 	DueAt          time.Time
 	// Quantity is the seats the cycle bills; nil unless per seat.
 	Quantity *int
+	// Terms is what the cycle bills, nil for the attempt's own amount and
+	// currency.
+	Terms *CycleTerms
+}
+
+// CycleTerms is what a cycle bills: the subscription's terms. Amount nil is
+// a cycle of no known terms, counted in the outcome rates only.
+type CycleTerms struct {
+	Amount   *int64
+	Currency string
 }
 
 // RebillKind is a cycle charge's kind: the customer paying now, the cycle's
@@ -210,12 +220,19 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		row.AdviceCode, row.NetworkAdviceCode = optional(truncate(a.Answer.Advice, 32)), optional(truncate(a.Answer.NetworkAdvice, 8))
 	}
 	if a.Cycle != nil {
-		if row.Currency == nil || row.Owner == string(OwnerNone) || a.Cycle.Quantity != nil && (*a.Cycle.Quantity < 1 || *a.Cycle.Quantity > math.MaxInt32) {
+		terms := CycleTerms{Amount: &a.Amount}
+		if row.Currency != nil {
+			terms.Currency = *row.Currency
+		}
+		if a.Cycle.Terms != nil {
+			terms = *a.Cycle.Terms
+		}
+		if terms.Currency == "" || row.Owner == string(OwnerNone) || a.Cycle.Quantity != nil && (*a.Cycle.Quantity < 1 || *a.Cycle.Quantity > math.MaxInt32) {
 			return errors.New("attempt: a rebill needs its currency and owner")
 		}
 		cycle, err := q.UpsertRebillCycle(ctx, gen.UpsertRebillCycleParams{
 			ID: uuidutil.NewV7(), MerchantID: a.MerchantID, SubscriptionID: a.Cycle.SubscriptionID, CustomerID: a.CustomerID, PspID: a.PSPID,
-			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: a.Amount, Currency: *row.Currency,
+			Rail: rail, Owner: row.Owner, DueAt: a.Cycle.DueAt.UTC(), Amount: terms.Amount, Currency: strings.ToUpper(terms.Currency),
 			Quantity: models.IntPtrTo32(a.Cycle.Quantity),
 		})
 		if err != nil {
@@ -254,6 +271,12 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	}
 	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
 		return err
+	}
+	if row.CycleID != nil {
+		// The provider's answer at a renewal settles a decline a host reported.
+		if err := q.SettleRenewalDecline(ctx, gen.SettleRenewalDeclineParams{At: row.AttemptedAt, MerchantID: row.MerchantID, CycleID: *row.CycleID}); err != nil {
+			return err
+		}
 	}
 	return settleReported(ctx, q, row)
 }

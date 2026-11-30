@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -123,7 +122,7 @@ func importUnknownFindings(sub *models.Subscription, f *DeclaredSubscriptionFact
 	}
 	if sub.LastSeenAt != nil {
 		if err := add(FindingEndUnknown, map[string]any{"last_seen": sub.LastSeenAt.UTC().Format(time.RFC3339)},
-			"Its source recorded that this subscription ended, not when: its end is stored as unknown. It grants nothing and adds no MRR and no churn; the latest evidence that it was live is last_seen. Its provider's record or a later import dates the end."); err != nil {
+			"Its source recorded that this subscription ended, not when: its end is stored as unknown. It grants nothing and adds no MRR and no churn; the latest evidence that it was live is last_seen. A later import, or a provider that records ends (CCBill's expiry), dates it; NMI's charges only raise last_seen."); err != nil {
 			return nil, err
 		}
 	}
@@ -249,6 +248,13 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 	return "", nil
 }
 
+// InferredSchedulePrefix names a schedule an import read from its sales: no
+// NMI id is spelled so, so nothing at NMI is ever looked up or acted on by it.
+const InferredSchedulePrefix = "inferred:"
+
+// InferredSchedule reports a schedule an import read from its sales.
+func InferredSchedule(ref string) bool { return strings.HasPrefix(ref, InferredSchedulePrefix) }
+
 // NMIScheduleReader reads one PSP's NMI schedules.
 type NMIScheduleReader func(ctx context.Context, psp uuid.UUID) (*nmi.NMIClient, error)
 
@@ -270,8 +276,9 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 	held := map[uuid.UUID]*psphold.Held{}
 	failed := failures.New("subscriptions")
 	for _, r := range rows {
-		if r.Rail != string(models.RailNMI) || r.RailSubscriptionID == nil {
-			// Not read yet on this rail: the finding says what states it.
+		if r.Rail != string(models.RailNMI) || r.RailSubscriptionID == nil || InferredSchedule(*r.RailSubscriptionID) {
+			// Not read yet on this rail, or no schedule NMI holds: the
+			// finding says what states it.
 			continue
 		}
 		id := billing.SubscriptionID(r.ID).String()
@@ -305,15 +312,26 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 			failed.Add(id, noteRecovery(ctx, q, merchantID, r, "NMI holds no schedule "+*r.RailSubscriptionID))
 			continue
 		}
-		var start, end *time.Time
+		// NMI's start date is its schedule's: the subscription's start only
+		// when NMI holds no earlier sale of its customer, else a bound.
+		var start, seen, bound *time.Time
+		var earlier *nmi.CycleTransaction
 		if r.StartedAt == nil {
 			if at, err := schedule.Start(); err == nil {
-				start = &at
+				if earlier, err = saleBefore(ctx, client, schedule, at); err != nil {
+					failed.Add(id, fmt.Errorf("nmi sales read: %w", err))
+					continue
+				}
+				if earlier == nil {
+					start = &at
+				} else {
+					bound = &at
+				}
 			}
 		}
 		endReason := ""
 		if r.LastSeenAt != nil {
-			if end, endReason, err = nmiScheduleEnd(ctx, client, r, schedule); err != nil {
+			if seen, endReason, err = nmiScheduleLastCharge(ctx, client, r, schedule); err != nil {
 				failed.Add(id, err)
 				continue
 			}
@@ -328,12 +346,29 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 			}
 		}
 		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			refused, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), r.ID, price, start, end, now, nil)
+			refused, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), r.ID, price, start, nil, now, nil)
 			if err != nil {
 				return err
 			}
 			if refused != "" {
 				reason = refused
+			}
+			if bound != nil {
+				if err := boundStart(ctx, database.NewWithPgxTx(tx), merchantID, r, *bound, *earlier, now); err != nil {
+					return err
+				}
+			}
+			if seen != nil {
+				// NMI records when it last charged the schedule, not when it
+				// ended: its end stays unknown, live until at least then.
+				if _, err := database.NewWithPgxTx(tx).Gen(ctx).RaiseSubscriptionLastSeen(ctx, gen.RaiseSubscriptionLastSeenParams{SeenAt: seen.UTC(), Now: now,
+					MerchantID: merchantID, ID: r.ID}); err != nil {
+					return err
+				}
+				endReason = "NMI records no charge of it after the latest evidence it was live, nor when the schedule ended"
+				if seen.After(*r.LastSeenAt) {
+					endReason, r.LastSeenAt = "NMI records its last approved charge, not when the schedule ended", seen
+				}
 			}
 			if endReason != "" {
 				if err := noteEndRecovery(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, r, endReason); err != nil {
@@ -356,19 +391,59 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 	return holds, failed.Err()
 }
 
-// nmiScheduleEnd is when an ended NMI schedule's paid service ended, as NMI
-// records it: its latest approved charge's cycle, by the schedule's own plan.
-// Without one, or without a plan cycle, the end stays unknown and reason says
-// why. A tombstone's next billing date is no proof of payment.
-func nmiScheduleEnd(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscriptionUnknownsRow, schedule nmi.V5Subscription) (*time.Time, string, error) {
-	days, months := 0, 0
-	if p := schedule.Plan; p != nil {
-		days, _ = strconv.Atoi(strings.TrimSpace(p.DayFrequency))
-		months, _ = strconv.Atoi(strings.TrimSpace(p.MonthFrequency))
+// saleBefore is an approved sale NMI holds of the schedule's customer before
+// the day its schedule starts, nil when none: a signup before the schedule.
+func saleBefore(ctx context.Context, client *nmi.NMIClient, schedule nmi.V5Subscription, start time.Time) (*nmi.CycleTransaction, error) {
+	vault := strings.TrimSpace(schedule.CustomerVaultID)
+	if vault == "" {
+		return nil, nil
 	}
-	if days <= 0 && months <= 0 {
-		return nil, "NMI's schedule names no billing cycle", nil
+	txns, err := client.ReadCycleTransactions(ctx, nmi.CycleScope{VaultID: vault}, historyFloor)
+	if err != nil {
+		return nil, err
 	}
+	day := start.UTC().Truncate(24 * time.Hour)
+	for _, t := range txns {
+		if t.Approved && t.Action == "sale" && !t.At.IsZero() && t.At.Before(day) {
+			return &t, nil
+		}
+	}
+	return nil, nil
+}
+
+// boundStart records that the subscription had begun by its schedule's
+// start, which an earlier sale of its customer shows is not its own: its
+// bound moves no later, its MRR history restated from it, and its finding
+// names both.
+func boundStart(ctx context.Context, d *db.DB, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, at time.Time, earlier nmi.CycleTransaction, now time.Time) error {
+	q := d.Gen(ctx)
+	n, err := q.BoundSubscriptionStart(ctx, gen.BoundSubscriptionStartParams{MerchantID: merchantID, ID: r.ID, At: at.UTC(), Now: now})
+	if err != nil {
+		return err
+	}
+	if n > 0 && r.PriceID != nil {
+		if err := q.RestateMRRHistory(ctx, gen.RestateMRRHistoryParams{MerchantID: merchantID, SubscriptionIds: []uuid.UUID{r.ID}, AsOf: now}); err != nil {
+			return err
+		}
+	}
+	sub := &models.Subscription{ID: r.ID, MerchantID: merchantID, PspID: r.PspID, ProductID: r.ProductID, Rail: models.Rail(r.Rail)}
+	if r.RailSubscriptionID != nil {
+		sub.RailSubscriptionID = *r.RailSubscriptionID
+	}
+	first := r.FirstSeenAt
+	if first == nil || at.Before(*first) {
+		first = &at
+	}
+	return upsertUnknownFinding(ctx, q, sub, FindingStartUnknown, map[string]any{
+		"first_seen": first.UTC().Format(time.RFC3339), "provider_start": at.UTC().Format(time.RFC3339),
+		"earlier_sale": map[string]any{"transaction_id": earlier.TransactionID, "at": earlier.At.UTC().Format(time.RFC3339)},
+		"provider":     "its schedule's start, after an earlier sale of its customer: not its start"}, startUnknownAction)
+}
+
+// nmiScheduleLastCharge is NMI's latest approved charge of an ended
+// schedule: evidence it was live then. NMI records no end of a deleted
+// schedule, so it dates none. Without a charge, reason says why.
+func nmiScheduleLastCharge(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscriptionUnknownsRow, schedule nmi.V5Subscription) (*time.Time, string, error) {
 	known := r.FirstSeenAt
 	if r.StartedAt != nil {
 		known = r.StartedAt
@@ -388,10 +463,10 @@ func nmiScheduleEnd(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscr
 		}
 	}
 	if last.IsZero() {
-		return nil, "NMI records no approved charge of schedule " + *r.RailSubscriptionID, nil
+		return nil, "NMI records no approved charge of schedule " + *r.RailSubscriptionID + ", nor when it ended", nil
 	}
-	end := addCycle(last.UTC(), days*24, months)
-	return &end, "", nil
+	at := last.UTC()
+	return &at, "", nil
 }
 
 // noteEndRecovery records on an undated end's finding why its provider's
@@ -406,7 +481,7 @@ func noteEndRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, 
 		fields["last_seen"] = r.LastSeenAt.UTC().Format(time.RFC3339)
 	}
 	return upsertUnknownFinding(ctx, q, sub, FindingEndUnknown, fields,
-		"Its source recorded that this subscription ended, not when, and its provider's record did not date it ("+reason+"): it adds no MRR and no churn until a later import dates the end.")
+		"Its source recorded that this subscription ended, not when, and its provider's record does not date it ("+reason+"): it adds no MRR and no churn until a later import dates the end.")
 }
 
 // nmiSchedulePrice is the provider price an NMI schedule bills: the PSP's

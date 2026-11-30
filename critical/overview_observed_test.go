@@ -34,7 +34,7 @@ func TestOverviewObserved(t *testing.T) {
 }
 
 // overviewRisk are the reasons the overview's at-risk tile counts.
-var overviewRisk = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
+var overviewRisk = []string{"past_due", "needs_payment_method", "renewal_declined", "delinquent", "card_expiring"}
 
 // legacyRenewals imports one CCBill member subscribed 200 days ago, paid
 // through five days ahead with the sale that opened its cycle, and records
@@ -166,7 +166,7 @@ func importedCommitted(t *testing.T) {
 	}
 	decisions := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"},
 		Range: &billing.MetricsRange{From: now.Add(-120 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}})
-	require.EqualValues(t, 2, whole(t, only(t, decisions)["cancellations"]), "Ann's and Ben's decisions; Dan's has no date to count")
+	require.EqualValues(t, 1, whole(t, only(t, decisions)["cancellations"]), "Ann's decision; Ben's is undated and Dan's has none: neither is counted on the import's day")
 
 	iw.clock.Advance(end.Add(time.Hour).Sub(iw.clock.Now()))
 	row := at(iw.clock.Now())
@@ -203,7 +203,7 @@ func atRiskOnce(t *testing.T) {
 	require.NoError(t, err)
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
-			require.ElementsMatch(t, overviewRisk, w.Query.Filters["risk_reason"], "dunning and card expiry; unverified is unconfirmed MRR's")
+			require.ElementsMatch(t, overviewRisk, w.Query.Filters["risk_reason"], "dunning, legacy renewal declines and card expiry; unverified is unconfirmed MRR's")
 			return
 		}
 	}

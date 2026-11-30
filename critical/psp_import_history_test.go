@@ -223,7 +223,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Positive(t, exports)
 	})
 
-	t.Run("OR-J38-S16/an-nmi-schedule-paused-long-ago-ends-where-its-paid-time-ended", func(t *testing.T) {
+	t.Run("OR-J38-S16/a-paused-nmi-schedule-lands-live-paid-through-its-next-billing-date", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		iw.api = iw.alpha
 		day := 24 * time.Hour
@@ -247,10 +247,18 @@ func TestPSPImportHistory(t *testing.T) {
 		recs := iw.apply(t, imp.ID)
 		require.Equal(t, billing.PSPImportImported, recs[schedule].State, "%v", deref(recs[schedule].Reason))
 
+		// NMI may resume a paused schedule: it is no end, and NMI states none.
 		sub := only(t, iw, customerOf(iw.alice))
-		ended(t, sub, start, through, time.Time{}, "provider")
+		require.NotEqual(t, billing.SubscriptionCanceled, sub.Status, "a pause is not a cancel")
+		require.Nil(t, sub.EndedAt)
+		require.Nil(t, sub.CancelType)
+		require.True(t, start.Equal(*sub.StartedAt))
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		require.True(t, through.Equal(*sub.CurrentPeriodEndsAt), "paid through its next billing date: %s", sub.CurrentPeriodEndsAt)
 		require.Equal(t, []int64{20_000_000, 20_000_000}, paid(t, iw, customerOf(iw.alice)))
-		require.False(t, iw.entitled(t, customerOf(iw.alice), "member:gold"))
+		for _, m := range mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)) {
+			require.NotEqual(t, "churn", m.Kind, "no churn for a schedule NMI holds")
+		}
 	})
 
 	t.Run("OR-J38-S17/a-stripe-subscription-that-paid-for-nothing-ends-at-its-start-and-adds-no-mrr", func(t *testing.T) {
@@ -297,7 +305,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Equal(t, []string{mrrKind("USD", "new", 9_990_000), mrrKind("USD", "churn", -9_990_000)}, mrrKinds(mrrMoves(t, iw.world, iw.alpha, customerOf(carol))))
 	})
 
-	t.Run("OR-J38-S18/a-deleted-nmi-schedule-is-inferred-from-its-recurring-sales-ended-only", func(t *testing.T) {
+	t.Run("OR-J38-S18/a-deleted-nmi-schedule-is-inferred-ended-its-start-and-end-unknown", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		iw.api = iw.alpha
 		day := 24 * time.Hour
@@ -336,7 +344,16 @@ func TestPSPImportHistory(t *testing.T) {
 		sub := only(t, iw, customerOf(iw.alice))
 		require.NotNil(t, sub.RailSubscriptionID)
 		require.Equal(t, ref, *sub.RailSubscriptionID, "marked inferred: no NMI id is spelled so")
-		ended(t, sub, start, start.Add(90*day), time.Time{}, "provider")
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+		// Its first sale is only when the read first saw it, its last only when
+		// it was last seen live: NMI dates neither its start nor its end.
+		require.Nil(t, sub.StartedAt, "the first sale read is no start")
+		require.Nil(t, sub.EndedAt, "no end NMI never gave")
+		var firstSeen, lastSeen time.Time
+		require.NoError(t, iw.pool.QueryRow(t.Context(), "SELECT first_seen_at, last_seen_at FROM "+iw.table("subscriptions")+" WHERE merchant_id = $1 AND id = $2",
+			iw.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&firstSeen, &lastSeen))
+		require.WithinDuration(t, sales[0].At, firstSeen, time.Second, "bounded by its first sale")
+		require.WithinDuration(t, sales[2].At, lastSeen, time.Second, "and its last")
 		page, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(iw.alice), PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 3)
@@ -345,7 +362,7 @@ func TestPSPImportHistory(t *testing.T) {
 			require.NotNil(t, p.SubscriptionID)
 			require.Equal(t, sub.ID, *p.SubscriptionID, "its sales are its payments")
 		}
-		require.Equal(t, []string{mrrKind("USD", "new", 20_000_000), mrrKind("USD", "churn", -20_000_000)}, mrrKinds(mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice))))
+		require.Empty(t, mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)), "no new MRR, cohort or churn at dates NMI never gave")
 		require.False(t, iw.entitled(t, customerOf(iw.alice), "member:gold"))
 
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.bob)), "a run no price prices is not inferred")

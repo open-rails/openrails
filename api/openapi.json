@@ -3027,6 +3027,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -15389,8 +15390,15 @@
             ]
           },
           "accepted_at": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ended_at": {
             "oneOf": [
@@ -23087,6 +23095,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -23098,6 +23107,7 @@
               "delinquent",
               "needs_payment_method",
               "past_due",
+              "renewal_declined",
               "unverified"
             ]
           },
@@ -23252,8 +23262,15 @@
             ]
           },
           "accepted_at": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "type": "string",
@@ -24051,6 +24068,12 @@
       "MetricsPageAnswer": {
         "type": "object",
         "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MetricsResultRange"
+          },
+          "timezone": {
+            "type": "string"
+          },
           "currencies": {
             "type": "array",
             "items": {
@@ -24075,6 +24098,8 @@
           }
         },
         "required": [
+          "range",
+          "timezone",
           "currencies",
           "currency",
           "freshness"
