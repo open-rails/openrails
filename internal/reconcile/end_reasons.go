@@ -8,11 +8,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// Whose records an end reason was recovered from, in its cancel feedback.
-const (
-	recoveredFromProvider = "reason recovered from the provider's declines"
-	recoveredFromReported = "reason recovered from the declines its legacy records report"
-)
+// recoveredFromProvider names, in its cancel feedback, whose records an end
+// reason was recovered from. A host's reported declines recover none.
+const recoveredFromProvider = "reason recovered from the provider's declines"
 
 // recoverEndReason gives an end of unknown reason the one its records show
 // (note says whose): the subscription, its cancellation and the MRR its end

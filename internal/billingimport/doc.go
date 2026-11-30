@@ -36,8 +36,9 @@
 // is a provider_charge_attributions row that a job reads from NMI's Query API
 // by id (CCBill waits for the DataLink pull), else
 // life.import.transaction_unverified. Live NMI declines are retried only with
-// a recurring stored-card anchor (recurring_transaction_id or the first
-// approved signup sale), else life.import.no_recurring_anchor.
+// a recurring stored-card anchor (recurring_transaction_id, or the first
+// approved sale on the recorded start's day; any other is cited once NMI
+// confirms it stored the card), else life.import.no_recurring_anchor.
 //
 // Recurring receipts need their accepted bill: an NMI or CCBill
 // accepted_schedule, or terms derived from the book; else

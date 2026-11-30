@@ -3319,7 +3319,7 @@
       "TestImportEvidence/OR-J55-S08/on-ccbill-a-members-cancel-stands-against-a-rebill-and-a-lapse-yields-to-it"
     ],
     "OR-J55-S09": [
-      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it"
+      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-and-nmi-dates-only-its-start"
     ],
     "OR-J55-S10": [
       "TestImportEvidence/OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates"
@@ -3397,7 +3397,7 @@
       "TestReportedAttempts/OR-J57-S02/nmis-record-of-a-reported-charge-confirms-it-or-corrects-it-and-wins"
     ],
     "OR-J57-S03": [
-      "TestReportedAttempts/OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records"
+      "TestReportedAttempts/OR-J57-S03/an-unknown-ends-reason-stays-unknown-whatever-declines-legacy-reported"
     ],
     "OR-J58-S01": [
       "TestUnknownStarts/OR-J58-S01/a-book-without-starts-stores-them-unknown-and-access-runs-to-the-paid-through"
@@ -3412,7 +3412,7 @@
       "TestUnknownStarts/OR-J58-S04/a-provider-start-after-a-charge-the-record-holds-is-not-its-start"
     ],
     "OR-J58-S05": [
-      "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-churns-when-nmi-dates-it"
+      "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-nmis-later-charge-raises-its-bound-not-its-end"
     ],
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
@@ -3434,6 +3434,39 @@
     ],
     "OR-J57-S07": [
       "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
+    ],
+    "OR-J59-S01": [
+      "TestImportInventsNothing/OR-J59-S01/a-later-books-dated-end-churns-at-that-end-of-its-reason-decided-when-the-book-says"
+    ],
+    "OR-J59-S02": [
+      "TestImportInventsNothing/OR-J59-S02/a-later-books-undated-end-adds-no-churn-and-its-decision-stays-undated"
+    ],
+    "OR-J59-S03": [
+      "TestImportInventsNothing/OR-J59-S03/an-imported-cancel-of-no-recorded-date-is-undated-and-counts-in-no-range"
+    ],
+    "OR-J59-S04": [
+      "TestImportInventsNothing/OR-J59-S04/a-derived-schedule-anchors-only-on-a-charge-on-its-billing-day"
+    ],
+    "OR-J59-S05": [
+      "TestImportInventsNothing/OR-J59-S05/a-first-sale-off-the-recorded-starts-day-is-cited-only-once-nmi-confirms-it"
+    ],
+    "OR-J59-S06": [
+      "TestImportInventsNothing/OR-J59-S06/an-imported-mandate-records-no-consent-date"
+    ],
+    "OR-J59-S07": [
+      "TestImportInventsNothing/OR-J59-S07/a-transaction-of-no-type-refuses-the-book"
+    ],
+    "OR-J59-S08": [
+      "TestImportInventsNothing/OR-J59-S08/a-receipts-mrr-is-what-it-paid-not-its-price-today"
+    ],
+    "OR-J59-S09": [
+      "TestImportInventsNothing/OR-J59-S09/a-receipt-that-may-be-an-unknown-starts-first-is-of-unknown-kind"
+    ],
+    "OR-J59-S10": [
+      "TestImportInventsNothing/OR-J59-S10/retention-loses-at-most-what-the-base-held-when-an-opening-came-in-the-period"
+    ],
+    "OR-J59-S11": [
+      "TestImportInventsNothing/OR-J59-S11/a-card-expiring-before-a-claimed-renewal-puts-nothing-at-risk"
     ],
     "OR-J60-S01": [
       "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
