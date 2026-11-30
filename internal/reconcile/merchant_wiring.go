@@ -27,7 +27,7 @@ import (
 // store; a rail with no declared account is not armed. Missing secrets fail
 // loud: the rail's fetcher/prober is absent and one WARN names the merchant,
 // rail and secret, never a default-allow. Secrets resolve at use time inside
-// the merchant scope; nothing is cached process-wide.
+// the merchant scope; only a Solana chain's connections outlive the pass.
 
 // MerchantPullClients is one merchant's armed pull plane.
 type MerchantPullClients struct {
@@ -361,7 +361,7 @@ func (b MerchantFetcherBuilder) buildSolana(ctx context.Context, mid billing.Mer
 	}
 	// A loopback fake RPC replaces the public one here as it does for the
 	// runtime's own Solana clients (hermetic CI never reaches devnet).
-	rpc := solanaint.NewRPCClientWithConfig(b.Log, solanaint.RPCClientConfig{
+	rpc := solanaint.RPCClientFor(b.Log, solanaint.RPCClientConfig{
 		Network:   scope.Environment,
 		URL:       rpcURL,
 		PublicURL: b.Endpoints.SolanaRPCURL,
