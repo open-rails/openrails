@@ -1371,4 +1371,23 @@ export const billingAdminMessages = {
     "Expected = due × (1 − cancel rate) × renewals paid.",
   "The states add up to the total, each member in the first that holds.":
     "The states add up to the total, each member in the first that holds.",
+  "Each product's states add up to its total, each member in the first that holds.":
+    "Each product's states add up to its total, each member in the first that holds.",
+  "All products": "All products",
+  products: "products",
+  Archived: "Archived",
+  "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.":
+    "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.",
+  For: "For",
+  "only.": "only.",
+  "Summed across the selected products:":
+    "Summed across the selected products:",
+  "Not split by product:": "Not split by product:",
+  "one charge may cover several products.":
+    "one charge may cover several products.",
+  "the card networks' monitors count the merchant's whole.":
+    "the card networks' monitors count the merchant's whole.",
+  "usage is metered per customer, not per product.":
+    "usage is metered per customer, not per product.",
+  "it covers every product.": "it covers every product.",
 } as const

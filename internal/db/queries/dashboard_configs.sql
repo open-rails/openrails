@@ -31,8 +31,8 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
 
 -- name: ListDashboardProducts :many
 -- The products a dashboard's product picker offers: each the merchant has
--- priced and not deleted, those on sale first, then the archived, by name.
-SELECT p.id, p.display_name, p.archived
+-- priced and not deleted, with its tier group.
+SELECT p.id, p.display_name, p.archived, p.tier_group
 FROM billing.products p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = p.merchant_id AND pr.product_id = p.id)

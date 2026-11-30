@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/billing"
 )
 
 // MemberStates are the member_state values, in the order a breakdown shows
@@ -77,16 +76,16 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		switch d {
 		case "member_state":
 			sel = append(sel, "("+b.arg(memberRanks)+"::text[])[grid.rank] AS dim_member_state")
-		case "product_id":
-			sel = append(sel, "'prod_' || grid.product_id::text AS dim_product_id")
+		case "product_id", "product_group":
+			sel = append(sel, "grid.product AS dim_"+d)
 		default:
 			return stmt{}, fmt.Errorf("metrics: members lacks dimension %s (registry bug)", d)
 		}
 		group = append(group, fmt.Sprint(len(sel)))
 	}
 	pr, prJoin, prOn, prGroup := "", "", "", ""
-	if sc.by {
-		pr, prJoin, prOn, prGroup = ", pr.product_id", "\n  CROSS JOIN (SELECT DISTINCT st.product_id FROM st) pr", " AND a.product_id = pr.product_id", ", 3"
+	if sc.by != "" {
+		pr, prJoin, prOn, prGroup = ", pr.product", "\n  CROSS JOIN (SELECT DISTINCT st.product FROM st) pr", " AND a.product = pr.product", ", 3"
 	}
 	sql := memberSegments(edges, asOf, sc) + `, dl AS (
   SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank` + sc.unit("st") + `, 1 AS d FROM st, g
@@ -120,7 +119,7 @@ func memberWindows(edges, asOf string, sc productScope) string {
   SELECT x.customer_id` + sc.unit("x") + `, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown,
          COALESCE(x.start_unknown, false) OR x.source_type = 'grace' AS opens
   FROM (
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+    SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
            least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at,
            (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id) AS start_unknown
@@ -128,7 +127,7 @@ func memberWindows(edges, asOf string, sc productScope) string {
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)` + sc.in("pa") + `
       AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > g.lo
     UNION ALL
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+    SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity',
            (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id)
     FROM billing.product_access pa, g
@@ -168,9 +167,9 @@ func memberSegments(edges, asOf string, sc productScope) string {
   SELECT m.customer_id` + sc.unit("m") + `, least(fa.first_at, fs.first_at) AS first_at, COALESCE(fs.unknown_start, false) AS unknown_start, d.entered_at AS delinquent_at
   FROM (SELECT DISTINCT w.customer_id` + sc.unit("w") + ` FROM w) m
   CROSS JOIN LATERAL (SELECT min(pa.starts_at) AS first_at FROM billing.product_access pa
-    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL` + sc.same("pa", "m") + sc.in("pa") + `) fa
+    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL` + sc.sameRaw("pa", "m") + sc.in("pa") + `) fa
   CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(x.started_at IS NULL) AS unknown_start FROM billing.subscriptions x
-    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL` + sc.same("x", "m") + sc.in("x") + `) fs
+    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL` + sc.sameRaw("x", "m") + sc.in("x") + `) fs
   LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
     WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
 ), pts AS (
@@ -238,8 +237,8 @@ func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 		switch d {
 		case "member_state":
 			sel = append(sel, "("+b.arg(memberRanks)+"::text[])[x.rank] AS dim_member_state")
-		case "product_id":
-			sel = append(sel, "'prod_' || x.product_id::text AS dim_product_id")
+		case "product_id", "product_group":
+			sel = append(sel, "x.product AS dim_"+d)
 		default:
 			return stmt{}, fmt.Errorf("metrics: member moves lack dimension %s (registry bug)", d)
 		}
@@ -339,60 +338,4 @@ SELECT ` + sel + `,
        COALESCE((SELECT sum(x.amount) FROM ev x WHERE x.k < e.k` + own + `), 0)::bigint AS m_unconfirmed_mrr
 FROM ` + from
 	return stmt{family: FamUnconfirmed, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
-}
-
-// productScope is how a query reads products: by product_id (by) each
-// customer's holding of each product counts apart; a product_id filter
-// (only, the bound placeholder of its ids) keeps those products' facts alone.
-type productScope struct {
-	by   bool
-	only string
-}
-
-// bindProducts is plan's product scope, its filter bound in b.
-func bindProducts(plan *Plan, b *binder) productScope {
-	sc := productScope{by: slices.Contains(plan.Dims, "product_id")}
-	if ids := filteredProducts(plan); ids != nil {
-		sc.only = b.arg(ids)
-	}
-	return sc
-}
-
-// filteredProducts are the ids of plan's product_id filter, nil without one.
-func filteredProducts(plan *Plan) []uuid.UUID {
-	f := plan.Filters["product_id"]
-	if f == nil {
-		return nil
-	}
-	ids := make([]uuid.UUID, 0, len(f))
-	for _, v := range f {
-		if id, err := billing.ParseProductID(v); err == nil {
-			ids = append(ids, id.UUID())
-		}
-	}
-	return ids
-}
-
-// unit is alias's product column when each product counts apart.
-func (sc productScope) unit(alias string) string {
-	if !sc.by {
-		return ""
-	}
-	return ", " + alias + ".product_id"
-}
-
-// same matches a's product to b's when each product counts apart.
-func (sc productScope) same(a, b string) string {
-	if !sc.by {
-		return ""
-	}
-	return " AND " + a + ".product_id = " + b + ".product_id"
-}
-
-// in keeps alias's rows of the filtered products.
-func (sc productScope) in(alias string) string {
-	if sc.only == "" {
-		return ""
-	}
-	return " AND " + alias + ".product_id = ANY(" + sc.only + "::uuid[])"
 }

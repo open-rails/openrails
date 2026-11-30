@@ -579,7 +579,7 @@ func mrrOnFacts(t *testing.T) {
 	// What MRR is read from: the facts, and the state at-risk MRR and
 	// scheduled changes are read from now.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations"}
+		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations", "products"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "subscribers_lost", "net_expansion_mrr", "net_expansion_rate",

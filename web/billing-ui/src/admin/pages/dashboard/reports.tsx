@@ -8,7 +8,11 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { Navigate } from "#orck/admin/router"
-import { useQuery, type UseQueryResult } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useQuery,
+  type UseQueryResult,
+} from "@tanstack/react-query"
 
 import { Button } from "#orck/admin/components/ui/button"
 import {
@@ -46,8 +50,11 @@ import {
   type WidgetViz,
 } from "#orck/admin/lib/api/metrics"
 
+import { ProductPicker } from "./product-picker"
+import { awaitsProducts, productsInView } from "./products"
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
 import {
+  metricsRange,
   rangeDays,
   resolvedDates,
   widgetQuery,
@@ -55,7 +62,7 @@ import {
 } from "./range"
 import { RangePicker } from "./range-picker"
 import { measureLabel, useRegistry } from "./registry"
-import { useDashboardRange } from "./use-range"
+import { useDashboardProducts, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
   churnQuery,
@@ -212,12 +219,24 @@ function ReportState({
 
 const EXPLORE_VIZ = CHART_VIZ.filter((v) => v !== "kpi" && v !== "stat")
 
-// Explorer charts any measure of the registry over the page's range, split
-// by its dimensions, with its table as CSV.
+// Explorer charts any measure of the registry over the page's range and
+// products, split by its dimensions, with its table as CSV.
 function Explorer({ range }: { range: DashboardRange }) {
   const { id: adminId, text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const registry = useRegistry()
+  const [picked] = useDashboardProducts()
+  // The products the picker offers, and what a picked tier group holds:
+  // the merchant's whatever the range, kept while a new one settles.
+  const { data: page } = useQuery({
+    ...adminQueries.metricsPage({ range: metricsRange(range), currency: "" }),
+    placeholderData: keepPreviousData,
+  })
+  const view = React.useMemo(
+    () => ({ range, products: picked, offered: page?.products }),
+    [range, picked, page?.products]
+  )
+  const products = React.useMemo(() => productsInView(undefined, view), [view])
   const [draft, setDraft] = React.useState<Draft>(() =>
     draftOf({
       measures: ["cash"],
@@ -236,9 +255,13 @@ function Explorer({ range }: { range: DashboardRange }) {
       grid: { x: 0, y: 0, w: 1, h: 1 },
       fixed_range: false,
     },
-    { range }
+    view,
+    registry
   )
-  const result = useQuery(adminQueries.widgetMetrics(query))
+  const result = useQuery({
+    ...adminQueries.widgetMetrics(query),
+    enabled: registry.loaded && !awaitsProducts(query.measures, view, registry),
+  })
   const drawn: WidgetViz =
     draft.time || viz === "table"
       ? viz
@@ -266,6 +289,7 @@ function Explorer({ range }: { range: DashboardRange }) {
         <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
           <QueryBuilder draft={draft} onChange={setDraft} registry={registry} />
           <div className="flex flex-col gap-1.5">
+            <ProductPicker products={page?.products} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
               <AdminMessage id={"Chart type"} />
             </label>
@@ -296,6 +320,7 @@ function Explorer({ range }: { range: DashboardRange }) {
               viz={drawn}
               result={result.data}
               query={query}
+              products={products}
               registry={registry}
             />
           ) : (

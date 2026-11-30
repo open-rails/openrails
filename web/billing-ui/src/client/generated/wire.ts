@@ -1808,6 +1808,7 @@ export type MetricsBatchAnswer = {
   page: MetricsPageAnswer | null
   id: string | null
   currency: string | null
+  products: string[]
   result: MetricsResult | null
   error: ErrorDetails | null
 }
@@ -1868,6 +1869,7 @@ export type MetricsOrder = {
 export type MetricsPage = {
   range?: MetricsRange
   currency?: string
+  products?: string[]
 }
 
 export type MetricsPageAnswer = {
@@ -1883,6 +1885,7 @@ export type MetricsPageProduct = {
   id: string
   name: string
   archived: boolean
+  product_ids: string[]
 }
 
 export type MetricsRange = {

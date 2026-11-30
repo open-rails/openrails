@@ -390,11 +390,11 @@ func levelAcrossImport(t *testing.T) {
 	now, before = compared(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week, Compare: "previous_period",
 		Filters: map[string][]string{"member_state": {"unknown"}}})
 	require.Equal(t, whole(t, now["members"])-1, whole(t, before["members"]), "by state the one start entered, the openings entered none")
-	// By a dimension its change does not take, a level has no comparison.
+	// By product, its change takes the product's: the level less its real start.
 	result, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"product_id"}, Range: week, Filters: usdOnly, Compare: "previous_period"})
 	require.NoError(t, err)
 	require.Len(t, result.CompareRows, 1)
-	require.Nil(t, result.CompareRows[0][len(result.Columns)-1], "never the level then")
+	require.EqualValues(t, 2*level, whole(t, result.CompareRows[0][len(result.Columns)-1]), "by product too: the openings are no growth")
 
 	board, err := c.a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)

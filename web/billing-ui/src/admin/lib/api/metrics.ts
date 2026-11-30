@@ -17,6 +17,7 @@ export type {
   MetricsMeasure,
   MetricsPage,
   MetricsPageAnswer,
+  MetricsPageProduct,
   MetricsSchema,
   MetricsThreshold,
   PSPKnownThrough,

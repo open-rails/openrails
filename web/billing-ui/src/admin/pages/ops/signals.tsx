@@ -91,7 +91,7 @@ export function SignalsPage() {
   const { data } = useQuery(
     adminQueries.widgetMetrics(
       access?.metrics && registry.loaded
-        ? widgetQuery(SIGNAL_TILES[0], view, registry.takesCurrency)
+        ? widgetQuery(SIGNAL_TILES[0], view, registry)
         : undefined
     )
   )
