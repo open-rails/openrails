@@ -598,6 +598,18 @@ func TestMRRRisk(t *testing.T) {
 		require.Equal(t, map[string]int64{"USD unverified": weeklyTenMRR}, atRiskMRR(t, a.alpha, window, "risk_reason"))
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID))
 
+		var originalPayload []byte
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT payload FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID).Scan(&originalPayload))
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET payload=jsonb_set(payload, '{previous_period_end}', to_jsonb(($3::timestamptz))) WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID, due.Add(-7*24*time.Hour))
+		require.NoError(t, err)
+		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID), "a stale renewal does not put the current period at risk")
+		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Empty(t, listed.Items)
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET payload=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), row.ID, originalPayload)
+		require.NoError(t, err)
+		require.Equal(t, risk, mrrRiskOf(t, a.alpha, sub.ID))
+
 		p.core.QueryUnavailable(false)
 		rt := embedded.Graph(a.engine).Runtime
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
