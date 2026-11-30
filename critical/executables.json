@@ -1039,13 +1039,13 @@
       "TestPSPImportHistory/OR-J38-S15/ccbill-members-who-left-land-from-signup-to-expiry-with-their-rebills"
     ],
     "OR-J38-S16": [
-      "TestPSPImportHistory/OR-J38-S16/an-nmi-schedule-paused-long-ago-ends-where-its-paid-time-ended"
+      "TestPSPImportHistory/OR-J38-S16/a-paused-nmi-schedule-lands-live-paid-through-its-next-billing-date"
     ],
     "OR-J38-S17": [
       "TestPSPImportHistory/OR-J38-S17/a-stripe-subscription-that-paid-for-nothing-ends-at-its-start-and-adds-no-mrr"
     ],
     "OR-J38-S18": [
-      "TestPSPImportHistory/OR-J38-S18/a-deleted-nmi-schedule-is-inferred-from-its-recurring-sales-ended-only"
+      "TestPSPImportHistory/OR-J38-S18/a-deleted-nmi-schedule-is-inferred-ended-its-start-and-end-unknown"
     ],
     "OR-J38-S42": [
       "TestPSPImport/OR-J38-S42/nmi-amounts-land-in-the-mapped-price-currency"
@@ -3425,6 +3425,30 @@
     ],
     "OR-J57-S07": [
       "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
+    ],
+    "OR-J60-S01": [
+      "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
+    ],
+    "OR-J60-S02": [
+      "TestProviderReads/OR-J60-S02/a-schedule-whose-whole-record-holds-no-approved-charge-leaves-the-claim-standing"
+    ],
+    "OR-J60-S03": [
+      "TestProviderReads/OR-J60-S03/a-claimed-end-nmi-charged-after-on-a-deleted-schedule-is-not-revived"
+    ],
+    "OR-J60-S04": [
+      "TestProviderReads/OR-J60-S04/nmis-schedule-start-after-an-earlier-sale-of-its-customer-is-a-bound-not-the-start"
+    ],
+    "OR-J60-S05": [
+      "TestPSPImportReads/OR-J60-S05/an-inferred-schedule-spans-its-declined-months-and-a-vault-nmi-lists-infers-none"
+    ],
+    "OR-J60-S06": [
+      "TestPSPImportReads/OR-J60-S06/a-stripe-subscription-that-ended-before-the-history-read-ends-undated-not-at-its-start"
+    ],
+    "OR-J60-S07": [
+      "TestPSPImportReads/OR-J60-S07/a-ccbill-members-accepted-schedule-bills-every-day-count-ccbill-states"
+    ],
+    "OR-J60-S08": [
+      "TestPSPImportReads/OR-J60-S08/a-stripe-subscription-recorded-late-keeps-stripes-start-and-announces-nothing"
     ]
   }
 }
