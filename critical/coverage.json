@@ -2230,7 +2230,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before a provider sees it"
+      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",

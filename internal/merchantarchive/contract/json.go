@@ -124,8 +124,9 @@ func historyValue(v any) bool {
 // the archive preserves it without interpreting keys or filtering string values.
 func metadataJSON(any) bool { return true }
 
-func textValue(v any) bool { s, ok := v.(string); return ok && safeText(s) }
-func uuidValue(v any) bool { s, ok := v.(string); return ok && uuidPattern.MatchString(s) }
+func textValue(v any) bool  { s, ok := v.(string); return ok && safeText(s) }
+func phoneValue(v any) bool { s, ok := v.(string); return ok && safePhone(s) }
+func uuidValue(v any) bool  { s, ok := v.(string); return ok && uuidPattern.MatchString(s) }
 func sha256Value(v any) bool {
 	s, ok := v.(string)
 	if !ok || len(s) != 64 || s != strings.ToLower(s) {
@@ -384,7 +385,7 @@ var jsonRules = map[string]jsonRule{
 		// An invoice's sale: its invoice, and a new card the charge saves.
 		"order_id": uuidValue, "recurring": booleanValue, "new_card": booleanValue, "token": textValue, "fingerprint": textValue, "reuse": booleanValue, "purchase_scoped": booleanValue,
 		"hyperswitch": object(map[string]jsonRule{"account_id": textValue, "profile_id": textValue, "api_base_url": textValue}),
-		"billing":     object(map[string]jsonRule{"first_name": textValue, "last_name": textValue, "address1": textValue, "address2": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue, "phone": textValue, "email": textValue}),
+		"billing":     object(map[string]jsonRule{"first_name": textValue, "last_name": textValue, "address1": textValue, "address2": textValue, "city": textValue, "state": textValue, "zip": textValue, "country": textValue, "phone": phoneValue, "email": textValue}),
 		"card":        object(map[string]jsonRule{"brand": textValue, "last4": textValue, "exp_month": integerValue, "exp_year": integerValue}),
 	}),
 	"provider_intents.nmi_sale.result_evidence": nullable(object(map[string]jsonRule{
@@ -540,7 +541,7 @@ func readJSON(d *json.Decoder, depth int) (any, error) {
 }
 
 func safeText(s string) bool {
-	if strings.Contains(s, "-----BEGIN ") || strings.Contains(s, "sk_live_") || strings.Contains(s, "sk_test_") {
+	if secretText(s) {
 		return false
 	}
 	// One card detector for the whole product (internal/cardguard). The archive
@@ -549,4 +550,11 @@ func safeText(s string) bool {
 	// exemptions are what made it diverge. It can conservatively refuse a
 	// numeric provider handle; it never exports one.
 	return !cardguard.ContainsPAN(s)
+}
+
+// safePhone is safeText for a phone: an E.164 number after a + is no card.
+func safePhone(s string) bool { return !secretText(s) && !cardguard.ContainsPhonePAN(s) }
+
+func secretText(s string) bool {
+	return strings.Contains(s, "-----BEGIN ") || strings.Contains(s, "sk_live_") || strings.Contains(s, "sk_test_")
 }
