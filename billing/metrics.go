@@ -106,7 +106,8 @@ type MetricsBatchAnswer struct {
 	ID   *string            `json:"id"`
 	// Currency is the page's currency when it was applied to the query.
 	Currency *catalog.Currency `json:"currency"`
-	// Products are the page's products applied to the query, null when none.
+	// Products are the page's products applied to the query, empty when none
+	// (every list is [] on the wire).
 	Products []string       `json:"products"`
 	Result   *MetricsResult `json:"result"`
 	Error    *ErrorDetails  `json:"error"`
