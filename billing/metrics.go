@@ -80,6 +80,18 @@ type MetricsColumn struct {
 	Kind   string              `json:"kind"`
 	Unit   string              `json:"unit,omitempty"`
 	Period *MetricsResultRange `json:"period,omitempty"`
+	// Reported is, on a measure that reads renewal outcomes, how many of the
+	// renewals it reads (in its period, else the range, under the filters)
+	// rest on attempts a host reported that its provider has not confirmed:
+	// legacy records. Nil when none does.
+	Reported *MetricsReported `json:"reported,omitempty"`
+}
+
+// MetricsReported counts renewals by what their outcome rests on: Renewals
+// on host-reported attempts (evidence host_reported), of All.
+type MetricsReported struct {
+	Renewals int64 `json:"renewals"`
+	All      int64 `json:"all"`
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,

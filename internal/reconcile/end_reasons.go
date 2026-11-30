@@ -8,12 +8,18 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// recoverEndReason gives an end of unknown reason the one its provider's
-// records show: the subscription, its cancellation and the MRR its end
+// Whose records an end reason was recovered from, in its cancel feedback.
+const (
+	recoveredFromProvider = "reason recovered from the provider's declines"
+	recoveredFromReported = "reason recovered from the declines its legacy records report"
+)
+
+// recoverEndReason gives an end of unknown reason the one its records show
+// (note says whose): the subscription, its cancellation and the MRR its end
 // wrote. canceledAt dates the cancel's decision when the records do. It
 // reports whether the row changed.
-func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time) (bool, error) {
-	n, err := q.RecoverEndReason(ctx, gen.RecoverEndReasonParams{CancelType: string(kind), CanceledAt: canceledAt, MerchantID: sub.MerchantID, ID: sub.ID})
+func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time, note string) (bool, error) {
+	n, err := q.RecoverEndReason(ctx, gen.RecoverEndReasonParams{CancelType: string(kind), CanceledAt: canceledAt, Note: note, MerchantID: sub.MerchantID, ID: sub.ID})
 	if err != nil || n == 0 {
 		return false, err
 	}

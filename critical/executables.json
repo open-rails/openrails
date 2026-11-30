@@ -3347,6 +3347,15 @@
     ],
     "OR-J56-S09": [
       "TestCCBillRecovery/OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends"
+    ],
+    "OR-J57-S01": [
+      "TestReportedAttempts/OR-J57-S01/outcomes-a-book-reported-decide-its-renewals-with-no-provider-read-and-never-reach-the-ledger"
+    ],
+    "OR-J57-S02": [
+      "TestReportedAttempts/OR-J57-S02/nmis-record-of-a-reported-charge-confirms-it-or-corrects-it-and-wins"
+    ],
+    "OR-J57-S03": [
+      "TestReportedAttempts/OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records"
     ]
   }
 }

@@ -16,12 +16,12 @@ DELETE FROM billing.subscription_paid_through_claims
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid;
 
 -- name: RecoverEndReason :execrows
--- An end whose reason was unknown takes the one its provider's records show,
--- and the cancel's decision when they date it.
+-- An end whose reason was unknown takes the one its records show (note says
+-- whose), and the cancel's decision when they date it.
 UPDATE billing.subscriptions
 SET cancel_type = sqlc.arg(cancel_type)::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
-    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || 'reason recovered from the provider''s declines',
+    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || sqlc.arg(note)::text,
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown';
 

@@ -16490,13 +16490,17 @@
                 "type": "null"
               }
             ]
+          },
+          "reported_attempts": {
+            "$ref": "#/components/schemas/ReportedAttemptCounts"
           }
         },
         "required": [
           "imported",
           "skipped",
           "blocked",
-          "reasons"
+          "reasons",
+          "reported_attempts"
         ]
       },
       "BillingPolicy": {
@@ -18933,6 +18937,12 @@
               "$ref": "#/components/schemas/DeclaredTransactionRef"
             }
           },
+          "reported_attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredReportedAttempt"
+            }
+          },
           "admin_grants": {
             "type": "array",
             "items": {
@@ -19205,6 +19215,46 @@
             "$ref": "#/components/schemas/DeclaredSettlement"
           },
           "evidence": {}
+        }
+      },
+      "DeclaredReportedAttempt": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "psp": {
+            "$ref": "#/components/schemas/PSPRef"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "checkout",
+              "renewal"
+            ]
+          },
+          "rail_subscription_id": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "declined",
+              "error",
+              "refused"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "DeclaredSettlement": {
@@ -23693,6 +23743,9 @@
           },
           "period": {
             "$ref": "#/components/schemas/MetricsResultRange"
+          },
+          "reported": {
+            "$ref": "#/components/schemas/MetricsReported"
           }
         },
         "required": [
@@ -23858,6 +23911,21 @@
             "type": "string"
           }
         }
+      },
+      "MetricsReported": {
+        "type": "object",
+        "properties": {
+          "renewals": {
+            "type": "integer"
+          },
+          "all": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "renewals",
+          "all"
+        ]
       },
       "MetricsResult": {
         "type": "object",
@@ -28663,6 +28731,33 @@
           "recovered_by",
           "closes_at",
           "attempts"
+        ]
+      },
+      "ReportedAttemptCounts": {
+        "type": "object",
+        "properties": {
+          "placed": {
+            "type": "integer"
+          },
+          "confirmed": {
+            "type": "integer"
+          },
+          "contradicted": {
+            "type": "integer"
+          },
+          "unplaced": {
+            "type": "integer"
+          },
+          "checkouts": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "placed",
+          "confirmed",
+          "contradicted",
+          "unplaced",
+          "checkouts"
         ]
       },
       "ResolveFindingParams": {

@@ -307,6 +307,7 @@ export type BillingImportResult = {
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
+  reported_attempts: ReportedAttemptCounts
 }
 
 export type BillingPolicy = {
@@ -878,6 +879,7 @@ export type DeclaredBilling = {
   subscriptions?: DeclaredSubscription[]
   transactions?: DeclaredTransaction[]
   transaction_refs?: DeclaredTransactionRef[]
+  reported_attempts?: DeclaredReportedAttempt[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
   historical_payments?: DeclaredHistoricalPayment[]
@@ -962,6 +964,17 @@ export type DeclaredPurchase = {
   lines?: DeclaredInvoiceLine[]
   settlement?: DeclaredSettlement
   evidence?: unknown
+}
+
+export type DeclaredReportedAttempt = {
+  source_id?: string
+  customer?: string
+  psp?: PSPRef
+  kind?: "checkout" | "renewal"
+  rail_subscription_id?: string
+  transaction_id?: string
+  outcome?: "approved" | "declined" | "error" | "refused"
+  at?: string
 }
 
 export type DeclaredSettlement = {
@@ -1787,6 +1800,7 @@ export type MetricsColumn = {
   kind: string
   unit?: string
   period?: MetricsResultRange
+  reported?: MetricsReported
 }
 
 export type MetricsDimension = {
@@ -1833,6 +1847,11 @@ export type MetricsRange = {
   to?: string
   last?: string
   next?: string
+}
+
+export type MetricsReported = {
+  renewals: number
+  all: number
 }
 
 export type MetricsResult = {
@@ -2652,6 +2671,14 @@ export type Renewal = {
   recovered_by: string
   closes_at: string
   attempts: PaymentAttempt[]
+}
+
+export type ReportedAttemptCounts = {
+  placed: number
+  confirmed: number
+  contradicted: number
+  unplaced: number
+  checkouts: number
 }
 
 export type ResolveFindingParams = {
