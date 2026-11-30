@@ -5400,7 +5400,12 @@
     {
       "id": "OR-J29-S76",
       "journey": "J29",
-      "name": "A revoke whose notice went missing is still found and told once by the notify pass"
+      "name": "A subscription end whose notice went missing is still found and told once by the notify pass"
+    },
+    {
+      "id": "OR-J29-S77",
+      "journey": "J29",
+      "name": "A staff revoke dated ahead is told once by the pass when it takes effect with no missing-notice finding; one dated past the 30-day lookback tells nothing"
     }
   ]
 }

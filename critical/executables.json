@@ -3475,7 +3475,10 @@
       "TestDueWork/OR-J29-S75/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding"
     ],
     "OR-J29-S76": [
-      "TestDueWork/OR-J29-S76/a-revoke-with-a-missing-notice-is-found-and-told-once"
+      "TestDueWork/OR-J29-S76/a-subscription-end-with-a-missing-notice-is-found-and-told-once"
+    ],
+    "OR-J29-S77": [
+      "TestDueWork/OR-J29-S77/dated-staff-revokes-tell-on-time-and-never-stale"
     ]
   }
 }

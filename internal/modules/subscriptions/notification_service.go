@@ -16,6 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
+// AccessEndedLookback bounds access-ended notices: a close older than this is
+// stale news, never told.
+const AccessEndedLookback = 30 * 24 * time.Hour
+
 // NotificationService records source facts and optional account-inbox mutations
 // in its database transaction. Recipient inbox state belongs to the destination.
 type NotificationService struct {
@@ -46,6 +50,9 @@ func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *
 
 // RecordAccessEnded records the customer's access-ended notice once per close.
 func (r *NotificationService) RecordAccessEnded(ctx context.Context, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
+	if closedAt.Before(now.Add(-AccessEndedLookback)) {
+		return nil
+	}
 	return r.CreateIfAbsent(ctx, &models.NotificationEvent{
 		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+closedAt.Format(time.RFC3339Nano)),
 		CustomerID: customer,

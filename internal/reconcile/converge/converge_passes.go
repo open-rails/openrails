@@ -659,16 +659,15 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 	return f
 }
 
-// accessEndedLookback bounds the NOTIFY access-ended scan: a window closed
-// longer ago than this is stale news, never emailed.
-const accessEndedLookback = 30 * 24 * time.Hour
+// accessEndedLookback bounds the NOTIFY access-ended scan.
+const accessEndedLookback = subscriptions.AccessEndedLookback
 
 // accessLapseLookback bounds the hourly pass's access-ended scan, with room
 // for an outage.
 const accessLapseLookback = 25 * time.Hour
 
-// notifyPass sends access-ended notices for timed grants, purchases and payment
-// reversals, and finds missing notices for other revokes and subscription ends.
+// notifyPass sends access-ended notices for grant and purchase ends and payment
+// reversals, and finds missing notices only for subscription and grace ends.
 // Any premium_ended event at or after the close deduplicates the notice.
 type notifyPass struct {
 	e        *ConvergeEngine
@@ -710,9 +709,13 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 				subscriptionID = billing.SubscriptionID(id)
 			}
 		}
-		lapsed := c.RevokedAt == nil && (c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase))
+		// Grants and purchases have no transition site that tells the customer.
+		// Staff revokes tell in their transaction unless future-dated or stale;
+		// the pass delivers lapses, payment reversals and deferred revokes.
+		// Subscription transitions tell themselves, so only those can be missed.
+		grantOrPurchase := c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase)
 		paymentRevoke := c.RevokeReason != nil && (*c.RevokeReason == string(models.AccessRevokeRefund) || *c.RevokeReason == string(models.AccessRevokeChargeback) || *c.RevokeReason == string(models.AccessRevokeFraud))
-		if lapsed || paymentRevoke {
+		if grantOrPurchase || paymentRevoke {
 			if err := repo.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
 				return nil, fmt.Errorf("notify: record access ended: %w", err)
 			}

@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -20,7 +21,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -353,24 +356,14 @@ func TestDueWork(t *testing.T) {
 			require.Empty(t, missingNoticeFindings(t, w), "a lapse is the pass's normal send, not a missed notice")
 		}
 	})
-	t.Run("OR-J29-S76/a-revoke-with-a-missing-notice-is-found-and-told-once", func(t *testing.T) {
-		w := newWorld(t, func(w *world) {
-			w.posture = "full"
-			publicPastClock(w, 0)
-		})
-		customer := billing.CustomerID(uuid.New())
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
-		require.NoError(t, err)
-		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(24), Reason: billing.GrantReasonComp}})
-		require.NoError(t, err)
-		require.Len(t, granted, 1)
+	t.Run("OR-J29-S76/a-subscription-end-with-a-missing-notice-is-found-and-told-once", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		w := a.world
+		customer := sub.CustomerID
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		service := entitlements.NewEntitlementService(database, w.clock)
-		window, err := service.GetAccessByID(ctx, granted[0].ID.UUID())
-		require.NoError(t, err)
-		require.NoError(t, service.RevokeGrantedAccess(ctx, window, models.AccessRevokeAdmin, "", nil))
+		require.NoError(t, entitlements.NewEntitlementService(database, a.clock).RevokeSourcesForSubscription(ctx, customer.UUID().String(), sub.ID.UUID(), models.AccessRevokeAdmin, models.AccessSourceSubscription))
 		require.Zero(t, accessEndedNotices(t, w, customer))
 		id := customer.UUID()
 		repair := converge.NewConvergeEngine(database, w.clock)
@@ -380,6 +373,62 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, 1, accessEndedNotices(t, w, customer))
 			require.Equal(t, []string{"auto_fixed"}, missingNoticeFindings(t, w), "the missed notice is found once and repaired")
 		}
+	})
+	t.Run("OR-J29-S77/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 50*24*time.Hour)
+		})
+		w := a.world
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		approve := func(accessID billing.ProductAccessID, asOf time.Time) {
+			t.Helper()
+			rec := recommend.RevokeProductAccessRec(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339), nil)
+			var finding reconcile.FindingRecord
+			require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+				finding, err = (&reconcile.PGStore{DB: database, Now: w.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: reconcile.FindingAccessUnjustified,
+					SubjectKey: "product_access:" + accessID.UUID().String(), Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
+				return err
+			}))
+			_, err = a.alphaRemote.ResolveFinding(t.Context(), billing.FindingID(finding.ID), billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "dated revoke"})
+			require.NoError(t, err)
+		}
+		customer := billing.CustomerID(uuid.New())
+		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:reader"}})
+		require.NoError(t, err)
+		granted, err := w.alpha.CreateProductAccess(t.Context(), "comp", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Hours: ptr(48), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, granted, 1)
+		approve(granted[0].ID, w.clock.Now().Add(2*time.Hour))
+		require.Zero(t, accessEndedNotices(t, w, customer))
+		w.clock.Advance(3 * time.Hour)
+		fleet := hostFleet(t, w, 1)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		for range 2 {
+			runRegistered(t, fleet, "openrails.merchant_health", 1)
+			require.Equal(t, 1, accessEndedNotices(t, w, customer))
+			require.Empty(t, missingNoticeFindings(t, w), "a deferred staff revoke is the pass's normal send")
+		}
+
+		oldCustomer := billing.CustomerID(uuid.New())
+		oldProduct, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "old-comp", DisplayName: "Old comp", Entitlements: []string{"old-comp:reader"}})
+		require.NoError(t, err)
+		oldGrant, err := w.alpha.CreateProductAccess(t.Context(), "old-comp", []billing.CreateProductAccessParams{{CustomerID: oldCustomer, ProductID: oldProduct.ID, Hours: ptr(60 * 24), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		require.Len(t, oldGrant, 1)
+		w.clock.Advance(40 * 24 * time.Hour)
+		approve(oldGrant[0].ID, w.clock.Now().Add(-35*24*time.Hour))
+		require.Zero(t, accessEndedNotices(t, w, oldCustomer))
+		id := oldCustomer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		require.Zero(t, accessEndedNotices(t, w, oldCustomer))
+		require.Empty(t, missingNoticeFindings(t, w), "a stale close tells nothing")
 	})
 	t.Run("OR-J29-S73/only-an-explicit-decline-excuses-an-abandoned-operation", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)

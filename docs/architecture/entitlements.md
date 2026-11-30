@@ -57,9 +57,9 @@ future one (`deleted_at`): `RevokeGrantedAccess`, `RevokeRefundedPaymentAccess`,
 revocations queue the customer's convergence in the same transaction
 (`convergejob.Queue`). A staff revoke of the customer's last live window records
 `premium_ended` in that transaction. The convergence NOTIFY pass sends notices
-for timed lapses and payment-reversal revokes; it files
-`notify.access_ended.missing` only when another revoke's or a subscription end's
-notice is missing.
+for grant and purchase ends and payment-reversal revokes; it files
+`notify.access_ended.missing` only when a subscription or grace end's notice is
+missing.
 
 **Product keys.** `UpdateProduct` and catalog applications set a product's keys;
 an application's `entitlement_replacements` moves a key across every product in
