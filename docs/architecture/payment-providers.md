@@ -30,7 +30,7 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    inline) records the row: frozen `payload`, its PSP (`psp_id`, a composite key
    to `psps` with `rail`), origin, and an `idempotency_key` unique per merchant.
    Its `openrails.provider_operation` wake commits in the same transaction.
-2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the `VolumeBreaker`; a charge also checks `RebillHold`. A refusal parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes); one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
+2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the `VolumeBreaker`; a charge also checks `RebillHold`. A refusal parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes), and a write-posture refusal until the writes are raised (`controls.Set` and `controls.ArmBook` wake it in their commit) or `PostureHoldRecheck` (a day); one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
 3. A destructive type's breaker admission sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The `attempting` entry goes to `operation_log` ([history](history.md)) ahead, on its own statement, and `Execute` runs; its result is written ahead too, and a hold commits with the intent's transition. An entry over the log's bounds keeps the start of its reason and evidence and says `truncated`. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
 4. The outcome is written on a detached context (`LedgerWriteContext`):
    `succeeded`, `failed_retryable` (provably not executed), `unknown_needs_verify`,
@@ -57,6 +57,8 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   under the same obligation order, read before submission to catch late money.
   An unresolved NMI submission is never resent
   (`Store.ArmLostSubmissionResend` refuses any rail but Stripe).
+  NMI's rate limit (Payment API `response=3`, code 301, or HTTP 429 anywhere) processed nothing: a write so answered is `nmi.ErrNotDispatched` with `nmi.ErrRateLimited`, never a decline or an attempt, and a read is sent again after the backoff, at most three times.
+- **NMI pacing.** NMI publishes no limits and an immediate retry lengthens its wait, so every request is paced per account (merchant, gateway and `account_id`), whichever client sends it, custodian proxies included: at most 4 in flight per process, reads at most 2 of them, and sends spaced on one schedule per account, at most 5 a second, reads at most 3. A write reserves the next send instant, waiting at most 10 seconds; a read takes the schedule only when it is idle, waiting at most 30, so reads yield to writes. A rate-limit answer shuts the account's schedule for its `Retry-After` (at most 10 minutes) or a jittered backoff from 2 seconds doubling to 2 minutes. With `Deps.Redis` the schedule is shared by every instance (`nmi.SharePacing`); the in-flight caps are each process's.
 - **Stripe** requests carry an `Idempotency-Key` rooted in the operation id
   (`stripeapi.SetIdempotencyKey`). A lost renewal may replay it after
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
@@ -142,8 +144,8 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   exports late into a window already read can raise it today. Initial sales
   (the fetcher reads no `NEW` export) and upgrades are not checked, the
   latter until DataLink's listing of them is confirmed.
-- When the ACTIVEMEMBERS roster lists a member OpenRails has as a CCBill lapse
-  (`cancel_type` `expired`), `pull.subscription.mismatch` is critical if the
+- When the ACTIVEMEMBERS roster lists a member OpenRails has as ended by CCBill
+  (`cancel_type` `expired` or `user`), `pull.subscription.mismatch` is critical if the
   lapse cut paid access short (ended before `current_period_ends_at`, as a
   `failedRB` cancel does) or the roster still lists the member 48 hours after
   access ended; an ordinary lapse keeps its severity. Nothing is restored.
@@ -218,20 +220,14 @@ Checks:
 
 ### 2. Agreement with providers
 
-Stripe and NMI subscription and charge events only wake a fetch, so a late,
-repeated or reordered one cannot write stale state; refund, void, dispute and
-chargeback notices are applied from the verified payload, once per event id.
-Missing callbacks are caught by reads driven by evidence (verification,
-attributions, refreshes). A subscription ends only on the
-provider's own terminal answer (Stripe `resource_missing`, NMI `E_NOT_FOUND`);
-no evidence keeps it `unverified` with access, and what converge cannot land
-parks for a person.
+Stripe and NMI subscription and charge events only wake a fetch, so a late, repeated or reordered one cannot write stale state; refund, void, dispute and chargeback notices are applied from the verified payload, once per event id. Missing callbacks are caught by reads driven by evidence (verification, attributions, refreshes). A subscription ends only on the provider's own terminal answer (Stripe `resource_missing`, NMI's deletion tombstone). NMI's `E_NOT_FOUND`, and its roster's omission, which looks the same for a deleted schedule and one the key never held, are no evidence: the per-id read tells them apart and `pull.subscription.provider_absent` reports the second. No evidence keeps it `unverified` with access, and what converge cannot land parks for a person.
 
 Checks:
 - `markSubscriptionDirty` (`internal/modules/webhooks/converge.go`) only enqueues; state changes go through `ApplyDecision`.
 - OR-J28-S04 (duplicate, out-of-order) and OR-J28-S05 (callback during a fetch).
 - OR-J15-S01 to S04, S76: a missing callback repaired from the Query API, a lagging or failed read never charging again, a skipped cycle collected only after proven absence, a reversed or unrecorded charge never recollected, a gone schedule ended; OR-J15-S70 and OR-J16-S72: NMI's renewal deadline is a day, Stripe's and CCBill's two.
-- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact.
+- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact; NMI's `E_NOT_FOUND` ends nothing.
+- OR-J55-S14: a schedule the whole roster omits ends on its tombstone; one the key holds no record of keeps its claim and access.
 
 ### 3. Exact money
 
@@ -332,12 +328,12 @@ Critical scenarios:
 - J06: OR-J06-S01 to S05, S09, S30, S31, S60 to S64 (`TestPSPControls`, `TestStripeWebhookDueWork`), S07 (`TestBackgroundJobs`), S08 (`TestPSPPostureExpiry`), S65 (`TestDueWork`).
 - J10: OR-J10-S01, S03, S04 (`TestPaymentReplay`), S02 (`TestCheckoutBoundaries`), S05 (`TestInvoicePaymentReceipts`).
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
-- J15: OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`).
+- J15: OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`).
 - J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
 - J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`).
-- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
+- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, S66 (a rate-limited NMI renewal), OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
 
 Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/reconcile/solana_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.
 

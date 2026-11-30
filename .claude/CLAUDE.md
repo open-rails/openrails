@@ -189,7 +189,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   foreign-key order, each followed by its constraints, indexes and triggers. A released
   migration is immutable (`scripts/check-released-migrations.sh`): a schema change is a new
   numbered migration (`0002_…`, added to `sqlc.yaml`) and `api/schema.txt` shows it. Nothing
-  upgrades a database built before v0.284.0: rebuild it.
+  upgrades a database built before v0.287.0: rebuild it.
 - `Migrate`/`New` refuse a database whose applied migration was edited (migratekit
   `WithImmutableMigrations`, `ErrMigrationEdited`); nothing is re-stamped, and migrations a
   newer build applied are left alone. Only OpenRails' objects live in its schema.

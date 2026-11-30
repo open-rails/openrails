@@ -70,10 +70,7 @@ The browser never reads the catalog: your server reads the products it sells
   one invoice.
 - `onPaid` is a hint. Grant access from your server's own check, or from the
   `invoice.completed` event, never from the browser.
-- `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`):
-  saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay
-  through Stripe. `onSettled` follows completion. `returnUrl` must be on one of
-  your app's return origins.
+- `<InvoicePayment invoiceId>` pays an invoice your server created (`CreateInvoice`): saved cards, a new card, a hosted page, a Solana wallet, Apple and Google Pay through Stripe. `onSettled` follows completion. `returnUrl` must be on one of your app's return origins. Pass `invoice` when your page already read it: the form shows at once instead of reading it again.
 - A rail's own step is the invoice's `payment.next_action`: `redirect_to_url`
   (top window), `solana_pay` (a QR code or wallet link) or `authenticate` (the
   bank's challenge, in the page). In the EEA and UK a new card is kept only with
@@ -147,11 +144,10 @@ import "@openrails/billing-ui/admin.css"
   holds its permission (`GET /v1/admin/access`); the API checks every request.
 - `merchant` fixes the merchant (`merchants` and `onMerchantChange` add a
   switcher); `settingsTabs`, `customerPanels` and `userHref` add your content.
-- `useBillingAdminAccess` reads the staff member's access for your navigation;
-  `BillingCustomerSummary` previews a customer's billing on your page;
-  `billingConfirmWarnings` words a ban or deletion warning (neither cancels
-  subscriptions).
-- The customer imports load no admin code or styles.
+- Keep each prop the same object while it holds (memoize `navigation` and your
+  callbacks): a new one re-renders every billing page.
+- `useBillingAdminAccess` reads the staff member's access for your navigation; pass what it read as `access` and the console opens without reading it again. `BillingCustomerSummary` previews a customer's billing on your page; `billingConfirmWarnings` words a ban or deletion warning (neither cancels subscriptions).
+- The customer imports load no admin code or styles. The customer stylesheet is installed when the first component mounts; importing a helper adds no CSS.
 
 ## Developing
 

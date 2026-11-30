@@ -164,7 +164,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		// A charge made before the cancellation is not after it, whichever
 		// bill holds it (imported history included).
 		before := sub.CanceledAt != nil && !result.Payment.PurchasedAt.After(*sub.CanceledAt)
-		if sub.Status == "canceled" && !before && (bill.Owner == OwnerEngine || terminal) {
+		if sub.Status == "canceled" && !before && !bill.Restores && (bill.Owner == OwnerEngine || terminal) {
 			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
 			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
 			if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancellation", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
@@ -265,8 +265,10 @@ func validate(b Bill) error {
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
 		}
-		if l.Source == "" && (l.PriceID == nil || l.ProductID == nil) {
-			return errors.New("catalog bill line requires price and product")
+		// A catalog line names its product; an imported sale whose price its
+		// source never recorded names no price.
+		if l.Source == "" && l.ProductID == nil {
+			return errors.New("catalog bill line requires its product")
 		}
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")

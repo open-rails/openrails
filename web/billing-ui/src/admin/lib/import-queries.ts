@@ -27,7 +27,28 @@ import type {
 export const importBusy = (status?: PSPImport["status"]) =>
   status === "pulling" || status === "applying"
 
-const POLL_MS = 2_000
+// A busy job is read every 2 s at first, then less often the longer it has
+// been busy here (a tenth of that time), up to every 30 s. A read that failed,
+// its retries spent, stops the polling until something reads it again.
+const POLL_MIN_MS = 2_000
+const POLL_MAX_MS = 30_000
+const busySince = new WeakMap<object, number>()
+function pollWhileBusy(
+  query: { state: { status: string } },
+  imports: PSPImport[] = []
+): number | false {
+  if (!imports.some((i) => importBusy(i.status))) {
+    busySince.delete(query)
+    return false
+  }
+  if (query.state.status === "error") return false
+  const since = busySince.get(query) ?? Date.now()
+  busySince.set(query, since)
+  return Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, (Date.now() - since) / 10))
+}
+// A poll that failed reads again when the person comes back to the page.
+const refetchFailed = (query: { state: { status: string } }) =>
+  query.state.status === "error" ? ("always" as const) : true
 
 const keysOf = (root: () => readonly string[]) => ({
   imports: () => [...root(), "psp-imports"] as const,
@@ -37,6 +58,7 @@ const keysOf = (root: () => readonly string[]) => ({
   proposals: () => [...root(), "proposals"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
+  notifications: () => [...root(), "notifications"] as const,
 })
 
 export function createImportQueries(client: AdminClient, api: AdminAPI) {
@@ -56,9 +78,8 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           api.listPSPImports(filters, { limit, cursor }, signal),
         placeholderData: keepPreviousData,
         refetchInterval: (query) =>
-          query.state.data?.data.some((i) => importBusy(i.status))
-            ? POLL_MS
-            : false,
+          pollWhileBusy(query, query.state.data?.data),
+        refetchOnWindowFocus: refetchFailed,
         meta: { errorAction: "Load PSP imports" },
       }),
     // The PSP's newest import: whose rules a pull copies.
@@ -76,29 +97,23 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => api.getPSPImport(id, signal),
         enabled: Boolean(id),
         refetchInterval: (query) =>
-          importBusy(query.state.data?.status) ? POLL_MS : false,
+          pollWhileBusy(query, query.state.data && [query.state.data]),
+        refetchOnWindowFocus: refetchFailed,
         meta: { errorAction: "Load PSP import" },
       }),
-    // version is the import's state: a re-link that finishes reloads them.
+    // A change of the import's status reloads them: the records page
+    // invalidates them when it sees one.
     records: (
       id: string,
       filters: PSPImportRecordFilters,
       limit: number,
-      cursor?: string,
-      version?: string
+      cursor?: string
     ) =>
       queryOptions({
-        queryKey: [
-          ...importKeys.import(id),
-          "records",
-          filters,
-          limit,
-          cursor,
-          version,
-        ],
+        queryKey: [...importKeys.import(id), "records", filters, limit, cursor],
         queryFn: ({ signal }) =>
           api.listPSPImportRecords(id, filters, { limit, cursor }, signal),
-        enabled: Boolean(id && version),
+        enabled: Boolean(id),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load import records" },
       }),
@@ -218,6 +233,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
               keys.imports(),
               keys.catalog(),
               keys.ops(),
+              keys.notifications(),
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
           ),
       })
@@ -243,7 +259,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
             : api.dismissProposals(ids, notes),
         onSettled: () =>
           Promise.all(
-            [keys.imports(), keys.ops()].map((queryKey) =>
+            [keys.imports(), keys.ops(), keys.notifications()].map((queryKey) =>
               queryClient.invalidateQueries({ queryKey })
             )
           ),
@@ -257,8 +273,8 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           api.resolveFinding(finding, "ignore", notes),
         onSuccess: () =>
           Promise.all(
-            [keys.providerCatalog(), keys.ops()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
+            [keys.providerCatalog(), keys.ops(), keys.notifications()].map(
+              (queryKey) => queryClient.invalidateQueries({ queryKey })
             )
           ),
       })

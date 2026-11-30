@@ -817,7 +817,20 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				return errors.New("provider bill belongs to another subscription")
 			}
 			_, terminal := TerminalCancelReason(subscription)
+			// The member's own reactivation lifts their cancel: the renewal
+			// restores it.
+			terminal = terminal && !params.AllowTerminalReactivation
 			recordParams := params
+			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
+			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
+				// The renewal restores the canceled row: its charge is no
+				// charge after cancellation.
+				restoring := *bill
+				restoring.Restores = true
+				copy := *params
+				copy.ProviderBill = &restoring
+				recordParams = &copy
+			}
 			if terminal && bill.Payment != nil {
 				// A charge on a canceled membership is kept for refund review.
 				reviewed, payment := *bill, *bill.Payment
@@ -912,7 +925,9 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			// interval: their verified bill already supplies both boundaries.
 			var plan *observed.Line
 			for i := range bill.Lines {
-				if bill.Lines[i].PriceID != nil && bill.Lines[i].ProductID != nil {
+				// A subscription whose price is unknown renews on a line of
+				// its product alone, and stays unpriced.
+				if bill.Lines[i].ProductID != nil && (bill.Lines[i].PriceID != nil || subscription.PriceID == uuid.Nil && bill.Lines[i].Source == "") {
 					if plan != nil {
 						return errors.New("provider renewal has ambiguous subscription lines")
 					}
@@ -922,7 +937,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if plan == nil {
 				return errors.New("provider renewal has no verified subscription line")
 			}
-			price = &models.Price{ID: *plan.PriceID, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
+			var planPrice uuid.UUID
+			if plan.PriceID != nil {
+				planPrice = *plan.PriceID
+			}
+			price = &models.Price{ID: planPrice, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
 			newProduct = &models.Product{ID: *plan.ProductID, DisplayName: plan.Description}
 			subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
 			subscription.Quantity = CloneQuantity(plan.Quantity)
@@ -1134,7 +1153,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			return errors.New("resume membership: accepted customer or collection ownership changed")
 		}
 		if !Resumable(subscription, now) {
-			return fmt.Errorf("resume membership: subscription %s is not resumable", subscription.ID)
+			return ErrNotResumable
 		}
 
 		if CardSubscription(subscription) {

@@ -49,6 +49,7 @@ import {
   shortId,
 } from "#orck/admin/lib/format"
 import { selectClass } from "#orck/admin/pages/imports/shared"
+import { ProposedChanges } from "./proposed"
 import type {
   Forecast,
   ForecastControls,
@@ -119,7 +120,7 @@ function PendingActions() {
           <AdminMessage id="Pending actions" />
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="What OpenRails would do were this merchant's controls open, and the provider operations waiting to run." />
+          <AdminMessage id="What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run." />
         </p>
       </div>
       {forecast.data && <Controls controls={forecast.data.controls} />}
@@ -129,6 +130,7 @@ function PendingActions() {
         error={forecast.error}
         psp={psp}
       />
+      <ProposedChanges />
       <Queue types={types} psp={psp} />
     </div>
   )

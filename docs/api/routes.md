@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (196), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (199), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`, `provisioning` (the merchant's provisioning token, or an application holding the route's permission, as `application`). Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -213,6 +213,9 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | GET | `/v1/merchant/pending-actions` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<PendingAction>` |  |
 | POST | `/v1/merchant/pending-actions/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
 | POST | `/v1/merchant/pending-actions/deny` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
+| POST | `/v1/merchant/access-report` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | — | 202 `AccessReport` |  |
+| GET | `/v1/merchant/access-report` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `AccessReport` |  |
+| GET | `/v1/merchant/access-report/lines` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<AccessReportLine>` |  |
 | GET | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:read`<br>`root:provisioning:read` | — | 200 `ListPage<ProvisioningToken>` | when `customer_provisioning` |
 | POST | `/v1/merchant/provisioning-tokens` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | `CreateProvisioningTokenParams` | 201 `CreatedProvisioningToken` | when `customer_provisioning` |
 | DELETE | `/v1/merchant/provisioning-tokens/{id}` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | — | 204 — | when `customer_provisioning` |

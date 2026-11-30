@@ -7,7 +7,7 @@ import {
   Tick02Icon,
   UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons"
-import { Link, useLocation } from "#orck/admin/router"
+import { Link, useLeave, useLocation } from "#orck/admin/router"
 
 import {
   DropdownMenu,
@@ -160,7 +160,8 @@ function NavSubEntry({
 
 function MerchantSwitcher() {
   const { activeMerchant, merchants, selectMerchant } = useAuth()
-  const host = useAdminContext().props
+  const { host } = useAdminContext()
+  const leave = useLeave()
   const newMerchant = host.newMerchantHref
   const label =
     activeMerchant?.display_name || activeMerchant?.slug || "Select merchant"
@@ -236,11 +237,7 @@ function MerchantSwitcher() {
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  onClick={() =>
-                    host.navigation
-                      ? host.navigation.navigate(newMerchant)
-                      : window.location.assign(newMerchant)
-                  }
+                  onClick={() => leave(newMerchant)}
                   className="gap-2 py-2"
                 >
                   <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-dashed border-border">

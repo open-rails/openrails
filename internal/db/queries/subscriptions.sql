@@ -10,7 +10,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, end_known
 ) SELECT
     $1, sqlc.arg(merchant_id)::uuid, $2, $3, $4,
     sqlc.narg(access_duration_hours_snapshot)::int, sqlc.arg(provider_access_default_snapshot)::boolean,
@@ -27,7 +27,8 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'),
     sqlc.narg(quantity)::int,
-    COALESCE(NULLIF(sqlc.arg(facts_authority)::text, ''), 'provider')
+    COALESCE(NULLIF(sqlc.arg(facts_authority)::text, ''), 'provider'),
+    NOT sqlc.arg(end_unknown)::boolean
 FROM history;
 
 -- name: UpdateSubscriptionAt :execrows
@@ -59,6 +60,8 @@ UPDATE billing.subscriptions SET
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
@@ -98,6 +101,8 @@ UPDATE billing.subscriptions SET
     cancel_type = sqlc.narg(cancel_type),
     canceled_at = sqlc.narg(canceled_at),
     deletion_scheduled_at = sqlc.narg(deletion_scheduled_at),
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN sqlc.arg(status)::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
@@ -621,15 +626,6 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY CASE WHEN sub.status='awaiting_method' OR (sub.status='past_due' AND sub.next_retry_at IS NULL) THEN sub.grace_ends_at WHEN sub.collection_policy='engine' AND sub.status='active' THEN sub.current_period_ends_at ELSE sub.next_retry_at END, sub.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: GetLatestResumableCanceledSubscription :one
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.status = 'canceled'
-  AND (sub.current_period_ends_at IS NULL OR sub.current_period_ends_at > sqlc.arg(now)::timestamptz)
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC
-LIMIT 1;
-
 -- A price migration's cohort is every subscription still billing (or still
 -- being dunned) on one of the prices: a past_due one that recovers would
 -- otherwise renew on the old price. It is counted, then walked a page at a
@@ -717,6 +713,15 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
 UPDATE billing.subscriptions SET payment_method_id = sqlc.arg(payment_method_id)::uuid
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id IS NULL
   AND deleted_at IS NULL;
+
+-- A cancel about to end the subscription at its provider is made final first,
+-- under the row lock, so no resume is answered for an ended subscription. No
+-- row: it is no longer canceled.
+-- name: MarkSubscriptionProviderEnded :execrows
+UPDATE billing.subscriptions
+SET provider_ended_at = COALESCE(provider_ended_at, sqlc.arg(at)::timestamptz), updated_at = sqlc.arg(at)::timestamptz
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status = 'canceled' AND deleted_at IS NULL;
 
 -- A queued provider stop holds the customer's slot until it is verified. A row
 -- not yet canceled in the database takes the marker from its own full-row write.

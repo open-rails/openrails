@@ -248,11 +248,14 @@ func (c *NMIClient) ReadCycleTransactions(ctx context.Context, scope CycleScope,
 }
 
 // RecurringLiveness is the parsed remote-truth view of one NMI recurring
-// subscription. Found=false means NMI says it is gone (E_NOT_FOUND or a
-// deletion tombstone); at NMI that IS terminal. NextChargeDate is zero when
-// absent/unparseable.
+// subscription. Found: NMI holds it live. Deleted: NMI's record shows it
+// deleted (a tombstone), which is terminal. Neither: NMI answers that it
+// holds no such schedule (E_NOT_FOUND), which proves nothing: the id may be
+// another gateway's, or the key another account's. NextChargeDate is zero
+// when absent/unparseable.
 type RecurringLiveness struct {
 	Found          bool
+	Deleted        bool
 	NextChargeDate time.Time
 	// Plan is the subscription's copy of its plan, nil when it names none.
 	Plan *V5Plan
@@ -270,6 +273,7 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 		return out, err
 	}
 	if !found {
+		out.Deleted = strings.TrimSpace(sub.ID) != ""
 		return out, nil
 	}
 	out.Found, out.Plan = true, sub.Plan
@@ -283,6 +287,9 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 // date) and returns a UTC time.
 // NextBilling is the schedule's next billing date.
 func (s V5Subscription) NextBilling() (time.Time, error) { return parseV5Date(s.NextBillingDate) }
+
+// Start is the schedule's start date.
+func (s V5Subscription) Start() (time.Time, error) { return parseV5Date(s.StartDate) }
 
 func parseV5Date(raw string) (time.Time, error) {
 	trimmed := strings.TrimSpace(raw)

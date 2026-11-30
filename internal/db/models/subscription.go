@@ -44,16 +44,45 @@ const (
 	CancelTypeUpgrade    CancelType = "upgrade"    // Superseded by a tier upgrade
 	CancelTypeProvider   CancelType = "provider"   // The provider confirmed it ended
 	CancelTypeAbandoned  CancelType = "abandoned"  // Its first payment never completed
+	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
+// CancelFinal reports a canceled subscription no resume undoes: a merchant's
+// cancel (account deletion included), a chargeback's, one its provider
+// confirmed, a start that never paid, or one OpenRails ended at its provider.
+func (s *Subscription) CancelFinal() bool {
+	if s == nil || s.Status != StatusCanceled {
+		return false
+	}
+	if s.ProviderEndedAt != nil {
+		return true
+	}
+	if s.CancelType == nil {
+		return false
+	}
+	switch *s.CancelType {
+	case CancelTypeMerchant, CancelTypeChargeback, CancelTypeProvider, CancelTypeAbandoned:
+		return true
+	}
+	return false
+}
+
 // Terminal reports whether a cancel of this kind is final: no renewal
-// revives it. A lapse (expired) and an upgrade are not.
+// revives it. A lapse (expired), an end of unknown reason and an upgrade are
+// not.
 func (c CancelType) Terminal() bool {
 	switch c {
 	case CancelTypeChargeback, CancelTypeUser, CancelTypeMerchant, CancelTypeProvider, CancelTypeAbandoned:
 		return true
 	}
 	return false
+}
+
+// TerminalUnder is Terminal under every collection policy: a member's own
+// cancel is final wherever the schedule is charged, so the provider's later
+// charge is refunded, never a restore.
+func (c CancelType) TerminalUnder(CollectionPolicy) bool {
+	return c.Terminal()
 }
 
 type Subscription struct {
@@ -65,7 +94,9 @@ type Subscription struct {
 	// CustomerID is the host's subject UUID within MerchantID.
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 	ProductID  uuid.UUID `json:"product_id"` // Denormalized for efficient product-based lookups
-	PriceID    uuid.UUID `json:"price_id"`   // Required for all subscriptions
+	// PriceID is uuid.Nil on a provider-run subscription whose source did
+	// not know its price: it adds no MRR until the price is known.
+	PriceID uuid.UUID `json:"price_id"`
 	// ScheduledChange is the pending change, loaded only by the readers that
 	// serve the subscription on the wire; it is not a column.
 	ScheduledChange *ScheduledChange `json:"-"`
@@ -79,11 +110,21 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status                SubscriptionStatus `json:"status"`
-	StartedAt             time.Time          `json:"started_at"`
-	EndedAt               *time.Time         `json:"ended_at"`
-	CurrentPeriodStartsAt *time.Time         `json:"current_period_starts_at"`
-	CurrentPeriodEndsAt   *time.Time         `json:"current_period_ends_at"`
+	Status SubscriptionStatus `json:"status"`
+	// StartedAt is when it began; while StartUnknown, the earliest evidence
+	// that it had begun (its source recorded no start).
+	StartedAt    time.Time `json:"started_at"`
+	StartUnknown bool      `json:"start_unknown,omitempty"`
+	// EndedAt is when it ended; while EndUnknown, the latest evidence that
+	// it was live (its source recorded the end, not when).
+	EndedAt    *time.Time `json:"ended_at"`
+	EndUnknown bool       `json:"end_unknown,omitempty"`
+	// CurrentPeriodStartsAt is an import's derivation, not a receipt's, while
+	// PeriodStartUnknown: access runs from it, and no reader takes it for a
+	// paid cycle's start.
+	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
+	PeriodStartUnknown    bool       `json:"period_start_unknown,omitempty"`
+	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
 	// Payment rail information
 	Rail               Rail   `json:"rail"`                 // Rail: nmi, ccbill, solana
@@ -121,6 +162,10 @@ type Subscription struct {
 	// the cancellation is reversible; the River finalizer clears it after
 	// DeleteRecurringSubscription.
 	DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
+	// ProviderEndedAt is when OpenRails ended the subscription at its provider
+	// ahead of its paid period's end: set, the cancel is final. Written only by
+	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
 	// decision advances it by one against this value.
@@ -171,6 +216,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.EndedAt = nil
 	s.CancelType = nil
 	s.CanceledAt = nil
+	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.CancelFeedback = nil

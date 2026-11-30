@@ -922,8 +922,8 @@ func TestRevenueRecognition(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		paid := start.Add(-240 * time.Hour)
 		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: 9_000_000, PaidAt: paid,
-				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: 9_000_000}}}}})
+			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: ptr[int64](9_000_000), PaidAt: paid,
+				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: ptr[int64](9_000_000)}}}}})
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked)
 

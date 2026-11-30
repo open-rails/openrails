@@ -102,6 +102,95 @@ export interface PivotSeries {
   dimensions: MetricsCell[]
   unit?: string
   currency?: string
+  // color is the series' own when its value has one (a member state).
+  color?: string
+}
+
+// DimValue is how a dimension's value reads: a short label, its definition
+// and, where a chart keeps it apart by meaning, its colour.
+export interface DimValue {
+  value: string
+  label: string
+  tip: string
+  color?: string
+}
+
+// DIM_VALUES are the dimensions whose values read in their own words, in
+// their order: member_state in its precedence.
+export const DIM_VALUES: Record<string, DimValue[]> = {
+  member_state: [
+    {
+      value: "at_risk",
+      label: "At risk",
+      tip: "In dunning or delinquent, or their card expires before the renewal.",
+      color: "var(--failed)",
+    },
+    {
+      value: "cancel_scheduled",
+      label: "Canceling",
+      tip: "Access runs to its end; the cancel is decided.",
+      color: "var(--held)",
+    },
+    {
+      value: "unconfirmed",
+      label: "Unconfirmed",
+      tip: "Their provider has not confirmed the subscription yet. Not at risk.",
+      color: "var(--inactive)",
+    },
+    {
+      value: "first_month_new",
+      label: "New",
+      tip: "First month of their first subscription.",
+      color: "var(--chart-1)",
+    },
+    {
+      value: "first_month_returning",
+      label: "Returning",
+      tip: "First month of a subscription; they held access before.",
+      color: "var(--chart-2)",
+    },
+    {
+      value: "tenure_unknown",
+      label: "Tenure unknown",
+      tip: "A first month whose start, or an earlier one's, was not recorded.",
+      color: "var(--chart-5)",
+    },
+    {
+      value: "established",
+      label: "Established",
+      tip: "Second month or later, no billing issue.",
+      color: "var(--settled)",
+    },
+    {
+      value: "no_subscription",
+      label: "No subscription",
+      tip: "Access from a grant, a comp or a one-off purchase.",
+      color: "var(--chart-4)",
+    },
+  ],
+}
+
+// dimValue is a dimension value's own words, when it has them.
+export function dimValue(
+  dim: string,
+  value: MetricsCell
+): DimValue | undefined {
+  return DIM_VALUES[dim]?.find((v) => v.value === String(value ?? ""))
+}
+
+// ownOrder sorts series whose one dimension has its own values into their
+// order, each in its colour; any other series keeps its order.
+export function ownOrder<T extends PivotSeries>(
+  series: T[],
+  dims: string[]
+): T[] {
+  const own = dims.length === 1 ? DIM_VALUES[dims[0]] : undefined
+  if (!own) return series
+  const rank = (s: T) =>
+    own.findIndex((v) => v.value === String(s.dimensions[0] ?? ""))
+  return [...series]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((s) => ({ ...s, color: own[rank(s)]?.color }))
 }
 
 export function filteredCurrency(
@@ -194,6 +283,21 @@ export interface Pivoted {
   series: PivotSeries[]
 }
 
+// Drawn is what a chart draws of a result. A refetch telling the same figures
+// keeps each of its parts (the query cache shares what did not change),
+// though the read's freshness moves: a current PSP is known through each
+// read's own instant.
+export interface Drawn {
+  columns: MetricsColumn[]
+  rows: MetricsCell[][]
+  grain?: string
+  timezone?: string
+  range: { from: string; to: string }
+  known_through?: string | null
+  // undated: a stale PSP with data has no known-through.
+  undated: boolean
+}
+
 // exactKey names the pivoted row field that keeps a series' exact wire cell
 // (a money decimal string) beside the Number recharts plots, so tooltips
 // format the exact value rather than a Number-coerced one.
@@ -216,6 +320,8 @@ const IDENTIFIER_DIMS = new Set([
 
 export function dimValueLabel(dim: string, value: MetricsCell): string {
   const text = String(value ?? "")
+  const own = dimValue(dim, value)
+  if (own) return own.label
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
 }
 
@@ -233,13 +339,10 @@ export function undatedPSPs(result: MetricsResult): string[] {
 // A ratio with nothing to divide by is no data, not 0%: it stays null; so
 // does a value the server reports missing past a stale PSP's known-through,
 // or anywhere while one it sums has none.
-export function pivotTimeSeries(
-  result: MetricsResult,
-  currency?: string
-): Pivoted {
+export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
   const idx = indexColumns(result.columns)
   if (idx.time < 0) return { data: [], series: [] }
-  const undated = undatedPSPs(result).length > 0
+  const { undated } = result
   const buckets = new Map<string, Record<string, number | string | null>>()
   const series = new Map<string, PivotSeries>()
   for (const row of result.rows) {
@@ -286,7 +389,10 @@ export function pivotTimeSeries(
   const data = [...buckets.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([, entry]) => entry)
-  const keys = [...series.values()]
+  const keys = ownOrder(
+    [...series.values()],
+    idx.dims.map((d) => d.name)
+  )
   for (const entry of data) {
     for (const s of keys)
       if (!(s.key in entry)) {
@@ -308,14 +414,14 @@ export type DonutSlice = PivotSeries & {
 // donutSlices turns the result's rows into slices for the primary measure,
 // dropping zero slices.
 export function donutSlices(
-  result: MetricsResult,
+  result: Pick<MetricsResult, "columns" | "rows">,
   currency?: string,
   pspKey: (id: string) => string = (id) => id
 ): DonutSlice[] {
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
   if (!primary) return []
-  return result.rows
+  const slices = result.rows
     .map((row, i) => {
       const key = `slice-${i}`
       const cell = row[primary.index]
@@ -343,6 +449,10 @@ export function donutSlices(
       }
     })
     .filter((slice) => slice.value !== 0)
+  return ownOrder(
+    slices,
+    idx.dims.map((d) => d.name)
+  )
 }
 
 // chartColor cycles the shadcn --chart-N tokens.
@@ -371,7 +481,7 @@ export function deepLinkFor(
 ): string | null {
   const measures = query.measures ?? []
   if (measures.some((m) => HEALTH_MEASURES.has(m))) return "/payments/health"
-  if (viz !== "stat" && viz !== "kpi") return null
+  if (viz !== "stat" && viz !== "kpi" && viz !== "breakdown") return null
   const has = (...names: string[]) => names.some((n) => measures.includes(n))
   if (has("mrr_at_risk")) return "/subscriptions?view=at_risk"
   if (has("mrr", "subscribers", "arpa")) return "/subscriptions"
@@ -379,7 +489,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers")) return "/customers"
+  if (has("entitled_customers", "members")) return "/customers"
   return null
 }
 
@@ -388,10 +498,10 @@ export function ownRange(range: MetricsRange | undefined): string {
   if (!range) return "its saved range"
   if (range.from && range.to) return `${range.from} to ${range.to}`
   const ahead = !range.last && !!range.next
-  const m = /^(\d+)([dwmy])$/.exec((ahead ? range.next : range.last) ?? "")
+  const m = /^(\d+)([hdwmy])$/.exec((ahead ? range.next : range.last) ?? "")
   if (!m) return "its saved range"
   if (m[1] === "1" && m[2] === "d") return "today"
-  const unit = { d: "day", w: "week", m: "month", y: "year" }[m[2]]!
+  const unit = { h: "hour", d: "day", w: "week", m: "month", y: "year" }[m[2]]!
   return `the ${ahead ? "next" : "last"} ${m[1]} ${unit}${m[1] === "1" ? "" : "s"}`
 }
 
@@ -438,4 +548,65 @@ export function funnelSteps(
     step.fromPrevious = i > 0 && before > 0 ? step.value / before : null
   })
   return steps
+}
+
+// SHOWN_CHURN are the churn types the overview's churn tiles show; the
+// caption names the rest.
+const SHOWN_CHURN = ["voluntary", "involuntary"]
+
+// churnSplitQuery is a churn tile's query by churn_type and unfiltered by
+// it, for its caption; null for any other widget.
+export function churnSplitQuery(
+  viz: string,
+  query: QueryMetricsParams
+): QueryMetricsParams | null {
+  if (
+    viz !== "kpi" ||
+    query.measures.length !== 1 ||
+    query.measures[0] !== "subscriber_churn_rate" ||
+    !query.filters?.churn_type
+  )
+    return null
+  const filters = { ...query.filters }
+  delete filters.churn_type
+  return {
+    ...query,
+    filters,
+    by: [...(query.by ?? []), "churn_type"],
+    compare: undefined,
+  }
+}
+
+// otherChurn is the churn of the types neither churn tile shows, each with
+// its rate, when not zero: an unknown cause, chargebacks.
+export function otherChurn(
+  result: MetricsResult | undefined
+): { type: string; rate: number }[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const dim = idx.dims.find((d) => d.name === "churn_type")
+  const rate = idx.measures[0]
+  if (!dim || !rate) return []
+  const out: { type: string; rate: number }[] = []
+  for (const row of result.rows) {
+    const type = String(row[dim.index] ?? "")
+    const value = Number(row[rate.index] ?? 0)
+    if (!SHOWN_CHURN.includes(type) && value > 0)
+      out.push({ type, rate: value })
+  }
+  return out
+}
+
+// pspNarrowable is a widget the PSP picker narrows: every measure takes psp
+// and its own query neither groups nor filters by it.
+export function pspNarrowable(
+  query: QueryMetricsParams,
+  dims: (measures: string[]) => string[]
+): boolean {
+  return (
+    query.measures.length > 0 &&
+    dims(query.measures).includes("psp") &&
+    !query.by?.includes("psp") &&
+    !query.filters?.psp
+  )
 }

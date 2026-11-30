@@ -81,6 +81,8 @@ type Mock struct {
 	unsupportedDuplicateCheck bool
 	failures                  []*failure
 	intercepts                []*intercept
+	inFlight                  int
+	arrivals                  []Arrival
 }
 
 // New starts a Mock on a loopback listener; see URL and Close.
@@ -165,6 +167,14 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 	kind, _ := route(r.URL.Path, body)
 	directPost := kind == routeDirectPost && !strings.Contains(string(body), "type=validate")
 	m.mu.Lock()
+	m.inFlight++
+	m.arrivals = append(m.arrivals, Arrival{At: time.Now(), API: apiName(kind), Method: r.Method, InFlight: m.inFlight})
+	arrival := len(m.arrivals) - 1
+	defer func() {
+		m.mu.Lock()
+		m.inFlight--
+		m.mu.Unlock()
+	}()
 	lost, dropped := m.lose > 0 && directPost, m.drop > 0 && directPost
 	switch {
 	case lost:
@@ -188,10 +198,11 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w before the gateway's answer arrived", errLost)
 	}
 	for _, f := range failures {
-		if f.match(r) && f.take() {
-			rec := httptest.NewRecorder()
-			rec.WriteHeader(f.status)
-			res := rec.Result()
+		if f.match(r, kind) && f.take() {
+			m.mu.Lock()
+			m.arrivals[arrival].Fault = true
+			m.mu.Unlock()
+			res := f.answer().Result()
 			res.Request = r
 			return res, nil
 		}
@@ -214,6 +225,18 @@ const (
 	routeQuery
 	routeUnknown
 )
+
+func apiName(kind int) string {
+	switch kind {
+	case routeV5:
+		return "v5"
+	case routeDirectPost:
+		return "direct"
+	case routeQuery:
+		return "query"
+	}
+	return "unknown"
+}
 
 // route places a request: at NMI's real paths (/api/v5/..., /api/transact.php,
 // /api/query.php) or, as OpenRails' single sandbox gateway URL sends them, v5

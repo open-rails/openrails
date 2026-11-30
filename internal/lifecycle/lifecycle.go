@@ -59,6 +59,9 @@ type Snapshot struct {
 	EndedAt time.Time
 	// CancelKind records why a canceled subscription ended.
 	CancelKind CancelKind
+	// ProviderEnded: OpenRails ended the cancel at its provider (a final
+	// cancel): no later charge restores it.
+	ProviderEnded bool
 }
 
 // Bucket is the decline doctrine's answer (decline.Action).
@@ -84,6 +87,9 @@ const (
 	CancelExpired    CancelKind = "expired"
 	CancelProvider   CancelKind = "provider"
 	CancelAbandoned  CancelKind = "abandoned"
+	// CancelUnknown: the source recorded the end, not why. Like a lapse, a
+	// later charge of its provider restores it.
+	CancelUnknown CancelKind = "unknown"
 )
 
 // Event is one fact or command applied to a subscription.
@@ -151,9 +157,11 @@ type RenewalOverdue struct{}
 // PaidThrough is the end of the time paid for when the provider states it (a
 // CCBill cancellation's expiry); zero when it states none. Lapse is an end
 // that only stopped rebilling: its reactivation or next rebill restores it.
+// Kind, when set, is the reason a host's book recorded for the end.
 type ProviderCanceled struct {
 	At, PaidThrough time.Time
 	Lapse           bool
+	Kind            CancelKind
 }
 
 // Cancel is a user, merchant or chargeback cancellation.
@@ -294,11 +302,13 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 				}
 				return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, CloseDunning{}, Notify{NoticeRenewed}}, nil
 			}
-			if s.CancelKind != CancelExpired {
+			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser || s.ProviderEnded) {
 				return s, nil, ErrTerminal
 			}
-			// A lapsed (not a decided) end that the provider billed anyway:
-			// the payment restores the subscription.
+			// A lapsed end, one no one recorded a reason for, or a member's
+			// cancel at a provider that owns the schedule (a CCBill
+			// reactivation), that the provider billed anyway: the payment
+			// restores the subscription.
 			s.Status, s.CancelKind, s.EndedAt, s.PaidThrough = Active, "", time.Time{}, ev.PeriodEnd
 			return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}, Notify{NoticeRenewed}}, nil
 		}
@@ -448,6 +458,9 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if ev.Lapse {
 			kind = CancelExpired
 		}
+		if ev.Kind != "" {
+			kind = ev.Kind
+		}
 		s.Status, s.CancelKind, s.EndedAt = Canceled, kind, end
 		return s, append(effects, CloseDunning{}, EndAccess{At: end}, Notify{NoticeEnded}), nil
 
@@ -482,7 +495,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: ev.Immediate || ev.Kind == CancelChargeback}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case Resume:
-		resumable := s.CancelKind == CancelUser || s.CancelKind == CancelMerchant || s.CancelKind == CancelExpired
+		resumable := s.CancelKind == CancelUser || s.CancelKind == CancelMerchant || s.CancelKind == CancelExpired || s.CancelKind == CancelUnknown
 		if s.Status == Canceled && resumable && !s.EndedAt.Before(s.PaidThrough) && s.PaidThrough.After(ev.At) {
 			s.Status, s.CancelKind, s.EndedAt = Active, "", time.Time{}
 			return s, []Effect{ReopenAccess{}}, nil

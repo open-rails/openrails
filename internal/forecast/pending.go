@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/proposals"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -260,17 +261,47 @@ const (
 	Deny
 )
 
+// Decider is who decides proposals and what each change kind they approve
+// needs of them.
+type Decider struct {
+	Actor     string
+	Authorize func(billing.ChangeKind) error
+}
+
 // Decide approves or denies the pending actions p names: its IDs, or every
 // one its filter names that the decision applies to, which must number
-// Expect. A dry run reports what it would decide.
-func (f *Forecaster) Decide(ctx context.Context, decision Decision, p billing.PendingActionDecisionParams) (billing.PendingActionDecision, error) {
-	out := billing.PendingActionDecision{Decided: []billing.PendingAction{}, Skipped: []billing.PendingAction{}}
+// Expect; and its proposals, through the proposals' own executor (approved,
+// or dismissed with the reason). A dry run reports what it would decide of
+// the provider operations.
+func (f *Forecaster) Decide(ctx context.Context, decision Decision, p billing.PendingActionDecisionParams, by Decider) (billing.PendingActionDecision, error) {
+	out := billing.PendingActionDecision{Decided: []billing.PendingAction{}, Skipped: []billing.PendingAction{}, Proposals: []billing.ProposalResult{}}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return out, err
 	}
 	if reason := strings.TrimSpace(p.Reason); reason == "" || len(reason) > 1024 {
 		return out, apperr.Invalidf("a decision needs its reason (at most 1024 bytes)").WithParam("reason")
+	}
+	if len(p.Proposals) > billing.MaxBatchItems {
+		return out, apperr.Invalidf("a decision names at most %d proposals", billing.MaxBatchItems).WithParam("proposals")
+	}
+	if len(p.Proposals) > 0 && !p.DryRun {
+		if f.Proposals == nil {
+			return out, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "proposals unavailable")
+		}
+		req := proposals.Request{IDs: p.Proposals, Notes: p.Reason, Actor: by.Actor, Authorize: by.Authorize}
+		decide := f.Proposals.Approve
+		if decision == Deny {
+			decide = f.Proposals.Dismiss
+		}
+		res, err := decide(ctx, req)
+		if err != nil {
+			return out, err
+		}
+		out.Proposals = res.Data
+	}
+	if p.Filter == nil && len(p.IDs) == 0 && len(p.Proposals) > 0 {
+		return out, nil
 	}
 	c, err := controls.Load(ctx, f.DB.Gen(ctx), mid.UUID())
 	if err != nil {
@@ -292,7 +323,7 @@ func (f *Forecaster) Decide(ctx context.Context, decision Decision, p billing.Pe
 			return out, err
 		}
 	case len(p.IDs) == 0 || len(p.IDs) > billing.MaxBatchItems:
-		return out, apperr.Invalidf("a decision names 1 to %d ids, or a filter", billing.MaxBatchItems).WithParam("ids")
+		return out, apperr.Invalidf("a decision names 1 to %d ids, a filter or proposals", billing.MaxBatchItems).WithParam("ids")
 	default:
 		for _, id := range p.IDs {
 			row, err := f.DB.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: mid.UUID(), ID: id.UUID()})

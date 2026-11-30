@@ -126,6 +126,14 @@ const routes = [
     ),
   },
   {
+    path: "/ops/access-report",
+    Component: lazy(() =>
+      import("./pages/access-report").then((m) => ({
+        default: m.AccessReportPage,
+      }))
+    ),
+  },
+  {
     path: "/ops/pending-actions",
     Component: lazy(() =>
       import("./pages/pending-actions").then((m) => ({

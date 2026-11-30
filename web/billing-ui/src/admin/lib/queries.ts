@@ -3,9 +3,15 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
+import type {
+  AccessReport,
+  ListPage,
+  PendingActionFilter,
+} from "#orck/client/generated/wire"
+import { ApiError } from "#orck/admin/lib/api/client"
 import {
   PAGE_MAX,
+  type AccessReportLineFilter,
   type AttemptFilters,
   type CycleFilters,
   type PaymentFilters,
@@ -93,6 +99,9 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDestructiveHolds,
     getForecast,
     listPendingActions,
+    getAccessReport,
+    listAccessReportLines,
+    listVerificationProposals,
     listPaymentAttempts,
     listPSPs,
     listRails,
@@ -470,6 +479,50 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
       }),
+    // accessReport is the merchant's report, null when it has none; it is
+    // read again while it runs.
+    accessReport: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "access-report"],
+        queryFn: async ({ signal }): Promise<AccessReport | null> => {
+          try {
+            return await getAccessReport(signal)
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404) return null
+            throw err
+          }
+        },
+        refetchInterval: (query) =>
+          query.state.data?.status === "running" ? 5000 : false,
+        meta: { errorAction: "Load the access report" },
+      }),
+    accessReportLines: (
+      filter: AccessReportLineFilter,
+      limit: number,
+      cursor?: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.ops(),
+          "access-report",
+          "lines",
+          { filter, limit, cursor },
+        ],
+        queryFn: ({ signal }) =>
+          listAccessReportLines(filter, { limit, cursor }, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load the access report" },
+      }),
+    verificationProposals: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "pending-actions", "proposals"],
+        queryFn: ({ signal }) =>
+          collectPages(
+            (cursor, signal) => listVerificationProposals(cursor, signal),
+            signal
+          ),
+        meta: { errorAction: "Load proposed changes" },
+      }),
     pendingActions: (
       filter: PendingActionFilter,
       limit: number,
@@ -570,20 +623,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled,
         meta: { errorAction: "Load the metrics schema" },
       }),
-    // Each PSP's known-through, as every metrics read reports it.
-    metricsFreshness: () =>
-      queryOptions({
-        queryKey: [...queryKeys.dashboard(), "freshness"],
-        queryFn: async ({ signal }) => {
-          const result = await metricsQuery(
-            { measures: ["payments"], range: { last: "1d" } },
-            signal
-          )
-          return { freshness: result.freshness ?? [] }
-        },
-        refetchInterval: 60_000,
-        retry: false,
-      }),
     widgetMetrics: (query?: QueryMetricsParams) =>
       queryOptions({
         queryKey: [...queryKeys.dashboard(), "metrics", query ?? "unselected"],
@@ -597,6 +636,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         meta: { errorAction: "Load dispute programs" },
       }),
     // The bell lists the open findings that need a person and counts them.
+    // Nothing polls them: the bell reads them when it opens, on return to the
+    // page and on navigation, and resolving a finding invalidates them.
     notifications: (enabled: boolean) =>
       queryOptions({
         queryKey: queryKeys.notifications(),
@@ -620,7 +661,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
               )
             ).open_findings ?? 0
           ),
-        refetchInterval: 30_000,
         retry: false,
       }),
   }

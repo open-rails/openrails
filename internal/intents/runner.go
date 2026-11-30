@@ -3,12 +3,15 @@ package intents
 import (
 	"context"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -26,9 +29,10 @@ const (
 	// lapsed lease means a dead, partitioned or wedged executor, never a slow
 	// provider call.
 	DefaultLease = 2 * time.Minute
-	// ParkRetryInterval is how soon a parked intent (mode gate, kill switch,
-	// unconfigured client) is re-checked. Parks are re-evaluated until the
-	// blocker lifts or relevance ends; they never escalate backoff.
+	// ParkRetryInterval is how soon a parked intent (kill switch, unconfigured
+	// client) is re-checked; the write posture's is PostureHoldRecheck. Parks
+	// are re-evaluated until the blocker lifts or relevance ends; they never
+	// escalate backoff.
 	ParkRetryInterval = 5 * time.Minute
 	// VerifyDelay schedules the verifier's first look at a fresh ambiguous
 	// outcome. Inconclusive reads then use the greater of the handler's backoff
@@ -699,6 +703,53 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	return r.Store.Get(ctx, id)
 }
 
+// PostureHoldRecheck is how long an operation its merchant's write posture
+// holds waits before the gate looks again; a change of writes wakes it first.
+const PostureHoldRecheck = 24 * time.Hour
+
+// PostureLifted reports a pending operation its merchant's write posture held
+// that the posture, read now, admits: its wake runs it now, not at the
+// recheck. Unreadable controls lift nothing.
+func (r *Runner) PostureLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
+	if r.Config == nil || in.Status != StatusPending || in.LeaseExpiresAt != nil || in.LastFailureReason == nil || !strings.HasPrefix(*in.LastFailureReason, postureHoldPrefix) {
+		return false
+	}
+	var p controls.Posture
+	if reader, ok := r.Config.(interface {
+		Read(context.Context, uuid.UUID) (controls.Posture, error)
+	}); ok {
+		var err error
+		if p, err = reader.Read(ctx, in.MerchantID); err != nil {
+			return false
+		}
+	} else {
+		p = r.Config.Posture(ctx, in.MerchantID)
+	}
+	if postureHolds(p, ActingOrigin(in)) {
+		return false
+	}
+	postureHoldsLogged.Delete(in.MerchantID)
+	return true
+}
+
+// postureHoldsLogged is each merchant's hold last logged in this process.
+var postureHoldsLogged sync.Map
+
+// notePostureHold logs once per merchant, and again when the reason changes,
+// that its operations wait for its writes.
+func (r *Runner) notePostureHold(ctx context.Context, merchantID uuid.UUID, reason string) {
+	if prev, ok := postureHoldsLogged.Swap(merchantID, reason); ok && prev == reason {
+		return
+	}
+	pending := StatusPending
+	n, err := r.Store.db.Gen(ctx).CountProviderIntents(ctx, gen.CountProviderIntentsParams{MerchantID: merchantID, Status: &pending})
+	if err != nil {
+		n = -1
+	}
+	r.Log.WarnContext(ctx, "provider operations wait for the merchant's writes; a change of writes wakes them",
+		"merchant_id", merchantID, "pending", n, "reason", reason)
+}
+
 // A held write must not strand a possibly submitted operation in an execute
 // state. Redispatch it through Verify, which can record positive receipts while
 // the write gate remains closed, without issuing another provider mutation.
@@ -715,5 +766,19 @@ func (r *Runner) holdForWritePosture(ctx context.Context, logger *slog.Logger, s
 		stats.Parked++
 		return
 	}
-	r.park(ctx, logger, stats, in.ID, now, Parked(reason))
+	// It waits for a change of writes, which wakes it; the recheck is only
+	// a backstop, and an expiry is kept.
+	until := now.Add(PostureHoldRecheck)
+	if in.ExpiresAt != nil && in.ExpiresAt.After(now) && in.ExpiresAt.Before(until) {
+		until = *in.ExpiresAt
+	}
+	writeCtx, cancel := LedgerWriteContext(ctx)
+	defer cancel()
+	if err := r.Store.Park(r.transitionContext(writeCtx), in.ID, until, reason); err != nil {
+		logger.ErrorContext(ctx, "intent ledger: park failed; lease expiry will re-surface the intent", logx.Err(err))
+		return
+	}
+	stats.Parked++
+	logger.DebugContext(ctx, "intent waits for the merchant's writes", "reason", reason, "until", until)
+	r.notePostureHold(ctx, in.MerchantID, reason)
 }

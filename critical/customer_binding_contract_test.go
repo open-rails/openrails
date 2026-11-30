@@ -209,6 +209,8 @@ func TestCustomerBindingContracts(t *testing.T) {
 	})
 	t.Run("OR-J01-S09/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { settings["MappedCustomers"] = true })
+		// A new merchant is readonly and takes no bill until its operator turns writes on.
+		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
 		customer := w.Merchants["alpha"].CustomerID
 		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)

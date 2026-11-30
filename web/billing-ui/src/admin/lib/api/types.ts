@@ -24,7 +24,8 @@ export interface RawSubscription {
   customer_contact?: import("#orck/client/generated/wire").CustomerContact
   psp_id?: string
   product_id: string // prod_...
-  price_id: string // price_...
+  // null: its source did not record the price (it adds no MRR until known)
+  price_id: string | null // price_...
   // The change waiting for the next renewal (a migration's move or a
   // scheduled downgrade), or null.
   scheduled_change?:
@@ -32,7 +33,8 @@ export interface RawSubscription {
   quantity: number | null // seats; null for a price without them
   collection_policy?: string
   status: SubscriptionStatus
-  started_at: string
+  // null: its source did not record the start
+  started_at: string | null
   ended_at: string | null
   current_period_starts_at: string | null
   current_period_ends_at: string | null
@@ -76,7 +78,8 @@ export interface RawProductAccessGrant {
   granted_by?: string | null
   note?: string | null
   status: string
-  starts_at: string
+  // null: an imported grant whose source recorded no start.
+  starts_at: string | null
   ends_at?: string | null
   revoked_at?: string | null
   revoke_reason?: string | null

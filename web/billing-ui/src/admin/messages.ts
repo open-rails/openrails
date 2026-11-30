@@ -98,6 +98,7 @@ export const billingAdminMessages = {
     "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.",
   "Above ": "Above ",
   "Access duration": "Access duration",
+  "Access ends": "Access ends",
   "Access, not paying": "Access, not paying",
   "Account ID": "Account ID",
   "Accrual cap": "Accrual cap",
@@ -724,7 +725,6 @@ export const billingAdminMessages = {
   Reference: "Reference",
   Refresh: "Refresh",
   "Refresh payment methods": "Refresh payment methods",
-  "Refresh widget": "Refresh widget",
   Refund: "Refund",
   "Refund payment": "Refund payment",
   Refunded: "Refunded",
@@ -976,6 +976,7 @@ export const billingAdminMessages = {
   "Past due": "Past due",
   Grace: "Grace",
   Unknown: "Unknown",
+  "Price unknown": "Price unknown",
   "Requires review": "Requires review",
   Delinquent: "Delinquent",
   Lost: "Lost",
@@ -1183,8 +1184,16 @@ export const billingAdminMessages = {
   "Controls changed": "Controls changed",
   "Load the merchant's controls": "Load the merchant's controls",
   "Pending actions": "Pending actions",
-  "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.":
-    "What OpenRails would do were this merchant's controls open, and the provider operations waiting to run.",
+  "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
+    "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
+  "Access report": "Access report",
+  "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.":
+    "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.",
+  "No access report has run for this merchant.":
+    "No access report has run for this merchant.",
+  "Proposed changes": "Proposed changes",
+  "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.":
+    "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",
@@ -1257,4 +1266,108 @@ export const billingAdminMessages = {
   "Nothing was decided": "Nothing was decided",
   "Approvals and denials need a signed-in person: an API key or service token cannot decide them.":
     "Approvals and denials need a signed-in person: an API key or service token cannot decide them.",
+  "Monthly recurring revenue now.": "Monthly recurring revenue now.",
+  "Committed MRR": "Committed MRR",
+  "MRR less the cancels and downgrades already scheduled.":
+    "MRR less the cancels and downgrades already scheduled.",
+  "Renewals due": "Renewals due",
+  "before cancels and failed payments.": "before cancels and failed payments.",
+  "At risk": "At risk",
+  "In dunning or delinquent, or their card expires before the renewal.":
+    "In dunning or delinquent, or their card expires before the renewal.",
+  Canceling: "Canceling",
+  "Access runs to its end; the cancel is decided.":
+    "Access runs to its end; the cancel is decided.",
+  Unconfirmed: "Unconfirmed",
+  "Their provider has not confirmed the subscription yet. Not at risk.":
+    "Their provider has not confirmed the subscription yet. Not at risk.",
+  "First month of their first subscription.":
+    "First month of their first subscription.",
+  Returning: "Returning",
+  "First month of a subscription; they held access before.":
+    "First month of a subscription; they held access before.",
+  "Tenure unknown": "Tenure unknown",
+  "A first month whose start, or an earlier one's, was not recorded.":
+    "A first month whose start, or an earlier one's, was not recorded.",
+  Established: "Established",
+  "Second month or later, no billing issue.":
+    "Second month or later, no billing issue.",
+  "No subscription": "No subscription",
+  "Access from a grant, a comp or a one-off purchase.":
+    "Access from a grant, a comp or a one-off purchase.",
+  "Unknown cause": "Unknown cause",
+  "Customers lost with no recorded reason.":
+    "Customers lost with no recorded reason.",
+  Chargebacks: "Chargebacks",
+  "Customers lost to a chargeback.": "Customers lost to a chargeback.",
+  About: "About",
+  "As of": "As of",
+  "Window:": "Window:",
+  "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).":
+    "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).",
+  "Unknown until there is subscriber history: nobody was subscribed as":
+    "Unknown until there is subscriber history: nobody was subscribed as",
+  "began.": "began.",
+  "Unknown: a rate it assumes has no history.":
+    "Unknown: a rate it assumes has no history.",
+  "Subscriptions their provider hasn't confirmed are in Unconfirmed MRR, not here.":
+    "Subscriptions their provider hasn't confirmed are in Unconfirmed MRR, not here.",
+  "Churn with no recorded reason and chargebacks show beneath, when there are any.":
+    "Churn with no recorded reason and chargebacks show beneath, when there are any.",
+  "Unknown: nothing in this window to measure it against.":
+    "Unknown: nothing in this window to measure it against.",
+  "Nothing recorded in this window.": "Nothing recorded in this window.",
+  "Its provider's record runs to ": "Its provider's record runs to ",
+  ": this is the figure as of then.": ": this is the figure as of then.",
+  "The cash the renewals due in this window are expected to bring: what is due, less expected cancels and failed payments. New sales are left out.":
+    "The cash the renewals due in this window are expected to bring: what is due, less expected cancels and failed payments. New sales are left out.",
+  "Monthly recurring revenue: each live subscription's price as a monthly amount.":
+    "Monthly recurring revenue: each live subscription's price as a monthly amount.",
+  "What the renewals due in the window will charge, before cancels and failed payments.":
+    "What the renewals due in the window will charge, before cancels and failed payments.",
+  "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.":
+    "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.",
+  "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.":
+    "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
+  "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
+  "Revenue earned in the window.": "Revenue earned in the window.",
+  "Cash collected in the window, less refunds, chargebacks and fees.":
+    "Cash collected in the window, less refunds, chargebacks and fees.",
+  "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.":
+    "Everyone holding access: from a subscription, a grant or comp, or a purchase. Each person counts once, in the first state that holds.",
+  "Customers who stopped paying, of those subscribed as the window began.":
+    "Customers who stopped paying, of those subscribed as the window began.",
+  "Renewals whose first attempt was approved, of those attempted.":
+    "Renewals whose first attempt was approved, of those attempted.",
+  "Renewals paid, of those that came due and closed.":
+    "Renewals paid, of those that came due and closed.",
+  "Charges approved, of those the issuer answered.":
+    "Charges approved, of those the issuer answered.",
+  "Declines at the issuer's discretion, of the charges the issuer answered.":
+    "Declines at the issuer's discretion, of the charges the issuer answered.",
+  "Visa's fraud and dispute ratio, as its monitoring program counts it.":
+    "Visa's fraud and dispute ratio, as its monitoring program counts it.",
+  "Refunds as a share of sales.": "Refunds as a share of sales.",
+  "Checkouts paid, of those started.": "Checkouts paid, of those started.",
+  "Customers who canceled (their own decision or the merchant's), of those subscribed as the window began.":
+    "Customers who canceled (their own decision or the merchant's), of those subscribed as the window began.",
+  "Customers lost to failed payments, of those subscribed as the window began.":
+    "Customers lost to failed payments, of those subscribed as the window began.",
+  "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.":
+    "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
+  "Customers whose first subscription began in the window. What an import brought never counts, an unrecorded start above all.":
+    "Customers whose first subscription began in the window. What an import brought never counts, an unrecorded start above all.",
+  "Customers who came back: a subscription began after a time with none. What an import brought never counts.":
+    "Customers who came back: a subscription began after a time with none. What an import brought never counts.",
+  "Needs renewal history": "Needs renewal history",
+  "Needs subscriber history": "Needs subscriber history",
+  "Cancel rate": "Cancel rate",
+  "a month": "a month",
+  average: "average",
+  "Renewals paid": "Renewals paid",
+  "Expected = due × (1 − cancel rate) × renewals paid.":
+    "Expected = due × (1 − cancel rate) × renewals paid.",
+  "The states add up to the total, each member in the first that holds.":
+    "The states add up to the total, each member in the first that holds.",
 } as const

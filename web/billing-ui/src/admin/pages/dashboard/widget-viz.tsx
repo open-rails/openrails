@@ -1,5 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
-// Viz renderers: kpi (value, change and sparkline), stat, line/area/bar
+// Viz renderers: kpi (value, change and sparkline), forecast (a figure and
+// the figures that reach it), breakdown (a count and its parts), stat,
+// line/area/bar
 // (shadcn chart on recharts), donut, table. Input is the raw tabular metrics
 // result; nothing re-queries client-side. Direction and thresholds come from
 // the registry, so any measure draws.
@@ -48,6 +50,7 @@ import type {
   QueryMetricsParams,
   WidgetViz as VizType,
 } from "#orck/admin/lib/api/metrics"
+import type { ListPage, PSP } from "#orck/client/generated/wire"
 import { cn } from "#orck/admin/lib/utils"
 import { Tabs, TabsList, TabsTrigger } from "#orck/admin/components/ui/tabs"
 import { useAdminServices } from "#orck/admin/context"
@@ -57,12 +60,15 @@ import {
   changeText,
   comparedWith,
   donutSlices,
+  type DonutSlice,
   chartColor,
   exactKey,
   filteredCurrency,
   groupSeries,
   rowCurrency,
   statDelta,
+  undatedPSPs,
+  type Drawn,
   type PivotSeries,
   type Pivoted,
   formatBucket,
@@ -131,6 +137,10 @@ function WidgetVizBody({
           registry={registry}
         />
       )
+    case "forecast":
+      return <ForecastViz result={result} currency={currency} />
+    case "breakdown":
+      return <BreakdownViz result={result} />
     case "stat":
       return <StatViz result={result} currency={currency} registry={registry} />
     case "line":
@@ -158,18 +168,65 @@ function WidgetVizBody({
   }
 }
 
+// keysByID are the PSPs' keys: the same object while they hold, though each
+// read of the PSPs tells a moved freshness.
+const keysByID = (page: ListPage<PSP>): Record<string, string> =>
+  Object.fromEntries(page.data.map((p) => [p.id, p.key]))
+
 // usePSPKeys names a PSP by its key, for those who may read the PSPs; an
 // unread PSP keeps its id.
 export function usePSPKeys(enabled: boolean): (id: string) => string {
   const { adminQueries } = useAdminServices()
   const config = useMerchantConfig()
-  const psps = useQuery({
+  const keys = useQuery({
     ...adminQueries.psps(),
     // The widget raises no toast.
     meta: undefined,
     enabled: config && enabled,
-  }).data?.data
-  return (id) => psps?.find((p) => p.id === id)?.key ?? id
+    select: keysByID,
+  }).data
+  return React.useCallback((id: string) => keys?.[id] ?? id, [keys])
+}
+
+// useDrawn is what a chart draws of result: the same object while refetches
+// tell the same figures, so the chart is not drawn again.
+function useDrawn(result: MetricsResult): Drawn
+function useDrawn(result?: MetricsResult): Drawn | undefined
+function useDrawn(result?: MetricsResult): Drawn | undefined {
+  const columns = result?.columns
+  const rows = result?.rows
+  const grain = result?.grain
+  const timezone = result?.timezone
+  const range = result?.range
+  const knownThrough = result?.known_through
+  const undated = result ? undatedPSPs(result).length > 0 : false
+  return React.useMemo(
+    () =>
+      columns && rows && range
+        ? {
+            columns,
+            rows,
+            grain,
+            timezone,
+            range,
+            known_through: knownThrough,
+            undated,
+          }
+        : undefined,
+    [columns, rows, grain, timezone, range, knownThrough, undated]
+  )
+}
+
+// Recharts animates in script, out of reach of the reduced-motion CSS.
+const animate = () =>
+  !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+
+// useEntrance animates a chart's first drawing only: once drawn, new figures
+// redraw it in place.
+function useEntrance(): [boolean, () => void] {
+  const [entering, setEntering] = React.useState(animate)
+  const entered = React.useCallback(() => setEntering(false), [])
+  return [entering, entered]
 }
 
 // better says whether a change of a measure is good news: null when its
@@ -251,11 +308,22 @@ function KpiViz({
   const last = Date.parse(result.range.to) - 1
   const end = new Date(last).toISOString()
   const monitor = useMonitorLevel(program, end)
+  const measure = result.columns.find((c) => c.kind === "measure")?.name
+  const levels = React.useMemo(
+    () => (measure ? inForce(registry.thresholds(measure), last) : []),
+    [registry, measure, last]
+  )
+  const sparkDrawn = useDrawn(spark)
+  const line = React.useMemo(
+    () => (sparkDrawn ? pivotTimeSeries(sparkDrawn, fallback) : undefined),
+    [sparkDrawn, fallback]
+  )
   if (!primary) return <Empty label={adminText("no measure")} />
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
   const value =
-    !row && primary.unit === "money" && !currency
+    !row &&
+    ((primary.unit === "money" && !currency) || primary.unit === "ratio")
       ? "—"
       : formatMeasure(
           row ? row[primary.index] : 0,
@@ -265,7 +333,6 @@ function KpiViz({
         )
   const delta = row ? statDelta(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
-  const levels = inForce(registry.thresholds(primary.name), last)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
   const passed = reached(levels, reading, direction)
   const crossed = program
@@ -278,7 +345,6 @@ function KpiViz({
       : "text-held"
     : undefined
   const ahead = nearest(levels, direction)
-  const line = spark ? pivotTimeSeries(spark, fallback) : undefined
   const series = line?.series.find(
     (s) =>
       s.measure === primary.name &&
@@ -350,6 +416,91 @@ function KpiViz({
   )
 }
 
+// Headline is a tile's figure; the tile's info says what it is.
+function Headline({ value, more = 0 }: { value: string; more?: number }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span
+        className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl"
+        data-headline
+      >
+        {value}
+      </span>
+      {more > 0 ? (
+        <span className="text-xs text-muted-foreground">
+          +{more}
+          <AdminMessage id={" more"} />
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+// ForecastViz is the first measure's figure over the result's range, alone:
+// the money that reaches it and the rates it assumes are in the tile's
+// info. A figure without its rates is unknown ("—"), with what it needs.
+function ForecastViz({
+  result,
+  currency: fallback,
+}: {
+  result: MetricsResult
+  currency?: string
+}) {
+  const { text: adminText } = useAdminUI()
+  const units = useUnits()
+  const idx = indexColumns(result.columns)
+  const figure = idx.measures[0]
+  if (!figure) return <Empty label={adminText("no measure")} />
+  const row = result.rows[0]
+  const currency = row ? rowCurrency(row, idx, fallback) : fallback
+  const cell = (name: string) => {
+    const m = idx.measures.find((x) => x.name === name)
+    return m && row ? row[m.index] : null
+  }
+  const value = cell(figure.name)
+  const needs =
+    value !== null
+      ? null
+      : idx.measures.some((m) => m.name === "expected_rebill_rate") &&
+          cell("expected_rebill_rate") === null
+        ? "Needs renewal history"
+        : idx.measures.some((m) => m.name === "expected_cancel_rate") &&
+            cell("expected_cancel_rate") === null
+          ? "Needs subscriber history"
+          : null
+  return (
+    <div className="flex h-full flex-col gap-1">
+      <Headline
+        value={formatMeasure(value, figure.unit, currency, units)}
+        more={result.rows.length - 1}
+      />
+      {needs ? (
+        <span className="text-xs text-muted-foreground" data-unknown-reason>
+          {adminText(needs)}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+// BreakdownViz is a count's total; its count at each value of its one
+// dimension is in the tile's info.
+function BreakdownViz({ result }: { result: MetricsResult }) {
+  const { text: adminText } = useAdminUI()
+  const idx = indexColumns(result.columns)
+  const measure = idx.measures[0]
+  if (!measure) return <Empty label={adminText("no measure")} />
+  const total = result.rows.reduce(
+    (sum, row) => sum + Number(row[measure.index] ?? 0),
+    0
+  )
+  return (
+    <Headline
+      value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
+    />
+  )
+}
+
 // useMonitorLevel is the severest level the dispute monitor computed for
 // program in the month at falls in, across the merchant's PSPs; undefined
 // without a program or a level.
@@ -370,7 +521,7 @@ function useMonitorLevel(program: string | undefined, at: string) {
 
 // A sparkline draws its measure's levels in force (the networks' dispute
 // levels), unlabelled.
-function Sparkline({
+const Sparkline = React.memo(function Sparkline({
   data,
   dataKey,
   thresholds = [],
@@ -379,6 +530,7 @@ function Sparkline({
   dataKey: string
   thresholds?: MetricsThreshold[]
 }) {
+  const [entering, entered] = useEntrance()
   const config: ChartConfig = { [dataKey]: { color: chartColor(0) } }
   return (
     <ChartContainer config={config} className="aspect-auto h-10 w-full">
@@ -401,12 +553,13 @@ function Sparkline({
           strokeWidth={1.5}
           dot={false}
           connectNulls
-          isAnimationActive={animate()}
+          isAnimationActive={entering}
+          onAnimationEnd={entered}
         />
       </LineChart>
     </ChartContainer>
   )
-}
+})
 
 function Empty({ label }: { label: string }) {
   return (
@@ -573,10 +726,14 @@ function TimeSeriesViz({
 }) {
   const { text: adminText } = useAdminUI()
 
-  const { data, series } = pivotTimeSeries(result, currency)
+  const drawn = useDrawn(result)
+  const { data, series } = React.useMemo(
+    () => pivotTimeSeries(drawn, currency),
+    [drawn, currency]
+  )
+  const groups = React.useMemo(() => groupSeries(series), [series])
   if (data.length === 0 || series.length === 0)
     return <Empty label={adminText("no data in range")} />
-  const groups = groupSeries(series)
   if (groups.length === 1)
     return (
       <TimeSeriesChart
@@ -584,8 +741,8 @@ function TimeSeriesViz({
         data={data}
         series={series}
         registry={registry}
-        rangeEnd={result.range.to}
-        incompleteFrom={result.known_through}
+        rangeEnd={drawn.range.to}
+        incompleteFrom={drawn.known_through}
       />
     )
   return (
@@ -601,8 +758,8 @@ function TimeSeriesViz({
               data={data}
               series={group.series}
               registry={registry}
-              rangeEnd={result.range.to}
-              incompleteFrom={result.known_through}
+              rangeEnd={drawn.range.to}
+              incompleteFrom={drawn.known_through}
             />
           </div>
         </section>
@@ -611,11 +768,9 @@ function TimeSeriesViz({
   )
 }
 
-// Recharts animates in script, out of reach of the reduced-motion CSS.
-const animate = () =>
-  !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-
-function TimeSeriesChart({
+// A chart takes only what it draws, each the same object while it holds, so a
+// refetch telling the same figures neither draws nor animates it again.
+const TimeSeriesChart = React.memo(function TimeSeriesChart({
   viz,
   data,
   series,
@@ -631,9 +786,11 @@ function TimeSeriesChart({
   incompleteFrom?: string | null
 }) {
   const units = useUnits()
+  const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
+  const color = (s: PivotSeries, i: number) => s.color ?? chartColor(i)
   series.forEach((s, i) => {
-    config[s.key] = { label: seriesLabel(s), color: chartColor(i) }
+    config[s.key] = { label: seriesLabel(s), color: color(s, i) }
   })
   const unit = series[0]?.unit
   const tickFormatter = (v: number) =>
@@ -874,11 +1031,12 @@ function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               type="monotone"
-              stroke={chartColor(i)}
+              stroke={color(s, i)}
               strokeWidth={2}
               // A rate's empty buckets are gaps; dots keep a lone value visible.
               connectNulls={s.unit === "ratio"}
-              isAnimationActive={animate()}
+              isAnimationActive={entering}
+              onAnimationEnd={entered}
               dot={s.unit === "ratio" ? { r: 2.5 } : false}
             />
           ))}
@@ -895,10 +1053,11 @@ function TimeSeriesChart({
               dataKey={s.key}
               type="monotone"
               stackId={s.measure}
-              stroke={chartColor(i)}
-              fill={chartColor(i)}
+              stroke={color(s, i)}
+              fill={color(s, i)}
               fillOpacity={0.35}
-              isAnimationActive={animate()}
+              isAnimationActive={entering}
+              onAnimationEnd={entered}
             />
           ))}
         </AreaChart>
@@ -912,9 +1071,10 @@ function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               stackId={s.measure}
-              fill={chartColor(i)}
+              fill={color(s, i)}
               radius={2}
-              isAnimationActive={animate()}
+              isAnimationActive={entering}
+              onAnimationEnd={entered}
             />
           ))}
           {nets.map((n) => (
@@ -925,14 +1085,15 @@ function TimeSeriesChart({
               stroke="var(--foreground)"
               strokeWidth={1.5}
               dot={{ r: 2 }}
-              isAnimationActive={animate()}
+              isAnimationActive={entering}
+              onAnimationEnd={entered}
             />
           ))}
         </ComposedChart>
       )}
     </ChartContainer>
   )
-}
+})
 
 function DonutViz({
   result,
@@ -943,69 +1104,90 @@ function DonutViz({
 }) {
   const { text: adminText } = useAdminUI()
 
-  const idx = indexColumns(result.columns)
+  const { columns, rows } = result
+  const idx = indexColumns(columns)
   const primary = idx.measures[0]
   const pspKey = usePSPKeys(idx.dims.some((d) => d.name === "psp"))
+  const groups = React.useMemo(
+    () => groupSeries(donutSlices({ columns, rows }, currency, pspKey)),
+    [columns, rows, currency, pspKey]
+  )
   if (!primary) return <Empty label={adminText("no measure")} />
-  const slices = donutSlices(result, currency, pspKey)
-  if (slices.length === 0)
+  if (groups.length === 0)
     return <Empty label={adminText("no data in range")} />
-  const groups = groupSeries(slices)
-  const charts = groups.map((group) => {
-    const config: ChartConfig = {}
-    group.series.forEach((slice, i) => {
-      config[slice.key] = { label: slice.label, color: chartColor(i) }
-    })
-    return (
-      <section
-        key={group.key}
-        className={groups.length > 1 ? "min-h-44 shrink-0" : "h-full"}
-      >
-        {groups.length > 1 && (
-          <div className="mb-1 text-xs font-medium text-muted-foreground">
-            {group.label}
-          </div>
-        )}
-        <ChartContainer
-          config={config}
-          className={
-            groups.length > 1 ? "h-36 w-full" : "h-full min-h-24 w-full"
-          }
-        >
-          <PieChart>
-            <ChartTooltip
-              content={<MetricTooltip series={group.series} nameKey="key" />}
-            />
-            <ChartLegend
-              content={
-                <ChartLegendContent
-                  nameKey="key"
-                  className="flex-wrap gap-x-4 gap-y-1"
-                />
-              }
-            />
-            <Pie
-              data={group.series}
-              dataKey="value"
-              nameKey="key"
-              innerRadius="55%"
-              isAnimationActive={animate()}
-              stroke="var(--card)"
-              strokeWidth={2}
-            >
-              {group.series.map((slice, i) => (
-                <Cell key={slice.key} fill={chartColor(i)} />
-              ))}
-            </Pie>
-          </PieChart>
-        </ChartContainer>
-      </section>
-    )
-  })
   return (
-    <div className="flex h-full flex-col gap-4 overflow-auto">{charts}</div>
+    <div className="flex h-full flex-col gap-4 overflow-auto">
+      {groups.map((group) => (
+        <DonutChart
+          key={group.key}
+          label={group.label}
+          slices={group.series}
+          several={groups.length > 1}
+        />
+      ))}
+    </div>
   )
 }
+
+const DonutChart = React.memo(function DonutChart({
+  label,
+  slices,
+  several,
+}: {
+  label: string
+  slices: DonutSlice[]
+  several: boolean
+}) {
+  const [entering, entered] = useEntrance()
+  const config: ChartConfig = {}
+  slices.forEach((slice, i) => {
+    config[slice.key] = {
+      label: slice.label,
+      color: slice.color ?? chartColor(i),
+    }
+  })
+  return (
+    <section className={several ? "min-h-44 shrink-0" : "h-full"}>
+      {several && (
+        <div className="mb-1 text-xs font-medium text-muted-foreground">
+          {label}
+        </div>
+      )}
+      <ChartContainer
+        config={config}
+        className={several ? "h-36 w-full" : "h-full min-h-24 w-full"}
+      >
+        <PieChart>
+          <ChartTooltip
+            content={<MetricTooltip series={slices} nameKey="key" />}
+          />
+          <ChartLegend
+            content={
+              <ChartLegendContent
+                nameKey="key"
+                className="flex-wrap gap-x-4 gap-y-1"
+              />
+            }
+          />
+          <Pie
+            data={slices}
+            dataKey="value"
+            nameKey="key"
+            innerRadius="55%"
+            isAnimationActive={entering}
+            onAnimationEnd={entered}
+            stroke="var(--card)"
+            strokeWidth={2}
+          >
+            {slices.map((slice, i) => (
+              <Cell key={slice.key} fill={slice.color ?? chartColor(i)} />
+            ))}
+          </Pie>
+        </PieChart>
+      </ChartContainer>
+    </section>
+  )
+})
 
 // FunnelViz draws a count by ordered steps: each bar is the rows that reached
 // its step or went further, with its share of the first step and of the one

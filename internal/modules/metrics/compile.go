@@ -53,8 +53,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement in the non-time case.
 	type famKey struct {
-		fam         Family
-		periodStart bool
+		fam                Family
+		periodStart, prior bool
 	}
 	famOrder := []famKey{}
 	famLeaves := map[famKey][]*Measure{}
@@ -65,7 +65,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 				continue
 			}
 			seen[leaf.Name] = true
-			k := famKey{fam: leaf.Family, periodStart: !plan.HasTime && leaf.SnapshotAtPeriodStart}
+			k := famKey{fam: leaf.Family, periodStart: !plan.HasTime && leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
 			if _, ok := famLeaves[k]; !ok {
 				famOrder = append(famOrder, k)
 			}
@@ -85,7 +85,11 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		var err error
 		switch spec.Kind {
 		case "flow":
-			st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+			if k.prior {
+				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
+			} else {
+				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
+			}
 		case "snapshot":
 			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
 		case "risk":
@@ -104,7 +108,13 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "cohort":
 			st, err = compileCohort(plan, merchantID, leaves)
 		case "trailing":
-			st, err = compileTrailing(plan, merchantID, leaves)
+			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
+		case "committed":
+			st, err = compileCommitted(plan, merchantID, leaves)
+		case "unconfirmed":
+			st, err = compileUnconfirmed(plan, merchantID, leaves)
+		case "members":
+			st, err = compileMembers(plan, merchantID, leaves)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
@@ -150,8 +160,13 @@ var merchantCols = map[Family]string{
 	FamMRRFlows:       "m.merchant_id",
 	FamMRRBase:        "m.merchant_id",
 	FamScheduled:      "m.merchant_id",
+	FamCommitted:      "l.merchant_id",
+	FamUnconfirmed:    "t.merchant_id",
+	FamMembers:        "pa.merchant_id",
 	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
+	FamRenewalsDue:    "s.merchant_id",
+	FamUnpriced:       "up.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
@@ -195,6 +210,9 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 	if spec.AsOf {
 		where = append(where, fmt.Sprintf("%s <= %s", spec.TimeExpr, arg(plan.AsOf)))
 	}
+	if spec.Ahead {
+		where = append(where, fmt.Sprintf("%s > %s", spec.TimeExpr, arg(plan.AsOf)))
+	}
 	for _, d := range sortedFilterDims(plan.Filters) {
 		expr, ok := spec.DimExprs[d]
 		if !ok {
@@ -227,6 +245,22 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 		sql = strings.ReplaceAll(sql, "@period_start", start)
 	}
 	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: plan.HasTime}, nil
+}
+
+// compilePriorFlow is a flow over the three months before the range, the
+// same figures in every bucket.
+func compilePriorFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
+	prior := *plan
+	prior.From, prior.To = priorWindow(plan)
+	prior.HasTime, prior.Buckets, prior.Compare = false, nil, ""
+	st, err := compileFlow(&prior, merchantID, fam, spec, leaves)
+	if err != nil || !plan.HasTime {
+		return st, err
+	}
+	st.args = append(st.args, plan.Buckets)
+	st.sql = fmt.Sprintf("SELECT e.edge AS bucket, f.*\nFROM unnest($%d::timestamptz[]) AS e(edge)\nCROSS JOIN (%s) f", len(st.args), st.sql)
+	st.hasTime = true
+	return st, nil
 }
 
 func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
@@ -300,10 +334,17 @@ func calendarBound(t time.Time, zone *time.Location, up bool) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// byProduct reports a query that groups or filters MRR by product: the
-// product flows answer it.
-func byProduct(plan *Plan) bool {
-	return slices.Contains(plan.Dims, "product_id") || plan.Filters["product_id"] != nil
+// byLines reports a query that groups or filters MRR by product or PSP: the
+// movement lines answer it, per subscription.
+func byLines(plan *Plan) bool {
+	return byDim(plan, "product_id") || byPSP(plan)
+}
+
+// byPSP reports a query that groups or filters by PSP.
+func byPSP(plan *Plan) bool { return byDim(plan, "psp") }
+
+func byDim(plan *Plan, dim string) bool {
+	return slices.Contains(plan.Dims, dim) || plan.Filters[dim] != nil
 }
 
 func byCurrency(plan *Plan) bool {
@@ -320,11 +361,22 @@ func trailingWindow(plan *Plan, b time.Time) (time.Time, time.Time) {
 			end = plan.Buckets[i+1]
 		}
 	}
-	local := end.In(plan.zone())
-	y, m, d := local.Date()
-	day := calendarutil.DayStart(y, m, d, plan.zone())
+	return threeMonthsBefore(end, plan.zone()), end
+}
+
+// priorWindow is the three months before the range: what a forecast over it
+// assumes.
+func priorWindow(plan *Plan) (time.Time, time.Time) {
+	return threeMonthsBefore(plan.From, plan.zone()), plan.From
+}
+
+// threeMonthsBefore is end's date three months earlier on zone's calendar,
+// at the same offset into its day.
+func threeMonthsBefore(end time.Time, zone *time.Location) time.Time {
+	y, m, d := end.In(zone).Date()
+	day := calendarutil.DayStart(y, m, d, zone)
 	sy, sm, sd := time.Date(y, m-3, d, 0, 0, 0, 0, time.UTC).Date()
-	return calendarutil.DayStart(sy, sm, sd, plan.zone()).Add(end.Sub(day)), end
+	return calendarutil.DayStart(sy, sm, sd, zone).Add(end.Sub(day))
 }
 
 // compileDepletion: customers whose prepaid balance at the edge covers <= N days

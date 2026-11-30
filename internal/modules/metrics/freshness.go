@@ -181,6 +181,13 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 	if len(cols) == 0 || len(k.held) == 0 {
 		return res, nil
 	}
+	// Measures not held back keep the read's values.
+	var others []int
+	for i := range plan.Measures {
+		if c := len(plan.Dims) + i; !slices.Contains(cols, c) {
+			others = append(others, c)
+		}
+	}
 	// A range starting after the instant holds none of its flows.
 	var flows []int
 	for i, m := range plan.Measures {
@@ -232,6 +239,9 @@ func (s *Service) lastKnown(ctx context.Context, plan *Plan, k *known, res *Resu
 						for _, c := range flows {
 							r[c] = nil
 						}
+					}
+					for _, c := range others {
+						r[c] = row[c]
 					}
 					out = append(out, r)
 					break
@@ -295,7 +305,7 @@ func (p *Plan) cutAt(at time.Time) *Plan {
 func snapshot(m *Measure) bool {
 	for _, leaf := range m.components() {
 		switch leaf.Family {
-		case FamMRR, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
+		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
 		default:
 			return false
 		}
@@ -304,13 +314,18 @@ func snapshot(m *Measure) bool {
 }
 
 // fromPSPs reports a measure any of whose facts PSPs report: usage, limits,
-// findings and webhook health are OpenRails' or the host's own, and
-// scheduled MRR, runoff and cohorts look ahead or by cohort.
+// findings and webhook health are OpenRails' or the host's own, as are who
+// holds access and what awaits a provider (members, unconfirmed MRR);
+// scheduled MRR, runoff and renewals due look ahead, cohorts read by cohort,
+// and a forecast's rates read the months before its range.
 func fromPSPs(m *Measure) bool {
 	for _, leaf := range m.components() {
+		if leaf.Prior {
+			continue
+		}
 		switch leaf.Family {
 		case FamUsage, FamUsageCharged, FamLimitsReached, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
-			FamScheduled, FamRunoff, FamCohort, FamCheckouts:
+			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamMembers, FamUnconfirmed:
 		default:
 			return true
 		}

@@ -47,6 +47,7 @@ pkg openrails, method (*Client) DenyPendingActions(context.Context, billing.Pend
 pkg openrails, method (*Client) DismissProposals(context.Context, billing.DismissProposalsParams) (*billing.ProposalResults, error)
 pkg openrails, method (*Client) EventReader() eventlog.Reader
 pkg openrails, method (*Client) ExportBillingArchive(context.Context, io.Writer) error
+pkg openrails, method (*Client) GetAccessReport(context.Context) (*billing.AccessReport, error)
 pkg openrails, method (*Client) GetAccessTenure(context.Context, billing.CustomerID, billing.GetAccessTenureParams) (*billing.AccessTenure, error)
 pkg openrails, method (*Client) GetAdminAccess(context.Context) (*billing.AdminAccess, error)
 pkg openrails, method (*Client) GetBalance(context.Context, billing.CustomerID, billing.GetBalanceParams) (*billing.Balance, error)
@@ -80,6 +81,7 @@ pkg openrails, method (*Client) GetUsageSeries(context.Context, billing.Customer
 pkg openrails, method (*Client) ImportBilling(context.Context, billing.DeclaredBilling) (*billing.BillingImportResult, error)
 pkg openrails, method (*Client) ImportBillingArchive(context.Context, io.Reader) (*billing.BillingArchiveImport, error)
 pkg openrails, method (*Client) LinkPSPImport(context.Context, billing.PSPImportID, billing.LinkPSPImportParams) (*billing.PSPImport, error)
+pkg openrails, method (*Client) ListAccessReportLines(context.Context, billing.AccessReportLineListParams) (*billing.ListPage[billing.AccessReportLine], error)
 pkg openrails, method (*Client) ListAlertWebhooks(context.Context, billing.AlertWebhookListParams) (*billing.ListPage[billing.AlertWebhook], error)
 pkg openrails, method (*Client) ListBalanceTransactions(context.Context, billing.CustomerID, billing.BalanceTransactionListParams) (*billing.ListPage[billing.BalanceTransaction], error)
 pkg openrails, method (*Client) ListChanges(context.Context, billing.LogListParams) (*billing.ListPage[billing.LogEntry], error)
@@ -138,6 +140,7 @@ pkg openrails, method (*Client) SetLimit(context.Context, string, billing.SetLim
 pkg openrails, method (*Client) SetMeter(context.Context, string, billing.SetMeterParams) (*billing.Meter, error)
 pkg openrails, method (*Client) SetPSPImportMappings(context.Context, billing.SetPSPImportMappingsParams) (*billing.PSPImportMappingsResult, error)
 pkg openrails, method (*Client) SetSubscriptionPaymentMethod(context.Context, billing.SubscriptionID, billing.SetSubscriptionPaymentMethodParams) (*billing.Subscription, error)
+pkg openrails, method (*Client) StartAccessReport(context.Context) (*billing.AccessReport, error)
 pkg openrails, method (*Client) StartRunningCharge(context.Context, billing.StartRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*Client) StopRunningCharge(context.Context, string, billing.StopRunningChargeParams) (*billing.RunningCharge, error)
 pkg openrails, method (*Client) SyncLeases(context.Context, billing.SyncLeasesParams) (*billing.SyncLeasesResult, error)
@@ -352,8 +355,29 @@ pkg openrails/adapters/gin, func PaymentRequest(*gin.Context) bool
 pkg openrails/adapters/gin, func RedactLog(gin.LogFormatter) gin.LogFormatter
 pkg openrails/adapters/http, func Mount(any, *openrails.Engine, openrails.Routes) error
 pkg openrails/adapters/smtpmail, func EmailSender(*smtp.Sender) openrails.EmailSender
+pkg openrails/billing, const AccessChangeEnd AccessChange = "end"
+pkg openrails/billing, const AccessChangeShorten AccessChange = "shorten"
+pkg openrails/billing, const AccessConflict AccessVerdict = "conflict"
+pkg openrails/billing, const AccessCurrent AccessVerdict = "current"
+pkg openrails/billing, const AccessEnded AccessVerdict = "ended"
+pkg openrails/billing, const AccessLegacyClaim AccessVerdict = "legacy_claim"
 pkg openrails/billing, const AccessNone AccessLevel = "none"
+pkg openrails/billing, const AccessProviderEnded AccessProviderStatus = "ended"
+pkg openrails/billing, const AccessProviderLive AccessProviderStatus = "live"
+pkg openrails/billing, const AccessProviderUnknown AccessProviderStatus = "unknown"
 pkg openrails/billing, const AccessRead AccessLevel = "read"
+pkg openrails/billing, const AccessRecordImport AccessRecordSource = "import"
+pkg openrails/billing, const AccessRecordProvider AccessRecordSource = "provider"
+pkg openrails/billing, const AccessReportCompleted AccessReportStatus = "completed"
+pkg openrails/billing, const AccessReportFailed AccessReportStatus = "failed"
+pkg openrails/billing, const AccessReportRunning AccessReportStatus = "running"
+pkg openrails/billing, const AccessSourceCCBillStatus AccessSource = "ccbill_status"
+pkg openrails/billing, const AccessSourceNMISchedule AccessSource = "nmi_schedule"
+pkg openrails/billing, const AccessSourceNone AccessSource = "none"
+pkg openrails/billing, const AccessSourceRecordedCharges AccessSource = "recorded_charges"
+pkg openrails/billing, const AccessSourceSolanaChain AccessSource = "solana_chain"
+pkg openrails/billing, const AccessSourceStripeSubscription AccessSource = "stripe_subscription"
+pkg openrails/billing, const AccessUnread AccessVerdict = "unread"
 pkg openrails/billing, const AccessUpdate AccessLevel = "update"
 pkg openrails/billing, const AccountingAccrual AccountingBasis = "accrual"
 pkg openrails/billing, const AccountingCash AccountingBasis = "cash"
@@ -732,6 +756,10 @@ pkg openrails/billing, const DisputeUnreported DisputeStatus = "unreported"
 pkg openrails/billing, const DisputeWon DisputeStatus = "won"
 pkg openrails/billing, const DunningAccessKeep DunningAccess = "keep"
 pkg openrails/billing, const DunningAccessSuspend DunningAccess = "suspend"
+pkg openrails/billing, const EndChargeback EndReason = "chargeback"
+pkg openrails/billing, const EndPaymentFailed EndReason = "payment_failed"
+pkg openrails/billing, const EndUnknown EndReason = "unknown"
+pkg openrails/billing, const EndUserCanceled EndReason = "user_canceled"
 pkg openrails/billing, const EnvironmentDevnet Environment = "devnet"
 pkg openrails/billing, const EnvironmentLive Environment = "live"
 pkg openrails/billing, const EnvironmentMainnet Environment = "mainnet"
@@ -1100,6 +1128,7 @@ pkg openrails/billing, const UsageByMonth UsageInterval = "month"
 pkg openrails/billing, const UsageByWeek UsageInterval = "week"
 pkg openrails/billing, const UsageFailed UsageOutcome = "failed"
 pkg openrails/billing, const UsageSucceeded UsageOutcome = "succeeded"
+pkg openrails/billing, func AccessVerdicts() []AccessVerdict
 pkg openrails/billing, func AttemptOutcomes() []AttemptOutcome
 pkg openrails/billing, func BuyerPrices([]Price) []Price
 pkg openrails/billing, func ChangeKinds() []ChangeKind
@@ -1369,10 +1398,84 @@ pkg openrails/billing, method (SubscriptionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionID) String() string
 pkg openrails/billing, method (SubscriptionID) UUID() uuid.UUID
 pkg openrails/billing, method (UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error)
+pkg openrails/billing, type AccessAmount struct
+pkg openrails/billing, type AccessAmount struct, Amount int64 `json:"amount,string"`
+pkg openrails/billing, type AccessAmount struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type AccessChange string
+pkg openrails/billing, type AccessCharge struct
+pkg openrails/billing, type AccessCharge struct, Amount *int64 `json:"amount,string"`
+pkg openrails/billing, type AccessCharge struct, At time.Time `json:"at"`
+pkg openrails/billing, type AccessCharge struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type AccessCharge struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type AccessLevel string
+pkg openrails/billing, type AccessProvider struct
+pkg openrails/billing, type AccessProvider struct, LastCharge *AccessCharge `json:"last_charge"`
+pkg openrails/billing, type AccessProvider struct, NextChargeAt *time.Time `json:"next_charge_at"`
+pkg openrails/billing, type AccessProvider struct, ObjectID *string `json:"object_id"`
+pkg openrails/billing, type AccessProvider struct, PaidThrough *time.Time `json:"paid_through"`
+pkg openrails/billing, type AccessProvider struct, RawStatus *string `json:"raw_status"`
+pkg openrails/billing, type AccessProvider struct, ReadAt *time.Time `json:"read_at"`
+pkg openrails/billing, type AccessProvider struct, Source AccessSource `json:"source"`
+pkg openrails/billing, type AccessProvider struct, Status AccessProviderStatus `json:"status"`
+pkg openrails/billing, type AccessProviderStatus string
+pkg openrails/billing, type AccessRecordSource string
+pkg openrails/billing, type AccessRecorded struct
+pkg openrails/billing, type AccessRecorded struct, AccessThrough *time.Time `json:"access_through"`
+pkg openrails/billing, type AccessRecorded struct, EndClaim *time.Time `json:"end_claim"`
+pkg openrails/billing, type AccessRecorded struct, LastCharge *AccessCharge `json:"last_charge"`
+pkg openrails/billing, type AccessRecorded struct, PaidThroughClaim *time.Time `json:"paid_through_claim"`
+pkg openrails/billing, type AccessRecorded struct, ProviderEndedAt *time.Time `json:"provider_ended_at"`
+pkg openrails/billing, type AccessRecorded struct, Source AccessRecordSource `json:"source"`
+pkg openrails/billing, type AccessRecorded struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type AccessReport struct
+pkg openrails/billing, type AccessReport struct, CompletedAt *time.Time `json:"completed_at"`
+pkg openrails/billing, type AccessReport struct, Failure *string `json:"failure"`
+pkg openrails/billing, type AccessReport struct, Lines int `json:"lines"`
+pkg openrails/billing, type AccessReport struct, PSPs []AccessReportPSP `json:"psps"`
+pkg openrails/billing, type AccessReport struct, RequestedBy string `json:"requested_by"`
+pkg openrails/billing, type AccessReport struct, StartedAt time.Time `json:"started_at"`
+pkg openrails/billing, type AccessReport struct, Status AccessReportStatus `json:"status"`
+pkg openrails/billing, type AccessReport struct, Totals AccessReportTotals `json:"totals"`
+pkg openrails/billing, type AccessReportLine struct
+pkg openrails/billing, type AccessReportLine struct, AccessEndsAt *time.Time `json:"access_ends_at"`
+pkg openrails/billing, type AccessReportLine struct, Change *AccessChange `json:"change"`
+pkg openrails/billing, type AccessReportLine struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type AccessReportLine struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type AccessReportLine struct, MRR *int64 `json:"mrr,string"`
+pkg openrails/billing, type AccessReportLine struct, PSPID PSPID `json:"psp_id"`
+pkg openrails/billing, type AccessReportLine struct, Proposal *FindingID `json:"proposal"`
+pkg openrails/billing, type AccessReportLine struct, Provider AccessProvider `json:"provider"`
+pkg openrails/billing, type AccessReportLine struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type AccessReportLine struct, Reason string `json:"reason"`
+pkg openrails/billing, type AccessReportLine struct, Recorded AccessRecorded `json:"recorded"`
+pkg openrails/billing, type AccessReportLine struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type AccessReportLine struct, Verdict AccessVerdict `json:"verdict"`
+pkg openrails/billing, type AccessReportLineListParams struct
+pkg openrails/billing, type AccessReportLineListParams struct, PSPID PSPID `form:"psp_id"`
+pkg openrails/billing, type AccessReportLineListParams struct, Verdict AccessVerdict `form:"verdict"`
+pkg openrails/billing, type AccessReportLineListParams struct, embedded PageRequest
+pkg openrails/billing, type AccessReportPSP struct
+pkg openrails/billing, type AccessReportPSP struct, PSPID PSPID `json:"psp_id"`
+pkg openrails/billing, type AccessReportPSP struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type AccessReportPSP struct, Subscriptions int `json:"subscriptions"`
+pkg openrails/billing, type AccessReportPSP struct, Unread *string `json:"unread"`
+pkg openrails/billing, type AccessReportStatus string
+pkg openrails/billing, type AccessReportTotals struct
+pkg openrails/billing, type AccessReportTotals struct, AccessLostNow int `json:"access_lost_now"`
+pkg openrails/billing, type AccessReportTotals struct, ConfirmedMRR []AccessAmount `json:"confirmed_mrr"`
+pkg openrails/billing, type AccessReportTotals struct, Ends int `json:"ends"`
+pkg openrails/billing, type AccessReportTotals struct, Shortened int `json:"shortened"`
+pkg openrails/billing, type AccessReportTotals struct, UnconfirmedMRR []AccessAmount `json:"unconfirmed_mrr"`
+pkg openrails/billing, type AccessReportTotals struct, Verdicts []AccessVerdictTotal `json:"verdicts"`
+pkg openrails/billing, type AccessSource string
 pkg openrails/billing, type AccessTenure struct
 pkg openrails/billing, type AccessTenure struct, AsOf time.Time `json:"as_of"`
-pkg openrails/billing, type AccessTenure struct, Seconds map[string]int64 `json:"seconds"`
+pkg openrails/billing, type AccessTenure struct, Seconds map[string]*int64 `json:"seconds"`
+pkg openrails/billing, type AccessVerdict string
+pkg openrails/billing, type AccessVerdictTotal struct
+pkg openrails/billing, type AccessVerdictTotal struct, Count int `json:"count"`
+pkg openrails/billing, type AccessVerdictTotal struct, MRR []AccessAmount `json:"mrr"`
+pkg openrails/billing, type AccessVerdictTotal struct, Verdict AccessVerdict `json:"verdict"`
 pkg openrails/billing, type AccountingBasis string
 pkg openrails/billing, type AccountingSettings struct
 pkg openrails/billing, type AccountingSettings struct, Basis AccountingBasis `json:"basis,omitempty"`
@@ -1537,10 +1640,6 @@ pkg openrails/billing, type BudgetWindow struct, Currency catalog.Currency `json
 pkg openrails/billing, type BudgetWindow struct, Key string `json:"key"`
 pkg openrails/billing, type BudgetWindow struct, Limit int64 `json:"limit,string"`
 pkg openrails/billing, type BudgetWindow struct, WindowSeconds int64 `json:"window_seconds"`
-pkg openrails/billing, type CancelEvidence struct
-pkg openrails/billing, type CancelEvidence struct, At time.Time `json:"at,omitempty"`
-pkg openrails/billing, type CancelEvidence struct, Kind string `json:"kind,omitempty"`
-pkg openrails/billing, type CancelEvidence struct, ScheduleLive bool `json:"schedule_live,omitempty"`
 pkg openrails/billing, type CancelProviderIntentsParams struct
 pkg openrails/billing, type CancelProviderIntentsParams struct, DryRun bool `json:"dry_run"`
 pkg openrails/billing, type CancelProviderIntentsParams struct, IDs []ProviderIntentID `json:"ids"`
@@ -1984,7 +2083,7 @@ pkg openrails/billing, type DeclaredAdminGrant struct, EndsAt *time.Time `json:"
 pkg openrails/billing, type DeclaredAdminGrant struct, Product ProductID `json:"product"`
 pkg openrails/billing, type DeclaredAdminGrant struct, Removed bool `json:"removed,omitempty"`
 pkg openrails/billing, type DeclaredAdminGrant struct, SourceID string `json:"source_id"`
-pkg openrails/billing, type DeclaredAdminGrant struct, StartsAt time.Time `json:"starts_at"`
+pkg openrails/billing, type DeclaredAdminGrant struct, StartsAt time.Time `json:"starts_at,omitzero"`
 pkg openrails/billing, type DeclaredBilling struct
 pkg openrails/billing, type DeclaredBilling struct, AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, AsOf time.Time `json:"as_of"`
@@ -1997,9 +2096,15 @@ pkg openrails/billing, type DeclaredBilling struct, PaymentMethods []DeclaredPay
 pkg openrails/billing, type DeclaredBilling struct, Purchases []DeclaredPurchase `json:"purchases,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, Subscriptions []DeclaredSubscription `json:"subscriptions,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, SubscriptionsExhaustive bool `json:"subscriptions_exhaustive,omitempty"`
+pkg openrails/billing, type DeclaredBilling struct, TransactionRefs []DeclaredTransactionRef `json:"transaction_refs,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, Transactions []DeclaredTransaction `json:"transactions,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct
 pkg openrails/billing, type DeclaredCustomer struct, Customer CustomerID `json:"customer"`
+pkg openrails/billing, type DeclaredEnd struct
+pkg openrails/billing, type DeclaredEnd struct, At time.Time `json:"at,omitzero"`
+pkg openrails/billing, type DeclaredEnd struct, CanceledAt *time.Time `json:"canceled_at,omitempty"`
+pkg openrails/billing, type DeclaredEnd struct, Reason EndReason `json:"reason"`
+pkg openrails/billing, type DeclaredEnd struct, ScheduleLive bool `json:"schedule_live,omitempty"`
 pkg openrails/billing, type DeclaredHistoricalPayment struct
 pkg openrails/billing, type DeclaredHistoricalPayment struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type DeclaredHistoricalPayment struct, Currency catalog.Currency `json:"currency"`
@@ -2017,9 +2122,10 @@ pkg openrails/billing, type DeclaredHistoricalRefund struct, TransactionID strin
 pkg openrails/billing, type DeclaredInvoiceLine struct
 pkg openrails/billing, type DeclaredInvoiceLine struct, AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
 pkg openrails/billing, type DeclaredInvoiceLine struct, Description string `json:"description,omitempty"`
-pkg openrails/billing, type DeclaredInvoiceLine struct, Price PriceID `json:"price"`
+pkg openrails/billing, type DeclaredInvoiceLine struct, Price PriceID `json:"price,omitzero"`
+pkg openrails/billing, type DeclaredInvoiceLine struct, Product ProductID `json:"product,omitzero"`
 pkg openrails/billing, type DeclaredInvoiceLine struct, Quantity *int `json:"quantity,omitempty"`
-pkg openrails/billing, type DeclaredInvoiceLine struct, UnitAmount int64 `json:"unit_amount,string"`
+pkg openrails/billing, type DeclaredInvoiceLine struct, UnitAmount *int64 `json:"unit_amount,string,omitempty"`
 pkg openrails/billing, type DeclaredPSPCustomer struct
 pkg openrails/billing, type DeclaredPSPCustomer struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredPSPCustomer struct, PSP PSPRef `json:"psp,omitzero"`
@@ -2044,7 +2150,7 @@ pkg openrails/billing, type DeclaredProviderSchedule struct, IntervalMonths int 
 pkg openrails/billing, type DeclaredProviderSchedule struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type DeclaredProviderSchedule struct, SourceReference string `json:"source_reference"`
 pkg openrails/billing, type DeclaredPurchase struct
-pkg openrails/billing, type DeclaredPurchase struct, Amount int64 `json:"amount,string"`
+pkg openrails/billing, type DeclaredPurchase struct, Amount *int64 `json:"amount,string,omitempty"`
 pkg openrails/billing, type DeclaredPurchase struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type DeclaredPurchase struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredPurchase struct, Evidence json.RawMessage `json:"evidence,omitempty"`
@@ -2092,18 +2198,19 @@ pkg openrails/billing, type DeclaredStripeInvoicePayment struct, PaidAt time.Tim
 pkg openrails/billing, type DeclaredStripeInvoicePayment struct, PaymentIntentID string `json:"payment_intent_id,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct
 pkg openrails/billing, type DeclaredSubscription struct, AcceptedSchedule *DeclaredProviderSchedule `json:"accepted_schedule,omitempty"`
-pkg openrails/billing, type DeclaredSubscription struct, Cancel CancelEvidence `json:"cancel,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredSubscription struct, Dunning *DunningEvidence `json:"dunning,omitempty"`
+pkg openrails/billing, type DeclaredSubscription struct, End *DeclaredEnd `json:"end,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, Evidence json.RawMessage `json:"evidence,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, PSP PSPRef `json:"psp,omitzero"`
 pkg openrails/billing, type DeclaredSubscription struct, PaidThrough *time.Time `json:"paid_through,omitempty"`
 pkg openrails/billing, type DeclaredSubscription struct, PaymentMethod *PaymentMethodRef `json:"payment_method,omitempty"`
-pkg openrails/billing, type DeclaredSubscription struct, Price PriceID `json:"price"`
+pkg openrails/billing, type DeclaredSubscription struct, Price PriceID `json:"price,omitzero"`
+pkg openrails/billing, type DeclaredSubscription struct, Product ProductID `json:"product,omitzero"`
 pkg openrails/billing, type DeclaredSubscription struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type DeclaredSubscription struct, RailSubscriptionID string `json:"rail_subscription_id"`
 pkg openrails/billing, type DeclaredSubscription struct, SourceID string `json:"source_id"`
-pkg openrails/billing, type DeclaredSubscription struct, StartedAt time.Time `json:"started_at"`
+pkg openrails/billing, type DeclaredSubscription struct, StartedAt time.Time `json:"started_at,omitzero"`
 pkg openrails/billing, type DeclaredTransaction struct
 pkg openrails/billing, type DeclaredTransaction struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type DeclaredTransaction struct, Currency catalog.Currency `json:"currency"`
@@ -2116,6 +2223,12 @@ pkg openrails/billing, type DeclaredTransaction struct, StripeInvoice *DeclaredS
 pkg openrails/billing, type DeclaredTransaction struct, Success bool `json:"success"`
 pkg openrails/billing, type DeclaredTransaction struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type DeclaredTransaction struct, Type string `json:"type,omitempty"`
+pkg openrails/billing, type DeclaredTransactionRef struct
+pkg openrails/billing, type DeclaredTransactionRef struct, Customer CustomerID `json:"customer"`
+pkg openrails/billing, type DeclaredTransactionRef struct, PSP PSPRef `json:"psp,omitzero"`
+pkg openrails/billing, type DeclaredTransactionRef struct, RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+pkg openrails/billing, type DeclaredTransactionRef struct, SourceID string `json:"source_id,omitempty"`
+pkg openrails/billing, type DeclaredTransactionRef struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type DeclineCause string
 pkg openrails/billing, type DeclineReason string
 pkg openrails/billing, type DefaultPaymentMethod struct
@@ -2252,6 +2365,7 @@ pkg openrails/billing, type EffectiveTrustLevel struct, FirstPaidAt *time.Time `
 pkg openrails/billing, type EffectiveTrustLevel struct, NetPaidAmount int64 `json:"net_paid_amount,string"`
 pkg openrails/billing, type EffectiveTrustLevel struct, Source TrustLevelSource `json:"source"`
 pkg openrails/billing, type EffectiveTrustLevel struct, TrustLevel string `json:"trust_level"`
+pkg openrails/billing, type EndReason string
 pkg openrails/billing, type EntitlementChange struct
 pkg openrails/billing, type EntitlementChange struct, Added []string `json:"added"`
 pkg openrails/billing, type EntitlementChange struct, Holders int64 `json:"holders"`
@@ -3057,6 +3171,7 @@ pkg openrails/billing, type MetricsClass string
 pkg openrails/billing, type MetricsColumn struct
 pkg openrails/billing, type MetricsColumn struct, Kind string `json:"kind"`
 pkg openrails/billing, type MetricsColumn struct, Name string `json:"name"`
+pkg openrails/billing, type MetricsColumn struct, Period *MetricsResultRange `json:"period,omitempty"`
 pkg openrails/billing, type MetricsColumn struct, Unit string `json:"unit,omitempty"`
 pkg openrails/billing, type MetricsDimension struct
 pkg openrails/billing, type MetricsDimension struct, Description string `json:"description"`
@@ -3607,12 +3722,14 @@ pkg openrails/billing, type PendingAction struct, embedded ProviderIntent
 pkg openrails/billing, type PendingActionBlocker string
 pkg openrails/billing, type PendingActionDecision struct
 pkg openrails/billing, type PendingActionDecision struct, Decided []PendingAction `json:"decided"`
+pkg openrails/billing, type PendingActionDecision struct, Proposals []ProposalResult `json:"proposals"`
 pkg openrails/billing, type PendingActionDecision struct, Skipped []PendingAction `json:"skipped"`
 pkg openrails/billing, type PendingActionDecisionParams struct
 pkg openrails/billing, type PendingActionDecisionParams struct, DryRun bool `json:"dry_run"`
 pkg openrails/billing, type PendingActionDecisionParams struct, Expect *int `json:"expect"`
 pkg openrails/billing, type PendingActionDecisionParams struct, Filter *PendingActionFilter `json:"filter"`
 pkg openrails/billing, type PendingActionDecisionParams struct, IDs []ProviderIntentID `json:"ids"`
+pkg openrails/billing, type PendingActionDecisionParams struct, Proposals []FindingID `json:"proposals"`
 pkg openrails/billing, type PendingActionDecisionParams struct, Reason string `json:"reason"`
 pkg openrails/billing, type PendingActionFilter struct
 pkg openrails/billing, type PendingActionFilter struct, Approved *bool `json:"approved" form:"approved"`
@@ -3772,7 +3889,7 @@ pkg openrails/billing, type ProductAccessGrant struct, RevokeReason *string `jso
 pkg openrails/billing, type ProductAccessGrant struct, RevokedAt *time.Time `json:"revoked_at"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceType ProductAccessSourceType `json:"source_type"`
-pkg openrails/billing, type ProductAccessGrant struct, StartsAt time.Time `json:"starts_at"`
+pkg openrails/billing, type ProductAccessGrant struct, StartsAt *time.Time `json:"starts_at"`
 pkg openrails/billing, type ProductAccessGrant struct, Status string `json:"status"`
 pkg openrails/billing, type ProductAccessGrant struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type ProductAccessID [16]byte
@@ -4134,7 +4251,7 @@ pkg openrails/billing, type Subscription struct, NextAction *NextAction `json:"n
 pkg openrails/billing, type Subscription struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type Subscription struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 pkg openrails/billing, type Subscription struct, Price *Price `json:"price,omitempty"`
-pkg openrails/billing, type Subscription struct, PriceID PriceID `json:"price_id"`
+pkg openrails/billing, type Subscription struct, PriceID *PriceID `json:"price_id"`
 pkg openrails/billing, type Subscription struct, Product *ProductSummary `json:"product,omitempty"`
 pkg openrails/billing, type Subscription struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type Subscription struct, Quantity *int `json:"quantity"`
@@ -4143,7 +4260,7 @@ pkg openrails/billing, type Subscription struct, RailSubscriptionID *string `jso
 pkg openrails/billing, type Subscription struct, Recovery *PaymentRecovery `json:"recovery,omitempty"`
 pkg openrails/billing, type Subscription struct, Resumable bool `json:"resumable"`
 pkg openrails/billing, type Subscription struct, ScheduledChange *ScheduledChange `json:"scheduled_change"`
-pkg openrails/billing, type Subscription struct, StartedAt time.Time `json:"started_at"`
+pkg openrails/billing, type Subscription struct, StartedAt *time.Time `json:"started_at"`
 pkg openrails/billing, type Subscription struct, Status SubscriptionStatus `json:"status"`
 pkg openrails/billing, type Subscription struct, UnverifiedReason *UnverifiedReason `json:"unverified_reason"`
 pkg openrails/billing, type Subscription struct, UpdatedAt time.Time `json:"updated_at"`

@@ -193,6 +193,14 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 			if errors.Is(callErr, nmi.ErrSaleRefused) {
 				evidence = map[string]any{"request_refused": true, "gateway_refused": true, "response_code": refusal.ResponseCode, "localization_id": refusal.LocalizationID}
 				reason = "provider refused the sale request"
+				if p.Token == "" && client.VaultGone(ctx, refusal, p.Instrument.RailCustomerRef) {
+					parked, err := h.database().Gen(ctx).ParkNMIVaultPaymentMethod(ctx, gen.ParkNMIVaultPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, PspID: *in.PspID, RailCustomerRef: p.Instrument.RailCustomerRef})
+					if err != nil {
+						h.Log.WarnContext(ctx, "NMI sale: park saved card whose vault is gone", logx.Err(err), "payment_method_id", p.PaymentMethodID)
+					} else if parked > 0 {
+						h.Log.ErrorContext(ctx, "NMI sale: saved card PARKED — its vault is gone at NMI; the customer must add a card", "payment_method_id", p.PaymentMethodID)
+					}
+				}
 			}
 			// A new card is known only to NMI: its report names the card tried.
 			if p.Token != "" && refusal.TransactionID != "" {

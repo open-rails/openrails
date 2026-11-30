@@ -258,7 +258,7 @@ SELECT EXISTS (
 -- One keyset page of windows, newest first, of the named customers and
 -- products (null: any): live at at_time when live_only, else every window
 -- that was not removed.
-SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note
+SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -274,7 +274,7 @@ ORDER BY pa.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
 
 -- name: ListProductAccessViews :many
-SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note
+SELECT pa.*, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id

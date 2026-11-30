@@ -1395,6 +1395,8 @@ func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingA
 // destructive arming still holds a destructive one. A filtered approval
 // names the number it approves (Expect); DryRun reports it and changes
 // nothing. Only a person signed in, or the in-process host, approves.
+// Proposals it names are approved as ApproveProposals approves them, needing
+// what that route and each change's own route need.
 func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
@@ -1407,11 +1409,52 @@ func (c *Client) ApprovePendingActions(ctx context.Context, params billing.Pendi
 // reached its provider, recorded with its reason in the operations history,
 // as CancelProviderIntents does; one in flight, unknown, past its submission
 // or a collection is left and reported as skipped. A filtered denial names
-// the number it denies (Expect); DryRun reports it and changes nothing. Only
-// a person signed in, or the in-process host, denies.
+// the number it denies (Expect); DryRun reports it and changes nothing.
+// Proposals it names are dismissed with the reason, as DismissProposals
+// does. Only a person signed in, or the in-process host, denies.
 func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
 	var out billing.PendingActionDecision
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StartAccessReport replaces the merchant's access report with a new one,
+// read in the background: every subscription live, unverified or canceled
+// with access ahead, its provider read by id with the verifier's paced reads
+// (an NMI schedule and its payments, a CCBill status read, a Stripe
+// subscription; a Solana or OpenRails-charged one from the payments on chain
+// or recorded). It writes nothing to a provider and changes no subscription:
+// each end, and each access its provider's record does not cover, becomes a
+// proposal the pending actions approve or deny.
+func (c *Client) StartAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetAccessReport is the merchant's access report as far as it has read: its
+// status, each PSP's subscriptions and why a PSP went unread, and totals per
+// verdict, the MRR its providers confirm and the MRR they do not, and the
+// ends and access changes its proposals would make.
+func (c *Client) GetAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListAccessReportLines pages the report's subscriptions in id order, each
+// with what OpenRails records, what its provider says, the verdict and why,
+// and the change its proposal would make; params narrow them to a verdict or
+// a PSP.
+func (c *Client) ListAccessReportLines(ctx context.Context, params billing.AccessReportLineListParams) (*billing.ListPage[billing.AccessReportLine], error) {
+	var out billing.ListPage[billing.AccessReportLine]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report/lines", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

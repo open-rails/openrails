@@ -354,8 +354,9 @@ CREATE INDEX merchant_slug_aliases_merchant_id_idx ON billing.merchant_slug_alia
 -- destructive-action policy, the deployment's destructive switch and the
 -- boot-time engine admission hold: how much OpenRails writes to the
 -- merchant's providers, whether the charges OpenRails initiates for it wait,
--- and whether its destructive convergence runs. No row is writes full,
--- rebills released and destructive actions disarmed.
+-- and whether its destructive convergence runs. No row is writes readonly,
+-- rebills held and destructive actions disarmed: a new merchant writes nothing
+-- to a provider until an operator turns its writes on.
 CREATE TABLE billing.merchant_controls (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     writes text NOT NULL CHECK (writes IN ('full', 'limited', 'readonly')),
@@ -368,7 +369,7 @@ CREATE TABLE billing.merchant_controls (
     PRIMARY KEY (merchant_id),
     CONSTRAINT merchant_controls_change_check CHECK ((changed_by IS NULL) = (reason IS NULL) AND (reason IS NULL) = (changed_at IS NULL))
 );
-COMMENT ON TABLE billing.merchant_controls IS 'One merchant''s operator controls; no row is writes full, rebills released, destructive actions disarmed. A copy of the billing book writes nothing whatever writes says. Export sets the source''s writes readonly and restore the destination''s; each change is a change_log entry (object_type controls).';
+COMMENT ON TABLE billing.merchant_controls IS 'One merchant''s operator controls; no row is writes readonly, rebills held, destructive actions disarmed, so a new merchant writes nothing until an operator turns its writes on. A copy of the billing book writes nothing whatever writes says. Export sets the source''s writes readonly and restore the destination''s; each change is a change_log entry (object_type controls).';
 COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: full, limited (what the system initiates waits) or readonly (nothing reaches a provider).';
 COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'The rebill brake: merchant-initiated charges (renewals and rebills OpenRails charges, dunning retries, scheduled usage collection) wait until it is released; customer-initiated charges never wait.';
 COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only when armed; arm once the merchant''s first pull has been reviewed.';
@@ -632,6 +633,47 @@ CREATE TABLE billing.psp_refresh_watermarks (
 COMMENT ON TABLE billing.psp_refresh_watermarks IS 'PSP refresh cursors: the exclusive lower bound of the next bounded event window, per (merchant, PSP, domain). A failed or partial provider read never advances watermark_at.';
 COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target. None is provider finality or a cross-database clone fence.';
 
+-- Known-through per PSP: what OpenRails has read of each PSP, so a PSP it
+-- cannot read is reported stale and nothing infers from its silence.
+CREATE TABLE billing.psp_freshness (
+    merchant_id uuid NOT NULL,
+    psp_id uuid NOT NULL,
+    read_at timestamptz,
+    failing_since timestamptz,
+    failed_at timestamptz,
+    failure text,
+    imported_through timestamptz,
+    stale_since timestamptz,
+    notified_at timestamptz,
+    caught_up_at timestamptz,
+    catch_up jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    imported_from text CHECK (imported_from IN ('as_of', 'latest_record')),
+    PRIMARY KEY (merchant_id, psp_id),
+    CONSTRAINT psp_freshness_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT psp_freshness_failure_check CHECK ((failing_since IS NULL) = (failure IS NULL) AND (failed_at IS NULL) = (failure IS NULL)
+        AND (failing_since IS NULL OR failed_at >= failing_since)
+        AND (failure IS NULL OR failure IN ('not_configured', 'credentials_refused', 'unreachable'))),
+    CONSTRAINT psp_freshness_notified_check CHECK (notified_at IS NULL OR stale_since IS NOT NULL),
+    CONSTRAINT psp_freshness_catch_up_check CHECK ((caught_up_at IS NULL) = (catch_up IS NULL)
+        AND (catch_up IS NULL OR jsonb_typeof(catch_up) = 'object')),
+    CONSTRAINT psp_freshness_imported_check CHECK ((imported_through IS NULL) = (imported_from IS NULL))
+);
+COMMENT ON TABLE billing.psp_freshness IS 'What OpenRails has read of each PSP, the evidence its known-through is derived from: the last provider read that succeeded, the failure of the reads since, the latest import''s evidence instant, and the stale episode (stale_since) during which nothing infers from the PSP''s silence. A PSP with no row has never been read, imported or found unreadable.';
+COMMENT ON COLUMN billing.psp_freshness.read_at IS 'The last provider read of the PSP that succeeded.';
+COMMENT ON COLUMN billing.psp_freshness.failing_since IS 'The first failed read since read_at; NULL while reads succeed.';
+COMMENT ON COLUMN billing.psp_freshness.failed_at IS 'The last failed read; a stale PSP is tried again an hour after it.';
+COMMENT ON COLUMN billing.psp_freshness.failure IS 'Why its reads fail: not_configured (no credentials to read with), credentials_refused (the provider refused them) or unreachable (the provider did not answer).';
+COMMENT ON COLUMN billing.psp_freshness.imported_through IS 'The evidence instant of the latest import naming the PSP; imported_from says how it was found.';
+COMMENT ON COLUMN billing.psp_freshness.stale_since IS 'When the PSP''s record stopped being complete through now; NULL while it is. The overdue detector and the passes that infer from absence skip its subscriptions until a catch-up read clears it.';
+COMMENT ON COLUMN billing.psp_freshness.notified_at IS 'When the stale episode''s psp.stale event and alert were queued, once it reached warning or critical; its end then queues psp.recovered.';
+COMMENT ON COLUMN billing.psp_freshness.imported_from IS 'How imported_through was found: as_of, an import''s own evidence instant; latest_record, for an import that recorded none, the latest event the provider reported of what it brought (a subscription''s start or a payment): complete through at least it.';
+COMMENT ON COLUMN billing.psp_freshness.catch_up IS 'What the last catch-up read found in the gap: from, through, and the renewals paid, failed, canceled and still unconfirmed.';
+
+CREATE INDEX psp_freshness_stale_idx ON billing.psp_freshness (merchant_id, psp_id)
+    WHERE stale_since IS NOT NULL;
+
 CREATE TABLE billing.provider_catalog_objects (
     merchant_id uuid NOT NULL,
     psp_id uuid NOT NULL,
@@ -672,7 +714,7 @@ CREATE TABLE billing.operation_log (
     source text NOT NULL CHECK (source IN ('api', 'customer', 'console', 'catalog_apply', 'cli', 'reload', 'job', 'intent', 'webhook', 'provider_read')),
     object_type text NOT NULL CHECK (object_type IN ('provider_intent')),
     object_id text NOT NULL CHECK (octet_length(object_id) BETWEEN 1 AND 512),
-    action text NOT NULL CHECK (action IN ('attempting', 'succeeded', 'failed', 'unknown', 'parked')),
+    action text NOT NULL CHECK (action IN ('attempting', 'succeeded', 'failed', 'unknown', 'parked', 'canceled', 'approved')),
     changes jsonb NOT NULL CHECK (jsonb_typeof(changes) = 'object' AND jsonb_typeof(changes->'version') = 'number' AND octet_length(changes::text) <= 262144),
     reason text CHECK (octet_length(reason) BETWEEN 1 AND 1024),
     request_id text CHECK (octet_length(request_id) BETWEEN 1 AND 128),
@@ -686,7 +728,7 @@ CREATE TABLE billing.operation_log (
     CONSTRAINT operation_log_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT operation_log_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL)
 );
-COMMENT ON TABLE billing.operation_log IS 'Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold commits with the intent''s transition. Append-only: only retention and a merchant purge delete. Retention: rows are deleted 25 months (761 days) after occurred_at.';
+COMMENT ON TABLE billing.operation_log IS 'Operations history: each phase of each provider operation OpenRails ran (attempting before the provider call, then its result or a hold), and an operator''s approval or cancel of one waiting; who wanted it and where it was sent. Attempting and result entries are written ahead, on their own, and never rolled back; a hold, an approval or a cancel commits with the intent''s transition. Append-only: update and truncate are refused, and a delete is refused unless retention or a merchant purge makes it (billing.guard_operation_log_delete). Retention: rows are deleted 25 months (761 days) after occurred_at.';
 COMMENT ON COLUMN billing.operation_log.actor IS 'Who wanted the operation: staff:<invoker>, customer:<invoker>, provider:<rail>, or system.';
 COMMENT ON COLUMN billing.operation_log.object_id IS 'The provider intent''s id; an entry whose intent was never recorded names itself.';
 COMMENT ON COLUMN billing.operation_log.changes IS 'Version 1: the intent type (kind), attempt, origin, executor, idempotency key, the outcome''s scrubbed reason, a hold''s reason_code and scrubbed evidence. Never credentials, card data or provider bodies.';
@@ -708,6 +750,30 @@ CREATE TRIGGER immutable_operation_log BEFORE UPDATE ON billing.operation_log
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_operation_log_truncate BEFORE TRUNCATE ON billing.operation_log
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
+-- A delete is retention's, past its period, or a merchant purge's, in the
+-- transaction that opened the purge's run.
+CREATE FUNCTION billing.guard_operation_log_delete() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF current_setting('openrails.retention_table', true) IS NOT DISTINCT FROM 'operation_log'
+       AND OLD.occurred_at < now() - interval '761 days' THEN
+        RETURN OLD;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM billing.maintenance_runs r
+         WHERE r.merchant_id = OLD.merchant_id AND r.kind = 'merchant_purge' AND r.status = 'running'
+           AND r.xmin = pg_current_xact_id_if_assigned()::xid
+    ) THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'operation_log rows are deleted only by retention, 761 days after occurred_at, or by a merchant purge' USING ERRCODE='23514';
+END;
+$$;
+COMMENT ON FUNCTION billing.guard_operation_log_delete() IS 'Refuses every DELETE on operation_log except the retention sweep''s (openrails.retention_table names it and the row is 761 days past occurred_at) and a merchant purge''s (the transaction opened its running merchant_purge run).';
+REVOKE ALL ON FUNCTION billing.guard_operation_log_delete() FROM PUBLIC;
+CREATE TRIGGER retained_operation_log BEFORE DELETE ON billing.operation_log
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_operation_log_delete();
 
 -- ---------------------------------------------------------------------------
 -- Maintenance runs and destructive controls
@@ -797,6 +863,7 @@ BEGIN
               -- (former names, host claims); a test keeps this list complete.
               AND c.relname = ANY(ARRAY[
                   'balance_watches',
+                  'bank_accounts',
                   'books_starts',
                   'carts',
                   'catalog_applications',
@@ -814,7 +881,7 @@ BEGIN
                   'customer_limit_overrides',
                   'customer_low_balance_lines',
                   'customer_messages',
-                  'customer_mrr',
+                  'customer_paid_totals',
                   'customers',
                   'dashboard_configs',
                   'destructive_actions',
@@ -843,25 +910,11 @@ BEGIN
                   'mandates',
                   'merchant_leases',
                   'money_settings',
-                  'mrr_cohort_flows',
-                  'mrr_customer_flows',
-                  'mrr_customer_totals',
-                  'mrr_flows',
                   'mrr_movement_lines',
                   'mrr_movements',
-                  'mrr_product_flows',
-                  'mrr_product_totals',
                   'mrr_risk_cases',
-                  'mrr_risk_due',
                   'mrr_risk_episodes',
-                  'mrr_risk_flows',
-                  'mrr_risk_totals',
-                  'mrr_scheduled',
-                  'mrr_streak_flows',
-                  'mrr_totals',
                   'nmi_bulk_checkpoints',
-                  'nmi_history_months',
-                  'nmi_history_reads',
                   'notification_events',
                   'operation_log',
                   'owed_items',
@@ -884,6 +937,7 @@ BEGIN
                   'provider_listed_rebills',
                   'provider_schedules',
                   'psp_customers',
+                  'psp_freshness',
                   'psp_refresh_watermarks',
                   'psps',
                   'rebill_cycles',
@@ -897,15 +951,20 @@ BEGIN
                   'solana_subscriptions',
                   'stored_card_checks',
                   'stripe_fee_reads',
+                  'stripe_payout_reads',
                   'subscription_billing_changes',
                   'subscription_cancellations',
+                  'subscription_end_claims',
                   'subscription_mrr',
+                  'subscription_paid_through_claims',
                   'subscription_status_transitions',
                   'subscription_verifications',
                   'subscriptions',
+                  'unpriced_purchases',
                   'usage_card_prints',
-                  'usage_postings',
-                  'usage_unposted',
+                  'usage_pending',
+                  'usage_receipts',
+                  'usage_totals',
                   'webhook_events',
                   'webhook_health',
                   'webhook_health_daily']::text[])
@@ -946,7 +1005,6 @@ BEGIN
         END IF;
         PERFORM billing.check_billing_restore_ledger(NEW.merchant_id);
         PERFORM billing.check_billing_restore_credit_grants(NEW.merchant_id);
-        PERFORM billing.check_billing_restore_mrr(NEW.merchant_id);
     END IF;
     RETURN NULL;
 END;
@@ -1178,18 +1236,19 @@ CREATE TRIGGER destructive_holds_immutable BEFORE UPDATE ON billing.destructive_
 CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_holds
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-CREATE TABLE billing.user_destructive_reservations (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    customer_id uuid NOT NULL,
-    action_key text NOT NULL CHECK (action_key <> '' AND octet_length(action_key) <= 512),
-    kind text NOT NULL CHECK (kind IN ('delete_payment_method', 'cancel_subscription')),
-    reserved_at timestamptz NOT NULL,
+-- The NOT NULL constraints keep the names of the table's first spelling.
+CREATE TABLE billing.customer_destructive_reservations (
+    merchant_id uuid CONSTRAINT user_destructive_reservations_merchant_id_not_null NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
+    customer_id uuid CONSTRAINT user_destructive_reservations_customer_id_not_null NOT NULL,
+    action_key text CONSTRAINT user_destructive_reservations_action_key_not_null NOT NULL CHECK (action_key <> '' AND octet_length(action_key) <= 512),
+    kind text CONSTRAINT user_destructive_reservations_kind_not_null NOT NULL CHECK (kind IN ('delete_payment_method', 'cancel_subscription')),
+    reserved_at timestamptz CONSTRAINT user_destructive_reservations_reserved_at_not_null NOT NULL,
     PRIMARY KEY (merchant_id, action_key)
 );
-COMMENT ON TABLE billing.user_destructive_reservations IS 'Merchant-global customer card-delete and soft-cancel rolling-hour/day rate reservations. No actor can obtain a separate budget. customer_id is an opaque identity and deliberately has no cascading customer FK. The canonical operation/card/subscription remains authoritative after pruning. Retention: rows are deleted 24 hours after reserved_at.';
+COMMENT ON TABLE billing.customer_destructive_reservations IS 'Merchant-global customer card-delete and soft-cancel rolling-hour/day rate reservations. No actor can obtain a separate budget. customer_id is an opaque identity and deliberately has no cascading customer FK. The canonical operation/card/subscription remains authoritative after pruning. Retention: rows are deleted 24 hours after reserved_at.';
 
-CREATE INDEX user_destructive_reservations_expiry_idx ON billing.user_destructive_reservations (reserved_at, merchant_id, action_key);
-CREATE INDEX user_destructive_reservations_window_idx ON billing.user_destructive_reservations (merchant_id, reserved_at) INCLUDE (customer_id);
+CREATE INDEX customer_destructive_reservations_expiry_idx ON billing.customer_destructive_reservations (reserved_at, merchant_id, action_key);
+CREATE INDEX customer_destructive_reservations_window_idx ON billing.customer_destructive_reservations (merchant_id, reserved_at) INCLUDE (customer_id);
 
 -- ---------------------------------------------------------------------------
 -- Customers
@@ -2312,10 +2371,12 @@ CREATE TABLE billing.subscriptions (
     quantity integer,
     provider_access_default_snapshot boolean NOT NULL DEFAULT false,
     facts_authority text NOT NULL DEFAULT 'provider' CHECK (facts_authority IN ('host', 'provider')),
-    due_recheck_at timestamptz,
     rail_subscription_key text GENERATED ALWAYS AS (billing.rail_subscription_key(rail, rail_subscription_id)) STORED,
     retry_advised_at timestamptz,
     checkout_invoice_id uuid,
+    unverified_reason text,
+    provider_ended_at timestamptz,
+    start_known boolean NOT NULL DEFAULT true,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT subscriptions_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id),
@@ -2325,7 +2386,6 @@ CREATE TABLE billing.subscriptions (
     CONSTRAINT subscriptions_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id),
     CONSTRAINT subscriptions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT subscriptions_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs (merchant_id, id, run_class) ON DELETE RESTRICT,
-    CONSTRAINT subscriptions_canceled_has_timestamp_check CHECK (status <> 'canceled' OR canceled_at IS NOT NULL),
     CONSTRAINT subscriptions_canceled_has_type_check CHECK (status <> 'canceled' OR cancel_type IS NOT NULL),
     CONSTRAINT subscriptions_canceled_no_retry_schedule_check CHECK (status <> 'canceled' OR (next_retry_at IS NULL AND grace_ends_at IS NULL)),
     CONSTRAINT subscriptions_past_due_has_period_end_check CHECK (status <> 'past_due' OR current_period_ends_at IS NOT NULL),
@@ -2344,14 +2404,20 @@ CREATE TABLE billing.subscriptions (
         OR current_period_starts_at < current_period_ends_at
     ),
     CONSTRAINT subscriptions_ended_not_before_canceled_check CHECK (ended_at IS NULL OR canceled_at IS NULL OR ended_at >= canceled_at),
-    CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned')),
+    CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown')),
     CHECK (access_duration_hours_snapshot IS NULL OR access_duration_hours_snapshot > 0),
-    CONSTRAINT subscriptions_provider_access_choice_check CHECK (NOT provider_access_default_snapshot OR access_duration_hours_snapshot IS NULL)
+    CONSTRAINT subscriptions_provider_access_choice_check CHECK (NOT provider_access_default_snapshot OR access_duration_hours_snapshot IS NULL),
+    CONSTRAINT subscriptions_unverified_reason_check
+        CHECK ((status = 'unverified') = (unverified_reason IS NOT NULL) AND (unverified_reason IS NULL OR unverified_reason IN ('awaiting_provider', 'unconfirmed'))),
+    CONSTRAINT subscriptions_provider_ended_canceled_check CHECK (status = 'canceled' OR provider_ended_at IS NULL)
 );
 COMMENT ON TABLE billing.subscriptions IS 'Core subscription records tracking user billing relationships';
+COMMENT ON COLUMN billing.subscriptions.price_id IS 'What the subscription bills. NULL on a provider-run subscription its source did not know the price of: it adds no MRR until its provider''s record or a later book states the price.';
 COMMENT ON COLUMN billing.subscriptions.product_id IS 'Denormalized product ID for efficient user+product lookups without joining prices';
 COMMENT ON COLUMN billing.subscriptions.status IS 'Local lifecycle, answering one question: will we attempt to rebill? pending = not started; active/past_due/awaiting_method = yes; unverified = the provider must tell us; canceled = never again, with cancel_type saying why. Provider vocabulary is mapped onto this set at the boundary.';
 COMMENT ON COLUMN billing.subscriptions.payment_method_id IS 'The subscription''s own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer''s default card for the currency of its price.';
+COMMENT ON COLUMN billing.subscriptions.canceled_at IS 'When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.';
+COMMENT ON COLUMN billing.subscriptions.cancel_type IS 'Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).';
 COMMENT ON COLUMN billing.subscriptions.tier_group IS 'Copied from products.tier_group by trg_subscriptions_set_tier_group. Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.';
 COMMENT ON COLUMN billing.subscriptions.deletion_scheduled_at IS 'Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer''s product and tier-group slot. On NMI it is also when the deferred delete runs.';
 COMMENT ON COLUMN billing.subscriptions.psp_id IS 'PSP that produced this remote subscription mirror row. Required.';
@@ -2360,10 +2426,12 @@ COMMENT ON COLUMN billing.subscriptions.access_duration_hours_snapshot IS 'Acces
 COMMENT ON COLUMN billing.subscriptions.quantity IS 'Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.';
 COMMENT ON COLUMN billing.subscriptions.provider_access_default_snapshot IS 'The accepted access choice for this phase: verified provider service-period end, otherwise the explicit access_duration_hours_snapshot. Existing accepted windows are never inferred to be defaults.';
 COMMENT ON COLUMN billing.subscriptions.facts_authority IS 'host: a host''s legacy book landed the row and may still converge it; provider: provider evidence owns it, and a host book skips it. Moves only from host to provider.';
-COMMENT ON COLUMN billing.subscriptions.due_recheck_at IS 'The due pass left the row unchanged; it is not due again before this instant.';
 COMMENT ON COLUMN billing.subscriptions.rail_subscription_key IS 'rail_subscription_id as an identity (billing.rail_subscription_key): every lookup by provider id matches it. A provider contact matching it spelled otherwise rewrites rail_subscription_id to the provider''s spelling.';
 COMMENT ON COLUMN billing.subscriptions.retry_advised_at IS 'The earliest retry the network''s advice allowed, when that advice set the scheduled retry: at or past the next renewal it deferred every retry, and the case ends at grace_ends_at. NULL when the dunning policy set it.';
 COMMENT ON COLUMN billing.subscriptions.checkout_invoice_id IS 'The checkout whose payment created the subscription; NULL for one bought before checkouts were recorded, imported or started at its provider.';
+COMMENT ON COLUMN billing.subscriptions.unverified_reason IS 'Why an unverified subscription is: awaiting_provider (no read of its provider since it became unverified: our record is stale) or unconfirmed (its provider was read and could not tell). NULL unless unverified.';
+COMMENT ON COLUMN billing.subscriptions.provider_ended_at IS 'When OpenRails ended the subscription at its provider ahead of its paid period''s end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.';
+COMMENT ON COLUMN billing.subscriptions.start_known IS 'false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import''s as_of), its MRR history begins there, and the API shows no start; its provider''s record or a later book replaces it.';
 
 CREATE INDEX subscriptions_canceled_at_id_idx ON billing.subscriptions (merchant_id, canceled_at DESC, id DESC)
     WHERE deleted_at IS NULL AND canceled_at IS NOT NULL;
@@ -2381,8 +2449,6 @@ CREATE INDEX subscriptions_current_period_ends_at_next_retry_at_idx ON billing.s
     WHERE collection_policy = 'engine' AND status IN ('active', 'past_due') AND deleted_at IS NULL;
 CREATE INDEX subscriptions_current_period_ends_at_period_overdue_idx ON billing.subscriptions (current_period_ends_at)
     WHERE status = 'active';
-CREATE INDEX subscriptions_current_period_ends_at_rebill_watch_idx ON billing.subscriptions (merchant_id, current_period_ends_at)
-    WHERE status IN ('active', 'unverified', 'awaiting_method') AND collection_policy IN ('engine', 'nmi_schedule') AND deleted_at IS NULL;
 CREATE INDEX subscriptions_customer_id_created_at_id_idx ON billing.subscriptions (merchant_id, customer_id, created_at DESC, id DESC)
     WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX subscriptions_customer_id_product_id_key ON billing.subscriptions (merchant_id, customer_id, product_id)
@@ -2545,7 +2611,6 @@ LANGUAGE plpgsql AS $$
 DECLARE
     unchanged billing.subscriptions := NEW;
 BEGIN
-    unchanged.due_recheck_at := OLD.due_recheck_at;
     unchanged.facts_authority := OLD.facts_authority;
     unchanged.row_version := OLD.row_version;
     unchanged.destructive_run_class := OLD.destructive_run_class;
@@ -2595,6 +2660,7 @@ BEGIN
         END IF;
     ELSE
         DELETE FROM billing.subscription_verifications WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
+        DELETE FROM billing.subscription_paid_through_claims WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
     END IF;
     RETURN NULL;
 END;
@@ -2645,6 +2711,22 @@ CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF sta
 CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified();
 
+-- An unverified subscription enters awaiting its provider; a read of the
+-- provider that cannot tell makes it unconfirmed.
+CREATE FUNCTION billing.subscriptions_unverified_reason() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status <> 'unverified' THEN
+        NEW.unverified_reason := NULL;
+    ELSIF TG_OP = 'INSERT' OR OLD.status <> 'unverified' THEN
+        NEW.unverified_reason := COALESCE(NEW.unverified_reason, 'awaiting_provider');
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subscriptions_unverified_reason BEFORE INSERT OR UPDATE OF status, unverified_reason ON billing.subscriptions
+    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_unverified_reason();
+
 CREATE TABLE billing.subscription_status_transitions (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2668,7 +2750,7 @@ CREATE TABLE billing.subscription_status_transitions (
         OR from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at
     ),
     CHECK (to_status IN ('pending', 'active', 'past_due', 'awaiting_method', 'canceled', 'unverified')),
-    CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned'))
+    CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown'))
 );
 COMMENT ON TABLE billing.subscription_status_transitions IS 'Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.';
 COMMENT ON COLUMN billing.subscription_status_transitions.cancel_type IS 'The subscription''s cancel_type at transition time (meaningful for to_status=canceled).';
@@ -2694,6 +2776,50 @@ CREATE TABLE billing.subscription_verifications (
 COMMENT ON TABLE billing.subscription_verifications IS 'One row per unverified subscription, kept by trg_subscriptions_track_unverified at commit. unverified_at dates entry (the row''s updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.';
 
 CREATE INDEX subscription_verifications_unverified_at_idx ON billing.subscription_verifications (merchant_id, unverified_at);
+
+-- What a source says of a subscription's end, while the provider's schedule
+-- may still bill, is a claim: a read of the provider settles it (live again,
+-- a proposal to delete the schedule a person approves, or nothing when the
+-- provider no longer has it). An import queues no provider write.
+CREATE TABLE billing.subscription_end_claims (
+    merchant_id uuid NOT NULL,
+    subscription_id uuid NOT NULL,
+    psp_id uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('user_canceled', 'chargeback', 'payment_failed', 'unknown', 'dunning_exhausted')),
+    ended_at timestamptz NOT NULL,
+    claimed_at timestamptz NOT NULL,
+    due_at timestamptz NOT NULL,
+    read_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, subscription_id),
+    CONSTRAINT subscription_end_claims_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT subscription_end_claims_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
+);
+COMMENT ON TABLE billing.subscription_end_claims IS 'A source''s claim that a subscription ended while its provider schedule may still bill, or for a reason it did not record: an import''s terminal fact, never a provider''s word. A read of the provider settles it and deletes the row: approved charges after the claimed end make the subscription live again with a finding; a schedule with no approved charge a dunning window past the claimed end becomes a proposal to delete it; a schedule the provider no longer holds needs nothing. An unknown reason takes the provider''s evidence: declines before the end are a failed payment.';
+COMMENT ON COLUMN billing.subscription_end_claims.kind IS 'What the source said: user_canceled, chargeback, payment_failed, unknown (it recorded the end, not why) or dunning_exhausted (its declines spent dunning).';
+COMMENT ON COLUMN billing.subscription_end_claims.ended_at IS 'When the source says the subscription''s paid service ended.';
+COMMENT ON COLUMN billing.subscription_end_claims.claimed_at IS 'The source''s evidence instant (an import''s as_of).';
+COMMENT ON COLUMN billing.subscription_end_claims.due_at IS 'When the claim is next read: at once, or a dunning window past its end while the schedule could still be charged.';
+COMMENT ON COLUMN billing.subscription_end_claims.read_at IS 'The last read of the provider that left it open.';
+
+CREATE INDEX subscription_end_claims_psp_due_idx ON billing.subscription_end_claims (merchant_id, psp_id, due_at, subscription_id);
+CREATE INDEX subscription_end_claims_due_idx ON billing.subscription_end_claims (due_at);
+
+-- A paid-through no recorded payment covers is the source's claim.
+CREATE TABLE billing.subscription_paid_through_claims (
+    merchant_id uuid NOT NULL,
+    subscription_id uuid NOT NULL,
+    paid_through timestamptz NOT NULL,
+    claimed_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, subscription_id),
+    CONSTRAINT subscription_paid_through_claims_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.subscription_paid_through_claims IS 'A source''s claim that an unverified subscription is paid through paid_through, with no recorded payment behind it. The verifier''s read of its provider settles it and deletes the row: a payment of the claimed cycle confirms it; otherwise the period is corrected to what the provider''s payments cover, access beyond it ends, and a finding says so.';
+COMMENT ON COLUMN billing.subscription_paid_through_claims.paid_through IS 'The paid-through the source claimed.';
+COMMENT ON COLUMN billing.subscription_paid_through_claims.claimed_at IS 'The source''s evidence instant (an import''s as_of).';
 
 CREATE TABLE billing.subscription_billing_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2827,21 +2953,16 @@ CREATE TABLE billing.rebill_cycles (
     missed_at timestamptz,
     miss_reason text,
     quantity integer CHECK (quantity IS NULL OR quantity >= 1),
-    probe_failed_at timestamptz,
-    next_probe_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT rebill_cycles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT rebill_cycles_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT rebill_cycles_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT rebill_cycles_missed_check CHECK ((missed_at IS NULL) = (miss_reason IS NULL)),
-    CHECK (miss_reason IN ('held', 'refused', 'method_unusable', 'not_attempted', 'provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone')),
-    CONSTRAINT rebill_cycles_probe_check CHECK ((probe_failed_at IS NULL) = (next_probe_at IS NULL))
+    CHECK (miss_reason IN ('held', 'refused', 'method_unusable', 'not_attempted', 'provider_skipped', 'provider_stalled', 'provider_reversed', 'provider_unrecorded', 'schedule_gone'))
 );
 COMMENT ON TABLE billing.rebill_cycles IS 'One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.';
 COMMENT ON COLUMN billing.rebill_cycles.missed_at IS 'When the cycle passed its owner''s deadline with no attempt; a later attempt still attaches to the cycle.';
 COMMENT ON COLUMN billing.rebill_cycles.quantity IS 'Seats the cycle bills; NULL unless the subscription is per seat.';
-COMMENT ON COLUMN billing.rebill_cycles.probe_failed_at IS 'First failed look at this overdue cycle since the last success; NULL when none failed.';
-COMMENT ON COLUMN billing.rebill_cycles.next_probe_at IS 'When the rebill watch looks at this overdue cycle again after a failed look.';
 
 CREATE INDEX rebill_cycles_customer_id_idx ON billing.rebill_cycles (merchant_id, customer_id);
 CREATE INDEX rebill_cycles_due_at_idx ON billing.rebill_cycles (merchant_id, due_at);
@@ -2851,6 +2972,28 @@ CREATE UNIQUE INDEX rebill_cycles_subscription_id_due_at_key ON billing.rebill_c
 -- ---------------------------------------------------------------------------
 -- Ledger
 -- ---------------------------------------------------------------------------
+
+-- A PSP's payout leaves its cash clearing for cash_in_transit and lands in a
+-- bank account's bank_cash; what the PSP holds back sits in its
+-- processor_reserve until released. Bank cash is scoped by bank account, as
+-- cash clearing is by PSP.
+CREATE TABLE billing.bank_accounts (
+    merchant_id uuid NOT NULL,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    psp_id uuid NOT NULL,
+    ref text NOT NULL CHECK (ref <> '' AND octet_length(ref) <= 256),
+    name text CHECK (name <> ''),
+    last4 text CHECK (last4 ~ '^[0-9A-Za-z]{1,4}$'),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT bank_accounts_psp_id_ref_key UNIQUE (merchant_id, psp_id, ref),
+    CONSTRAINT bank_accounts_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
+);
+COMMENT ON TABLE billing.bank_accounts IS 'A bank account, or card, a PSP pays the merchant out to, as that PSP names it: recorded by the first payout read that names it. Its bank_cash account holds what PSPs deposited there. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.bank_accounts.ref IS 'The PSP''s id for it: a Stripe external account (ba_, card_) or payout method.';
+COMMENT ON COLUMN billing.bank_accounts.name IS 'The bank''s name, or a card''s brand, as the PSP reports it.';
 
 CREATE TABLE billing.ledger_accounts (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -2866,17 +3009,18 @@ CREATE TABLE billing.ledger_accounts (
     book text NOT NULL,
     class text NOT NULL,
     psp_id uuid,
+    bank_account_id uuid,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT ledger_accounts_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id),
     CONSTRAINT ledger_accounts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT ledger_accounts_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id),
+    CONSTRAINT ledger_accounts_bank_account_id_fkey FOREIGN KEY (merchant_id, bank_account_id) REFERENCES billing.bank_accounts (merchant_id, id),
     CONSTRAINT ledger_accounts_type_check CHECK (
         book = 'units' AND class = 'held' AND account_type = 'customer_units'
         OR book = 'units' AND class = 'owed' AND account_type = 'customer_owed'
         OR book = 'units' AND class = 'issued' AND account_type IN ('units_sold', 'units_granted')
         OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_revoked', 'units_refunded')
-        OR book = 'units' AND class = 'clearing' AND account_type IN ('units_refund_clearing', 'units_refund_loss')
-        OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'external_receipts', 'usage_receivable')
+        OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'cash_in_transit', 'processor_reserve', 'bank_cash', 'external_receipts', 'usage_receivable')
         OR book = 'general' AND class = 'contra_asset' AND account_type = 'allowance_doubtful'
         OR book = 'general' AND class = 'liability' AND account_type IN ('unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit', 'tax_payable')
         OR book = 'general' AND class = 'revenue' AND account_type IN ('subscription_revenue', 'one_time_revenue', 'usage_revenue', 'breakage_revenue')
@@ -2884,15 +3028,16 @@ CREATE TABLE billing.ledger_accounts (
         OR book = 'general' AND class = 'expense' AND account_type IN ('processor_fees', 'chargeback_fees', 'bad_debt')
         OR book = 'general' AND class = 'equity' AND account_type = 'opening_balance_equity'),
     CONSTRAINT ledger_accounts_scope_check CHECK (CASE
-        WHEN account_type IN ('customer_units', 'customer_owed', 'usage_receivable', 'deferred_revenue_credit') THEN customer_id IS NOT NULL AND psp_id IS NULL
-        WHEN account_type = 'cash_clearing' THEN customer_id IS NULL AND psp_id IS NOT NULL
-        ELSE customer_id IS NULL AND psp_id IS NULL
+        WHEN account_type IN ('customer_units', 'customer_owed', 'usage_receivable', 'deferred_revenue_credit') THEN customer_id IS NOT NULL AND psp_id IS NULL AND bank_account_id IS NULL
+        WHEN account_type IN ('cash_clearing', 'cash_in_transit', 'processor_reserve') THEN customer_id IS NULL AND psp_id IS NOT NULL AND bank_account_id IS NULL
+        WHEN account_type = 'bank_cash' THEN customer_id IS NULL AND psp_id IS NULL AND bank_account_id IS NOT NULL
+        ELSE customer_id IS NULL AND psp_id IS NULL AND bank_account_id IS NULL
     END),
     -- The general ledger's sign rules are the chart's, and it holds only the
     -- registry's currencies (internal/currency), never a merchant's own unit.
     CONSTRAINT ledger_accounts_general_sign_check CHECK (book = 'units'
         OR debits_must_not_exceed_credits = (account_type IN ('allowance_doubtful', 'unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit'))
-        AND credits_must_not_exceed_debits = (account_type = 'usage_receivable')),
+        AND credits_must_not_exceed_debits = (account_type IN ('usage_receivable', 'cash_in_transit'))),
     CONSTRAINT ledger_accounts_general_currency_check CHECK (book = 'units'
         OR currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT ledger_accounts_owed_currency_check CHECK (account_type <> 'customer_owed'
@@ -2906,10 +3051,11 @@ COMMENT ON COLUMN billing.ledger_accounts.credits_posted IS 'Maintained counter:
 COMMENT ON COLUMN billing.ledger_accounts.debits_posted IS 'Maintained counter: posted debits, for O(1) balance reads.';
 COMMENT ON COLUMN billing.ledger_accounts.book IS 'units or general. A transfer never crosses books.';
 COMMENT ON COLUMN billing.ledger_accounts.class IS 'The account type''s class, which sets its normal side: units book held, owed, issued, retired or clearing; general ledger asset, contra_asset, liability, revenue, contra_revenue, expense or equity.';
-COMMENT ON COLUMN billing.ledger_accounts.psp_id IS 'The PSP of a cash_clearing account, one per PSP and currency; NULL for every other account.';
+COMMENT ON COLUMN billing.ledger_accounts.psp_id IS 'The PSP of a cash_clearing, cash_in_transit or processor_reserve account, one per PSP and currency; NULL for every other account.';
+COMMENT ON COLUMN billing.ledger_accounts.bank_account_id IS 'The bank account of a bank_cash account, one per bank account and currency; NULL for every other account.';
 COMMENT ON CONSTRAINT ledger_accounts_owed_currency_check ON billing.ledger_accounts IS 'Nothing is owed in a merchant''s unit: an arrears account holds a registry currency.';
 
-CREATE UNIQUE INDEX ledger_accounts_account_type_currency_psp_id_key ON billing.ledger_accounts (merchant_id, account_type, currency, psp_id) NULLS NOT DISTINCT
+CREATE UNIQUE INDEX ledger_accounts_account_type_currency_psp_id_key ON billing.ledger_accounts (merchant_id, account_type, currency, psp_id, bank_account_id) NULLS NOT DISTINCT
     WHERE customer_id IS NULL;
 CREATE UNIQUE INDEX ledger_accounts_customer_id_account_type_currency_key ON billing.ledger_accounts (merchant_id, customer_id, account_type, currency)
     WHERE customer_id IS NOT NULL;
@@ -2966,8 +3112,8 @@ CREATE TABLE billing.ledger_transfers (
     CONSTRAINT ledger_transfers_distinct_accounts_check CHECK (debit_account_id <> credit_account_id),
     CONSTRAINT ledger_transfers_amount_positive_check CHECK (amount > 0),
     CONSTRAINT ledger_transfers_type_check CHECK (
-        book = 'units' AND transfer_type IN ('deposit', 'deposit_bonus', 'credit_purchase_revenue', 'credit_spend', 'credit_expire', 'credit_revoke', 'credit_reinstate', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_cash', 'credit_refund_cash_restore', 'credit_refund_funding', 'usage_reversed')
-        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'credit_forfeited', 'credit_forfeit_reversed', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'opening_balance', 'usage_reversed')),
+        book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'credit_revoke', 'credit_reinstate', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_funding', 'usage_reversed')
+        OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'credit_forfeited', 'credit_forfeit_reversed', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'payout_sent', 'cash_deposited', 'reserve_held', 'reserve_released', 'opening_balance', 'usage_reversed')),
     CONSTRAINT ledger_transfers_debit_floor_nonnegative_check CHECK (allow_debit_negative_up_to >= 0),
     CONSTRAINT ledger_transfers_coordinate_not_blank_check CHECK (operation <> '' AND source <> '' AND source_id <> ''),
     -- A general-ledger transfer carries no floor: its sign rules never refuse.
@@ -2993,7 +3139,7 @@ CREATE INDEX ledger_transfers_customer_id_currency_created_at_idx ON billing.led
     WHERE customer_id IS NOT NULL;
 CREATE INDEX ledger_transfers_debit_account_id_idx ON billing.ledger_transfers (merchant_id, debit_account_id);
 CREATE UNIQUE INDEX ledger_transfers_credit_grant_id_transfer_type_key ON billing.ledger_transfers (merchant_id, credit_grant_id, transfer_type)
-    WHERE credit_grant_id IS NOT NULL AND transfer_type IN ('deposit', 'deposit_bonus', 'credit_purchase_revenue', 'credit_expire');
+    WHERE credit_grant_id IS NOT NULL AND transfer_type IN ('deposit', 'credit_expire');
 CREATE UNIQUE INDEX ledger_transfers_operation_once_key ON billing.ledger_transfers (merchant_id, customer_id, currency, transfer_type, operation, source, source_id, credit_grant_id, invoice_line_id, book) NULLS NOT DISTINCT;
 COMMENT ON INDEX billing.ledger_transfers_operation_once_key IS 'The structural once-only key for EVERY transfer type. ledger.ApplyIdempotent and books.Post insert ON CONFLICT DO NOTHING against this index, so a replay is refused by the database rather than by a check-then-insert in Go. credit_grant_id, invoice_line_id and book are part of the identity (one debit per operation per FIFO lot; one posting per invoice line; usage_reversed''s leg in each book); NULLS NOT DISTINCT because the owed/payment legs carry no lot and system transfers carry no customer.';
 CREATE INDEX ledger_transfers_source_source_id_idx ON billing.ledger_transfers (merchant_id, source, source_id);
@@ -3110,10 +3256,11 @@ CREATE TABLE billing.ledger_type_totals (
     psp_id uuid,
     credits_posted bigint NOT NULL,
     debits_posted bigint NOT NULL,
-    CONSTRAINT ledger_type_totals_account_type_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, psp_id),
+    bank_account_id uuid,
+    CONSTRAINT ledger_type_totals_account_type_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, psp_id, bank_account_id),
     CONSTRAINT ledger_type_totals_posted_check CHECK (credits_posted >= 0 AND debits_posted >= 0)
 );
-COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and (cash_clearing) PSP. It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers.';
+COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers.';
 
 CREATE TABLE billing.ledger_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3126,10 +3273,11 @@ CREATE TABLE billing.ledger_daily (
     product_id uuid,
     credits bigint NOT NULL,
     debits bigint NOT NULL,
-    CONSTRAINT ledger_daily_bucket_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id),
+    bank_account_id uuid,
+    CONSTRAINT ledger_daily_bucket_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id),
     CONSTRAINT ledger_daily_amounts_check CHECK (credits >= 0 AND debits >= 0)
 );
-COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, (cash_clearing) PSP and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account''s PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.ledger_daily.bucket_at IS 'The start of the 15-minute UTC bucket: date_bin(''15 minutes'', effective_at, ''2000-01-01 00:00:00+00'').';
 
 -- Only the commit-time settlement writes the rollups.
@@ -3180,22 +3328,23 @@ CREATE TRIGGER trg_ledger_transfers_rollups AFTER INSERT ON billing.ledger_trans
 CREATE FUNCTION billing.settle_ledger_rollups(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    INSERT INTO billing.ledger_type_totals AS r (merchant_id, book, currency, account_type, psp_id, credits_posted, debits_posted)
-    SELECT p_merchant, t.book, t.currency, a.account_type, a.psp_id,
+    INSERT INTO billing.ledger_type_totals AS r (merchant_id, book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted)
+    SELECT p_merchant, t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
            sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
            sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
       FROM billing.ledger_rollup_pending p
       JOIN billing.ledger_transfers t ON t.merchant_id = p.merchant_id AND t.id = p.transfer_id
       JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
      WHERE p.merchant_id = p_merchant
-     GROUP BY 2, 3, 4, 5
-     ORDER BY 2, 3, 4, 5
-    ON CONFLICT (merchant_id, book, currency, account_type, psp_id) DO UPDATE
+     GROUP BY 2, 3, 4, 5, 6
+     ORDER BY 2, 3, 4, 5, 6
+    ON CONFLICT (merchant_id, book, currency, account_type, psp_id, bank_account_id) DO UPDATE
     SET credits_posted = r.credits_posted + EXCLUDED.credits_posted, debits_posted = r.debits_posted + EXCLUDED.debits_posted;
     PERFORM billing.record_sign_breach(p_merchant, t.account_type, t.currency, NULL, t.credits_posted, t.debits_posted)
        FROM billing.ledger_type_totals t
        JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.book = t.book AND a.customer_id IS NULL
         AND a.account_type = t.account_type AND a.currency = t.currency AND a.psp_id IS NOT DISTINCT FROM t.psp_id
+        AND a.bank_account_id IS NOT DISTINCT FROM t.bank_account_id
       WHERE t.merchant_id = p_merchant AND t.book = 'general'
         AND (a.debits_must_not_exceed_credits AND t.debits_posted > t.credits_posted
              OR a.credits_must_not_exceed_debits AND t.credits_posted > t.debits_posted)
@@ -3203,18 +3352,18 @@ BEGIN
                       JOIN billing.ledger_transfers x ON x.merchant_id = p.merchant_id AND x.id = p.transfer_id
                      WHERE p.merchant_id = p_merchant AND a.id IN (x.debit_account_id, x.credit_account_id))
       ORDER BY t.account_type, t.currency;
-    INSERT INTO billing.ledger_daily AS r (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits)
+    INSERT INTO billing.ledger_daily AS r (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits)
     SELECT p_merchant, t.book, t.currency, a.account_type, date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
-           t.transfer_type, a.psp_id, t.product_id,
+           t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
            sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
            sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
       FROM billing.ledger_rollup_pending p
       JOIN billing.ledger_transfers t ON t.merchant_id = p.merchant_id AND t.id = p.transfer_id
       JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
      WHERE p.merchant_id = p_merchant
-     GROUP BY 2, 3, 4, 5, 6, 7, 8
-     ORDER BY 2, 3, 4, 5, 6, 7, 8
-    ON CONFLICT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, product_id) DO UPDATE
+     GROUP BY 2, 3, 4, 5, 6, 7, 8, 9
+     ORDER BY 2, 3, 4, 5, 6, 7, 8, 9
+    ON CONFLICT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id) DO UPDATE
     SET credits = r.credits + EXCLUDED.credits, debits = r.debits + EXCLUDED.debits;
     DELETE FROM billing.ledger_rollup_pending WHERE merchant_id = p_merchant;
 END;
@@ -3269,6 +3418,7 @@ BEGIN
        OR EXISTS (SELECT a.book, a.currency FROM billing.ledger_accounts a
            LEFT JOIN billing.ledger_type_totals t ON a.book='general' AND a.customer_id IS NULL AND t.merchant_id=a.merchant_id AND t.book=a.book
                 AND t.currency=a.currency AND t.account_type=a.account_type AND t.psp_id IS NOT DISTINCT FROM a.psp_id
+                AND t.bank_account_id IS NOT DISTINCT FROM a.bank_account_id
            WHERE a.merchant_id=p_merchant GROUP BY a.book, a.currency
            HAVING sum(CASE WHEN a.book='general' AND a.customer_id IS NULL THEN coalesce(t.credits_posted::numeric-t.debits_posted::numeric,0)
                            ELSE a.credits_posted::numeric-a.debits_posted::numeric END)<>0)
@@ -3278,22 +3428,22 @@ BEGIN
            AND (d.currency<>t.currency OR c.currency<>t.currency OR d.book<>t.book OR c.book<>t.book
                 OR (d.customer_id IS NOT NULL AND d.customer_id IS DISTINCT FROM t.customer_id)
                 OR (c.customer_id IS NOT NULL AND c.customer_id IS DISTINCT FROM t.customer_id)))
-       OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type, a.psp_id,
+       OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
                 CASE WHEN a.id=t.credit_account_id THEN t.amount ELSE 0 END AS credit,
                 CASE WHEN a.id=t.debit_account_id THEN t.amount ELSE 0 END AS debit
                 FROM billing.ledger_transfers t JOIN billing.ledger_accounts a ON a.merchant_id=t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
                 WHERE t.merchant_id=p_merchant),
-            logged AS (SELECT book, currency, account_type, psp_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4),
-            kept AS (SELECT book, currency, account_type, psp_id, credits_posted, debits_posted FROM billing.ledger_type_totals WHERE merchant_id=p_merchant)
+            logged AS (SELECT book, currency, account_type, psp_id, bank_account_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5),
+            kept AS (SELECT book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted FROM billing.ledger_type_totals WHERE merchant_id=p_merchant)
            (SELECT * FROM logged EXCEPT SELECT * FROM kept) UNION ALL (SELECT * FROM kept EXCEPT SELECT * FROM logged))
        OR EXISTS (WITH legs AS (SELECT t.book, t.currency, a.account_type,
-                date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_at, t.transfer_type, a.psp_id, t.product_id,
+                date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket_at, t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
                 CASE WHEN a.id=t.credit_account_id THEN t.amount ELSE 0 END AS credit,
                 CASE WHEN a.id=t.debit_account_id THEN t.amount ELSE 0 END AS debit
                 FROM billing.ledger_transfers t JOIN billing.ledger_accounts a ON a.merchant_id=t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
                 WHERE t.merchant_id=p_merchant),
-            logged AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5, 6, 7),
-            kept AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, product_id, credits, debits FROM billing.ledger_daily WHERE merchant_id=p_merchant)
+            logged AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, sum(credit)::bigint AS credits, sum(debit)::bigint AS debits FROM legs GROUP BY 1, 2, 3, 4, 5, 6, 7, 8),
+            kept AS (SELECT book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits FROM billing.ledger_daily WHERE merchant_id=p_merchant)
            (SELECT * FROM logged EXCEPT SELECT * FROM kept) UNION ALL (SELECT * FROM kept EXCEPT SELECT * FROM logged)) THEN
         RAISE EXCEPTION 'billing restore ledger integrity mismatch' USING ERRCODE='23514';
     END IF;
@@ -3391,12 +3541,14 @@ CREATE TABLE billing.invoices (
         AND (pay_url_secret_hash IS NULL) = (embedded IS NULL)
         AND (success_url IS NULL OR pay_url_secret_hash IS NOT NULL)
         AND (cancel_url IS NULL OR pay_url_secret_hash IS NOT NULL)
-        AND (pay_url_secret_hash IS NULL OR (octet_length(pay_url_secret_hash) = 32 AND pay_url_expires_at <= expires_at AND ((origin = 'merchant' AND success_url IS NOT NULL) OR (origin = 'customer' AND success_url IS NULL AND cancel_url IS NULL AND embedded))))
+        AND (pay_url_secret_hash IS NULL OR (octet_length(pay_url_secret_hash) = 32 AND (
+            (origin = 'merchant' AND success_url IS NOT NULL)
+            OR (origin = 'customer' AND pay_url_expires_at <= expires_at AND success_url IS NULL AND cancel_url IS NULL AND embedded))))
     ),
     CONSTRAINT invoices_period_check CHECK (
         (origin IN ('subscription', 'usage')) = (period_starts_at IS NOT NULL AND period_ends_at IS NOT NULL AND due_at IS NOT NULL)
         AND (origin = 'subscription') = (subscription_id IS NOT NULL)
-        AND (collection_owner <> 'engine' OR (origin IN ('subscription', 'usage')) = (expires_at IS NULL))
+        AND (collection_owner <> 'engine' OR (origin = 'customer') = (expires_at IS NOT NULL))
         AND (period_ends_at IS NULL OR period_ends_at > period_starts_at)
     ),
     CONSTRAINT invoices_subscription_bill_kind_check CHECK (
@@ -3457,10 +3609,10 @@ COMMENT ON COLUMN billing.invoices.status IS 'open (takes payment, or awaits the
 COMMENT ON COLUMN billing.invoices.number IS 'The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.';
 COMMENT ON COLUMN billing.invoices.payment_method_id IS 'The card the latest attempt charged; a card the attempt saved from the customer''s token stays as evidence after it is removed.';
 COMMENT ON COLUMN billing.invoices.attempt_id IS 'The invoice attempt last started for the invoice.';
-COMMENT ON COLUMN billing.invoices.expires_at IS 'When an unpaid purchase expires; a renewal has none.';
+COMMENT ON COLUMN billing.invoices.expires_at IS 'When a customer''s unpaid purchase (origin customer) expires; no other invoice expires.';
 COMMENT ON COLUMN billing.invoices.payment_status IS 'The payment''s own status: requires_payment_method (none yet, or the last declined: last_payment_error), requires_action, processing or succeeded. A closed invoice paid late is succeeded with its payment refunded.';
 COMMENT ON COLUMN billing.invoices.pay_url_secret_hash IS 'sha256 of the pay URL''s secret; the secret is never stored. Set once on a merchant invoice; on a customer''s own invoice, again each time the customer asks for its pay URL, which ends the last.';
-COMMENT ON COLUMN billing.invoices.pay_url_expires_at IS 'When the pay URL stops working; no later than the invoice''s own expiry.';
+COMMENT ON COLUMN billing.invoices.pay_url_expires_at IS 'When the pay URL stops working: a customer purchase''s with the purchase, a merchant invoice''s on its own while the invoice stays open.';
 COMMENT ON COLUMN billing.invoices.success_url IS 'Where a merchant invoice''s pay URL returns once paid. NULL on a customer''s own embedded pay URL, which returns nowhere: the frame tells its page.';
 COMMENT ON COLUMN billing.invoices.due_at IS 'When a renewal is owed: its period''s start. An open invoice past it is overdue.';
 COMMENT ON COLUMN billing.invoices.amount_paid IS 'A usage invoice''s paid part: its payments, remittances and the funded balance that repaid it. Complete once it is the total.';
@@ -3667,6 +3819,112 @@ $$;
 
 CREATE TRIGGER payments_enqueue_settlement_event AFTER INSERT OR UPDATE OF status ON billing.payments
     FOR EACH ROW EXECUTE FUNCTION billing.enqueue_payment_settlement_event();
+
+-- Trust tiers graduate by what a customer paid. customer_paid_totals keeps,
+-- per customer and currency, what it paid net of refunds and chargebacks and
+-- when it first paid; the payments trigger writes it in the transaction that
+-- settles, refunds or charges back a payment, and billing.trust_tier reads it
+-- with the merchant's rules.
+
+CREATE TABLE billing.customer_paid_totals (
+    merchant_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    net_paid_amount bigint NOT NULL,
+    first_paid_at timestamptz,
+    PRIMARY KEY (merchant_id, customer_id, currency),
+    CONSTRAINT customer_paid_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
+);
+COMMENT ON TABLE billing.customer_paid_totals IS 'What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant''s trust tier rules read. Written only by the payments trigger, which rebuilds it on restore.';
+COMMENT ON COLUMN billing.customer_paid_totals.net_paid_amount IS 'Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.';
+COMMENT ON COLUMN billing.customer_paid_totals.first_paid_at IS 'The earliest settled receipt''s purchased_at; NULL when none counts.';
+
+-- A payment's part in its customer's paid totals: a settled receipt adds its
+-- amount and may be the first payment; a settled refund, chargeback or won
+-- dispute of a receipt adds its own signed amount. A receipt that stops
+-- counting (pruned or deleted) hands first_paid_at to the next one.
+CREATE FUNCTION billing.payment_paid_totals() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+DECLARE
+    sign integer;
+    p record;
+    receipt boolean;
+BEGIN
+    FOREACH sign IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[1] WHEN 'DELETE' THEN ARRAY[-1] ELSE ARRAY[-1, 1] END LOOP
+        IF sign < 0 THEN p := OLD; ELSE p := NEW; END IF;
+        CONTINUE WHEN p.deleted_at IS NOT NULL;
+        receipt := p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+            AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL);
+        CONTINUE WHEN NOT receipt AND NOT (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
+            AND EXISTS (SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
+                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)));
+        INSERT INTO billing.customer_paid_totals AS t (merchant_id, customer_id, currency, net_paid_amount, first_paid_at)
+        VALUES (p.merchant_id, p.customer_id, p.currency, sign * p.amount, CASE WHEN receipt AND sign > 0 THEN p.purchased_at END)
+        ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
+            SET net_paid_amount = t.net_paid_amount + EXCLUDED.net_paid_amount, first_paid_at = LEAST(t.first_paid_at, EXCLUDED.first_paid_at);
+        IF receipt AND sign < 0 THEN
+            UPDATE billing.customer_paid_totals t SET first_paid_at = (
+                SELECT min(o.purchased_at) FROM billing.payments o
+                WHERE o.merchant_id = p.merchant_id AND o.customer_id = p.customer_id AND o.currency = p.currency
+                  AND o.deleted_at IS NULL AND o.reversal_kind IS NULL AND o.amount > 0 AND o.status IN ('succeeded', 'refunded')
+                  AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL))
+            WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency
+              AND t.first_paid_at = p.purchased_at;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER payments_paid_totals AFTER INSERT OR DELETE OR UPDATE OF status, amount, currency, deleted_at, purchased_at, money_movement, psp_id ON billing.payments
+    FOR EACH ROW EXECUTE FUNCTION billing.payment_paid_totals();
+
+-- A customer's trust tier in one currency: its explicit level, else the
+-- highest tier whose rule its paid totals meet at p_now, else the default.
+-- p_trust is the merchant's {default: tier, rules: {currency: [{tier,
+-- net_paid_amount, days}]}}, each currency's highest tier first
+-- (merchantconfig.Settings.TrustParam).
+CREATE FUNCTION billing.trust_tier(p_trust jsonb, p_currency text, p_explicit text, p_net_paid bigint, p_first_paid_at timestamptz, p_now timestamptz) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+SELECT COALESCE(NULLIF(p_explicit, ''), (
+    SELECT r.rule ->> 'tier'
+    FROM jsonb_array_elements(p_trust -> 'rules' -> p_currency) WITH ORDINALITY AS r(rule, n)
+    WHERE COALESCE(p_net_paid, 0) >= (r.rule ->> 'net_paid_amount')::bigint
+      AND ((r.rule ->> 'days')::integer = 0 OR p_first_paid_at <= p_now - (r.rule ->> 'days')::integer * interval '24 hours')
+    ORDER BY r.n
+    LIMIT 1), p_trust ->> 'default')
+$$;
+
+-- A one-off sale an import declared without its amount: it grants its access
+-- and adds no money until a later book states the amount.
+CREATE TABLE billing.unpriced_purchases (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
+    customer_id uuid NOT NULL,
+    psp_id uuid NOT NULL,
+    rail text NOT NULL,
+    transaction_id text NOT NULL CHECK (octet_length(transaction_id) BETWEEN 1 AND 512),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    paid_at timestamptz NOT NULL,
+    lines jsonb NOT NULL CHECK (jsonb_typeof(lines) = 'array' AND jsonb_array_length(lines) BETWEEN 1 AND 100),
+    settlement jsonb CHECK (jsonb_typeof(settlement) = 'object'),
+    evidence jsonb,
+    payment_id uuid,
+    priced_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT unpriced_purchases_source_id_key UNIQUE (merchant_id, source_id),
+    CONSTRAINT unpriced_purchases_transaction_id_key UNIQUE (merchant_id, psp_id, transaction_id),
+    CONSTRAINT unpriced_purchases_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT unpriced_purchases_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    CONSTRAINT unpriced_purchases_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT unpriced_purchases_priced_check CHECK ((payment_id IS NULL) = (priced_at IS NULL))
+);
+COMMENT ON TABLE billing.unpriced_purchases IS 'A one-off sale an import declared without its amount: what was bought, when, from whom and by which rail transaction, and the access it granted (an import grant per product). No invoice, payment or ledger entry records it, so revenue and cash leave it out; the unpriced_purchases measure counts it. A later book stating the amount records the sale and its payment once (payment_id, priced_at). Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.unpriced_purchases.lines IS 'The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}].';
+COMMENT ON COLUMN billing.unpriced_purchases.settlement IS 'How the rail settled the sale as its record shows (a Solana transfer''s asset, base-unit quantity and wallets), when the source stated it. A token quantity is no fiat amount.';
+COMMENT ON COLUMN billing.unpriced_purchases.payment_id IS 'The payment that records the sale once a later book stated its amount.';
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
@@ -3953,7 +4211,8 @@ CREATE TABLE billing.credit_grants (
     revoked_at timestamptz,
     units_credited bigint NOT NULL DEFAULT 0,
     units_debited bigint NOT NULL DEFAULT 0 CHECK (units_debited >= 0),
-    units_reserved bigint NOT NULL DEFAULT 0,
+    -- The NOT NULL constraint keeps the column's first name.
+    units_refunding bigint CONSTRAINT credit_grants_units_reserved_not_null NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     deferred_credited bigint NOT NULL DEFAULT 0,
     deferred_debited bigint NOT NULL DEFAULT 0,
@@ -3966,7 +4225,7 @@ CREATE TABLE billing.credit_grants (
     CONSTRAINT credit_grants_paid_check CHECK ((paid_amount IS NULL) = (paid_currency IS NULL)),
     CONSTRAINT credit_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount IS NOT NULL) OR funding_source = 'import'),
     CONSTRAINT credit_grants_units_posted_check CHECK (units_debited <= units_credited),
-    CONSTRAINT credit_grants_units_reserved_check CHECK (units_reserved BETWEEN 0 AND units),
+    CONSTRAINT credit_grants_units_refunding_check CHECK (units_refunding BETWEEN 0 AND units),
     CONSTRAINT credit_grants_valid_window_check CHECK (expires_at IS NULL OR starts_at < expires_at),
     CONSTRAINT credit_grants_deferred_check CHECK (deferred_debited >= 0 AND deferred_debited <= deferred_credited),
     CONSTRAINT credit_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
@@ -3983,7 +4242,7 @@ COMMENT ON COLUMN billing.credit_grants.invoker IS 'Who funded the lot: the cust
 COMMENT ON COLUMN billing.credit_grants.revoked_at IS 'When the lot''s live revocation took effect; kept by its credit_grant_events.';
 COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by ledger_transfers_apply_lot_counters.';
 COMMENT ON COLUMN billing.credit_grants.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.';
-COMMENT ON COLUMN billing.credit_grants.units_reserved IS 'Units pending refunds of the lot''s payment will withdraw: its share of the refunds'' cash, rounded up. Available is remaining - units_reserved.';
+COMMENT ON COLUMN billing.credit_grants.units_refunding IS 'Units pending refunds of the lot''s payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by billing.credit_grant_refunding.';
 COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by ledger_transfers_apply_lot_deferred.';
 COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
 
@@ -3999,8 +4258,8 @@ CREATE INDEX credit_grants_product_id_idx ON billing.credit_grants (merchant_id,
 CREATE INDEX credit_grants_live_idx ON billing.credit_grants (merchant_id, customer_id, unit, expires_at)
     WHERE revoked_at IS NULL AND units_credited > units_debited;
 COMMENT ON INDEX billing.credit_grants_live_idx IS 'Lots with units left: spending, expiry and balance watches read only these.';
-CREATE INDEX credit_grants_reserved_idx ON billing.credit_grants (merchant_id, customer_id, unit)
-    WHERE units_reserved > 0;
+CREATE INDEX credit_grants_refunding_idx ON billing.credit_grants (merchant_id, customer_id, unit)
+    WHERE units_refunding > 0;
 CREATE INDEX credit_grants_unposted_idx ON billing.credit_grants (merchant_id, created_at, id)
     WHERE units_credited = 0;
 CREATE INDEX credit_grants_revoked_idx ON billing.credit_grants (merchant_id, customer_id)
@@ -4011,18 +4270,18 @@ CREATE FUNCTION billing.guard_credit_grant_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF (NEW.units_credited <> 0 OR NEW.units_debited <> 0 OR NEW.units_reserved <> 0 OR NEW.revoked_at IS NOT NULL
+        IF (NEW.units_credited <> 0 OR NEW.units_debited <> 0 OR NEW.units_refunding <> 0 OR NEW.revoked_at IS NOT NULL
             OR NEW.deferred_credited <> 0 OR NEW.deferred_debited <> 0)
            AND NOT billing.billing_restore_active(NEW.merchant_id) THEN
-            RAISE EXCEPTION 'a credit grant starts with no posted, reserved, deferred or revoked units' USING ERRCODE = '23514';
+            RAISE EXCEPTION 'a credit grant starts with no posted, refunding, deferred or revoked units' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
     END IF;
     -- Only a nested trigger moves the counters and revoked_at: the transfer
-    -- and event inserts are their writers. units_reserved is state.
+    -- and event inserts are their writers. units_refunding is state.
     IF TG_OP = 'DELETE'
-       OR (to_jsonb(NEW) - ARRAY['units_credited', 'units_debited', 'units_reserved', 'revoked_at', 'deferred_credited', 'deferred_debited']) IS DISTINCT FROM
-          (to_jsonb(OLD) - ARRAY['units_credited', 'units_debited', 'units_reserved', 'revoked_at', 'deferred_credited', 'deferred_debited'])
+       OR (to_jsonb(NEW) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited']) IS DISTINCT FROM
+          (to_jsonb(OLD) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited'])
        OR (pg_trigger_depth() < 2 AND (NEW.units_credited, NEW.units_debited, NEW.revoked_at, NEW.deferred_credited, NEW.deferred_debited)
            IS DISTINCT FROM (OLD.units_credited, OLD.units_debited, OLD.revoked_at, OLD.deferred_credited, OLD.deferred_debited)) THEN
         RAISE EXCEPTION 'credit grant facts are immutable; its ledger transfers and events keep its counters' USING ERRCODE = '23514';
@@ -4168,21 +4427,18 @@ CREATE TRIGGER immutable_credit_reversal_shares BEFORE DELETE OR UPDATE ON billi
 CREATE TRIGGER immutable_credit_reversal_shares_truncate BEFORE TRUNCATE ON billing.credit_reversal_shares
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- What a lot's pending refunds reserve follows what its reversals returned,
--- as their shares record it.
-CREATE FUNCTION billing.credit_grant_reservation(p_merchant uuid, p_lot uuid) RETURNS bigint
+-- What a lot's pending refunds withdrew: their credit_refund legs, less what
+-- a release restored.
+CREATE FUNCTION billing.credit_grant_refunding(p_merchant uuid, p_lot uuid) RETURNS bigint
 LANGUAGE sql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-    SELECT COALESCE((
-        SELECT LEAST(g.units, ceil(g.units::numeric * GREATEST(LEAST(pending.amount, g.paid_amount - returned.amount), 0) / g.paid_amount))::bigint
-        FROM billing.credit_grants g
-        CROSS JOIN LATERAL (SELECT sum(-r.amount)::numeric AS amount FROM billing.payments r
-            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id AND r.currency = g.paid_currency
-              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL) pending
-        CROSS JOIN LATERAL (SELECT COALESCE(sum(CASE WHEN s.origin_id = s.reversal_id THEN s.cash ELSE -s.cash END), 0)::numeric AS amount
-            FROM billing.credit_reversal_shares s
-            WHERE s.merchant_id = g.merchant_id AND s.credit_grant_id = g.id) returned
-        WHERE g.merchant_id = p_merchant AND g.id = p_lot AND g.payment_id IS NOT NULL AND g.paid_amount IS NOT NULL
-          AND pending.amount > 0), 0)
+    SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)::bigint
+    FROM billing.credit_grants g
+    JOIN billing.payments r ON r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+        AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL
+    JOIN billing.ledger_transfers lt ON lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+        AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+        AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+    WHERE g.merchant_id = p_merchant AND g.id = p_lot AND g.payment_id IS NOT NULL
 $$;
 
 -- A restore skips the triggers: its lots must agree with their legs, money
@@ -4268,6 +4524,10 @@ COMMENT ON COLUMN billing.revenue_schedules.next_recognition_at IS 'When the sch
 COMMENT ON COLUMN billing.revenue_schedules.reinstatements IS 'How many forfeits an undone end took back: the generation of the schedule''s termination and reinstatement coordinates, so an end repeated at one instant posts again.';
 COMMENT ON COLUMN billing.revenue_schedules.forfeited IS 'What of recognized_net an early end forfeited and no undone end took back: the most an undone end reinstates.';
 
+-- The live schedules by merchant: the forward waterfall of deferred revenue
+-- reads them.
+CREATE INDEX revenue_schedules_live_idx ON billing.revenue_schedules (merchant_id, next_recognition_at)
+    WHERE next_recognition_at IS NOT NULL;
 CREATE INDEX revenue_schedules_due_idx ON billing.revenue_schedules (next_recognition_at, merchant_id, id)
     WHERE next_recognition_at IS NOT NULL;
 CREATE INDEX revenue_schedules_subscription_id_idx ON billing.revenue_schedules (merchant_id, subscription_id)
@@ -4504,6 +4764,8 @@ CREATE TABLE billing.provider_intents (
     credential text CHECK (credential <> ''),
     destructive_action_id uuid,
     sent_attempt integer CHECK (sent_attempt >= 1),
+    approved_at timestamptz,
+    approved_by text CHECK (approved_by <> ''),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions (merchant_id, id) ON DELETE RESTRICT,
@@ -4514,7 +4776,10 @@ CREATE TABLE billing.provider_intents (
     CONSTRAINT provider_intents_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE SET NULL (subscription_id),
     CONSTRAINT provider_intents_executed_check CHECK (status <> 'succeeded' OR executed_at IS NOT NULL),
     CHECK (status IN ('pending', 'in_flight', 'succeeded', 'unknown_needs_verify', 'failed_retryable', 'failed_terminal', 'superseded', 'expired')),
-    CONSTRAINT provider_intents_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL)
+    CONSTRAINT provider_intents_addressed_check CHECK (psp_id IS NOT NULL OR custodian_id IS NOT NULL),
+    -- A person's approval of a waiting system-initiated operation: it then
+    -- runs as that person's request once writes allow it.
+    CONSTRAINT provider_intents_approval_check CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL OR origin = 'system'))
 );
 COMMENT ON TABLE billing.provider_intents IS 'Durable, effectively-once outbox for outbound provider mutations. One row per logical intent (unique per merchant on idempotency_key). Each is run by its own openrails.provider_operation River job, queued in the transaction that records it (a manual card removal runs only on request); an ambiguous outcome is resolved by provider reads before any retry. Retention: finished intents that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an intent that moved or refused money, enrolled a membership or erased a card is permanent.';
 COMMENT ON COLUMN billing.provider_intents.rail IS 'Rail the mutation targets (e.g. ''nmi'', ''stripe'').';
@@ -4533,6 +4798,8 @@ COMMENT ON COLUMN billing.provider_intents.subject IS 'The subject whose authori
 COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself for a user/admin-origin intent, as kind:id (session:…, api_key:…). NULL for system-origin.';
 COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'Original admitted command; recovery and necessary consequences reuse its authority and never spend another unit.';
 COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted to the provider, set under its lock before the call. An in_flight intent counts against the breaker''s budget only while this is its current attempt: a claim alone sends nothing.';
+COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system-origin operation; it then executes as a person''s request (under a limited write posture, and not held by held rebills). NULL until approved. The approval and its reason are an operations-history entry.';
+COMMENT ON COLUMN billing.provider_intents.approved_by IS 'Who approved this system-origin operation, as the operations history names a staff actor. NULL until approved.';
 
 CREATE INDEX provider_intents_actor_created_at_intent_type_idx ON billing.provider_intents (actor, created_at, intent_type)
     WHERE origin IN ('user', 'admin');
@@ -4577,7 +4844,7 @@ CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_ke
 -- a provider. Intents that moved or refused money, enrolled a membership or
 -- erased a card are the record of that and are not in this index.
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
-    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND destructive_run_id IS NULL AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
+    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND destructive_run_id IS NULL AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
 
 CREATE TABLE billing.provider_bills (
     merchant_id uuid NOT NULL,
@@ -4610,33 +4877,6 @@ CREATE TABLE billing.provider_bills (
 COMMENT ON TABLE billing.provider_bills IS 'Scoped immutable provider bill identity and accepted invoice snapshot. Multiple verified aliases can name one invoice. Settlement proof never executes collection. Retention: permanent with the financial invoice.';
 
 CREATE INDEX provider_bills_invoice_id_idx ON billing.provider_bills (merchant_id, invoice_id);
-
-CREATE TABLE billing.provider_charge_attributions (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    transaction_id text NOT NULL CHECK (octet_length(transaction_id) BETWEEN 1 AND 128),
-    customer_id uuid NOT NULL,
-    subscription_id uuid NOT NULL,
-    declared_at timestamptz,
-    status text NOT NULL,
-    attempts integer NOT NULL CHECK (attempts >= 0),
-    next_attempt_at timestamptz,
-    payment_id uuid,
-    resolved_at timestamptz,
-    reason text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, psp_id, transaction_id),
-    CONSTRAINT provider_charge_attributions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_charge_attributions_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_charge_attributions_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT provider_charge_attributions_status_check CHECK (
-        (status = 'pending' AND next_attempt_at IS NOT NULL AND payment_id IS NULL AND resolved_at IS NULL AND reason IS NULL)
-        OR (status = 'resolved' AND next_attempt_at IS NULL AND payment_id IS NOT NULL AND resolved_at IS NOT NULL AND reason IS NULL)
-        OR (status = 'unresolvable' AND next_attempt_at IS NULL AND payment_id IS NULL AND resolved_at IS NOT NULL AND reason IS NOT NULL AND reason <> '')
-    )
-);
-COMMENT ON TABLE billing.provider_charge_attributions IS 'A declared provider charge without an amount: its provider transaction id names the subscription it belongs to. pending until OpenRails reads the transaction from the provider; resolved names the payment it recorded; unresolvable names why no payment was recorded. Retention: permanent, never pruned.';
 
 CREATE TABLE billing.provider_schedules (
     merchant_id uuid NOT NULL,
@@ -4835,6 +5075,37 @@ $$;
 
 CREATE TRIGGER guard_mandate_update BEFORE UPDATE ON billing.mandates
     FOR EACH ROW EXECUTE FUNCTION billing.guard_mandate_update();
+
+CREATE TABLE billing.provider_charge_attributions (
+    merchant_id uuid NOT NULL,
+    psp_id uuid NOT NULL,
+    transaction_id text NOT NULL CHECK (octet_length(transaction_id) BETWEEN 1 AND 128),
+    customer_id uuid NOT NULL,
+    subscription_id uuid,
+    declared_at timestamptz,
+    status text NOT NULL,
+    attempts integer NOT NULL CHECK (attempts >= 0),
+    next_attempt_at timestamptz,
+    payment_id uuid,
+    resolved_at timestamptz,
+    reason text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    mandate_id uuid,
+    PRIMARY KEY (merchant_id, psp_id, transaction_id),
+    CONSTRAINT provider_charge_attributions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) ON DELETE RESTRICT,
+    CONSTRAINT provider_charge_attributions_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT provider_charge_attributions_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
+    CONSTRAINT provider_charge_attributions_mandate_id_fkey FOREIGN KEY (merchant_id, mandate_id) REFERENCES billing.mandates (merchant_id, id) ON DELETE SET NULL (mandate_id),
+    CONSTRAINT provider_charge_attributions_status_check CHECK (
+        (status = 'pending' AND next_attempt_at IS NOT NULL AND payment_id IS NULL AND resolved_at IS NULL AND reason IS NULL)
+        OR (status = 'resolved' AND next_attempt_at IS NULL AND payment_id IS NOT NULL AND resolved_at IS NOT NULL AND reason IS NULL)
+        OR (status = 'unresolvable' AND next_attempt_at IS NULL AND payment_id IS NULL AND resolved_at IS NOT NULL AND reason IS NOT NULL AND reason <> '')
+    )
+);
+COMMENT ON TABLE billing.provider_charge_attributions IS 'A declared provider charge without an amount: its provider transaction id names the subscription it belongs to. pending until OpenRails reads the transaction from the provider; resolved names the payment it recorded; unresolvable names why no payment was recorded. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.provider_charge_attributions.subscription_id IS 'The subscription the charge belongs to: the one its book declared, else, once read, the one its provider''s record names; NULL until then, and when none does (it is recorded as the customer''s payment).';
+COMMENT ON COLUMN billing.provider_charge_attributions.mandate_id IS 'The recurring mandate the source says this charge stored the card for: it cites the charge once the provider''s record shows an approved customer-initiated sale on its card.';
 
 CREATE TABLE billing.payment_attempts (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -5226,6 +5497,25 @@ COMMENT ON COLUMN billing.stripe_fee_reads.due_at IS 'When it is read next; a fa
 
 CREATE INDEX stripe_fee_reads_due_at_idx ON billing.stripe_fee_reads (due_at, merchant_id, psp_id, ref);
 
+-- Stripe payouts the general ledger has yet to read to their end: a payout
+-- leaves cash clearing for cash_in_transit and lands in bank_cash, and what
+-- the PSP holds back sits in processor_reserve until released.
+CREATE TABLE billing.stripe_payout_reads (
+    merchant_id uuid NOT NULL,
+    psp_id uuid NOT NULL,
+    payout_id text NOT NULL CHECK (payout_id ~ '^po_[A-Za-z0-9_]{1,250}$'),
+    due_at timestamptz NOT NULL,
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error text CHECK (last_error <> ''),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, psp_id, payout_id),
+    CONSTRAINT stripe_payout_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
+);
+COMMENT ON TABLE billing.stripe_payout_reads IS 'A Stripe payout the general ledger has yet to read to its end: queued by each notice of it, read by the billing pass''s stripe_payouts scan, deleted once it is paid, failed or canceled and its reserve lines are read.';
+COMMENT ON COLUMN billing.stripe_payout_reads.due_at IS 'When it is read next: a payout not yet paid at its arrival date and each hour after; a failed read waits longer each time, and after eight failures waits (infinity) until its books.payout.unread finding is fixed. A notice reads it at once.';
+
+CREATE INDEX stripe_payout_reads_due_at_idx ON billing.stripe_payout_reads (due_at, merchant_id, psp_id, payout_id);
+
 -- A Stripe payment that moved money and a Stripe refund (a re_ or pyr_
 -- object) queue their fee read. A chargeback's own payment rows, and a
 -- dispute's prevention refund (booked under the dispute's id), read through
@@ -5428,46 +5718,6 @@ CREATE TABLE billing.nmi_bulk_checkpoints (
 );
 COMMENT ON TABLE billing.nmi_bulk_checkpoints IS 'The in-progress bulk verification read per NMI account: its transaction window and the next page to read. Deleted when the pass completes.';
 
-CREATE TABLE billing.nmi_history_months (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    month_at timestamptz NOT NULL CHECK (month_at = date_trunc('month', month_at, 'UTC')),
-    kind text NOT NULL CHECK (kind IN ('verification', 'one_off_sale', 'scheduled_rebill')),
-    reason text NOT NULL,
-    authorizations bigint NOT NULL CHECK (authorizations > 0),
-    outcome text NOT NULL,
-    decline_cause text,
-    PRIMARY KEY (merchant_id, psp_id, month_at, kind, reason),
-    CONSTRAINT nmi_history_months_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT nmi_history_months_outcome_check CHECK (outcome IN ('approved', 'declined', 'refused', 'error')),
-    CONSTRAINT nmi_history_months_decline_cause_check CHECK (decline_cause IN ('customer', 'issuer', 'fraud', 'merchant', 'processing', 'unknown')),
-    CONSTRAINT nmi_history_months_reason_check CHECK (
-        (outcome = 'approved') = (reason = '') AND (outcome = 'approved') = (decline_cause IS NULL)
-        AND (decline_cause = 'merchant') = (outcome = 'refused') AND (decline_cause = 'processing') = (outcome = 'error')
-    )
-);
-COMMENT ON TABLE billing.nmi_history_months IS 'Authorizations NMI answered per PSP, month_at (the month''s first instant, UTC), kind (verification, one_off_sale, scheduled_rebill) and answer: a refusal''s reason from the one classifier, with its outcome and decline_cause, or an approval (reason empty). A read replaces every month it covers. Retention: rows are deleted 25 months (761 days) after their month.';
-
-CREATE INDEX nmi_history_months_month_at_idx ON billing.nmi_history_months (merchant_id, month_at);
-
--- NMI history reads are due work: every current NMI PSP has a row, queued when
--- its configuration declares it, and the hourly openrails.nmi_history job reads
--- only the rows whose due_at has come. A completed read is due again a day
--- later, a failed one stays due.
-CREATE TABLE billing.nmi_history_reads (
-    merchant_id uuid NOT NULL,
-    psp_id uuid NOT NULL,
-    read_at timestamptz,
-    due_at timestamptz NOT NULL,
-    PRIMARY KEY (merchant_id, psp_id),
-    CONSTRAINT nmi_history_reads_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.nmi_history_reads IS 'Each current NMI PSP''s history read: when it last completed and when the next is due. A PSP never read is backfilled 25 months; later reads start the month before the last.';
-COMMENT ON COLUMN billing.nmi_history_reads.read_at IS 'When the last read completed; NULL until one has.';
-COMMENT ON COLUMN billing.nmi_history_reads.due_at IS 'When the hourly openrails.nmi_history job reads it next: a day after a completed read, unchanged after a failed one; infinity while the PSP is archived, superseded or its merchant deleted, until its configuration declares it again.';
-
-CREATE INDEX nmi_history_reads_due_at_idx ON billing.nmi_history_reads (due_at, merchant_id, psp_id);
-
 -- ---------------------------------------------------------------------------
 -- Usage, balances and admission
 -- ---------------------------------------------------------------------------
@@ -5496,15 +5746,18 @@ CREATE TABLE billing.running_charges (
         AND posted_amount = billing.running_charge_total(rate_per_hour, started_at, posted_through_at)
     ),
     CHECK (rate_per_hour > 0 AND rate_per_hour <= '1000000000000'::bigint),
-    CONSTRAINT running_charges_stopped_at_check CHECK (stopped_at IS NULL OR stopped_at = posted_through_at)
+    -- A stop posts nothing: a stopped charge is posted through its stop later.
+    CONSTRAINT running_charges_stopped_at_check CHECK (stopped_at IS NULL OR posted_through_at <= stopped_at)
 );
-COMMENT ON TABLE billing.running_charges IS 'One row per running charge: a customer charged rate_per_hour (native units of currency) from started_at until stopped_at. No row changes while it runs; a posting moves what accrued through posted_through_at to the ledger, and a stopped charge is posted through stopped_at. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.running_charges IS 'One row per running charge: a customer charged rate_per_hour (native units of currency) from started_at until stopped_at. No row changes while it runs but at its postings, which move what accrued through posted_through_at to the ledger; a stop posts nothing, and a stopped charge is posted through stopped_at by a later posting. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.running_charges.reference IS 'The host''s name for what it charges for: unique per merchant, and the identity a repeated start or stop is matched on.';
 COMMENT ON COLUMN billing.running_charges.overdraft_amount IS 'How far below zero this charge lets a prepaid customer''s capacity reach; the smallest among a customer''s running charges applies.';
 COMMENT ON COLUMN billing.running_charges.posted_amount IS 'What the ledger has been posted: running_charge_total through posted_through_at.';
 
 CREATE INDEX running_charges_customer_id_currency_idx ON billing.running_charges (merchant_id, customer_id, currency)
     WHERE stopped_at IS NULL;
+CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_id, customer_id, currency)
+    WHERE stopped_at IS DISTINCT FROM posted_through_at;
 
 CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at');
@@ -5519,8 +5772,6 @@ CREATE TABLE billing.balance_watches (
     depleted_at timestamptz,
     updated_at timestamptz NOT NULL DEFAULT now(),
     funded_at timestamptz,
-    usage_rate_per_hour bigint NOT NULL CHECK (usage_rate_per_hour >= 0),
-    rate_sampled_at timestamptz,
     low_line_amount bigint,
     floor_amount bigint,
     look_each_change boolean NOT NULL DEFAULT true,
@@ -5533,8 +5784,6 @@ COMMENT ON COLUMN billing.balance_watches.depletes_at IS 'When the customer''s c
 COMMENT ON COLUMN billing.balance_watches.low_notified_at IS 'When balance.low was sent for the current crossing; cleared by a look that finds the balance above its line after a funding.';
 COMMENT ON COLUMN billing.balance_watches.depleted_at IS 'When balance.depleted was sent for the current crossing; cleared by a look that finds capacity above zero after a funding.';
 COMMENT ON COLUMN billing.balance_watches.funded_at IS 'When the customer was funded (a deposit, a credit grant, a reinstatement or a payment of what it owes) since its last notice; only funding re-arms a notice, and a notice clears it.';
-COMMENT ON COLUMN billing.balance_watches.usage_rate_per_hour IS 'Exponentially weighted rate of usage spend, one-hour time constant, in native units per hour: each look adds the per-minute spend (usage_minutes) of the minutes ended since rate_sampled_at.';
-COMMENT ON COLUMN billing.balance_watches.rate_sampled_at IS 'The instant usage_rate_per_hour was sampled at; minutes before it are not read again.';
 COMMENT ON COLUMN billing.balance_watches.low_line_amount IS 'The available amount (balance less held) at or under which the balance is low, as the last look found the line; null with no line.';
 COMMENT ON COLUMN billing.balance_watches.floor_amount IS 'The available amount at or under which the balance is depleted, as the last look found it; null before a look.';
 COMMENT ON COLUMN billing.balance_watches.look_each_change IS 'Every change is looked at: a running charge or a lot that lapses moves the run-out, or no look has stored the lines yet.';
@@ -5547,15 +5796,13 @@ CREATE TABLE billing.customer_low_balance_lines (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint CHECK (amount >= 0),
-    runway_hours integer CHECK (runway_hours BETWEEN 0 AND 8760),
+    amount bigint NOT NULL CHECK (amount >= 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_low_balance_lines_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_low_balance_lines_set_check CHECK (amount IS NOT NULL OR runway_hours IS NOT NULL)
+    CONSTRAINT customer_low_balance_lines_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance line per currency: the amount line and the runway line (hours of spend at its burn rate). A null part inherits the merchant''s settings.balance_notices; a line with no part set has no row.';
+COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance amount per currency: its balance is low once what it may spend is at or under it; 0 turns the notice off. A customer with no row inherits the merchant''s settings.balance_notices.';
 
 CREATE TABLE billing.customer_limit_overrides (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -5587,7 +5834,7 @@ CREATE TABLE billing.limit_windows (
     CONSTRAINT limit_windows_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT limit_windows_window_check CHECK (window_ends_at IS NULL OR window_ends_at > window_starts_at)
 );
-COMMENT ON TABLE billing.limit_windows IS 'One customer''s window of one limit, identified by the server clock: a session or first-use window a use opened, a window staff adjusted, or one whose usage reached capacity; a rolling limit''s bucket, a rate or lifetime limit''s one row, or a billing policy''s spend window (spend:<identity>). What usage took of it is in the event store (limit_usage). Retention: rows are deleted 61 days after window_ends_at; a row without an end stays while its customer does.';
+COMMENT ON TABLE billing.limit_windows IS 'One customer''s window of one limit, identified by the server clock: a session or first-use window a use opened, a window staff adjusted, or one whose usage reached capacity; a rolling limit''s bucket, a rate or lifetime limit''s one row, or a billing policy''s spend window (spend:<identity>). What usage took of it is in the event store (limit_usage). Usage settled after a window ended counts toward it no more. Retention: rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does.';
 COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A declared limit''s key, or spend: and the hashed identity of a billing policy''s spend window, which is a fixed window in the request currency on its hashed anchor.';
 COMMENT ON COLUMN billing.limit_windows.window_starts_at IS 'The window''s start; 1970-01-01 for the one row of a lifetime or rate limit.';
 COMMENT ON COLUMN billing.limit_windows.window_ends_at IS 'The window''s end; null for a lifetime or rate limit.';
@@ -5622,16 +5869,16 @@ CREATE TABLE billing.lease_in_flight (
     merchant_id uuid NOT NULL,
     lease_id uuid NOT NULL,
     customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' OR limit_key ~ '^spend:[0-9a-f]{64}$'),
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance' OR limit_key ~ '^spend:[0-9a-f]{64}$'),
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
     amount bigint NOT NULL CHECK (amount > 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, limit_key, unit, lease_id),
     CONSTRAINT lease_in_flight_lease_id_fkey FOREIGN KEY (merchant_id, lease_id) REFERENCES billing.leases (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.lease_in_flight IS 'What a gate has had in flight for one customer''s limit across at least one sync: open tickets and usage a sync left unsettled. Other gates'' views and admissions count it as held in the limit''s current window while its lease is live. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
-COMMENT ON COLUMN billing.lease_in_flight.limit_key IS 'balance, a declared limit''s key, or a spend window''s spend:<identity>.';
-COMMENT ON COLUMN billing.lease_in_flight.unit IS 'The limit''s unit: balance''s currency.';
+COMMENT ON TABLE billing.lease_in_flight IS 'What a gate has had in flight for one customer''s declared limit or spend window across at least one sync: open tickets and usage a sync left unsettled. Other gates'' views and admissions count it as held in the limit''s current window while its lease is live; the balance is never reported. Retention: rows; each sync replaces its lease''s rows, close clears them, and they go with the lease.';
+COMMENT ON COLUMN billing.lease_in_flight.limit_key IS 'A declared limit''s key, or a spend window''s spend:<identity>.';
+COMMENT ON COLUMN billing.lease_in_flight.unit IS 'The limit''s unit.';
 
 CREATE INDEX lease_in_flight_lease_id_idx ON billing.lease_in_flight (merchant_id, lease_id);
 
@@ -5661,61 +5908,95 @@ CREATE TABLE billing.usage_card_prints (
 );
 COMMENT ON TABLE billing.usage_card_prints IS 'A rate card''s terms as usage was priced under them, by print (a hash of the terms), written when usage first names it: the event store''s charges name the print, and a period''s price is taken card by card in the order the prints were first written. Retention: permanent, never pruned.';
 
-CREATE TABLE billing.usage_unposted (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    since_at timestamptz NOT NULL,
-    due_at timestamptz NOT NULL,
-    updated_at timestamptz NOT NULL DEFAULT now(),
+-- The posting queue. Its NOT NULL constraints keep the names of the table's
+-- first spelling.
+CREATE TABLE billing.usage_pending (
+    merchant_id uuid CONSTRAINT usage_unposted_merchant_id_not_null NOT NULL,
+    customer_id uuid CONSTRAINT usage_unposted_customer_id_not_null NOT NULL,
+    currency text CONSTRAINT usage_unposted_currency_not_null NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    due_at timestamptz CONSTRAINT usage_unposted_due_at_not_null NOT NULL,
+    updated_at timestamptz CONSTRAINT usage_unposted_updated_at_not_null NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT usage_unposted_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT usage_unposted_due_at_check CHECK (due_at > since_at)
+    CONSTRAINT usage_pending_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.usage_unposted IS 'A customer whose usage in a currency the ledger has not taken in full: the event store holds it, its balance reads it there, and the month-end close or the next movement of the balance posts it. Intake writes the row in the transaction that commits the usage, and a posting locks it; a posting that leaves nothing to post deletes it.';
-COMMENT ON COLUMN billing.usage_unposted.since_at IS 'The start of the oldest pricing period whose usage may not be posted in full: a posting reads from it.';
-COMMENT ON COLUMN billing.usage_unposted.due_at IS 'When the close posts it: the end of the month its oldest unposted usage occurred in, or when a period whose price fell may be credited.';
+COMMENT ON TABLE billing.usage_pending IS 'A customer with usage or a running charge in a currency no posting has taken: the posting queue. Intake holds the row FOR KEY SHARE from before it writes its usage until it commits, and writes it only to move due_at earlier; a running charge''s start writes it under the customer lock; a posting locks it FOR UPDATE, so it waits for every intake of the customer, and deletes it once nothing is unposted.';
+COMMENT ON COLUMN billing.usage_pending.due_at IS 'When the daily posting takes it: the end of the merchant''s accounting-zone day its oldest unposted usage occurred in, or a running charge was last posted through.';
 
-CREATE INDEX usage_unposted_due_at_idx ON billing.usage_unposted (due_at, merchant_id, customer_id, currency);
+CREATE INDEX usage_pending_due_at_idx ON billing.usage_pending (due_at, merchant_id, customer_id, currency);
 
-CREATE TABLE billing.usage_postings (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL DEFAULT uuidv7(),
+-- The running totals: what intake settled, per lease until a posting takes
+-- it, then one posted row per period, meter cell and card print.
+CREATE TABLE billing.usage_totals (
+    merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     period_starts_at timestamptz NOT NULL,
     period_ends_at timestamptz NOT NULL,
-    cut_at timestamptz NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('close', 'movement', 'reversal')),
-    amount bigint NOT NULL,
-    lines jsonb NOT NULL CHECK (jsonb_typeof(lines) = 'array' AND octet_length(lines::text) <= 262144),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    ingested_through timestamptz NOT NULL,
-    forgiven bigint NOT NULL,
-    forgiven_lines jsonb,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT usage_postings_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT usage_postings_period_ends_at_check CHECK (period_ends_at > period_starts_at),
-    CONSTRAINT usage_postings_amount_check CHECK (amount <> 0 AND (reason = 'reversal') = (amount < 0)),
-    -- A posting of usage in a merchant's unit forgives what the lots cannot take,
-    -- and a reversal takes back forgiveness before it credits.
-    CONSTRAINT usage_postings_forgiven_check CHECK (forgiven = 0
-        OR currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')
-        AND (reason <> 'reversal' AND forgiven > 0 AND forgiven <= amount OR reason = 'reversal' AND forgiven < 0 AND forgiven >= amount)),
-    CONSTRAINT usage_postings_forgiven_lines_check CHECK ((forgiven = 0) = (forgiven_lines IS NULL)
-        AND (forgiven_lines IS NULL OR jsonb_typeof(forgiven_lines) = 'array' AND octet_length(forgiven_lines::text) <= 262144))
+    meter_key text NOT NULL CHECK (btrim(meter_key) <> ''),
+    cell text NOT NULL,
+    print text NOT NULL,
+    lapse_at timestamptz NOT NULL,
+    lease_id uuid NOT NULL,
+    quantity bigint NOT NULL CHECK (quantity >= 0),
+    stated bigint NOT NULL CHECK (stated >= 0),
+    requests bigint NOT NULL CHECK (requests > 0),
+    amount bigint NOT NULL CHECK (amount >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, print, lapse_at, lease_id),
+    CONSTRAINT usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT usage_totals_print_fkey FOREIGN KEY (merchant_id, print) REFERENCES billing.usage_card_prints (merchant_id, print),
+    CONSTRAINT usage_totals_period_check CHECK (period_ends_at > period_starts_at AND lapse_at >= period_starts_at AND lapse_at < period_ends_at),
+    -- A posted row (no lease) is what postings took: nothing of it is pending.
+    CONSTRAINT usage_totals_posted_check CHECK (lease_id <> '00000000-0000-0000-0000-000000000000' OR amount = 0 AND lapse_at = period_starts_at)
 );
-COMMENT ON TABLE billing.usage_postings IS 'One posting of a customer''s usage in one pricing period to the ledger: the price of the period''s deduplicated usage before cut_at, less what its earlier postings took. A posting draws the balance first, one credit_spend per lot, and leaves the rest owed in one owed_accrual, at (usage_posting, usage_posting:<id>, 1); a reversal credits a period whose price fell, as usage_reversed. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.usage_postings.cut_at IS 'Usage that occurred before it is in the posting: the month''s end in the merchant''s accounting zone, or the balance movement the posting preceded.';
-COMMENT ON COLUMN billing.usage_postings.reason IS 'close: the month-end close; movement: before a movement of the balance; reversal: a period whose price fell below what posted, once its late usage window closed.';
-COMMENT ON COLUMN billing.usage_postings.amount IS 'What the posting moved: positive for usage, negative for a reversal.';
-COMMENT ON COLUMN billing.usage_postings.lines IS 'Per meter, cell and card print, what the posting added: [{meter_key, cell, print, requests, quantity, stated, amount}].';
-COMMENT ON COLUMN billing.usage_postings.ingested_through IS 'The latest ingestion among the usage the posting read before its cut, or an earlier posting''s when later: a later posting counts usage that occurred before cut_at and was ingested by then at no less than what posted.';
-COMMENT ON COLUMN billing.usage_postings.forgiven IS 'Of amount, what the ledger did not take: usage in a merchant''s unit its lots could not cover, never owed (positive); a reversal''s share that took back forgiveness rather than credit (negative). Zero in a registry currency.';
-COMMENT ON COLUMN billing.usage_postings.forgiven_lines IS 'How forgiven is shared, as the posting computed it: [{invoker, event_type, meter_key, cell, amount}], by what the period charged each before the cut, to the largest remainder; a reversal takes back from the period''s shares the same way. NULL when nothing was forgiven.';
+COMMENT ON TABLE billing.usage_totals IS 'A customer''s settled usage of one meter cell under one card print in one pricing period: the next item''s tier position, pending usage and what a posting prices. Intake adds to its lease''s row (only that lease''s syncs write it, so gates never wait on each other); a posting folds the rows it took into the posted row (lease_id the nil UUID) and deletes them. Retention: rows are deleted a day after their period''s late usage window closes (36 days after period_ends_at), once none of the period''s rows is unposted.';
+COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty for a meter without one (part of the key).';
+COMMENT ON COLUMN billing.usage_totals.lapse_at IS 'The latest lapse at or before the usage occurred of a credit lot the customer held with units left, else the period''s start: a posting before a lot''s lapse takes the rows from before it.';
+COMMENT ON COLUMN billing.usage_totals.lease_id IS 'The lease whose syncs settled the usage, until a posting takes it; the nil UUID for what postings took.';
+COMMENT ON COLUMN billing.usage_totals.amount IS 'Pending: what the lease''s settled usage costs at the provisional prices intake gave it, never below zero; zero once posted.';
 
-CREATE INDEX usage_postings_period_idx ON billing.usage_postings (merchant_id, customer_id, currency, period_starts_at);
-CREATE INDEX usage_postings_forgiven_idx ON billing.usage_postings (merchant_id, cut_at) WHERE forgiven <> 0;
+CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_ends_at)
+    WHERE lease_id = '00000000-0000-0000-0000-000000000000';
+
+-- What each posting took. Its NOT NULL constraints keep the names of the
+-- table's first spelling.
+CREATE TABLE billing.usage_receipts (
+    merchant_id uuid CONSTRAINT usage_postings_merchant_id_not_null NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid CONSTRAINT usage_postings_id_not_null NOT NULL DEFAULT uuidv7(),
+    customer_id uuid CONSTRAINT usage_postings_customer_id_not_null NOT NULL,
+    currency text CONSTRAINT usage_postings_currency_not_null NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    cut_at timestamptz CONSTRAINT usage_postings_cut_at_not_null NOT NULL,
+    reason text CONSTRAINT usage_postings_reason_not_null NOT NULL,
+    amount bigint CONSTRAINT usage_postings_amount_not_null NOT NULL,
+    lines jsonb CONSTRAINT usage_postings_lines_not_null NOT NULL,
+    created_at timestamptz CONSTRAINT usage_postings_created_at_not_null NOT NULL DEFAULT now(),
+    forgiven bigint CONSTRAINT usage_postings_forgiven_not_null NOT NULL,
+    charges jsonb NOT NULL,
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT usage_receipts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT usage_receipts_reason_check CHECK (reason IN ('daily', 'billing', 'credit', 'purge')),
+    -- A posting never fails for its size: lines and charges have no cap.
+    CONSTRAINT usage_receipts_lines_check CHECK (jsonb_typeof(lines) = 'array'),
+    CONSTRAINT usage_receipts_charges_check CHECK (jsonb_typeof(charges) = 'array'),
+    -- A receipt takes something; its lines may net to zero.
+    CONSTRAINT usage_receipts_taken_check CHECK (jsonb_array_length(lines) + jsonb_array_length(charges) > 0),
+    -- Only a merchant's unit forgives: it is never owed.
+    CONSTRAINT usage_receipts_forgiven_check CHECK (forgiven = 0
+        OR currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
+);
+COMMENT ON TABLE billing.usage_receipts IS 'What one posting took of a customer''s metered spend in a currency, never changed once written: per pricing period, meter cell and card print the price of the period''s settled quantity less what its earlier receipts took, and what each running charge accrued since its last posting. The posting draws the lots first, one credit_spend each, and leaves the rest owed in one owed_accrual, at (usage_posting, usage_receipt:<id>, 1); a period whose price fell is credited at the same coordinate as a lot, usage_reversed. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.usage_receipts.cut_at IS 'The receipt took the settled usage that occurred before it: a credit lot''s lapse, else all of it (the posting''s instant plus the usage clock skew).';
+COMMENT ON COLUMN billing.usage_receipts.reason IS 'daily: once the accounting-zone day of the oldest pending usage or running charge ended; billing: before a usage invoice is billed; credit: before a credit lot''s expiry, revocation or refund, or an invoice paid from the balance; purge: before a merchant purge.';
+COMMENT ON COLUMN billing.usage_receipts.amount IS 'The sum of the lines and charges: what the posting took less what it credited.';
+COMMENT ON COLUMN billing.usage_receipts.lines IS 'Per pricing period, meter, cell and card print, what the posting added: [{period_starts_at, period_ends_at, meter_key, cell, print, requests, quantity, stated, amount, forgiven}]. A period''s receipts sum to the price of its settled usage; a period whose price fell has negative lines. forgiven is the line''s share of what a merchant''s unit could not take (positive) or took back (negative).';
+COMMENT ON COLUMN billing.usage_receipts.forgiven IS 'The sum of the lines'' forgiven: of amount, what the ledger did not take. Zero in a registry currency.';
+COMMENT ON COLUMN billing.usage_receipts.charges IS 'Each running charge the posting took, from its last posting to its end here: [{running_charge_id, starts_at, ends_at, amount}].';
+
+-- A customer's receipts in time: where a period's forgiveness is read.
+CREATE INDEX usage_receipts_customer_idx ON billing.usage_receipts (merchant_id, customer_id, currency, cut_at);
+-- Receipts with a line that forgave or took forgiveness back, however they net.
+CREATE INDEX usage_receipts_forgiven_idx ON billing.usage_receipts (merchant_id, cut_at)
+    WHERE jsonb_path_exists(lines, '$[*] ? (@.forgiven != 0)');
 
 -- ---------------------------------------------------------------------------
 -- Notifications and events
@@ -5729,7 +6010,7 @@ BEGIN
     -- Keep monetary integers lossless for JavaScript consumers, just like the
     -- existing typed billing API. Do not reinterpret arbitrary payload fields.
     FOREACH key IN ARRAY ARRAY['amount','total','overdue_amount','amount_floor',
-      'available_amount','owed_amount','accrual_rate_per_hour','usage_rate_per_hour',
+      'available_amount','owed_amount','accrual_rate_per_hour',
       'low_balance_amount','old_amount','new_amount','amount_due'] LOOP
         IF jsonb_typeof(value->key)='number' THEN
             value:=jsonb_set(value,ARRAY[key],to_jsonb(value->>key));
@@ -5752,7 +6033,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path TO 'pg_catalog', 'billing',
     SELECT CASE WHEN id IS NULL THEN NULL ELSE
       CASE kind WHEN 'payment' THEN 'pay_' WHEN 'product' THEN 'prod_'
       WHEN 'subscription' THEN 'sub_' WHEN 'invoice' THEN 'in_'
-      WHEN 'mandate' THEN 'mdt_' WHEN 'destructive_hold' THEN 'dsh_' ELSE '' END || id::text END
+      WHEN 'mandate' THEN 'mdt_' WHEN 'destructive_hold' THEN 'dsh_' WHEN 'psp' THEN 'psp_' ELSE '' END || id::text END
 $$;
 
 CREATE TABLE billing.notification_events (
@@ -5817,7 +6098,7 @@ CREATE TABLE billing.customer_messages (
     event_id uuid NOT NULL,
     event_type text NOT NULL CHECK (octet_length(event_type) BETWEEN 1 AND 255),
     channel text NOT NULL CHECK (channel IN ('email')),
-    status text NOT NULL CHECK (status IN ('pending', 'queued', 'sending', 'sent', 'disabled', 'test_environment', 'no_contact', 'rate_limited', 'failed')),
+    status text NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'disabled', 'readonly', 'test_environment', 'no_contact', 'rate_limited', 'failed')),
     attempts integer NOT NULL CHECK (attempts >= 0),
     last_error_code text CHECK (last_error_code ~ '^[a-z][a-z0-9_]{0,63}$'),
     recipient text CHECK (octet_length(recipient) BETWEEN 3 AND 320),
@@ -5832,36 +6113,14 @@ CREATE TABLE billing.customer_messages (
 );
 COMMENT ON TABLE billing.customer_messages IS 'One message to a customer about one billing fact (a notification_events row) on one channel, and what became of it. No body is kept: it is the delivery log a dispute response cites. A fact sends at most one message per channel. Retention: rows are deleted two years (731 days) after created_at.';
 COMMENT ON COLUMN billing.customer_messages.event_id IS 'The notification_events id of the fact; kept after the event itself is pruned.';
-COMMENT ON COLUMN billing.customer_messages.status IS 'pending until a dispatcher queues its send job, queued until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer''s hourly cap) or failed.';
+COMMENT ON COLUMN billing.customer_messages.status IS 'queued with its fact and send job until the job settles it, sending while the job hands it to the sender; then sent, or why not: disabled (the merchant does not send this event type), readonly (the merchant''s provider writes were readonly: never sent, then or later), test_environment (its PSP moves no real money), no_contact (no address), rate_limited (the customer''s hourly cap) or failed.';
 COMMENT ON COLUMN billing.customer_messages.attempts IS 'Send attempts the job has made.';
 COMMENT ON COLUMN billing.customer_messages.last_error_code IS 'Why the last attempt did not send; NULL after a send.';
 COMMENT ON COLUMN billing.customer_messages.recipient IS 'The address the message was handed to.';
 COMMENT ON COLUMN billing.customer_messages.sent_at IS 'When the sender accepted the message.';
 
-CREATE INDEX customer_messages_pending_idx ON billing.customer_messages (created_at, merchant_id, id)
-    WHERE status = 'pending';
 CREATE INDEX customer_messages_customer_idx ON billing.customer_messages (merchant_id, customer_id, created_at, id);
 CREATE INDEX customer_messages_created_at_idx ON billing.customer_messages (merchant_id, created_at, id);
-
--- Every fact queues its message as it commits; a billing restore sends
--- nothing again. The notification only wakes a dispatcher: the payload is
--- the schema, so a long schema name never makes the channel too long.
-CREATE FUNCTION billing.queue_customer_message() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
-    VALUES (NEW.merchant_id, NEW.customer_id, NEW.id, NEW.event_type, 'email', 'pending', 0)
-    ON CONFLICT (merchant_id, event_id, channel) DO NOTHING;
-    IF FOUND THEN
-        PERFORM pg_notify('openrails_customer_messages', TG_TABLE_SCHEMA);
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER notification_event_customer_message AFTER INSERT ON billing.notification_events
-    FOR EACH ROW EXECUTE FUNCTION billing.queue_customer_message();
 
 CREATE TABLE billing.notification_issue_revisions (
     merchant_id uuid NOT NULL,
@@ -5898,7 +6157,7 @@ CREATE TABLE billing.host_outbox (
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT host_outbox_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT host_outbox_currency_check CHECK (
-        (currency IS NULL) = (event_type IN ('product.entitlements_changed', 'customer.network_linked', 'customer.network_unlinked', 'mandate.revoked', 'destructive.hold_opened', 'destructive.hold_cleared'))
+        (currency IS NULL) = (event_type IN ('product.entitlements_changed', 'customer.network_linked', 'customer.network_unlinked', 'mandate.revoked', 'destructive.hold_opened', 'destructive.hold_cleared', 'psp.stale', 'psp.recovered'))
         AND (currency IS NULL OR currency ~ '^[A-Z0-9]{3,12}$')
     ),
     CONSTRAINT host_outbox_payload_check CHECK (
@@ -5909,6 +6168,7 @@ CREATE TABLE billing.host_outbox (
         OR (event_type IN ('customer.network_linked', 'customer.network_unlinked') AND subject_type = 'customer' AND payment_id IS NULL AND amount IS NULL)
         OR (event_type = 'mandate.revoked' AND subject_type = 'mandate' AND payment_id IS NULL AND amount IS NULL)
         OR (event_type IN ('destructive.hold_opened', 'destructive.hold_cleared') AND subject_type = 'destructive_hold' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
+        OR (event_type IN ('psp.stale', 'psp.recovered') AND subject_type = 'psp' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
     )
 );
 COMMENT ON TABLE billing.host_outbox IS 'Internal typed financial emission and deduplication journal; the public feed is eventlog_events, read through GET /v1/app/events. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.';
@@ -6195,19 +6455,28 @@ $$;
 CREATE TRIGGER reconciliation_findings_requeue_stripe_fee_read AFTER UPDATE OF status ON billing.reconciliation_findings
     FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_fee_read();
 
+-- A payout read that kept failing is parked behind its books.payout.unread
+-- finding; resolving the finding reads it again.
+CREATE FUNCTION billing.requeue_stripe_payout_read() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF NEW.finding_type <> 'books.payout.unread' OR NEW.status NOT IN ('fixed', 'auto_fixed')
+       OR OLD.status NOT IN ('reconcile_required', 'requires_review') THEN
+        RETURN NULL;
+    END IF;
+    UPDATE billing.stripe_payout_reads SET due_at = now(), attempts = 0, last_error = NULL
+     WHERE merchant_id = NEW.merchant_id AND psp_id::text = split_part(NEW.subject_key, '/', 1)
+       AND payout_id = split_part(NEW.subject_key, '/', 2) AND due_at = 'infinity';
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER reconciliation_findings_requeue_stripe_payout_read AFTER UPDATE OF status ON billing.reconciliation_findings
+    FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_payout_read();
+
 -- ---------------------------------------------------------------------------
 -- MRR
 -- ---------------------------------------------------------------------------
-
--- Rollups are 15-minute UTC buckets: every UTC offset is a whole number of
--- quarter hours, so a read groups them into any zone's days and months with
--- AT TIME ZONE, and a change of the merchant's zone needs no rebuild.
-CREATE FUNCTION billing.mrr_bucket(p_at timestamptz) RETURNS timestamptz
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT date_bin('15 minutes', p_at, '2000-01-01 00:00:00+00'::timestamptz)
-$$;
-COMMENT ON FUNCTION billing.mrr_bucket(p_at timestamptz) IS 'The start of the 15-minute UTC bucket of p_at: the key of the MRR rollups.';
-
 -- MRR per seat: a calendar-month cadence, or a named one (monthly 720,
 -- quarterly 2160, half-yearly 4320, yearly 8760 hours), divides by its
 -- months; weekly (168 hours) counts 52 weeks over 12 months; any other window
@@ -6244,6 +6513,8 @@ END;
 $$;
 COMMENT ON FUNCTION billing.price_mrr(p billing.prices, p_seats integer) IS 'MRR of p_seats seats of a price: per seat its list amount divided by its calendar or named months (720, 2160, 4320, 8760 hours), times 52/12 weekly, or times 730.485 over other hours, rounded, then times the seats, held at 10^15 with a warning; 0 for a one-time price.';
 
+-- Involuntary churn needs failure evidence: an end the provider gave no
+-- reason for, or the source did not, is unknown.
 CREATE FUNCTION billing.mrr_cancel_cause(p_cancel_type text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 SELECT CASE p_cancel_type
@@ -6251,10 +6522,12 @@ SELECT CASE p_cancel_type
     WHEN 'merchant' THEN 'merchant_canceled'
     WHEN 'chargeback' THEN 'chargeback'
     WHEN 'upgrade' THEN 'upgrade'
-    ELSE 'expired'
+    WHEN 'expired' THEN 'expired'
+    WHEN 'abandoned' THEN 'expired'
+    ELSE 'unknown'
 END
 $$;
-COMMENT ON FUNCTION billing.mrr_cancel_cause(p_cancel_type text) IS 'The MRR cause of a cancellation by its cancel_type: expired covers dunning, a non-recoverable decline, a provider''s end and an abandoned first payment.';
+COMMENT ON FUNCTION billing.mrr_cancel_cause(p_cancel_type text) IS 'The MRR cause of a cancellation by its cancel_type: expired is a failed payment (dunning, a non-recoverable decline, a lapse, an abandoned first payment); unknown is an end no one recorded a reason for (a provider''s bare end, an import''s unknown).';
 
 CREATE TABLE billing.subscription_mrr (
     merchant_id uuid NOT NULL,
@@ -6266,101 +6539,113 @@ CREATE TABLE billing.subscription_mrr (
     mrr bigint NOT NULL CHECK (mrr >= 0),
     contributes boolean NOT NULL,
     ends_at timestamptz,
-    next_change_at timestamptz,
     changed_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'import', 'prune', 'undo')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
     recorded_currency text NOT NULL CHECK (recorded_currency ~ '^[A-Z0-9]{3,12}$'),
     recorded_product_id uuid NOT NULL,
     recorded_price_id uuid NOT NULL,
     recorded_mrr bigint NOT NULL CHECK (recorded_mrr >= 0),
-    dirty boolean NOT NULL GENERATED ALWAYS AS (mrr <> recorded_mrr OR currency <> recorded_currency
-        OR product_id <> recorded_product_id OR price_id <> recorded_price_id OR risk <> recorded_risk) STORED,
     risk text[] NOT NULL,
     recorded_risk text[] NOT NULL,
     risk_changed_at timestamptz,
+    recorded_ends_at timestamptz,
+    dirty boolean NOT NULL GENERATED ALWAYS AS (mrr <> recorded_mrr OR currency <> recorded_currency
+        OR product_id <> recorded_product_id OR price_id <> recorded_price_id OR ends_at IS DISTINCT FROM recorded_ends_at
+        OR risk <> recorded_risk) STORED,
     PRIMARY KEY (merchant_id, subscription_id),
     CONSTRAINT subscription_mrr_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_mrr_contributes_check CHECK (contributes OR (mrr = 0 AND ends_at IS NULL)),
-    CONSTRAINT subscription_mrr_risk_check CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent']::text[] AND (risk = '{}' OR mrr > 0)),
-    CONSTRAINT subscription_mrr_recorded_risk_check CHECK (recorded_risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent']::text[] AND (recorded_risk = '{}' OR recorded_mrr > 0)),
+    CONSTRAINT subscription_mrr_risk_check CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (risk = '{}' OR mrr > 0)),
+    CONSTRAINT subscription_mrr_recorded_risk_check CHECK (recorded_risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified']::text[] AND (recorded_risk = '{}' OR recorded_mrr > 0)),
     CONSTRAINT subscription_mrr_risk_changed_at_check CHECK ((risk = '{}' AND recorded_risk = '{}') OR risk_changed_at IS NOT NULL)
 );
-COMMENT ON TABLE billing.subscription_mrr IS 'What each subscription adds to MRR now, kept by trg_subscriptions_track_mrr for every writer: its price''s MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. The recorded_ columns are what the customer''s MRR last counted; a row that differs (dirty) is settled into a movement at commit.';
+COMMENT ON TABLE billing.subscription_mrr IS 'What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its price''s MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial and an ended one add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.';
 COMMENT ON COLUMN billing.subscription_mrr.contributes IS 'The subscription counts toward MRR: live, or canceled with its end ahead, and past any trial.';
-COMMENT ON COLUMN billing.subscription_mrr.ends_at IS 'When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled.';
-COMMENT ON COLUMN billing.subscription_mrr.next_change_at IS 'When time alone next changes the row; openrails.mrr_due takes it then by this column''s index.';
-COMMENT ON COLUMN billing.subscription_mrr.changed_at IS 'The business instant of the change not yet recorded, or of the last one recorded: the writer''s updated_at, or the end a due change took effect at.';
+COMMENT ON COLUMN billing.subscription_mrr.ends_at IS 'When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.';
+COMMENT ON COLUMN billing.subscription_mrr.changed_at IS 'The business instant of the change not yet recorded, or of the last one recorded: the writer''s updated_at.';
 COMMENT ON COLUMN billing.subscription_mrr.cause IS 'Why the row last changed; the movement it settles into takes the cause of its largest change.';
-COMMENT ON COLUMN billing.subscription_mrr.risk IS 'Why the subscription''s MRR is at risk now: past_due, needs_payment_method, unverified, card_expiring (the card it charges expires before its renewal) and delinquent (its customer, in its currency), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps the reasons its status gave at the cancel until its MRR ends; card_expiring and delinquent are taken anew.';
+COMMENT ON COLUMN billing.subscription_mrr.risk IS 'Why the subscription''s MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state (billing.mrr_risk_now).';
 COMMENT ON COLUMN billing.subscription_mrr.recorded_risk IS 'The reasons its open risk episodes record.';
 COMMENT ON COLUMN billing.subscription_mrr.risk_changed_at IS 'The business instant of the latest change of its reasons.';
+COMMENT ON COLUMN billing.subscription_mrr.recorded_ends_at IS 'The end the movements last counted.';
 
 CREATE INDEX subscription_mrr_customer_id_idx ON billing.subscription_mrr (merchant_id, customer_id);
 CREATE INDEX subscription_mrr_dirty_idx ON billing.subscription_mrr (merchant_id, customer_id)
     WHERE dirty;
-CREATE INDEX subscription_mrr_next_change_at_idx ON billing.subscription_mrr (next_change_at, merchant_id, subscription_id)
-    WHERE next_change_at IS NOT NULL;
-CREATE INDEX subscription_mrr_risk_idx ON billing.subscription_mrr (merchant_id, subscription_id)
-    WHERE risk <> '{}';
+CREATE INDEX subscription_mrr_ends_at_idx ON billing.subscription_mrr (merchant_id, ends_at)
+    WHERE ends_at IS NOT NULL;
 
 CREATE CONSTRAINT TRIGGER subscription_mrr_settle AFTER INSERT OR UPDATE ON billing.subscription_mrr DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION billing.settle_at_commit();
-
-CREATE TABLE billing.customer_mrr (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    mrr bigint NOT NULL CHECK (mrr >= 0),
-    subscriptions integer NOT NULL CHECK (subscriptions >= 0),
-    first_active_at timestamptz,
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_mrr_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT customer_mrr_count_check CHECK ((mrr > 0) = (subscriptions > 0)),
-    CONSTRAINT customer_mrr_active_check CHECK (mrr = 0 OR first_active_at IS NOT NULL)
-);
-COMMENT ON TABLE billing.customer_mrr IS 'Each customer''s MRR in each currency, as its movements left it: the sum of its subscriptions'' recorded MRR, how many add to it, and when it first had any (its cohort).';
-COMMENT ON COLUMN billing.customer_mrr.first_active_at IS 'When the customer first had MRR in the currency: its cohort.';
-
--- A cohort's size is its customers, read by when each first had MRR.
-CREATE INDEX customer_mrr_first_active_at_idx ON billing.customer_mrr (merchant_id, first_active_at);
 
 CREATE TABLE billing.mrr_movements (
     merchant_id uuid NOT NULL,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    kind text NOT NULL CHECK (kind IN ('new', 'expansion', 'contraction', 'churn', 'reactivation', 'opening', 'correction')),
+    kind text NOT NULL CHECK (kind IN ('new', 'expansion', 'contraction', 'churn', 'reactivation', 'correction')),
     delta bigint NOT NULL CHECK (delta <> 0),
     mrr_before bigint NOT NULL CHECK (mrr_before >= 0),
     mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
     logo_delta integer NOT NULL CHECK (abs(logo_delta) <= 1),
     cohort_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'import', 'prune', 'undo')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
     voluntary boolean,
     occurred_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    scheduled boolean NOT NULL,
+    customer_logo_delta integer NOT NULL CHECK (abs(customer_logo_delta) <= 1),
+    imported boolean NOT NULL,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT mrr_movements_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT mrr_movements_amount_check CHECK (mrr_after = mrr_before + delta),
-    CONSTRAINT mrr_movements_voluntary_check CHECK ((voluntary IS NOT NULL) = (kind = 'churn'))
+    CONSTRAINT mrr_movements_voluntary_check CHECK ((voluntary IS NOT NULL) = (kind = 'churn')),
+    CONSTRAINT mrr_movements_scheduled_check CHECK (NOT scheduled OR kind IN ('churn', 'contraction'))
 );
-COMMENT ON TABLE billing.mrr_movements IS 'One change of a customer''s MRR in one currency, written once at the commit of the transaction that made it: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer''s or merchant''s cancel), opening (an import adopting subscriptions) or correction (a prune or an undo). Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_movements IS 'One change of a customer''s MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer''s or merchant''s cancel) or correction (a prune or an undo). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions'' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_movements.logo_delta IS '1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.';
-COMMENT ON COLUMN billing.mrr_movements.cohort_at IS 'The customer''s first_active_at in the currency: its cohort.';
-COMMENT ON COLUMN billing.mrr_movements.occurred_at IS 'The business instant of the change: its writer''s, or the end a scheduled churn took effect at.';
+COMMENT ON COLUMN billing.mrr_movements.cohort_at IS 'When the customer first had MRR in the currency: its cohort.';
+COMMENT ON COLUMN billing.mrr_movements.occurred_at IS 'The business instant of the change: its writer''s, or the end a cancellation at period end runs to.';
+COMMENT ON COLUMN billing.mrr_movements.scheduled IS 'Dated at a period end decided earlier: a later settlement of the customer deletes and writes it again while its date is ahead.';
+COMMENT ON COLUMN billing.mrr_movements.customer_logo_delta IS '1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.';
+COMMENT ON COLUMN billing.mrr_movements.imported IS 'Written by an import from its subscriptions'' history: the next import of the customer writes its imported movements again with its own.';
 
 CREATE INDEX mrr_movements_customer_id_idx ON billing.mrr_movements (merchant_id, customer_id, currency, occurred_at);
-CREATE INDEX mrr_movements_occurred_at_idx ON billing.mrr_movements (merchant_id, currency, occurred_at);
+-- Reads by instant: index-only range scans of a merchant's facts.
+CREATE INDEX mrr_movements_occurred_at_idx ON billing.mrr_movements (merchant_id, occurred_at)
+    INCLUDE (currency, kind, delta, logo_delta, customer_logo_delta, customer_id, voluntary, cause, scheduled, id);
+CREATE INDEX mrr_movements_cohort_at_idx ON billing.mrr_movements (merchant_id, cohort_at)
+    INCLUDE (currency, occurred_at, delta, logo_delta, customer_id);
+
+-- A movement is never rewritten. A scheduled one is deleted when a later
+-- settlement writes the customer's ends again; an imported one when an import
+-- writes the merchant's history again (openrails.mrr_history_merchant). An
+-- unknown cause is no fact: a provider read may fill it in, once, and change
+-- nothing else.
+CREATE FUNCTION billing.guard_mrr_movement() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND (OLD.scheduled
+        OR OLD.imported AND OLD.merchant_id::text = current_setting('openrails.mrr_history_merchant', true)) THEN
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown'
+        AND to_jsonb(NEW) - 'cause' - 'voluntary' = to_jsonb(OLD) - 'cause' - 'voluntary' THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
+END;
+$$;
 
 CREATE TRIGGER immutable_mrr_movements BEFORE UPDATE OR DELETE ON billing.mrr_movements
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement();
 CREATE TRIGGER immutable_mrr_movements_truncate BEFORE TRUNCATE ON billing.mrr_movements
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 CREATE TABLE billing.mrr_movement_lines (
     merchant_id uuid NOT NULL,
     id uuid NOT NULL DEFAULT uuidv7(),
-    movement_id uuid NOT NULL,
+    movement_id uuid,
     subscription_id uuid NOT NULL,
     product_id uuid NOT NULL,
     price_id uuid NOT NULL,
@@ -6368,7 +6653,10 @@ CREATE TABLE billing.mrr_movement_lines (
     mrr_before bigint NOT NULL CHECK (mrr_before >= 0),
     mrr_after bigint NOT NULL CHECK (mrr_after >= 0),
     subscriber_delta integer NOT NULL CHECK (abs(subscriber_delta) <= 1),
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'import', 'prune', 'undo')),
+    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'prune', 'undo', 'unknown')),
+    occurred_at timestamptz NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    imported boolean NOT NULL,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT mrr_movement_lines_movement_id_fkey FOREIGN KEY (merchant_id, movement_id) REFERENCES billing.mrr_movements (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT mrr_movement_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
@@ -6376,142 +6664,40 @@ CREATE TABLE billing.mrr_movement_lines (
     CONSTRAINT mrr_movement_lines_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT mrr_movement_lines_amount_check CHECK (mrr_after = mrr_before + delta)
 );
-COMMENT ON TABLE billing.mrr_movement_lines IS 'Each subscription''s part of a movement: its product and price, its change of MRR and whether it began or stopped adding to it. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_movement_lines IS 'Each subscription''s part of a movement, at its instant and in its currency: its product and price, its change of MRR and whether it began or stopped adding to it. A move to another product or currency leaves one and enters the other; at an equal MRR the lines stand alone (movement_id NULL). Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.mrr_movement_lines.imported IS 'A subscription''s change an import wrote: kept as written when a later import of the customer writes its history again.';
 
 CREATE INDEX mrr_movement_lines_movement_id_idx ON billing.mrr_movement_lines (merchant_id, movement_id);
 CREATE INDEX mrr_movement_lines_subscription_id_idx ON billing.mrr_movement_lines (merchant_id, subscription_id);
+CREATE INDEX mrr_movement_lines_occurred_at_idx ON billing.mrr_movement_lines (merchant_id, occurred_at)
+    INCLUDE (currency, product_id, delta, subscriber_delta, subscription_id, movement_id, cause, id);
+
+CREATE FUNCTION billing.guard_mrr_movement_line() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND OLD.imported AND OLD.merchant_id::text = current_setting('openrails.mrr_history_merchant', true) THEN
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'DELETE' AND EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = OLD.merchant_id AND v.id = OLD.movement_id AND v.scheduled) THEN
+        RETURN OLD;
+    END IF;
+    IF TG_OP = 'UPDATE' AND OLD.cause = 'unknown' AND NEW.cause <> 'unknown' AND to_jsonb(NEW) - 'cause' = to_jsonb(OLD) - 'cause' THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION '% is not permitted on immutable billing facts in %', TG_OP, TG_TABLE_NAME USING ERRCODE='23514';
+END;
+$$;
 
 CREATE TRIGGER immutable_mrr_movement_lines BEFORE UPDATE OR DELETE ON billing.mrr_movement_lines
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_mrr_movement_line();
 CREATE TRIGGER immutable_mrr_movement_lines_truncate BEFORE TRUNCATE ON billing.mrr_movement_lines
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.mrr_scheduled (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    subscription_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    kind text NOT NULL CHECK (kind IN ('churn', 'contraction', 'expansion')),
-    mrr_delta bigint NOT NULL CHECK (mrr_delta <> 0),
-    effective_at timestamptz NOT NULL,
-    cause text NOT NULL CHECK (cause IN ('subscribed', 'resumed', 'renewed', 'price_change', 'seat_change', 'canceled', 'merchant_canceled', 'expired', 'chargeback', 'upgrade', 'import', 'prune', 'undo')),
-    scheduled_change_id uuid,
-    status text NOT NULL CHECK (status IN ('scheduled', 'reversed', 'effected', 'superseded')),
-    scheduled_at timestamptz NOT NULL,
-    resolved_at timestamptz,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_scheduled_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, customer_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_scheduled_scheduled_change_id_fkey FOREIGN KEY (merchant_id, scheduled_change_id) REFERENCES billing.scheduled_changes (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT mrr_scheduled_change_check CHECK ((kind = 'churn') = (scheduled_change_id IS NULL)),
-    CONSTRAINT mrr_scheduled_sign_check CHECK ((kind = 'expansion') = (mrr_delta > 0)),
-    CONSTRAINT mrr_scheduled_resolved_check CHECK ((status = 'scheduled') = (resolved_at IS NULL))
-);
-COMMENT ON TABLE billing.mrr_scheduled IS 'MRR a subscription will lose or gain at a date: churn from a cancellation at period end, contraction or expansion from a scheduled change at its renewal. scheduled until it is effected, reversed (a resume, a canceled change) or superseded (a later cancel or change). At most one is scheduled per subscription. A report counts what was added in a period by scheduled_at and what was reversed, effected or superseded by resolved_at. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.mrr_scheduled.mrr_delta IS 'The change of the subscription''s MRR it schedules: negative for churn and contraction.';
-COMMENT ON COLUMN billing.mrr_scheduled.effective_at IS 'When it takes effect: the end a cancellation runs to, or the renewal on or after the scheduled change''s date.';
-
-CREATE UNIQUE INDEX mrr_scheduled_subscription_id_key ON billing.mrr_scheduled (merchant_id, subscription_id)
-    WHERE status = 'scheduled';
-CREATE INDEX mrr_scheduled_effective_at_idx ON billing.mrr_scheduled (merchant_id, effective_at)
-    WHERE status = 'scheduled';
-CREATE INDEX mrr_scheduled_scheduled_at_idx ON billing.mrr_scheduled (merchant_id, currency, scheduled_at);
-CREATE INDEX mrr_scheduled_resolved_at_idx ON billing.mrr_scheduled (merchant_id, currency, resolved_at)
-    WHERE resolved_at IS NOT NULL;
-CREATE INDEX mrr_scheduled_scheduled_change_id_idx ON billing.mrr_scheduled (merchant_id, scheduled_change_id)
-    WHERE scheduled_change_id IS NOT NULL;
-
-CREATE TRIGGER immutable_mrr_scheduled_delete BEFORE DELETE ON billing.mrr_scheduled
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.mrr_flows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    bucket_at timestamptz NOT NULL,
-    measure text NOT NULL CHECK (measure IN ('new', 'expansion', 'contraction', 'churn', 'reactivation', 'opening', 'correction', 'churn_voluntary', 'churn_chargeback')),
-    amount bigint NOT NULL,
-    entries bigint NOT NULL CHECK (entries >= 0),
-    logos bigint NOT NULL,
-    PRIMARY KEY (merchant_id, currency, bucket_at, measure)
-);
-COMMENT ON TABLE billing.mrr_flows IS 'MRR flows per currency and 15-minute UTC bucket (billing.mrr_bucket): movements by kind (and churn_voluntary and churn_chargeback, parts of churn) with their sum, count and logo change, written only at commit. A read groups the buckets into the merchant''s local days; MRR at an instant is mrr_totals less the movements of the buckets from it on.';
-
-CREATE TABLE billing.mrr_totals (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    mrr bigint NOT NULL CHECK (mrr >= 0),
-    customers bigint NOT NULL CHECK (customers >= 0),
-    subscribers bigint NOT NULL CHECK (subscribers >= 0),
-    PRIMARY KEY (merchant_id, currency)
-);
-COMMENT ON TABLE billing.mrr_totals IS 'The merchant''s MRR now per currency, the customers with any and the subscriptions adding to it: the sums of customer_mrr.';
-
-CREATE TABLE billing.mrr_product_flows (
-    merchant_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    bucket_at timestamptz NOT NULL,
-    product_id uuid NOT NULL,
-    amount bigint NOT NULL,
-    subscribers bigint NOT NULL,
-    PRIMARY KEY (merchant_id, currency, bucket_at, product_id),
-    CONSTRAINT mrr_product_flows_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.mrr_product_flows IS 'The change of every product''s MRR and subscribers per currency and 15-minute UTC bucket; a product''s MRR now is the sum of its buckets.';
-
-CREATE TABLE billing.mrr_cohort_flows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    cohort_at timestamptz NOT NULL,
-    bucket_at timestamptz NOT NULL,
-    amount bigint NOT NULL,
-    logos bigint NOT NULL,
-    PRIMARY KEY (merchant_id, currency, cohort_at, bucket_at)
-);
-COMMENT ON TABLE billing.mrr_cohort_flows IS 'Movements per currency of the customers who first had MRR in the 15-minute UTC bucket cohort_at, per 15-minute UTC bucket: a read groups both into the merchant''s local months, and a cohort''s MRR at a month''s end is the sum of its buckets through it.';
-
-CREATE TABLE billing.mrr_streak_flows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    bucket_at timestamptz NOT NULL,
-    streak_at timestamptz NOT NULL,
-    measure text NOT NULL CHECK (measure IN ('expansion', 'contraction', 'churn', 'churn_voluntary', 'churn_chargeback', 'correction')),
-    amount bigint NOT NULL,
-    logos bigint NOT NULL,
-    PRIMARY KEY (merchant_id, currency, bucket_at, streak_at, measure),
-    CONSTRAINT mrr_streak_flows_order_check CHECK (streak_at <= bucket_at)
-);
-COMMENT ON TABLE billing.mrr_streak_flows IS 'Expansion, contraction, churn (and its voluntary and chargeback parts) and corrections per currency and 15-minute UTC bucket, with their sum and logo change, by the bucket in which each customer''s run of MRR began (its latest movement from none): the customers with MRR when a period began are the runs begun before it, so churn and revenue retention read this and mrr_totals, never the movements.';
-
-CREATE TABLE billing.mrr_product_totals (
-    merchant_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    product_id uuid NOT NULL,
-    mrr bigint NOT NULL CHECK (mrr >= 0),
-    subscribers bigint NOT NULL CHECK (subscribers >= 0),
-    PRIMARY KEY (merchant_id, currency, product_id),
-    CONSTRAINT mrr_product_totals_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.mrr_product_totals IS 'Each product''s MRR and the subscriptions adding it now, per currency: its mrr_product_flows summed, kept at commit. A product''s MRR at an instant is this less its flows of the buckets from it on.';
-
-CREATE TABLE billing.mrr_customer_totals (
-    merchant_id uuid PRIMARY KEY REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customers bigint NOT NULL CHECK (customers >= 0)
-);
-COMMENT ON TABLE billing.mrr_customer_totals IS 'The merchant''s customers with MRR in any currency now, each once, kept at commit; at an instant it is this less mrr_customer_flows from it on.';
-
-CREATE TABLE billing.mrr_customer_flows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    bucket_at timestamptz NOT NULL,
-    logos bigint NOT NULL,
-    PRIMARY KEY (merchant_id, bucket_at)
-);
-COMMENT ON TABLE billing.mrr_customer_flows IS 'Per 15-minute UTC bucket, customers gaining MRR in a first currency less those losing it in their last: the change of mrr_customer_totals.';
 
 CREATE TABLE billing.subscription_cancellations (
     merchant_id uuid NOT NULL,
     id uuid NOT NULL DEFAULT uuidv7(),
     subscription_id uuid NOT NULL,
-    cancel_type text CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned')),
+    cancel_type text CHECK (cancel_type IN ('user', 'merchant', 'expired', 'chargeback', 'upgrade', 'provider', 'abandoned', 'unknown')),
     decided_at timestamptz NOT NULL,
     reversed_at timestamptz,
     PRIMARY KEY (merchant_id, id),
@@ -6543,13 +6729,13 @@ CREATE TABLE billing.mrr_risk_cases (
     CONSTRAINT mrr_risk_cases_closed_check CHECK ((closed_at IS NULL) = (outcome IS NULL) AND (closed_at IS NULL) = (mrr_at_exit IS NULL) AND (closed_at IS NULL OR closed_at >= opened_at)),
     CONSTRAINT mrr_risk_cases_voluntary_check CHECK ((voluntary IS NOT NULL) = COALESCE(outcome = 'churned', false))
 );
-COMMENT ON TABLE billing.mrr_risk_cases IS 'One stretch of a subscription''s MRR at risk, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer''s or merchant''s cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end keeps the case open until the MRR ends; a resume continues it. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_risk_cases IS 'One stretch of a subscription''s MRR at risk for its status, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer''s or merchant''s cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end closes it churned at the end, written at the cancel; a resume before then reopens it. card_expiring and delinquent cases end at their migration to state reads. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.mrr_risk_cases.mrr_at_exit IS 'The MRR recovered, or the MRR at risk when it churned.';
 
 CREATE UNIQUE INDEX mrr_risk_cases_subscription_id_key ON billing.mrr_risk_cases (merchant_id, subscription_id)
     WHERE closed_at IS NULL;
-CREATE INDEX mrr_risk_cases_closed_at_idx ON billing.mrr_risk_cases (merchant_id, currency, closed_at)
-    WHERE closed_at IS NOT NULL;
+CREATE INDEX mrr_risk_cases_closed_at_idx ON billing.mrr_risk_cases (merchant_id, closed_at)
+    INCLUDE (currency, entry_reason, outcome, mrr_at_exit) WHERE closed_at IS NOT NULL;
 
 CREATE TRIGGER immutable_mrr_risk_cases_delete BEFORE DELETE ON billing.mrr_risk_cases
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
@@ -6560,7 +6746,7 @@ CREATE TABLE billing.mrr_risk_episodes (
     case_id uuid NOT NULL,
     subscription_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent')),
+    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'any')),
     entered_at timestamptz NOT NULL,
     mrr_at_entry bigint NOT NULL CHECK (mrr_at_entry > 0),
     overdue_amount bigint CHECK (overdue_amount >= 0),
@@ -6571,177 +6757,34 @@ CREATE TABLE billing.mrr_risk_episodes (
     CONSTRAINT mrr_risk_episodes_left_check CHECK ((left_at IS NULL) = (mrr_at_exit IS NULL) AND (left_at IS NULL OR left_at >= entered_at)),
     CONSTRAINT mrr_risk_episodes_overdue_check CHECK (overdue_amount IS NULL OR reason = 'delinquent')
 );
-COMMENT ON TABLE billing.mrr_risk_episodes IS 'One reason a subscription''s MRR was at risk, from when it entered to when it left, within its case. A delinquent one keeps the customer''s overdue amount in the currency when it entered. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.mrr_risk_episodes IS 'One reason a subscription''s MRR was at risk, from when it entered to when it left, at one amount: a change of the subscription''s MRR while at risk ends its episodes and begins them again at the new amount. Every case has an episode of reason any, its MRR at risk whatever its reasons. Retention: permanent, never pruned.';
 
 CREATE UNIQUE INDEX mrr_risk_episodes_subscription_id_reason_key ON billing.mrr_risk_episodes (merchant_id, subscription_id, reason)
     WHERE left_at IS NULL;
 CREATE INDEX mrr_risk_episodes_case_id_idx ON billing.mrr_risk_episodes (merchant_id, case_id);
+CREATE INDEX mrr_risk_episodes_entered_at_idx ON billing.mrr_risk_episodes (merchant_id, entered_at)
+    INCLUDE (currency, reason, mrr_at_entry);
+CREATE INDEX mrr_risk_episodes_left_at_idx ON billing.mrr_risk_episodes (merchant_id, left_at)
+    INCLUDE (currency, reason, mrr_at_entry) WHERE left_at IS NOT NULL;
 
 CREATE TRIGGER immutable_mrr_risk_episodes_delete BEFORE DELETE ON billing.mrr_risk_episodes
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE TABLE billing.mrr_risk_flows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    bucket_at timestamptz NOT NULL,
-    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'any')),
-    amount bigint NOT NULL,
-    entered bigint NOT NULL CHECK (entered >= 0),
-    left_count bigint NOT NULL CHECK (left_count >= 0),
-    recovered_mrr bigint NOT NULL CHECK (recovered_mrr >= 0),
-    recovered bigint NOT NULL CHECK (recovered >= 0),
-    churned_mrr bigint NOT NULL CHECK (churned_mrr >= 0),
-    churned bigint NOT NULL CHECK (churned >= 0),
-    PRIMARY KEY (merchant_id, currency, bucket_at, reason)
-);
-COMMENT ON TABLE billing.mrr_risk_flows IS 'At-risk MRR flows per currency, 15-minute UTC bucket (billing.mrr_bucket) and reason: the change of at-risk MRR, the subscriptions entering and leaving it, and the cases closed recovered or churned, by their entry reason. The reason any counts each subscription once whatever its reasons, and carries no closed cases. At-risk MRR at an instant is mrr_risk_totals less the amounts of the buckets from it on.';
-
-CREATE TABLE billing.mrr_risk_totals (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    reason text NOT NULL CHECK (reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'any')),
-    mrr bigint NOT NULL CHECK (mrr >= 0),
-    subscriptions bigint NOT NULL CHECK (subscriptions >= 0),
-    PRIMARY KEY (merchant_id, currency, reason),
-    CONSTRAINT mrr_risk_totals_count_check CHECK ((mrr > 0) = (subscriptions > 0))
-);
-COMMENT ON TABLE billing.mrr_risk_totals IS 'The merchant''s MRR at risk now per currency and reason, and how many subscriptions it is; any counts each subscription once.';
-
-CREATE TABLE billing.mrr_risk_due (
-    merchant_id uuid NOT NULL,
-    id uuid NOT NULL DEFAULT uuidv7(),
-    customer_id uuid NOT NULL,
-    changed_at timestamptz NOT NULL,
-    held_until timestamptz,
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT mrr_risk_due_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.mrr_risk_due IS 'Changes outside a subscription row that may change the risk of its customer''s subscriptions: a card, a default card, a provider''s decline or delinquency. Each change appends its own row, so no writer waits on another''s; the MRR risk worker claims rows no other worker holds, deletes them and re-evaluates each customer''s subscriptions, locking them in id order. changed_at dates the change; a claimed row is deleted.';
-COMMENT ON COLUMN billing.mrr_risk_due.held_until IS 'Set on the changes of a customer whose evaluation failed alone (an mrr.risk.evaluation_failed finding): drains skip them until then. Any evaluation of the customer that succeeds takes them too.';
-
-CREATE INDEX mrr_risk_due_held_idx ON billing.mrr_risk_due (merchant_id, customer_id)
-    WHERE held_until IS NOT NULL;
-
--- Each change wakes the MRR risk worker at its commit; the payload is the
--- schema.
-CREATE FUNCTION billing.notify_mrr_risk_due() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    PERFORM pg_notify('openrails_mrr_risk', TG_TABLE_SCHEMA);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER mrr_risk_due_notify AFTER INSERT ON billing.mrr_risk_due
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.notify_mrr_risk_due();
-
-CREATE FUNCTION billing.resolve_mrr_scheduled(p_entry billing.mrr_scheduled, p_status text, p_at timestamptz) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-UPDATE billing.mrr_scheduled SET status = p_status, resolved_at = p_at
- WHERE merchant_id = p_entry.merchant_id AND id = p_entry.id AND status = 'scheduled'
-$$;
-
--- A scheduled change of a contributing subscription not already ending is
--- its scheduled contraction or expansion.
-CREATE FUNCTION billing.schedule_mrr_change(p_merchant uuid, p_subscription uuid, p_at timestamptz) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-DECLARE
-    v_change billing.scheduled_changes;
-    v_state billing.subscription_mrr;
-    v_sub billing.subscriptions;
-    v_target billing.prices;
-    v_delta bigint;
-    v_kind text;
-BEGIN
-    SELECT * INTO v_change FROM billing.scheduled_changes
-     WHERE merchant_id = p_merchant AND subscription_id = p_subscription AND status = 'scheduled';
-    IF NOT FOUND THEN
-        RETURN;
-    END IF;
-    SELECT * INTO v_state FROM billing.subscription_mrr WHERE merchant_id = p_merchant AND subscription_id = p_subscription;
-    IF NOT FOUND OR v_state.mrr = 0 OR v_state.ends_at IS NOT NULL
-       OR EXISTS (SELECT 1 FROM billing.mrr_scheduled e WHERE e.merchant_id = p_merchant AND e.subscription_id = p_subscription AND e.status = 'scheduled') THEN
-        RETURN;
-    END IF;
-    SELECT * INTO v_sub FROM billing.subscriptions WHERE merchant_id = p_merchant AND id = p_subscription;
-    SELECT * INTO v_target FROM billing.prices WHERE merchant_id = p_merchant AND id = v_change.price_id;
-    IF v_target.currency IS DISTINCT FROM v_state.currency THEN
-        RETURN;
-    END IF;
-    v_delta := billing.price_mrr(v_target, COALESCE(v_change.quantity, v_sub.quantity)) - v_state.mrr;
-    IF v_delta = 0 THEN
-        RETURN;
-    END IF;
-    v_kind := CASE WHEN v_delta < 0 THEN 'contraction' ELSE 'expansion' END;
-    INSERT INTO billing.mrr_scheduled (merchant_id, subscription_id, customer_id, currency, kind, mrr_delta, effective_at, cause,
-        scheduled_change_id, status, scheduled_at)
-    VALUES (p_merchant, p_subscription, v_sub.customer_id, v_state.currency, v_kind, v_delta,
-        -- The renewal on or after the change's date.
-        CASE WHEN v_sub.current_period_ends_at >= v_change.effective_at THEN v_sub.current_period_ends_at ELSE v_change.effective_at END,
-        CASE WHEN v_change.price_id = v_change.from_price_id THEN 'seat_change' ELSE 'price_change' END,
-        v_change.id, 'scheduled', p_at);
-END;
-$$;
 
 -- Why a subscription adding p_level is at risk, in the order the reasons are
 -- listed; p_prev is its reasons until now. The caller holds the subscription
 -- row.
 CREATE FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) RETURNS text[]
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_currency text;
-    v_fix boolean;
-    v_past_due boolean;
-    v_needs_method boolean;
-    v_unverified boolean;
-    v_card uuid;
-    v_expires timestamptz;
-BEGIN
-    IF p_level = 0 OR s.deleted_at IS NOT NULL THEN
-        RETURN '{}';
-    END IF;
-    -- Canceled at its period end, it adds MRR until then: the reasons its
-    -- status gave stay as they were at the cancel, so its case stays open
-    -- until the MRR ends or a resume continues it; the others are taken anew.
-    IF s.status = 'canceled' THEN
-        v_past_due := 'past_due' = ANY(p_prev);
-        v_needs_method := 'needs_payment_method' = ANY(p_prev);
-        v_unverified := 'unverified' = ANY(p_prev);
-    ELSE
-        -- A provider retries on its own: its latest decline's action says
-        -- whether the card must be replaced.
-        IF s.status = 'past_due' AND s.collection_policy <> 'engine' THEN
-            SELECT a.action = 'fix_payment_method' INTO v_fix FROM billing.payment_attempts a
-             WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
-             ORDER BY a.attempted_at DESC, a.id DESC LIMIT 1;
-        END IF;
-        v_past_due := s.status = 'past_due' AND NOT COALESCE(v_fix, false);
-        v_needs_method := s.status = 'awaiting_method' OR COALESCE(v_fix, false);
-        v_unverified := s.status = 'unverified';
-    END IF;
-    SELECT currency INTO v_currency FROM billing.prices WHERE merchant_id = s.merchant_id AND id = s.price_id;
-    -- The card OpenRails charges is good through the end of its month. An NMI
-    -- schedule charges the card NMI holds for it: only one the subscription
-    -- names is known to be that card.
-    v_card := CASE s.collection_policy
-        WHEN 'engine' THEN billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
-        WHEN 'nmi_schedule' THEN s.payment_method_id END;
-    IF v_card IS NOT NULL AND s.current_period_ends_at IS NOT NULL THEN
-        SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' INTO v_expires
-          FROM billing.payment_methods pm
-         WHERE pm.merchant_id = s.merchant_id AND pm.id = v_card;
-    END IF;
-    RETURN array_remove(ARRAY[
-        CASE WHEN v_past_due THEN 'past_due' END,
-        CASE WHEN v_needs_method THEN 'needs_payment_method' END,
-        CASE WHEN v_unverified THEN 'unverified' END,
-        CASE WHEN v_expires <= s.current_period_ends_at THEN 'card_expiring' END,
-        CASE WHEN EXISTS (SELECT 1 FROM billing.customer_delinquency d WHERE d.merchant_id = s.merchant_id AND d.customer_id = s.customer_id
-                            AND d.currency = v_currency AND d.state = 'delinquent') THEN 'delinquent' END
-    ]::text[], NULL);
-END;
+LANGUAGE sql IMMUTABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+SELECT CASE
+    WHEN p_level = 0 OR s.deleted_at IS NOT NULL THEN '{}'::text[]
+    WHEN s.status = 'canceled' THEN p_prev
+    ELSE array_remove(ARRAY[
+        CASE WHEN s.status = 'past_due' THEN 'past_due' END,
+        CASE WHEN s.status = 'awaiting_method' THEN 'needs_payment_method' END,
+        CASE WHEN s.status = 'unverified' AND s.unverified_reason = 'unconfirmed' THEN 'unverified' END]::text[], NULL)
+END
 $$;
-COMMENT ON FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) IS 'The reasons a subscription adding MRR is at risk: its status (a provider''s past due needs a payment method when its latest decline''s action says so), the card it charges expiring by its period end (on an NMI schedule, only a card it names), and its customer''s delinquency in its currency. Canceled at its period end, it keeps the reasons p_prev has from its status.';
+COMMENT ON FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) IS 'The reasons a subscription adding MRR is at risk, from its status: past_due, needs_payment_method (awaiting_method; a provider''s past due is past_due) and unverified when a read left it unconfirmed (awaiting its provider is not at risk). Canceled at its period end, it keeps p_prev.';
 
 -- The MRR writers read by key: a subscription's row, a customer's rows, the
 -- dirty rows. A session caches their plans, and one made while
@@ -6756,14 +6799,14 @@ LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enabl
 DECLARE
     v_price billing.prices;
     v_prev billing.subscription_mrr;
-    v_open billing.mrr_scheduled;
-    v_change billing.scheduled_changes;
-    v_has_open boolean;
     v_level bigint := 0;
     v_live boolean := false;
     v_ends timestamptz;
-    v_at timestamptz := p_at;
     v_risk text[];
+    v_currency text;
+    v_product uuid;
+    v_price_id uuid;
+    v_contributes boolean;
 BEGIN
     SELECT * INTO v_price FROM billing.prices WHERE merchant_id = s.merchant_id AND id = s.price_id;
     IF NOT FOUND THEN
@@ -6791,316 +6834,241 @@ BEGIN
         v_level := billing.price_mrr(v_price, s.quantity);
     ELSE
         v_ends := NULL;
-        -- A scheduled end that passed took effect at that end.
-        IF v_prev.ends_at IS NOT NULL AND v_prev.ends_at <= p_at THEN
-            v_at := v_prev.ends_at;
-        END IF;
     END IF;
     v_risk := billing.subscription_risk(s, v_level, COALESCE(v_prev.risk, '{}'));
+    v_currency := v_price.currency;
+    v_product := s.product_id;
+    v_price_id := s.price_id;
+    v_contributes := v_live;
+    -- An end that has come is history: until the subscription adds MRR again
+    -- its row keeps what it added and when that ended, which a settlement
+    -- dated before the end writes again.
+    IF NOT v_live AND v_prev.ends_at <= p_at THEN
+        v_currency := v_prev.currency;
+        v_product := v_prev.product_id;
+        v_price_id := v_prev.price_id;
+        v_level := v_prev.mrr;
+        v_ends := v_prev.ends_at;
+        v_contributes := v_prev.contributes;
+    END IF;
     IF v_prev.subscription_id IS NULL THEN
         INSERT INTO billing.subscription_mrr (merchant_id, subscription_id, customer_id, currency, product_id, price_id, mrr, contributes,
-            ends_at, next_change_at, changed_at, cause, recorded_currency, recorded_product_id, recorded_price_id, recorded_mrr,
+            ends_at, changed_at, cause, recorded_currency, recorded_product_id, recorded_price_id, recorded_mrr, recorded_ends_at,
             risk, recorded_risk, risk_changed_at)
-        VALUES (s.merchant_id, s.id, s.customer_id, v_price.currency, s.product_id, s.price_id, v_level, v_live,
-            v_ends, v_ends, v_at, p_cause, v_price.currency, s.product_id, s.price_id, 0,
-            v_risk, '{}', CASE WHEN v_risk <> '{}' THEN v_at END);
+        VALUES (s.merchant_id, s.id, s.customer_id, v_currency, v_product, v_price_id, v_level, v_contributes,
+            v_ends, p_at, p_cause, v_currency, v_product, v_price_id, 0, NULL,
+            v_risk, '{}', CASE WHEN v_risk <> '{}' THEN p_at END);
     ELSIF ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.contributes, v_prev.ends_at, v_prev.risk)
-          IS DISTINCT FROM ROW(v_price.currency, s.product_id, s.price_id, v_level, v_live, v_ends, v_risk) THEN
+          IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_contributes, v_ends, v_risk) THEN
         UPDATE billing.subscription_mrr
-           SET currency = v_price.currency, product_id = s.product_id, price_id = s.price_id, mrr = v_level, contributes = v_live,
-               ends_at = v_ends, next_change_at = v_ends, risk = v_risk,
-               risk_changed_at = CASE WHEN v_prev.risk <> v_risk THEN greatest(v_at, v_prev.risk_changed_at) ELSE v_prev.risk_changed_at END,
-               -- A change of what MRR counts is dated and explained by this one.
-               changed_at = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr) IS DISTINCT FROM ROW(v_price.currency, s.product_id, s.price_id, v_level)
-                   THEN v_at ELSE v_prev.changed_at END,
-               cause = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr) IS DISTINCT FROM ROW(v_price.currency, s.product_id, s.price_id, v_level)
-                   THEN p_cause ELSE v_prev.cause END
+           SET currency = v_currency, product_id = v_product, price_id = v_price_id, mrr = v_level, contributes = v_contributes,
+               ends_at = v_ends, risk = v_risk,
+               risk_changed_at = CASE WHEN v_prev.risk <> v_risk THEN greatest(p_at, v_prev.risk_changed_at) ELSE v_prev.risk_changed_at END,
+               -- A change of what MRR counts, or of when it ends, is dated and
+               -- explained by this one.
+               changed_at = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.ends_at)
+                   IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_ends) THEN p_at ELSE v_prev.changed_at END,
+               cause = CASE WHEN ROW(v_prev.currency, v_prev.product_id, v_prev.price_id, v_prev.mrr, v_prev.ends_at)
+                   IS DISTINCT FROM ROW(v_currency, v_product, v_price_id, v_level, v_ends) THEN p_cause ELSE v_prev.cause END
          WHERE merchant_id = s.merchant_id AND customer_id = s.customer_id AND subscription_id = s.id;
-    END IF;
-
-    SELECT * INTO v_open FROM billing.mrr_scheduled
-     WHERE merchant_id = s.merchant_id AND subscription_id = s.id AND status = 'scheduled' FOR UPDATE;
-    v_has_open := FOUND;
-    IF v_ends IS NOT NULL AND v_level > 0 THEN
-        -- Canceled with its end ahead: scheduled churn of what it adds now.
-        -- An entry is never edited: any other one is superseded by a new one.
-        IF NOT (v_has_open AND v_open.kind = 'churn'
-                AND (v_open.currency, v_open.mrr_delta, v_open.effective_at) = (v_price.currency, -v_level, v_ends)) THEN
-            IF v_has_open THEN
-                PERFORM billing.resolve_mrr_scheduled(v_open, 'superseded', p_at);
-            END IF;
-            INSERT INTO billing.mrr_scheduled (merchant_id, subscription_id, customer_id, currency, kind, mrr_delta, effective_at, cause, status, scheduled_at)
-            VALUES (s.merchant_id, s.id, s.customer_id, v_price.currency, 'churn', -v_level, v_ends, billing.mrr_cancel_cause(s.cancel_type), 'scheduled', p_at);
-        END IF;
-    ELSIF v_has_open AND v_open.kind = 'churn' THEN
-        -- It resumed, or it ended: at its end or earlier as churn, or by a
-        -- correction or an upgrade, which no churn records.
-        PERFORM billing.resolve_mrr_scheduled(v_open, CASE
-            WHEN v_level > 0 THEN 'reversed'
-            WHEN p_cause IN ('canceled', 'merchant_canceled', 'expired', 'chargeback') THEN 'effected'
-            ELSE 'superseded' END, v_at);
-        IF v_level > 0 THEN
-            PERFORM billing.schedule_mrr_change(s.merchant_id, s.id, p_at);
-        END IF;
-    ELSIF v_has_open AND v_level IS DISTINCT FROM v_prev.mrr THEN
-        -- A scheduled contraction or expansion is met when the subscription
-        -- bills its change, and overtaken by any other change.
-        SELECT * INTO v_change FROM billing.scheduled_changes WHERE merchant_id = s.merchant_id AND id = v_open.scheduled_change_id;
-        IF v_level > 0 AND s.price_id = v_change.price_id AND (v_change.quantity IS NULL OR v_change.quantity = s.quantity) THEN
-            PERFORM billing.resolve_mrr_scheduled(v_open, 'effected', p_at);
-        ELSE
-            PERFORM billing.resolve_mrr_scheduled(v_open, 'superseded', p_at);
-            PERFORM billing.schedule_mrr_change(s.merchant_id, s.id, p_at);
-        END IF;
     END IF;
 END;
 $$;
-COMMENT ON FUNCTION billing.refresh_subscription_mrr(s billing.subscriptions, p_at timestamptz, p_cause text) IS 'Recomputes one subscription''s subscription_mrr at p_at, its risk, and its scheduled churn, contraction or expansion. A changed level or risk makes the row dirty; billing.settle_mrr records it at commit.';
+COMMENT ON FUNCTION billing.refresh_subscription_mrr(s billing.subscriptions, p_at timestamptz, p_cause text) IS 'Recomputes one subscription''s subscription_mrr at p_at: its level, its end and its status reasons; once its end has come, its level and end stay until it adds MRR again. A change makes the row dirty; billing.settle_mrr records it at commit.';
 
--- The lines a customer's changes in one currency make: each changed
--- subscription's MRR before (as recorded) and after, on the side of that
--- currency.
-CREATE FUNCTION billing.pending_mrr_lines(p_merchant uuid, p_customer uuid, p_currency text)
-RETURNS TABLE(subscription_id uuid, product_id uuid, price_id uuid, mrr_before bigint, mrr_after bigint, cause text, changed_at timestamptz)
+-- The lines a customer's changes in one currency make at p_at: each changed
+-- subscription's MRR there before (as recorded) and after. A subscription
+-- that moves to another product or currency leaves one and enters the other.
+CREATE FUNCTION billing.pending_mrr_lines(p_merchant uuid, p_customer uuid, p_currency text, p_at timestamptz)
+RETURNS TABLE(subscription_id uuid, product_id uuid, price_id uuid, mrr_before bigint, mrr_after bigint, cause text)
 LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
-SELECT m.subscription_id,
-       CASE WHEN m.currency = p_currency THEN m.product_id ELSE m.recorded_product_id END,
-       CASE WHEN m.currency = p_currency THEN m.price_id ELSE m.recorded_price_id END,
-       CASE WHEN m.recorded_currency = p_currency THEN m.recorded_mrr ELSE 0 END,
-       CASE WHEN m.currency = p_currency THEN m.mrr ELSE 0 END,
-       m.cause, m.changed_at
+SELECT m.subscription_id, x.product_id, x.price_id, x.mrr_before, x.mrr_after, m.cause
   FROM billing.subscription_mrr m
+ CROSS JOIN LATERAL (SELECT
+        CASE WHEN m.recorded_currency = p_currency AND (m.recorded_ends_at IS NULL OR m.recorded_ends_at > p_at) THEN m.recorded_mrr ELSE 0 END AS was,
+        CASE WHEN m.currency = p_currency AND (m.ends_at IS NULL OR m.ends_at > p_at) THEN m.mrr ELSE 0 END AS now,
+        (m.recorded_currency, m.recorded_product_id) = (m.currency, m.product_id) AS stays) e
+ CROSS JOIN LATERAL (SELECT m.product_id, m.price_id, e.was, e.now WHERE e.stays
+                     UNION ALL SELECT m.recorded_product_id, m.recorded_price_id, e.was, 0 WHERE NOT e.stays
+                     UNION ALL SELECT m.product_id, m.price_id, 0, e.now WHERE NOT e.stays) x(product_id, price_id, mrr_before, mrr_after)
  WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
-   AND p_currency IN (m.currency, m.recorded_currency)
+   AND p_currency IN (m.currency, m.recorded_currency) AND x.mrr_before <> x.mrr_after
 $$;
 
-CREATE FUNCTION billing.settle_mrr(p_merchant uuid) RETURNS void
+-- One customer's dirty rows: a movement per currency whose MRR changed, dated
+-- at the latest change (never before a movement already recorded), with its
+-- lines; then every end still ahead written again as a scheduled movement,
+-- classified along the customer's timeline. Settlements of one customer take
+-- turns on an advisory lock, which no other writer takes.
+-- Settlements classify live changes alone: an import writes its history.
+CREATE FUNCTION billing.settle_customer_mrr(p_merchant uuid, p_customer uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
 DECLARE
-    v_pair record;
-    v_sum record;
-    v_customer billing.customer_mrr;
+    v_at timestamptz;
+    v_currency text;
+    v_end record;
     v_total bigint;
-    v_subs integer;
+    v_before bigint;
     v_after bigint;
     v_logo integer;
-    v_at timestamptz;
+    v_active integer;
+    v_first timestamptz;
     v_cause text;
     v_kind text;
-    v_first timestamptz;
     v_movement uuid;
-    v_movements uuid[] := '{}';
-    v_row record;
-    v_case billing.mrr_risk_cases;
-    v_outcome text;
-    v_closed uuid[] := '{}';
-    v_moved boolean;
-    v_buckets timestamptz[];
-    v_logos bigint[];
 BEGIN
-    FOR v_pair IN
-        SELECT DISTINCT m.customer_id, c.currency
-          FROM billing.subscription_mrr m
-          CROSS JOIN LATERAL (VALUES (m.currency), (m.recorded_currency)) c(currency)
-         WHERE m.merchant_id = p_merchant AND m.dirty
-         ORDER BY m.customer_id, c.currency
+    SELECT max(m.changed_at) INTO v_at FROM billing.subscription_mrr m
+     WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
+       AND ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at)
+           IS DISTINCT FROM ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at);
+    IF v_at IS NULL THEN
+        RETURN;
+    END IF;
+    -- Shared with the merchant's other settlements; an import's history
+    -- write holds it alone (billing.record_mrr_history).
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text || ':' || p_customer::text, 0));
+    SELECT greatest(v_at, max(v.occurred_at)) INTO v_at FROM billing.mrr_movements v
+     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND NOT v.scheduled;
+    DELETE FROM billing.mrr_movement_lines l
+     USING billing.mrr_movements v
+     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.scheduled AND v.occurred_at > v_at
+       AND l.merchant_id = p_merchant AND l.movement_id = v.id;
+    DELETE FROM billing.mrr_movements v
+     WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.scheduled AND v.occurred_at > v_at;
+    -- The customer's MRR at an instant is the sum of its movements dated by
+    -- then, whatever order they were written in: its currencies with MRR at
+    -- the change.
+    SELECT count(*) FILTER (WHERE x.mrr > 0) INTO v_active
+      FROM (SELECT sum(v.delta) AS mrr FROM billing.mrr_movements v
+             WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.occurred_at <= v_at
+             GROUP BY v.currency) x;
+    FOR v_currency IN
+        SELECT DISTINCT c.currency FROM billing.subscription_mrr m
+         CROSS JOIN LATERAL (VALUES (m.currency), (m.recorded_currency)) c(currency)
+         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.dirty
+         ORDER BY 1
     LOOP
-        -- The latest change dates the customer's movement.
-        SELECT COALESCE(sum(l.mrr_after - l.mrr_before), 0), COALESCE(sum((l.mrr_after > 0)::integer - (l.mrr_before > 0)::integer), 0), max(l.changed_at)
-          INTO v_total, v_subs, v_at
-          FROM billing.pending_mrr_lines(p_merchant, v_pair.customer_id, v_pair.currency) l;
-        IF v_total = 0 AND v_subs = 0 THEN
-            CONTINUE;
-        END IF;
-        INSERT INTO billing.customer_mrr (merchant_id, customer_id, currency, mrr, subscriptions)
-        VALUES (p_merchant, v_pair.customer_id, v_pair.currency, 0, 0)
-        ON CONFLICT (merchant_id, customer_id, currency) DO NOTHING;
-        SELECT * INTO v_customer FROM billing.customer_mrr
-         WHERE merchant_id = p_merchant AND customer_id = v_pair.customer_id AND currency = v_pair.currency FOR UPDATE;
-        v_after := v_customer.mrr + v_total;
-        v_logo := (v_after > 0)::integer - (v_customer.mrr > 0)::integer;
-        v_first := v_customer.first_active_at;
+        SELECT COALESCE(sum(l.mrr_after - l.mrr_before), 0) INTO v_total
+          FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l;
+        v_movement := NULL;
         IF v_total <> 0 THEN
+            SELECT COALESCE(sum(v.delta), 0), min(v.cohort_at) INTO v_before, v_first FROM billing.mrr_movements v
+             WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.currency = v_currency AND v.occurred_at <= v_at;
+            v_after := v_before + v_total;
+            v_logo := (v_after > 0)::integer - (v_before > 0)::integer;
             -- An upgrade explains the whole movement; otherwise its largest
             -- change does.
-            SELECT l.cause INTO v_cause FROM billing.pending_mrr_lines(p_merchant, v_pair.customer_id, v_pair.currency) l
-             WHERE l.mrr_after <> l.mrr_before ORDER BY (l.cause = 'upgrade') DESC, abs(l.mrr_after - l.mrr_before) DESC, l.subscription_id LIMIT 1;
+            SELECT p.cause INTO v_cause
+              FROM (SELECT l.subscription_id, l.cause, sum(l.mrr_after - l.mrr_before) AS net
+                      FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l
+                     GROUP BY l.subscription_id, l.cause) p
+             WHERE p.net <> 0 ORDER BY (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id LIMIT 1;
             v_kind := CASE
                 WHEN v_cause IN ('prune', 'undo') THEN 'correction'
-                WHEN v_cause = 'import' THEN CASE WHEN v_total > 0 THEN 'opening' ELSE 'correction' END
-                WHEN v_customer.mrr = 0 THEN CASE WHEN v_customer.first_active_at IS NULL THEN 'new' ELSE 'reactivation' END
+                WHEN v_before = 0 THEN CASE WHEN v_first IS NULL THEN 'new' ELSE 'reactivation' END
                 WHEN v_after = 0 THEN 'churn'
                 WHEN v_total > 0 THEN 'expansion'
                 ELSE 'contraction'
             END;
-            IF v_first IS NULL THEN
-                v_first := v_at;
-                -- An adopted subscription's cohort is when it started.
-                IF v_kind = 'opening' THEN
-                    SELECT least(v_at, min(s.started_at)) INTO v_first
-                      FROM billing.pending_mrr_lines(p_merchant, v_pair.customer_id, v_pair.currency) l
-                      JOIN billing.subscriptions s ON s.merchant_id = p_merchant AND s.id = l.subscription_id
-                     WHERE l.mrr_after > 0;
-                END IF;
-            END IF;
+            v_first := COALESCE(v_first, v_at);
+            v_active := v_active + v_logo;
             INSERT INTO billing.mrr_movements (merchant_id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
-                cohort_at, cause, voluntary, occurred_at)
-            VALUES (p_merchant, v_pair.customer_id, v_pair.currency, v_kind, v_total, v_customer.mrr, v_after, v_logo,
-                v_first, v_cause, CASE WHEN v_kind = 'churn' THEN v_cause IN ('canceled', 'merchant_canceled') END,
-                v_at)
+                customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
+            VALUES (p_merchant, p_customer, v_currency, v_kind, v_total, v_before, v_after, v_logo,
+                (v_active > 0)::integer - (v_active - v_logo > 0)::integer, v_first, v_cause,
+                CASE WHEN v_kind = 'churn' THEN v_cause IN ('canceled', 'merchant_canceled') END, v_at, false, false)
             RETURNING id INTO v_movement;
-            v_movements := array_append(v_movements, v_movement);
-            INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
-                subscriber_delta, cause)
-            SELECT p_merchant, v_movement, l.subscription_id, l.product_id, l.price_id, l.mrr_after - l.mrr_before, l.mrr_before, l.mrr_after,
-                   (l.mrr_after > 0)::integer - (l.mrr_before > 0)::integer, l.cause
-              FROM billing.pending_mrr_lines(p_merchant, v_pair.customer_id, v_pair.currency) l
-             WHERE l.mrr_after <> l.mrr_before;
         END IF;
-        UPDATE billing.customer_mrr
-           SET mrr = v_after, subscriptions = subscriptions + v_subs, first_active_at = v_first
-         WHERE merchant_id = p_merchant AND customer_id = v_pair.customer_id AND currency = v_pair.currency;
+        -- A move between products at an equal MRR is lines alone.
+        INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
+            subscriber_delta, cause, occurred_at, currency, imported)
+        SELECT p_merchant, v_movement, l.subscription_id, l.product_id, l.price_id, l.mrr_after - l.mrr_before, l.mrr_before, l.mrr_after,
+               (l.mrr_after > 0)::integer - (l.mrr_before > 0)::integer, l.cause, v_at, v_currency, false
+          FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l;
     END LOOP;
-    -- The movements by kind; a voluntary churn and a chargeback's churn also
-    -- count apart.
-    INSERT INTO billing.mrr_flows AS f (merchant_id, currency, bucket_at, measure, amount, entries, logos)
-    SELECT p_merchant, v.currency, billing.mrr_bucket(v.occurred_at), x.measure, sum(v.delta), count(*), sum(v.logo_delta)
-      FROM billing.mrr_movements v
-      CROSS JOIN LATERAL (SELECT v.kind UNION ALL SELECT 'churn_voluntary' WHERE v.voluntary
-                         UNION ALL SELECT 'churn_chargeback' WHERE v.kind = 'churn' AND v.cause = 'chargeback') x(measure)
-     WHERE v.merchant_id = p_merchant AND v.id = ANY(v_movements)
-     GROUP BY v.currency, billing.mrr_bucket(v.occurred_at), x.measure
-     ORDER BY v.currency, billing.mrr_bucket(v.occurred_at), x.measure
-    ON CONFLICT (merchant_id, currency, bucket_at, measure) DO UPDATE
-    SET amount = f.amount + EXCLUDED.amount, entries = f.entries + EXCLUDED.entries, logos = f.logos + EXCLUDED.logos;
-    INSERT INTO billing.mrr_cohort_flows AS c (merchant_id, currency, cohort_at, bucket_at, amount, logos)
-    SELECT p_merchant, v.currency, billing.mrr_bucket(v.cohort_at), billing.mrr_bucket(v.occurred_at), sum(v.delta), sum(v.logo_delta)
-      FROM billing.mrr_movements v
-     WHERE v.merchant_id = p_merchant AND v.id = ANY(v_movements)
-     GROUP BY v.currency, billing.mrr_bucket(v.cohort_at), billing.mrr_bucket(v.occurred_at)
-     ORDER BY v.currency, billing.mrr_bucket(v.cohort_at), billing.mrr_bucket(v.occurred_at)
-    ON CONFLICT (merchant_id, currency, cohort_at, bucket_at) DO UPDATE
-    SET amount = c.amount + EXCLUDED.amount, logos = c.logos + EXCLUDED.logos;
-    -- The expansion, contraction, churn and corrections of each customer's
-    -- run of MRR, by when the run began (its latest movement from none): a
-    -- period's opening base is the runs begun before it.
-    INSERT INTO billing.mrr_streak_flows AS s (merchant_id, currency, bucket_at, streak_at, measure, amount, logos)
-    SELECT p_merchant, v.currency, billing.mrr_bucket(v.occurred_at), billing.mrr_bucket(r.began_at), x.measure, sum(v.delta), sum(v.logo_delta)
-      FROM billing.mrr_movements v
-      CROSS JOIN LATERAL (SELECT max(p.occurred_at) AS began_at FROM billing.mrr_movements p
-                           WHERE p.merchant_id = v.merchant_id AND p.customer_id = v.customer_id AND p.currency = v.currency
-                             AND p.logo_delta = 1 AND (p.occurred_at, p.id) <= (v.occurred_at, v.id)) r
-      CROSS JOIN LATERAL (SELECT v.kind UNION ALL SELECT 'churn_voluntary' WHERE v.voluntary
-                         UNION ALL SELECT 'churn_chargeback' WHERE v.kind = 'churn' AND v.cause = 'chargeback') x(measure)
-     WHERE v.merchant_id = p_merchant AND v.id = ANY(v_movements) AND v.kind IN ('expansion', 'contraction', 'churn', 'correction')
-       AND r.began_at IS NOT NULL
-     GROUP BY v.currency, billing.mrr_bucket(v.occurred_at), billing.mrr_bucket(r.began_at), x.measure
-     ORDER BY v.currency, billing.mrr_bucket(v.occurred_at), billing.mrr_bucket(r.began_at), x.measure
-    ON CONFLICT (merchant_id, currency, bucket_at, streak_at, measure) DO UPDATE
-    SET amount = s.amount + EXCLUDED.amount, logos = s.logos + EXCLUDED.logos;
-    -- A customer gaining MRR in a first currency, or losing it in its last,
-    -- moves the merchant's distinct customers: its currencies with MRR before
-    -- this settlement's movements are those now less their logo changes, and
-    -- each movement counts as the running sum crosses zero. Every flow row is
-    -- written in bucket order before the one totals row.
-    SELECT array_agg(c.bucket_at ORDER BY c.bucket_at), array_agg(c.logos ORDER BY c.bucket_at)
-      INTO v_buckets, v_logos
-      FROM (SELECT billing.mrr_bucket(x.occurred_at) AS bucket_at, sum((x.n > 0)::integer - (x.n - x.logo_delta > 0)::integer)::bigint AS logos
-              FROM (SELECT v.occurred_at, v.logo_delta,
-                           a.active - sum(v.logo_delta) OVER (PARTITION BY v.customer_id)
-                                    + sum(v.logo_delta) OVER (PARTITION BY v.customer_id ORDER BY v.occurred_at, v.id) AS n
-                      FROM billing.mrr_movements v
-                      CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE cm.mrr > 0) AS active FROM billing.customer_mrr cm
-                                           WHERE cm.merchant_id = p_merchant AND cm.customer_id = v.customer_id) a
-                     WHERE v.merchant_id = p_merchant AND v.id = ANY(v_movements)) x
-             GROUP BY billing.mrr_bucket(x.occurred_at)
-            HAVING sum((x.n > 0)::integer - (x.n - x.logo_delta > 0)::integer) <> 0) c;
-    IF v_buckets IS NOT NULL THEN
-        INSERT INTO billing.mrr_customer_flows AS f (merchant_id, bucket_at, logos)
-        SELECT p_merchant, b.bucket_at, b.logos FROM unnest(v_buckets, v_logos) AS b(bucket_at, logos) ORDER BY b.bucket_at
-        ON CONFLICT (merchant_id, bucket_at) DO UPDATE SET logos = f.logos + EXCLUDED.logos;
-        -- A CHECK judges the row an INSERT proposes before ON CONFLICT
-        -- turns it into an update, so a fall is never proposed: the row is
-        -- made at zero, then moved.
-        INSERT INTO billing.mrr_customer_totals (merchant_id, customers) VALUES (p_merchant, 0)
-        ON CONFLICT (merchant_id) DO NOTHING;
-        UPDATE billing.mrr_customer_totals SET customers = customers + (SELECT sum(l) FROM unnest(v_logos) AS l)
-         WHERE merchant_id = p_merchant;
-    END IF;
-    -- Each changed subscription moves its products' MRR and subscribers, in
-    -- the bucket of its customer's movement in each currency: the latest
-    -- change of the customer's rows in that currency.
-    INSERT INTO billing.mrr_product_flows AS p (merchant_id, currency, bucket_at, product_id, amount, subscribers)
-    SELECT p_merchant, x.currency, billing.mrr_bucket(x.at), x.product_id, sum(x.amount), sum(x.subscribers)
-      FROM (SELECT x.currency, x.product_id, x.amount, x.subscribers, max(m.changed_at) OVER (PARTITION BY m.customer_id, x.currency) AS at
-              FROM billing.subscription_mrr m
-              CROSS JOIN LATERAL (VALUES (m.recorded_currency, m.recorded_product_id, -m.recorded_mrr, -(m.recorded_mrr > 0)::integer),
-                                         (m.currency, m.product_id, m.mrr, (m.mrr > 0)::integer)) x(currency, product_id, amount, subscribers)
-             WHERE m.merchant_id = p_merchant AND m.dirty) x
-     GROUP BY x.currency, billing.mrr_bucket(x.at), x.product_id
-    HAVING sum(x.amount) <> 0 OR sum(x.subscribers) <> 0
-     ORDER BY x.currency, billing.mrr_bucket(x.at), x.product_id
-    ON CONFLICT (merchant_id, currency, bucket_at, product_id) DO UPDATE
-    SET amount = p.amount + EXCLUDED.amount, subscribers = p.subscribers + EXCLUDED.subscribers;
-    -- Each product's totals, one at a time in key order, made at zero and
-    -- then moved: a CHECK would refuse a fall proposed as an INSERT.
-    FOR v_sum IN
-        SELECT x.currency, x.product_id, sum(x.amount)::bigint AS mrr, sum(x.subscribers)::bigint AS subscribers
+    -- Each end still ahead, by when it comes: churn, or contraction when
+    -- other MRR stays.
+    FOR v_end IN
+        SELECT m.currency, m.ends_at AS at, sum(m.mrr)::bigint AS level,
+               (array_agg(billing.mrr_cancel_cause(s.cancel_type) ORDER BY m.mrr DESC, m.subscription_id))[1] AS cause
           FROM billing.subscription_mrr m
-          CROSS JOIN LATERAL (VALUES (m.recorded_currency, m.recorded_product_id, -m.recorded_mrr, -(m.recorded_mrr > 0)::integer),
-                                     (m.currency, m.product_id, m.mrr, (m.mrr > 0)::integer)) x(currency, product_id, amount, subscribers)
-         WHERE m.merchant_id = p_merchant AND m.dirty
-         GROUP BY x.currency, x.product_id
-        HAVING sum(x.amount) <> 0 OR sum(x.subscribers) <> 0
-         ORDER BY x.currency, x.product_id
+          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.mrr > 0 AND m.ends_at > v_at
+         GROUP BY m.currency, m.ends_at
+         ORDER BY m.ends_at, m.currency
     LOOP
-        INSERT INTO billing.mrr_product_totals (merchant_id, currency, product_id, mrr, subscribers)
-        VALUES (p_merchant, v_sum.currency, v_sum.product_id, 0, 0)
-        ON CONFLICT (merchant_id, currency, product_id) DO NOTHING;
-        UPDATE billing.mrr_product_totals SET mrr = mrr + v_sum.mrr, subscribers = subscribers + v_sum.subscribers
-         WHERE merchant_id = p_merchant AND currency = v_sum.currency AND product_id = v_sum.product_id;
-    END LOOP;
-    -- The merchant's totals, one currency at a time.
-    FOR v_sum IN
-        SELECT x.currency, sum(x.amount)::bigint AS mrr, sum(x.subscribers)::bigint AS subscribers,
-               COALESCE((SELECT sum(v.logo_delta) FROM billing.mrr_movements v
-                          WHERE v.merchant_id = p_merchant AND v.id = ANY(v_movements) AND v.currency = x.currency), 0)::bigint AS customers
+        SELECT COALESCE(sum(v.delta), 0), min(v.cohort_at) INTO v_before, v_first FROM billing.mrr_movements v
+         WHERE v.merchant_id = p_merchant AND v.customer_id = p_customer AND v.currency = v_end.currency AND v.occurred_at < v_end.at;
+        v_after := v_before - v_end.level;
+        v_logo := -(v_after = 0)::integer;
+        v_kind := CASE WHEN v_after = 0 THEN 'churn' ELSE 'contraction' END;
+        v_active := v_active + v_logo;
+        INSERT INTO billing.mrr_movements (merchant_id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
+            customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
+        VALUES (p_merchant, p_customer, v_end.currency, v_kind, -v_end.level, v_before, v_after, v_logo,
+            (v_active > 0)::integer - (v_active - v_logo > 0)::integer, v_first, v_end.cause,
+            CASE WHEN v_kind = 'churn' THEN v_end.cause IN ('canceled', 'merchant_canceled') END, v_end.at, true, false)
+        RETURNING id INTO v_movement;
+        INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
+            subscriber_delta, cause, occurred_at, currency, imported)
+        SELECT p_merchant, v_movement, m.subscription_id, m.product_id, m.price_id, -m.mrr, m.mrr, 0, -1,
+               billing.mrr_cancel_cause(s.cancel_type), v_end.at, v_end.currency, false
           FROM billing.subscription_mrr m
-          CROSS JOIN LATERAL (VALUES (m.recorded_currency, -m.recorded_mrr, -(m.recorded_mrr > 0)::integer),
-                                     (m.currency, m.mrr, (m.mrr > 0)::integer)) x(currency, amount, subscribers)
-         WHERE m.merchant_id = p_merchant AND m.dirty
-         GROUP BY x.currency
-         ORDER BY x.currency
-    LOOP
-        CONTINUE WHEN v_sum.mrr = 0 AND v_sum.subscribers = 0 AND v_sum.customers = 0;
-        INSERT INTO billing.mrr_totals (merchant_id, currency, mrr, customers, subscribers)
-        VALUES (p_merchant, v_sum.currency, 0, 0, 0)
-        ON CONFLICT (merchant_id, currency) DO NOTHING;
-        UPDATE billing.mrr_totals
-           SET mrr = mrr + v_sum.mrr, customers = customers + v_sum.customers, subscribers = subscribers + v_sum.subscribers
-         WHERE merchant_id = p_merchant AND currency = v_sum.currency;
+          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+         WHERE m.merchant_id = p_merchant AND m.customer_id = p_customer AND m.currency = v_end.currency
+           AND m.ends_at = v_end.at AND m.mrr > 0;
     END LOOP;
-    -- At-risk MRR: a subscription whose reasons or currency changed opens,
-    -- chains or closes its case and episodes. A change of currency supersedes
-    -- the open case; one opens in the new currency.
+END;
+$$;
+COMMENT ON FUNCTION billing.settle_customer_mrr(p_merchant uuid, p_customer uuid) IS 'Records one customer''s dirty subscription_mrr rows: per currency one mrr_movements row at the latest change, classified by the customer''s MRR there, with its lines (lines alone when products moved at an equal MRR); then deletes its scheduled movements after the change and writes one per currency and end still ahead.';
+
+CREATE FUNCTION billing.settle_mrr(p_merchant uuid) RETURNS void
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
+DECLARE
+    v_customer uuid;
+    v_row record;
+    v_case billing.mrr_risk_cases;
+    v_at timestamptz;
+    v_moved boolean;
+    v_outcome text;
+BEGIN
+    FOR v_customer IN
+        SELECT DISTINCT m.customer_id FROM billing.subscription_mrr m
+         WHERE m.merchant_id = p_merchant AND m.dirty ORDER BY m.customer_id
+    LOOP
+        PERFORM billing.settle_customer_mrr(p_merchant, v_customer);
+    END LOOP;
+    -- At-risk MRR: a subscription whose reasons changed, or whose MRR, end or
+    -- currency changed while at risk, opens, chains, splits or closes its
+    -- case and episodes. Each case has an episode of reason any.
     FOR v_row IN
         SELECT m.*, s.status, s.cancel_type, s.deleted_at
           FROM billing.subscription_mrr m
           JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
          WHERE m.merchant_id = p_merchant AND m.dirty
-           AND (m.risk <> m.recorded_risk OR m.recorded_risk <> '{}' AND m.currency <> m.recorded_currency)
+           AND (m.risk <> m.recorded_risk OR m.recorded_risk <> '{}'
+                AND ROW(m.currency, m.mrr, m.ends_at) IS DISTINCT FROM ROW(m.recorded_currency, m.recorded_mrr, m.recorded_ends_at))
          ORDER BY m.subscription_id
     LOOP
         v_moved := v_row.recorded_risk <> '{}' AND v_row.currency <> v_row.recorded_currency;
-        -- Dated at the change of its reasons, else of its currency.
+        -- Dated at the change of its reasons, else of its MRR.
         v_at := CASE WHEN v_row.risk <> v_row.recorded_risk THEN v_row.risk_changed_at ELSE v_row.changed_at END;
-        v_case := NULL;
-        UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
-         WHERE merchant_id = p_merchant AND subscription_id = v_row.subscription_id AND left_at IS NULL
-           AND (v_moved OR reason <> ALL(v_row.risk));
-        IF v_row.recorded_risk <> '{}' THEN
-            SELECT * INTO v_case FROM billing.mrr_risk_cases
-             WHERE merchant_id = p_merchant AND subscription_id = v_row.subscription_id AND closed_at IS NULL;
+        -- Its case: open, or closed at an end still ahead, which a change
+        -- before that end reopens.
+        SELECT * INTO v_case FROM billing.mrr_risk_cases
+         WHERE merchant_id = p_merchant AND subscription_id = v_row.subscription_id AND (closed_at IS NULL OR closed_at > v_at)
+         ORDER BY opened_at DESC LIMIT 1;
+        IF v_case.closed_at IS NOT NULL THEN
+            UPDATE billing.mrr_risk_episodes SET left_at = NULL, mrr_at_exit = NULL
+             WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at = v_case.closed_at;
+            UPDATE billing.mrr_risk_cases SET closed_at = NULL, outcome = NULL, mrr_at_exit = NULL, voluntary = NULL
+             WHERE merchant_id = p_merchant AND id = v_case.id;
+        END IF;
+        IF v_case.id IS NOT NULL THEN
+            UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
+             WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL AND reason <> 'any'
+               AND (v_moved OR reason <> ALL(v_row.risk));
             IF v_moved OR v_row.risk = '{}' THEN
                 -- Healthy again while adding MRR is recovered; MRR that ended
                 -- churned; a prune, an upgrade or a new currency supersedes.
@@ -7108,104 +7076,67 @@ BEGIN
                     WHEN v_moved OR v_row.deleted_at IS NOT NULL OR v_row.cancel_type = 'upgrade' THEN 'superseded'
                     WHEN v_row.mrr > 0 THEN 'recovered'
                     ELSE 'churned' END;
+                UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
+                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
                 UPDATE billing.mrr_risk_cases
                    SET closed_at = greatest(v_at, opened_at), outcome = v_outcome,
                        mrr_at_exit = CASE WHEN v_outcome = 'recovered' THEN v_row.mrr ELSE v_row.recorded_mrr END,
                        voluntary = CASE WHEN v_outcome = 'churned' THEN COALESCE(v_row.cancel_type IN ('user', 'merchant'), false) END
                  WHERE merchant_id = p_merchant AND id = v_case.id;
-                v_closed := array_append(v_closed, v_case.id);
                 v_case := NULL;
+            ELSIF v_row.mrr <> v_row.recorded_mrr THEN
+                -- Its MRR changed while at risk: what stays at risk stays at
+                -- the new amount.
+                UPDATE billing.mrr_risk_episodes SET left_at = greatest(v_at, entered_at), mrr_at_exit = v_row.recorded_mrr
+                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
             END IF;
         END IF;
         IF v_row.risk <> '{}' THEN
             -- A case opens with the subscription's first reason.
             IF v_case.id IS NULL THEN
                 INSERT INTO billing.mrr_risk_cases (merchant_id, subscription_id, customer_id, currency, entry_reason, opened_at, mrr_at_entry)
-                SELECT p_merchant, v_row.subscription_id, v_row.customer_id, v_row.currency, v_row.risk[1], v_at, v_row.mrr
+                VALUES (p_merchant, v_row.subscription_id, v_row.customer_id, v_row.currency, v_row.risk[1], v_at, v_row.mrr)
                 RETURNING * INTO v_case;
             END IF;
-            INSERT INTO billing.mrr_risk_episodes (merchant_id, case_id, subscription_id, currency, reason, entered_at, mrr_at_entry, overdue_amount)
-            SELECT p_merchant, v_case.id, v_row.subscription_id, v_row.currency, r.reason, v_at, v_row.mrr,
-                   CASE WHEN r.reason = 'delinquent' THEN (SELECT d.overdue_amount FROM billing.customer_delinquency d
-                       WHERE d.merchant_id = p_merchant AND d.customer_id = v_row.customer_id AND d.currency = v_row.currency) END
-              FROM unnest(v_row.risk) AS r(reason)
-             WHERE v_moved OR r.reason <> ALL(v_row.recorded_risk);
+            INSERT INTO billing.mrr_risk_episodes (merchant_id, case_id, subscription_id, currency, reason, entered_at, mrr_at_entry)
+            SELECT p_merchant, v_case.id, v_row.subscription_id, v_row.currency, r.reason, v_at, v_row.mrr
+              FROM unnest(v_row.risk || '{any}'::text[]) AS r(reason)
+             WHERE NOT EXISTS (SELECT 1 FROM billing.mrr_risk_episodes e
+                                WHERE e.merchant_id = p_merchant AND e.subscription_id = v_row.subscription_id AND e.reason = r.reason AND e.left_at IS NULL);
+            -- Canceled at its period end, its MRR ends there at risk: the
+            -- case closes churned at the end, and a change before it reopens.
+            IF v_row.ends_at > v_at THEN
+                UPDATE billing.mrr_risk_episodes SET left_at = v_row.ends_at, mrr_at_exit = v_row.mrr
+                 WHERE merchant_id = p_merchant AND case_id = v_case.id AND left_at IS NULL;
+                UPDATE billing.mrr_risk_cases
+                   SET closed_at = v_row.ends_at, outcome = 'churned', mrr_at_exit = v_row.mrr,
+                       voluntary = COALESCE(v_row.cancel_type IN ('user', 'merchant'), false)
+                 WHERE merchant_id = p_merchant AND id = v_case.id;
+            END IF;
         END IF;
     END LOOP;
-    -- The at-risk amounts and counts per reason, any counting a subscription
-    -- once, and the closed cases by their entry reason; a change of MRR while
-    -- at risk moves the amounts too.
-    INSERT INTO billing.mrr_risk_flows AS f (merchant_id, currency, bucket_at, reason, amount, entered, left_count, recovered_mrr, recovered, churned_mrr, churned)
-    SELECT p_merchant, x.currency, billing.mrr_bucket(x.at), x.reason, sum(x.amount), sum(x.entered), sum(x.left_count),
-           sum(x.recovered_mrr), sum(x.recovered), sum(x.churned_mrr), sum(x.churned)
-      FROM (SELECT o.currency, o.reason, o.amount, o.entered, o.left_count, 0 AS recovered_mrr, 0 AS recovered, 0 AS churned_mrr, 0 AS churned,
-                   CASE WHEN m.risk <> m.recorded_risk THEN m.risk_changed_at ELSE m.changed_at END AS at
-              FROM billing.subscription_mrr m
-              CROSS JOIN LATERAL (
-                  SELECT m.recorded_currency, r.reason, -m.recorded_mrr, 0,
-                         (m.currency <> m.recorded_currency OR r.reason <> ALL(m.risk || CASE WHEN m.risk <> '{}' THEN '{any}'::text[] ELSE '{}' END))::integer
-                    FROM unnest(m.recorded_risk || CASE WHEN m.recorded_risk <> '{}' THEN '{any}'::text[] ELSE '{}' END) AS r(reason)
-                  UNION ALL
-                  SELECT m.currency, r.reason, m.mrr,
-                         (m.currency <> m.recorded_currency OR r.reason <> ALL(m.recorded_risk || CASE WHEN m.recorded_risk <> '{}' THEN '{any}'::text[] ELSE '{}' END))::integer, 0
-                    FROM unnest(m.risk || CASE WHEN m.risk <> '{}' THEN '{any}'::text[] ELSE '{}' END) AS r(reason)
-              ) o(currency, reason, amount, entered, left_count)
-             WHERE m.merchant_id = p_merchant AND m.dirty AND (m.risk <> '{}' OR m.recorded_risk <> '{}')
-            UNION ALL
-            SELECT c.currency, c.entry_reason, 0, 0, 0,
-                   CASE WHEN c.outcome = 'recovered' THEN c.mrr_at_exit ELSE 0 END, (c.outcome = 'recovered')::integer,
-                   CASE WHEN c.outcome = 'churned' THEN c.mrr_at_exit ELSE 0 END, (c.outcome = 'churned')::integer, c.closed_at
-              FROM billing.mrr_risk_cases c
-             WHERE c.merchant_id = p_merchant AND c.id = ANY(v_closed) AND c.outcome <> 'superseded') x
-     GROUP BY x.currency, billing.mrr_bucket(x.at), x.reason
-    HAVING sum(x.amount) <> 0 OR sum(x.entered) <> 0 OR sum(x.left_count) <> 0 OR sum(x.recovered) <> 0 OR sum(x.churned) <> 0
-     ORDER BY x.currency, billing.mrr_bucket(x.at), x.reason
-    ON CONFLICT (merchant_id, currency, bucket_at, reason) DO UPDATE
-    SET amount = f.amount + EXCLUDED.amount, entered = f.entered + EXCLUDED.entered, left_count = f.left_count + EXCLUDED.left_count,
-        recovered_mrr = f.recovered_mrr + EXCLUDED.recovered_mrr, recovered = f.recovered + EXCLUDED.recovered,
-        churned_mrr = f.churned_mrr + EXCLUDED.churned_mrr, churned = f.churned + EXCLUDED.churned;
-    -- The at-risk totals, in key order.
-    FOR v_sum IN
-        SELECT o.currency, o.reason, sum(o.amount)::bigint AS mrr, sum(o.subscriptions)::bigint AS subscriptions
-          FROM billing.subscription_mrr m
-          CROSS JOIN LATERAL (
-              SELECT m.recorded_currency, r.reason, -m.recorded_mrr, -1 FROM unnest(m.recorded_risk || CASE WHEN m.recorded_risk <> '{}' THEN '{any}'::text[] ELSE '{}' END) AS r(reason)
-              UNION ALL
-              SELECT m.currency, r.reason, m.mrr, 1 FROM unnest(m.risk || CASE WHEN m.risk <> '{}' THEN '{any}'::text[] ELSE '{}' END) AS r(reason)
-          ) o(currency, reason, amount, subscriptions)
-         WHERE m.merchant_id = p_merchant AND m.dirty AND (m.risk <> '{}' OR m.recorded_risk <> '{}')
-         GROUP BY o.currency, o.reason
-        HAVING sum(o.amount) <> 0 OR sum(o.subscriptions) <> 0
-         ORDER BY o.currency, o.reason
-    LOOP
-        INSERT INTO billing.mrr_risk_totals (merchant_id, currency, reason, mrr, subscriptions)
-        VALUES (p_merchant, v_sum.currency, v_sum.reason, 0, 0)
-        ON CONFLICT (merchant_id, currency, reason) DO NOTHING;
-        UPDATE billing.mrr_risk_totals
-           SET mrr = mrr + v_sum.mrr, subscriptions = subscriptions + v_sum.subscriptions
-         WHERE merchant_id = p_merchant AND currency = v_sum.currency AND reason = v_sum.reason;
-    END LOOP;
     UPDATE billing.subscription_mrr
-       SET recorded_currency = currency, recorded_product_id = product_id, recorded_price_id = price_id, recorded_mrr = mrr, recorded_risk = risk
+       SET recorded_currency = currency, recorded_product_id = product_id, recorded_price_id = price_id, recorded_mrr = mrr,
+           recorded_ends_at = ends_at, recorded_risk = risk
      WHERE merchant_id = p_merchant AND dirty;
 END;
 $$;
-COMMENT ON FUNCTION billing.settle_mrr(p_merchant uuid) IS 'Records the merchant''s dirty subscription_mrr rows: per customer and currency one mrr_movements row classified by the customer''s MRR before and after, its lines, and the rollups (with each run''s retention flows, product totals and distinct customers); then each subscription''s risk case and episodes, the at-risk flows and totals.';
+COMMENT ON FUNCTION billing.settle_mrr(p_merchant uuid) IS 'Records the merchant''s dirty subscription_mrr rows: each customer''s movements (billing.settle_customer_mrr), then each subscription''s risk case and episodes.';
 
 CREATE FUNCTION billing.subscriptions_track_mrr() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF NEW.price_id IS NULL OR TG_OP = 'UPDATE' AND ROW(OLD.status, OLD.price_id, OLD.product_id, OLD.quantity, OLD.ended_at,
-            OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type, OLD.payment_method_id)
+            OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type)
         IS NOT DISTINCT FROM ROW(NEW.status, NEW.price_id, NEW.product_id, NEW.quantity, NEW.ended_at,
-            NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type, NEW.payment_method_id) THEN
+            NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type) THEN
         RETURN NULL;
     END IF;
     IF billing.billing_restore_active(NEW.merchant_id) THEN
         RETURN NULL;
     END IF;
     PERFORM billing.refresh_subscription_mrr(NEW, NEW.updated_at, CASE
-        WHEN current_setting('openrails.mrr_cause', true) IN ('import', 'undo') THEN current_setting('openrails.mrr_cause', true)
+        WHEN current_setting('openrails.mrr_cause', true) = 'undo' THEN 'undo'
         WHEN TG_OP = 'UPDATE' AND OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN CASE WHEN NEW.deleted_at IS NULL THEN 'undo' ELSE 'prune' END
         WHEN NEW.status = 'canceled' THEN billing.mrr_cancel_cause(NEW.cancel_type)
         WHEN TG_OP = 'INSERT' THEN 'subscribed'
@@ -7219,33 +7150,8 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, payment_method_id ON billing.subscriptions
+CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr();
-
-CREATE FUNCTION billing.scheduled_changes_track_mrr() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_open billing.mrr_scheduled;
-BEGIN
-    IF NEW.status <> 'scheduled' AND (TG_OP = 'INSERT' OR OLD.status <> 'scheduled') OR billing.billing_restore_active(NEW.merchant_id) THEN
-        RETURN NULL;
-    END IF;
-    IF NEW.status = 'scheduled' THEN
-        PERFORM billing.schedule_mrr_change(NEW.merchant_id, NEW.subscription_id, NEW.created_at);
-    ELSE
-        SELECT * INTO v_open FROM billing.mrr_scheduled
-         WHERE merchant_id = NEW.merchant_id AND scheduled_change_id = NEW.id AND status = 'scheduled' FOR UPDATE;
-        IF FOUND THEN
-            PERFORM billing.resolve_mrr_scheduled(v_open, CASE WHEN NEW.status = 'applied' THEN 'effected' ELSE 'reversed' END,
-                COALESCE(NEW.applied_at, NEW.canceled_at, statement_timestamp()));
-        END IF;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER scheduled_changes_track_mrr AFTER INSERT OR UPDATE OF status ON billing.scheduled_changes
-    FOR EACH ROW EXECUTE FUNCTION billing.scheduled_changes_track_mrr();
 
 CREATE FUNCTION billing.subscriptions_track_cancellations() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -7268,228 +7174,408 @@ COMMENT ON FUNCTION billing.subscriptions_track_cancellations() IS 'Records a su
 CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions
     FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION billing.subscriptions_track_cancellations();
 
--- A change outside the subscription row appends its customer for the MRR
--- risk worker instead of touching subscription_mrr: the worker locks each
--- subscription before it re-evaluates, in the order its writers take them,
--- and passes over a customer adding no MRR.
-CREATE FUNCTION billing.queue_mrr_risk(p_merchant uuid, p_customer uuid, p_at timestamptz) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-INSERT INTO billing.mrr_risk_due (merchant_id, customer_id, changed_at) VALUES (p_merchant, p_customer, p_at)
-$$;
-
-CREATE FUNCTION billing.payment_methods_track_mrr_risk() RETURNS trigger
+-- A read that makes an unverified subscription unconfirmed changes its risk.
+CREATE FUNCTION billing.subscriptions_track_mrr_risk() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    IF ROW(OLD.card_exp_month, OLD.card_exp_year, OLD.status, OLD.replaced_by_id) IS DISTINCT FROM ROW(NEW.card_exp_month, NEW.card_exp_year, NEW.status, NEW.replaced_by_id)
-       AND NOT billing.billing_restore_active(NEW.merchant_id) THEN
-        PERFORM billing.queue_mrr_risk(NEW.merchant_id, NEW.customer_id, NEW.updated_at);
+    IF NEW.price_id IS NULL OR billing.billing_restore_active(NEW.merchant_id) THEN
+        RETURN NULL;
     END IF;
+    PERFORM billing.refresh_subscription_mrr(NEW, NEW.updated_at, 'renewed');
     RETURN NULL;
 END;
 $$;
 
-CREATE TRIGGER payment_methods_track_mrr_risk AFTER UPDATE OF card_exp_month, card_exp_year, status, replaced_by_id ON billing.payment_methods
-    FOR EACH ROW EXECUTE FUNCTION billing.payment_methods_track_mrr_risk();
+CREATE TRIGGER subscriptions_track_mrr_risk AFTER UPDATE OF unverified_reason ON billing.subscriptions
+    FOR EACH ROW WHEN (OLD.status = NEW.status AND OLD.unverified_reason IS DISTINCT FROM NEW.unverified_reason)
+    EXECUTE FUNCTION billing.subscriptions_track_mrr_risk();
 
-CREATE FUNCTION billing.money_settings_track_mrr_risk() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.default_payment_method_id IS DISTINCT FROM (CASE WHEN TG_OP = 'UPDATE' THEN OLD.default_payment_method_id END)
-       AND NOT billing.billing_restore_active(NEW.merchant_id) THEN
-        PERFORM billing.queue_mrr_risk(NEW.merchant_id, NEW.customer_id, NEW.updated_at);
-    END IF;
-    RETURN NULL;
-END;
+-- What is at risk now, from state: each subscription adding MRR at p_at,
+-- with its status reasons, card_expiring (the card it charges expires by its
+-- period end: an engine subscription's own card or its customer's default, an
+-- NMI schedule's only when the subscription names it) and delinquent (its
+-- customer, in its currency); since is when they began as far as state tells:
+-- the delinquency's or the current period's start, else when its status
+-- reasons last changed. Inlined into its callers: no SET clause.
+CREATE FUNCTION billing.mrr_risk_now(p_merchant uuid, p_at timestamptz)
+RETURNS TABLE(merchant_id uuid, subscription_id uuid, customer_id uuid, currency text, mrr bigint, reasons text[], since timestamptz)
+LANGUAGE sql STABLE AS $$
+SELECT m.merchant_id, m.subscription_id, m.customer_id, m.currency, m.mrr, r.reasons,
+       COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.entered_at), m.risk_changed_at, s.started_at)
+  FROM billing.subscription_mrr m
+  JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+  LEFT JOIN billing.money_settings ms ON ms.merchant_id = s.merchant_id AND ms.customer_id = s.customer_id AND ms.currency = m.currency
+   AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.rail IN ('nmi', 'stripe')
+  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
+   AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, ms.default_payment_method_id) END
+  LEFT JOIN billing.customer_delinquency d ON d.merchant_id = m.merchant_id AND d.customer_id = m.customer_id AND d.currency = m.currency
+   AND d.state = 'delinquent'
+ CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at AS expiring) c
+ CROSS JOIN LATERAL (SELECT m.risk || CASE WHEN c.expiring THEN '{card_expiring}'::text[] ELSE '{}'::text[] END
+                            || CASE WHEN d.customer_id IS NOT NULL THEN '{delinquent}'::text[] ELSE '{}'::text[] END AS reasons) r
+ WHERE m.merchant_id = p_merchant AND m.mrr > 0 AND (m.ends_at IS NULL OR m.ends_at > p_at) AND s.deleted_at IS NULL
+   AND r.reasons <> '{}'
 $$;
+COMMENT ON FUNCTION billing.mrr_risk_now(p_merchant uuid, p_at timestamptz) IS 'The merchant''s subscriptions whose MRR is at risk at p_at, from state: status reasons (subscription_mrr.risk), card_expiring and delinquent; since is when the state reasons began (the delinquency''s entered_at, the current period''s start for the card), else when the status reasons last changed.';
 
-CREATE TRIGGER money_settings_track_mrr_risk AFTER INSERT OR UPDATE OF default_payment_method_id ON billing.money_settings
-    FOR EACH ROW EXECUTE FUNCTION billing.money_settings_track_mrr_risk();
-
-CREATE FUNCTION billing.customer_delinquency_track_mrr_risk() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF (NEW.state = 'delinquent') IS DISTINCT FROM (TG_OP = 'UPDATE' AND OLD.state = 'delinquent')
-       AND NOT billing.billing_restore_active(NEW.merchant_id) THEN
-        PERFORM billing.queue_mrr_risk(NEW.merchant_id, NEW.customer_id, NEW.entered_at);
-    END IF;
-    RETURN NULL;
-END;
+-- The scheduled changes a renewal will bill, priced now: the target's MRR
+-- less the subscription's, from the renewal on or after the change's date.
+-- Inlined into its callers: no SET clause.
+CREATE FUNCTION billing.mrr_scheduled_changes(p_merchant uuid)
+RETURNS TABLE(subscription_id uuid, customer_id uuid, currency text, effective_at timestamptz, amount bigint)
+LANGUAGE sql STABLE AS $$
+SELECT m.subscription_id, m.customer_id, m.currency, greatest(s.current_period_ends_at, c.effective_at), x.amount
+  FROM billing.scheduled_changes c
+  JOIN billing.subscription_mrr m ON m.merchant_id = c.merchant_id AND m.subscription_id = c.subscription_id
+  JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
+  JOIN billing.prices p ON p.merchant_id = c.merchant_id AND p.id = c.price_id
+ CROSS JOIN LATERAL (SELECT billing.price_mrr(p, COALESCE(c.quantity, s.quantity)) - m.mrr AS amount) x
+ WHERE c.merchant_id = p_merchant AND c.status = 'scheduled' AND m.mrr > 0 AND m.ends_at IS NULL
+   AND p.currency = m.currency AND x.amount <> 0
 $$;
+COMMENT ON FUNCTION billing.mrr_scheduled_changes(p_merchant uuid) IS 'The merchant''s scheduled changes that move MRR, priced at the read: amount is the target price''s MRR for its seats less the subscription''s, effective at the renewal on or after the change''s date.';
 
-CREATE TRIGGER customer_delinquency_track_mrr_risk AFTER INSERT OR UPDATE OF state ON billing.customer_delinquency
-    FOR EACH ROW EXECUTE FUNCTION billing.customer_delinquency_track_mrr_risk();
-
--- A provider's decline may say its subscription needs a payment method.
-CREATE FUNCTION billing.payment_attempts_track_mrr_risk() RETURNS trigger
+-- The session's working tables of an MRR history write, dropped at commit.
+CREATE FUNCTION billing.mrr_history_tables() RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    IF NOT billing.billing_restore_active(NEW.merchant_id) THEN
-        PERFORM billing.queue_mrr_risk(NEW.merchant_id, NEW.customer_id, NEW.attempted_at);
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER payment_attempts_track_mrr_risk AFTER INSERT ON billing.payment_attempts
-    FOR EACH ROW WHEN (NEW.subscription_id IS NOT NULL AND NEW.action IS NOT NULL AND NEW.owner IN ('provider', 'nmi_schedule'))
-    EXECUTE FUNCTION billing.payment_attempts_track_mrr_risk();
-
--- openrails.mrr_due: a subscription whose end has come leaves MRR at that
--- end. The subscription is locked first, as its writers lock it.
-CREATE FUNCTION billing.effect_due_mrr(p_merchant uuid, p_subscription uuid, p_at timestamptz) RETURNS boolean
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_sub billing.subscriptions;
-    v_due timestamptz;
-BEGIN
-    SELECT * INTO v_sub FROM billing.subscriptions WHERE merchant_id = p_merchant AND id = p_subscription FOR UPDATE;
-    SELECT next_change_at INTO v_due FROM billing.subscription_mrr
-     WHERE merchant_id = p_merchant AND subscription_id = p_subscription AND next_change_at <= p_at;
-    IF NOT FOUND THEN
-        RETURN false;
-    END IF;
-    PERFORM billing.refresh_subscription_mrr(v_sub, v_due, billing.mrr_cancel_cause(v_sub.cancel_type));
-    RETURN true;
-END;
-$$;
-COMMENT ON FUNCTION billing.effect_due_mrr(p_merchant uuid, p_subscription uuid, p_at timestamptz) IS 'Takes one due subscription_mrr row (next_change_at <= p_at): its scheduled churn takes effect, dated at its end. False when nothing is due.';
-
--- The MRR risk worker: claims up to p_batch of the merchant's queued changes
--- (of p_customer alone, when named) that no other worker holds and none set
--- aside, then re-evaluates each customer's subscriptions, locked in id order,
--- dated at its latest claimed change. A change committed after the claim
--- stays queued for the next. A customer evaluated takes its changes set
--- aside too and closes their finding. Returns how many it claimed.
-CREATE FUNCTION billing.effect_due_mrr_risk(p_merchant uuid, p_batch integer, p_customer uuid) RETURNS integer
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_due record;
-    v_sub billing.subscriptions;
-    v_risk text[];
-    v_claimed integer := 0;
-BEGIN
-    FOR v_due IN
-        WITH claimed AS (
-            DELETE FROM billing.mrr_risk_due d
-             USING (SELECT q.id FROM billing.mrr_risk_due q
-                     WHERE q.merchant_id = p_merchant AND (p_customer IS NULL OR q.customer_id = p_customer)
-                       AND (q.held_until IS NULL OR q.held_until <= now())
-                     ORDER BY q.id LIMIT p_batch FOR UPDATE SKIP LOCKED) c
-             WHERE d.merchant_id = p_merchant AND d.id = c.id
-            RETURNING d.customer_id, d.changed_at, d.held_until)
-        SELECT customer_id, max(changed_at) AS changed_at, count(*)::integer AS changes, bool_or(held_until IS NOT NULL) AS held
-          FROM claimed GROUP BY customer_id ORDER BY customer_id
-    LOOP
-        v_claimed := v_claimed + v_due.changes;
-        FOR v_sub IN
-            SELECT s.* FROM billing.subscriptions s
-             WHERE s.merchant_id = p_merchant AND s.customer_id = v_due.customer_id
-               AND EXISTS (SELECT 1 FROM billing.subscription_mrr m WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id)
-             ORDER BY s.id
-               FOR UPDATE
-        LOOP
-            SELECT billing.subscription_risk(v_sub, m.mrr, m.risk) INTO v_risk FROM billing.subscription_mrr m
-             WHERE m.merchant_id = p_merchant AND m.subscription_id = v_sub.id;
-            UPDATE billing.subscription_mrr SET risk = v_risk, risk_changed_at = greatest(v_due.changed_at, risk_changed_at)
-             WHERE merchant_id = p_merchant AND subscription_id = v_sub.id AND risk <> v_risk;
-        END LOOP;
-        DELETE FROM billing.mrr_risk_due d
-         USING (SELECT q.id FROM billing.mrr_risk_due q
-                 WHERE q.merchant_id = p_merchant AND q.customer_id = v_due.customer_id AND q.held_until IS NOT NULL
-                   FOR UPDATE SKIP LOCKED) h
-         WHERE d.merchant_id = p_merchant AND d.id = h.id;
-        IF FOUND OR v_due.held THEN
-            UPDATE billing.reconciliation_findings
-               SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), notified_at = NULL, notified_severity = NULL, updated_at = now()
-             WHERE merchant_id = p_merchant AND finding_type = 'mrr.risk.evaluation_failed' AND subject_key = v_due.customer_id::text
-               AND psp_id IS NULL AND resolved_at IS NULL;
-        END IF;
-    END LOOP;
-    RETURN v_claimed;
-END;
-$$;
-COMMENT ON FUNCTION billing.effect_due_mrr_risk(p_merchant uuid, p_batch integer, p_customer uuid) IS 'Claims up to p_batch of the merchant''s mrr_risk_due rows (p_customer''s alone when named) that no other transaction holds and none set aside (FOR UPDATE SKIP LOCKED), deletes them and re-evaluates each claimed customer''s subscriptions'' risk, locking them in id order; a customer evaluated also takes its rows set aside and closes its mrr.risk.evaluation_failed finding. Returns the rows claimed.';
-
--- A restore's reporting rollups agree with what they derive from.
-CREATE FUNCTION billing.check_billing_restore_mrr(p_merchant uuid) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF p_merchant IS DISTINCT FROM billing.current_merchant_id() THEN
-        RAISE EXCEPTION 'billing restore merchant mismatch' USING ERRCODE='42501';
-    END IF;
-    IF EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE merchant_id = p_merchant AND dirty)
-       OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p_merchant AND s.price_id IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM billing.subscription_mrr m WHERE m.merchant_id = s.merchant_id AND m.subscription_id = s.id))
-       OR EXISTS (SELECT 1 FROM (SELECT customer_id, currency, mrr, subscriptions FROM billing.customer_mrr WHERE merchant_id = p_merchant) c
-           FULL JOIN (SELECT customer_id, recorded_currency AS currency, sum(recorded_mrr) AS mrr, count(*) FILTER (WHERE recorded_mrr > 0) AS subscriptions
-                        FROM billing.subscription_mrr WHERE merchant_id = p_merchant GROUP BY customer_id, recorded_currency) s
-             ON s.customer_id = c.customer_id AND s.currency = c.currency
-           WHERE COALESCE(c.mrr, 0) <> COALESCE(s.mrr, 0) OR COALESCE(c.subscriptions, 0) <> COALESCE(s.subscriptions, 0))
-       OR EXISTS (SELECT 1 FROM (SELECT customer_id, currency, mrr FROM billing.customer_mrr WHERE merchant_id = p_merchant) c
-           FULL JOIN (SELECT customer_id, currency, sum(delta) AS mrr FROM billing.mrr_movements WHERE merchant_id = p_merchant GROUP BY customer_id, currency) v
-             ON v.customer_id = c.customer_id AND v.currency = c.currency
-           WHERE COALESCE(c.mrr, 0) <> COALESCE(v.mrr, 0))
-       OR EXISTS (SELECT 1 FROM (SELECT currency, mrr, customers, subscribers FROM billing.mrr_totals WHERE merchant_id = p_merchant) t
-           FULL JOIN (SELECT currency, sum(mrr) AS mrr, count(*) FILTER (WHERE mrr > 0) AS customers, sum(subscriptions) AS subscribers
-                        FROM billing.customer_mrr WHERE merchant_id = p_merchant GROUP BY currency) c
-             ON c.currency = t.currency
-           WHERE COALESCE(t.mrr, 0) <> COALESCE(c.mrr, 0) OR COALESCE(t.customers, 0) <> COALESCE(c.customers, 0)
-              OR COALESCE(t.subscribers, 0) <> COALESCE(c.subscribers, 0))
-       -- Each recorded reason is an open episode of the subscription's open
-       -- case, and the at-risk totals are their sums.
-       OR EXISTS (SELECT 1 FROM (SELECT m.subscription_id, r.reason FROM billing.subscription_mrr m, unnest(m.recorded_risk) AS r(reason) WHERE m.merchant_id = p_merchant) m
-           FULL JOIN (SELECT subscription_id, reason FROM billing.mrr_risk_episodes WHERE merchant_id = p_merchant AND left_at IS NULL) e
-             ON e.subscription_id = m.subscription_id AND e.reason = m.reason
-           WHERE m.subscription_id IS NULL OR e.subscription_id IS NULL)
-       OR EXISTS (SELECT 1 FROM (SELECT subscription_id FROM billing.subscription_mrr WHERE merchant_id = p_merchant AND recorded_risk <> '{}') m
-           FULL JOIN (SELECT subscription_id FROM billing.mrr_risk_cases WHERE merchant_id = p_merchant AND closed_at IS NULL) c
-             ON c.subscription_id = m.subscription_id
-           WHERE m.subscription_id IS NULL OR c.subscription_id IS NULL)
-       OR EXISTS (SELECT 1 FROM (SELECT currency, reason, mrr, subscriptions FROM billing.mrr_risk_totals WHERE merchant_id = p_merchant) t
-           FULL JOIN (SELECT m.recorded_currency AS currency, r.reason, sum(m.recorded_mrr) AS mrr, count(*) AS subscriptions
-                        FROM billing.subscription_mrr m, unnest(m.recorded_risk || CASE WHEN m.recorded_risk <> '{}' THEN '{any}'::text[] ELSE '{}' END) AS r(reason)
-                       WHERE m.merchant_id = p_merchant GROUP BY m.recorded_currency, r.reason) s
-             ON s.currency = t.currency AND s.reason = t.reason
-           WHERE COALESCE(t.mrr, 0) <> COALESCE(s.mrr, 0) OR COALESCE(t.subscriptions, 0) <> COALESCE(s.subscriptions, 0))
-       -- Each product's totals are its subscriptions' recorded MRR and its
-       -- flows summed.
-       OR EXISTS (SELECT 1 FROM (SELECT currency, product_id, mrr, subscribers FROM billing.mrr_product_totals WHERE merchant_id = p_merchant) t
-           FULL JOIN (SELECT recorded_currency AS currency, recorded_product_id AS product_id, sum(recorded_mrr) AS mrr, count(*) FILTER (WHERE recorded_mrr > 0) AS subscribers
-                        FROM billing.subscription_mrr WHERE merchant_id = p_merchant AND recorded_mrr > 0 GROUP BY recorded_currency, recorded_product_id) s
-             ON s.currency = t.currency AND s.product_id = t.product_id
-           WHERE COALESCE(t.mrr, 0) <> COALESCE(s.mrr, 0) OR COALESCE(t.subscribers, 0) <> COALESCE(s.subscribers, 0))
-       OR EXISTS (SELECT 1 FROM (SELECT currency, product_id, mrr, subscribers FROM billing.mrr_product_totals WHERE merchant_id = p_merchant) t
-           FULL JOIN (SELECT currency, product_id, sum(amount) AS mrr, sum(subscribers) AS subscribers
-                        FROM billing.mrr_product_flows WHERE merchant_id = p_merchant GROUP BY currency, product_id) f
-             ON f.currency = t.currency AND f.product_id = t.product_id
-           WHERE COALESCE(t.mrr, 0) <> COALESCE(f.mrr, 0) OR COALESCE(t.subscribers, 0) <> COALESCE(f.subscribers, 0))
-       -- The distinct customers are those with MRR in any currency, and their
-       -- flows summed.
-       OR COALESCE((SELECT customers FROM billing.mrr_customer_totals WHERE merchant_id = p_merchant), 0)
-          <> (SELECT count(DISTINCT customer_id) FROM billing.customer_mrr WHERE merchant_id = p_merchant AND mrr > 0)
-       OR COALESCE((SELECT customers FROM billing.mrr_customer_totals WHERE merchant_id = p_merchant), 0)
-          <> COALESCE((SELECT sum(logos) FROM billing.mrr_customer_flows WHERE merchant_id = p_merchant), 0)
-       -- The streak flows split the flows of their kinds by run, and the
-       -- chargeback churn is the chargebacks' churn movements.
-       OR EXISTS (SELECT 1 FROM (SELECT currency, measure, sum(amount) AS amount, sum(logos) AS logos FROM billing.mrr_streak_flows
-                                  WHERE merchant_id = p_merchant GROUP BY currency, measure) s
-           FULL JOIN (SELECT currency, measure, sum(amount) AS amount, sum(logos) AS logos FROM billing.mrr_flows
-                       WHERE merchant_id = p_merchant AND measure IN ('expansion', 'contraction', 'churn', 'churn_voluntary', 'churn_chargeback', 'correction')
-                       GROUP BY currency, measure) f
-             ON f.currency = s.currency AND f.measure = s.measure
-           WHERE COALESCE(s.amount, 0) <> COALESCE(f.amount, 0) OR COALESCE(s.logos, 0) <> COALESCE(f.logos, 0))
-       OR EXISTS (SELECT 1 FROM (SELECT currency, sum(amount) AS amount FROM billing.mrr_flows
-                                  WHERE merchant_id = p_merchant AND measure = 'churn_chargeback' GROUP BY currency) f
-           FULL JOIN (SELECT currency, sum(delta) AS amount FROM billing.mrr_movements
-                       WHERE merchant_id = p_merchant AND kind = 'churn' AND cause = 'chargeback' GROUP BY currency) v
-             ON v.currency = f.currency
-           WHERE COALESCE(f.amount, 0) <> COALESCE(v.amount, 0))
-       -- A cancel decision still standing is a canceled subscription's.
-       OR EXISTS (SELECT 1 FROM billing.subscription_cancellations c
-                    JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id
-                   WHERE c.merchant_id = p_merchant AND c.reversed_at IS NULL AND s.status <> 'canceled') THEN
-        RAISE EXCEPTION 'billing restore MRR integrity mismatch' USING ERRCODE='23514';
+    IF to_regclass('pg_temp.mrr_history_input') IS NULL THEN
+        CREATE TEMP TABLE mrr_history_input (
+            merchant_id uuid NOT NULL, customer_id uuid NOT NULL, subscription_id uuid NOT NULL, cutoff timestamptz NOT NULL,
+            currency text NOT NULL, product_id uuid NOT NULL, price_id uuid NOT NULL, mrr bigint NOT NULL, ends timestamptz) ON COMMIT DROP;
+        CREATE TEMP TABLE mrr_history_lines (
+            customer_id uuid NOT NULL, at timestamptz NOT NULL, subscription_id uuid NOT NULL, currency text NOT NULL, product_id uuid NOT NULL,
+            price_id uuid NOT NULL, mrr_before bigint NOT NULL, mrr_after bigint NOT NULL, cause text NOT NULL) ON COMMIT DROP;
+        CREATE TEMP TABLE mrr_history_movements (
+            id uuid NOT NULL, customer_id uuid NOT NULL, currency text NOT NULL, at timestamptz NOT NULL, kind text NOT NULL, delta bigint NOT NULL,
+            mrr_before bigint NOT NULL, mrr_after bigint NOT NULL, logo_delta integer NOT NULL, customer_logo_delta integer NOT NULL,
+            cohort_at timestamptz NOT NULL, cause text NOT NULL, voluntary boolean) ON COMMIT DROP;
     END IF;
 END;
 $$;
-REVOKE ALL ON FUNCTION billing.check_billing_restore_mrr(p_merchant uuid) FROM PUBLIC;
+COMMENT ON FUNCTION billing.mrr_history_tables() IS 'Creates the session''s working tables of billing.write_mrr_history (pg_temp.mrr_history_input, mrr_history_lines and mrr_history_movements), dropped at commit.';
+
+-- The MRR history of the merchant's customers pg_temp.mrr_history_input
+-- names, set-based. Each subscription it names adds from its start, priced
+-- by the bills it paid (a change of price or seats dated at the bill's
+-- period), to its end when that came by its cutoff (the instant its import
+-- read) at ends, when its paid service ended; its last price is what it
+-- added then (mrr, 0 when it had ended).
+-- Lines earlier imports wrote of the customers' other subscriptions stay as
+-- written. Each customer's imported movements are written again from all of
+-- them, each classified by the customer's MRR then (the sum of its movements
+-- dated by then, live ones included) as a settlement classifies; then every
+-- end ahead of p_as_of again as a scheduled movement. Live movements stand.
+-- It takes no lock: its caller holds the merchant's MRR or its tables.
+CREATE FUNCTION billing.write_mrr_history(p_merchant uuid, p_as_of timestamptz) RETURNS void
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
+BEGIN
+    ANALYZE mrr_history_input;
+    DELETE FROM mrr_history_lines;
+    DELETE FROM mrr_history_movements;
+
+    -- The subscriptions named: their segments, each from the bill that began
+    -- it, on what it then billed.
+    INSERT INTO mrr_history_lines (customer_id, at, subscription_id, currency, product_id, price_id, mrr_before, mrr_after, cause)
+    WITH span AS (
+        SELECT i.customer_id, i.subscription_id, i.cutoff, i.currency AS cut_currency, i.product_id AS cut_product, i.price_id AS cut_price, i.mrr AS cut_mrr,
+               s.price_id AS sub_price, COALESCE(s.quantity, 1) AS sub_quantity, s.cancel_type,
+               CASE WHEN p.trial_duration_hours IS NOT NULL THEN s.started_at + make_interval(hours => p.trial_duration_hours) ELSE s.started_at END AS starts,
+               CASE WHEN i.mrr = 0 AND i.ends <= i.cutoff THEN i.ends END AS ends
+          FROM mrr_history_input i
+          JOIN billing.subscriptions s ON s.merchant_id = p_merchant AND s.id = i.subscription_id
+          JOIN billing.prices p ON p.merchant_id = p_merchant AND p.id = s.price_id
+         WHERE i.merchant_id = p_merchant
+    ),
+    paid AS (
+        -- Added MRR at its cutoff, or ended by then after it began.
+        SELECT sp.*, CASE WHEN sp.cut_mrr > 0 THEN least(sp.starts, sp.cutoff) ELSE sp.starts END AS since
+          FROM span sp
+         WHERE sp.cut_mrr > 0 OR sp.ends > sp.starts
+    ),
+    bills AS (
+        SELECT pd.subscription_id, inv.period_starts_at AS at, l.price_id, COALESCE(l.quantity, 1) AS quantity,
+               row_number() OVER (PARTITION BY pd.subscription_id ORDER BY inv.period_starts_at, inv.id) AS n
+          FROM paid pd
+          JOIN billing.invoices inv ON inv.merchant_id = p_merchant AND inv.subscription_id = pd.subscription_id AND inv.origin = 'subscription'
+           AND inv.status = 'complete' AND inv.period_starts_at <= pd.cutoff AND (pd.ends IS NULL OR inv.period_starts_at < pd.ends)
+         CROSS JOIN LATERAL (SELECT l.price_id, l.quantity FROM billing.invoice_lines l
+                              WHERE l.merchant_id = p_merchant AND l.invoice_id = inv.id AND l.price_id IS NOT NULL
+                              ORDER BY l.position LIMIT 1) l
+    ),
+    terms AS (
+        SELECT b.*, lag(b.price_id) OVER w AS prev_price, lag(b.quantity) OVER w AS prev_quantity
+          FROM bills b WINDOW w AS (PARTITION BY b.subscription_id ORDER BY b.n)
+    ),
+    segment AS (
+        -- From its start on its first bill's terms (its own without one),
+        -- then at each bill that changed them.
+        SELECT pd.subscription_id, pd.since AS at, 0 AS ord, COALESCE(t.price_id, pd.sub_price) AS price_id, COALESCE(t.quantity, pd.sub_quantity) AS quantity
+          FROM paid pd LEFT JOIN terms t ON t.subscription_id = pd.subscription_id AND t.n = 1
+        UNION ALL
+        SELECT t.subscription_id, greatest(t.at, pd.since), t.n, t.price_id, t.quantity
+          FROM terms t JOIN paid pd ON pd.subscription_id = t.subscription_id
+         WHERE t.n > 1 AND (t.price_id, t.quantity) IS DISTINCT FROM (t.prev_price, t.prev_quantity)
+    ),
+    valued AS (
+        -- What each segment added; the last, of one that added MRR at its
+        -- cutoff, is what it added then.
+        SELECT pd.customer_id, g.subscription_id, g.at, g.ord,
+               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_currency ELSE pr.currency END AS currency,
+               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_product ELSE pr.product_id END AS product_id,
+               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_price ELSE g.price_id END AS price_id,
+               CASE WHEN g.last AND pd.cut_mrr > 0 THEN pd.cut_mrr ELSE billing.price_mrr(pr, g.quantity) END AS mrr,
+               g.price_id AS billed_price
+          FROM (SELECT g.*, row_number() OVER (PARTITION BY g.subscription_id ORDER BY g.at DESC, g.ord DESC) = 1 AS last FROM segment g) g
+          JOIN paid pd ON pd.subscription_id = g.subscription_id
+          JOIN billing.prices pr ON pr.merchant_id = p_merchant AND pr.id = g.price_id
+    ),
+    step AS (
+        SELECT v.*, lag(v.currency) OVER w AS prev_currency, lag(v.product_id) OVER w AS prev_product, lag(v.price_id) OVER w AS prev_price,
+               lag(v.billed_price) OVER w AS prev_billed, lag(v.mrr) OVER w AS prev_mrr, row_number() OVER w AS n,
+               count(*) OVER (PARTITION BY v.subscription_id) AS steps
+          FROM valued v WINDOW w AS (PARTITION BY v.subscription_id ORDER BY v.at, v.ord)
+    ),
+    lines AS (
+        -- Entering, changing, or leaving one product and entering another.
+        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, 0::bigint AS mrr_before, s.mrr AS mrr_after, 'subscribed' AS cause
+          FROM step s WHERE s.n = 1
+        UNION ALL
+        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, s.prev_mrr, s.mrr,
+               CASE WHEN s.billed_price IS DISTINCT FROM s.prev_billed THEN 'price_change' ELSE 'seat_change' END
+          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) = (s.prev_currency, s.prev_product)
+        UNION ALL
+        SELECT s.customer_id, s.at, s.subscription_id, s.prev_currency, s.prev_product, s.prev_price, s.prev_mrr, 0, 'price_change'
+          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) IS DISTINCT FROM (s.prev_currency, s.prev_product)
+        UNION ALL
+        SELECT s.customer_id, s.at, s.subscription_id, s.currency, s.product_id, s.price_id, 0, s.mrr, 'price_change'
+          FROM step s WHERE s.n > 1 AND (s.currency, s.product_id) IS DISTINCT FROM (s.prev_currency, s.prev_product)
+        UNION ALL
+        -- Its end, from what its last segment added.
+        SELECT s.customer_id, pd.ends, s.subscription_id, s.currency, s.product_id, s.price_id, s.mrr, 0, billing.mrr_cancel_cause(pd.cancel_type)
+          FROM step s JOIN paid pd ON pd.subscription_id = s.subscription_id
+         WHERE pd.ends IS NOT NULL AND s.n = s.steps
+    )
+    SELECT l.customer_id, l.at, l.subscription_id, l.currency, l.product_id, l.price_id, l.mrr_before, l.mrr_after, l.cause
+      FROM lines l WHERE l.mrr_before <> l.mrr_after;
+
+    -- What earlier imports wrote of the customers' other subscriptions.
+    INSERT INTO mrr_history_lines (customer_id, at, subscription_id, currency, product_id, price_id, mrr_before, mrr_after, cause)
+    SELECT s.customer_id, l.occurred_at, l.subscription_id, l.currency, l.product_id, l.price_id, l.mrr_before, l.mrr_after, l.cause
+      FROM billing.subscriptions s
+      JOIN billing.mrr_movement_lines l ON l.merchant_id = p_merchant AND l.subscription_id = s.id AND l.imported
+     WHERE s.merchant_id = p_merchant AND s.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+       AND NOT EXISTS (SELECT 1 FROM mrr_history_input i WHERE i.merchant_id = p_merchant AND i.subscription_id = s.id);
+    ANALYZE mrr_history_lines;
+
+    -- The customers' imported movements, and their ends ahead, go.
+    PERFORM set_config('openrails.mrr_history_merchant', p_merchant::text, true);
+    DELETE FROM billing.mrr_movement_lines l
+     USING billing.mrr_movements v
+     WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+       AND (v.imported AND NOT v.scheduled OR v.scheduled AND v.occurred_at > p_as_of)
+       AND l.merchant_id = p_merchant AND l.movement_id = v.id;
+    DELETE FROM billing.mrr_movement_lines l
+     USING billing.subscriptions s
+     WHERE s.merchant_id = p_merchant AND s.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+       AND l.merchant_id = p_merchant AND l.subscription_id = s.id AND l.movement_id IS NULL AND l.imported;
+    DELETE FROM billing.mrr_movements v
+     WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+       AND (v.imported AND NOT v.scheduled OR v.scheduled AND v.occurred_at > p_as_of);
+    PERFORM set_config('openrails.mrr_history_merchant', '', true);
+
+    -- Per customer, instant and currency whose MRR changed, a movement
+    -- classified by the customer's MRR then: its movements that stand dated
+    -- by then and its history before. Counted across its currencies, the
+    -- ones with MRR give its logo.
+    INSERT INTO mrr_history_movements (id, customer_id, currency, at, kind, delta, mrr_before, mrr_after, logo_delta, customer_logo_delta, cohort_at, cause, voluntary)
+    WITH history AS (
+        SELECT h.customer_id, h.currency, h.at, sum(h.mrr_after - h.mrr_before)::bigint AS delta
+          FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at
+    ),
+    stand AS (
+        SELECT v.customer_id, v.currency, v.occurred_at AS at, sum(v.delta)::bigint AS delta, min(v.cohort_at) AS first
+          FROM billing.mrr_movements v
+         WHERE v.merchant_id = p_merchant AND v.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+         GROUP BY v.customer_id, v.currency, v.occurred_at
+    ),
+    events AS (
+        SELECT s.customer_id, s.currency, s.at, 0 AS ord, s.delta, s.first FROM stand s
+        UNION ALL
+        SELECT h.customer_id, h.currency, h.at, 1, h.delta, h.at FROM history h WHERE h.delta <> 0
+    ),
+    level AS (
+        SELECT e.*, COALESCE(sum(e.delta) OVER earlier, 0)::bigint AS before, min(e.first) OVER earlier AS prior_first
+          FROM events e
+        WINDOW earlier AS (PARTITION BY e.customer_id, e.currency ORDER BY e.at, e.ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+    ),
+    logo AS (
+        SELECT l.*, l.before + l.delta AS after, (l.before + l.delta > 0)::integer - (l.before > 0)::integer AS logo
+          FROM level l
+    ),
+    active AS (
+        SELECT g.*, sum(g.logo) OVER (PARTITION BY g.customer_id ORDER BY g.at, g.ord, g.currency ROWS UNBOUNDED PRECEDING) AS active,
+               CASE WHEN g.before = 0 THEN CASE WHEN g.prior_first IS NULL THEN 'new' ELSE 'reactivation' END
+                    WHEN g.after = 0 THEN 'churn'
+                    WHEN g.delta > 0 THEN 'expansion'
+                    ELSE 'contraction' END AS kind
+          FROM logo g
+    ),
+    cause AS (
+        -- An upgrade explains the whole movement; otherwise its largest
+        -- change does.
+        SELECT DISTINCT ON (p.customer_id, p.currency, p.at) p.customer_id, p.currency, p.at, p.cause
+          FROM (SELECT h.customer_id, h.currency, h.at, h.subscription_id, h.cause, sum(h.mrr_after - h.mrr_before) AS net
+                  FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at, h.subscription_id, h.cause) p
+         WHERE p.net <> 0
+         ORDER BY p.customer_id, p.currency, p.at, (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id
+    )
+    SELECT uuidv7(), a.customer_id, a.currency, a.at, a.kind, a.delta, a.before, a.after, a.logo,
+           (a.active > 0)::integer - (a.active - a.logo > 0)::integer, COALESCE(a.prior_first, a.at), c.cause,
+           CASE WHEN a.kind = 'churn' THEN c.cause IN ('canceled', 'merchant_canceled') END
+      FROM active a
+      JOIN cause c ON c.customer_id = a.customer_id AND c.currency = a.currency AND c.at = a.at
+     WHERE a.ord = 1
+     ORDER BY a.at, a.customer_id, a.currency;
+    INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
+        customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
+    SELECT p_merchant, m.id, m.customer_id, m.currency, m.kind, m.delta, m.mrr_before, m.mrr_after, m.logo_delta,
+           m.customer_logo_delta, m.cohort_at, m.cause, m.voluntary, m.at, false, true
+      FROM mrr_history_movements m ORDER BY m.id;
+    -- A move between products at an equal MRR is lines alone.
+    INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
+        subscriber_delta, cause, occurred_at, currency, imported)
+    SELECT p_merchant, m.id, h.subscription_id, h.product_id, h.price_id, h.mrr_after - h.mrr_before, h.mrr_before, h.mrr_after,
+           (h.mrr_after > 0)::integer - (h.mrr_before > 0)::integer, h.cause, h.at, h.currency, true
+      FROM mrr_history_lines h
+      LEFT JOIN mrr_history_movements m ON m.customer_id = h.customer_id AND m.currency = h.currency AND m.at = h.at
+     ORDER BY h.at, h.customer_id, h.currency, h.subscription_id;
+
+    -- Each end ahead of p_as_of, by when it comes: churn, or contraction when
+    -- other MRR stays.
+    DELETE FROM mrr_history_movements;
+    INSERT INTO mrr_history_movements (id, customer_id, currency, at, kind, delta, mrr_before, mrr_after, logo_delta, customer_logo_delta, cohort_at, cause, voluntary)
+    WITH ends AS (
+        SELECT m.customer_id, m.currency, m.ends_at AS at, sum(m.mrr)::bigint AS level,
+               (array_agg(billing.mrr_cancel_cause(s.cancel_type) ORDER BY m.mrr DESC, m.subscription_id))[1] AS cause
+          FROM billing.subscription_mrr m
+          JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+         WHERE m.merchant_id = p_merchant AND m.customer_id IN (SELECT i.customer_id FROM mrr_history_input i WHERE i.merchant_id = p_merchant)
+           AND m.mrr > 0 AND m.ends_at > p_as_of
+         GROUP BY m.customer_id, m.currency, m.ends_at
+    ),
+    placed AS (
+        -- The MRR before: its movements dated before the end, less the ends
+        -- ahead of it.
+        SELECT e.*, (x.mrr - COALESCE(sum(e.level) OVER earlier, 0))::bigint AS before, x.first
+          FROM ends e
+         CROSS JOIN LATERAL (SELECT COALESCE(sum(v.delta), 0) AS mrr, min(v.cohort_at) AS first FROM billing.mrr_movements v
+                              WHERE v.merchant_id = p_merchant AND v.customer_id = e.customer_id AND v.currency = e.currency AND v.occurred_at < e.at) x
+        WINDOW earlier AS (PARTITION BY e.customer_id, e.currency ORDER BY e.at ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+    ),
+    logo AS (
+        SELECT p.*, p.before - p.level AS after, -(p.before - p.level = 0)::integer AS logo
+          FROM placed p
+    ),
+    active AS (
+        SELECT g.*, n.active + sum(g.logo) OVER (PARTITION BY g.customer_id ORDER BY g.at, g.currency ROWS UNBOUNDED PRECEDING) AS active
+          FROM logo g
+         CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE x.mrr > 0) AS active
+                               FROM (SELECT sum(v.delta) AS mrr FROM billing.mrr_movements v
+                                      WHERE v.merchant_id = p_merchant AND v.customer_id = g.customer_id AND v.occurred_at <= p_as_of
+                                      GROUP BY v.currency) x) n
+    )
+    SELECT uuidv7(), a.customer_id, a.currency, a.at, CASE WHEN a.after = 0 THEN 'churn' ELSE 'contraction' END, -a.level, a.before, a.after, a.logo,
+           (a.active > 0)::integer - (a.active - a.logo > 0)::integer, a.first, a.cause,
+           CASE WHEN a.after = 0 THEN a.cause IN ('canceled', 'merchant_canceled') END
+      FROM active a
+     ORDER BY a.at, a.customer_id, a.currency;
+    INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,
+        customer_logo_delta, cohort_at, cause, voluntary, occurred_at, scheduled, imported)
+    SELECT p_merchant, m.id, m.customer_id, m.currency, m.kind, m.delta, m.mrr_before, m.mrr_after, m.logo_delta,
+           m.customer_logo_delta, m.cohort_at, m.cause, m.voluntary, m.at, true, false
+      FROM mrr_history_movements m ORDER BY m.id;
+    INSERT INTO billing.mrr_movement_lines (merchant_id, movement_id, subscription_id, product_id, price_id, delta, mrr_before, mrr_after,
+        subscriber_delta, cause, occurred_at, currency, imported)
+    SELECT p_merchant, m.id, r.subscription_id, r.product_id, r.price_id, -r.mrr, r.mrr, 0, -1,
+           billing.mrr_cancel_cause(s.cancel_type), m.at, m.currency, false
+      FROM mrr_history_movements m
+      JOIN billing.subscription_mrr r ON r.merchant_id = p_merchant AND r.customer_id = m.customer_id AND r.currency = m.currency
+       AND r.ends_at = m.at AND r.mrr > 0
+      JOIN billing.subscriptions s ON s.merchant_id = p_merchant AND s.id = r.subscription_id
+     ORDER BY m.id, r.subscription_id;
+    DELETE FROM mrr_history_movements;
+    DELETE FROM mrr_history_lines;
+END;
+$$;
+COMMENT ON FUNCTION billing.write_mrr_history(p_merchant uuid, p_as_of timestamptz) IS 'Writes the imported MRR history of the merchant''s customers pg_temp.mrr_history_input names, set-based: their subscriptions from their start, priced by their bills, to their end or what they added at their import, beside the lines earlier imports wrote; each movement classified by the customer''s MRR then, live movements included; then their ends ahead of p_as_of as scheduled movements. Takes no lock.';
+
+-- The import's entry: the subscriptions it landed, at its evidence instant,
+-- the ended ones (p_ended) to when their paid service ended (p_ends). Each
+-- adds what its subscription_mrr row holds then; one an earlier import
+-- already wrote keeps its history. Their rows are then recorded: the commit
+-- settles nothing of them. One lock for the merchant, whatever the book's
+-- size: an import writes its MRR alone, and settlements wait for it.
+CREATE FUNCTION billing.record_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_ended uuid[], p_ends timestamptz[], p_as_of timestamptz) RETURNS void
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
+    PERFORM billing.mrr_history_tables();
+    DELETE FROM mrr_history_input;
+    INSERT INTO mrr_history_input (merchant_id, customer_id, subscription_id, cutoff, currency, product_id, price_id, mrr, ends)
+    SELECT m.merchant_id, m.customer_id, m.subscription_id, p_as_of, m.currency, m.product_id, m.price_id,
+           CASE WHEN m.ends_at IS NULL OR m.ends_at > p_as_of THEN m.mrr ELSE 0 END, e.ends
+      FROM billing.subscription_mrr m
+      LEFT JOIN unnest(p_ended, p_ends) AS e(subscription_id, ends) ON e.subscription_id = m.subscription_id
+     WHERE m.merchant_id = p_merchant AND m.subscription_id = ANY(p_subscriptions)
+       AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines l WHERE l.merchant_id = p_merchant AND l.subscription_id = m.subscription_id AND l.imported);
+    PERFORM billing.write_mrr_history(p_merchant, p_as_of);
+    UPDATE billing.subscription_mrr m
+       SET recorded_currency = m.currency, recorded_product_id = m.product_id, recorded_price_id = m.price_id,
+           recorded_mrr = m.mrr, recorded_ends_at = m.ends_at
+      FROM mrr_history_input i
+     WHERE m.merchant_id = p_merchant AND m.customer_id = i.customer_id AND m.subscription_id = i.subscription_id
+       AND ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at)
+           IS DISTINCT FROM ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at);
+    DELETE FROM mrr_history_input;
+END;
+$$;
+COMMENT ON FUNCTION billing.record_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_ended uuid[], p_ends timestamptz[], p_as_of timestamptz) IS 'Records the MRR history of the subscriptions an import landed, as of its evidence instant p_as_of, the ended ones (p_ended) to when their paid service ended (p_ends), under one lock for the merchant: their customers'' history written again (billing.write_mrr_history), then the subscriptions'' rows recorded so the commit settles nothing of them. A subscription an earlier import wrote keeps its history.';
+
+-- A subscription whose start or price became known writes its MRR history
+-- again from its start.
+CREATE FUNCTION billing.restate_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_as_of timestamptz) RETURNS void
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('openrails.mrr:' || p_merchant::text, 0));
+    PERFORM billing.mrr_history_tables();
+    DELETE FROM mrr_history_input;
+    -- Its history runs to its first live change, at what it added then;
+    -- without one, to p_as_of, at what it adds now.
+    INSERT INTO mrr_history_input (merchant_id, customer_id, subscription_id, cutoff, currency, product_id, price_id, mrr, ends)
+    SELECT m.merchant_id, m.customer_id, m.subscription_id, COALESCE(l.occurred_at, p_as_of),
+           COALESCE(l.currency, m.currency), COALESCE(l.product_id, m.product_id), COALESCE(l.price_id, m.price_id),
+           CASE WHEN l.subscription_id IS NOT NULL THEN l.mrr_before WHEN m.ends_at IS NULL OR m.ends_at > p_as_of THEN m.mrr ELSE 0 END,
+           CASE WHEN s.status = 'canceled' THEN s.ended_at END
+      FROM billing.subscription_mrr m
+      JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
+      LEFT JOIN LATERAL (
+          SELECT x.subscription_id, x.occurred_at, x.currency, x.product_id, x.price_id, x.mrr_before
+            FROM billing.mrr_movement_lines x
+           WHERE x.merchant_id = p_merchant AND x.subscription_id = m.subscription_id AND NOT x.imported
+             AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements v WHERE v.merchant_id = p_merchant AND v.id = x.movement_id AND v.scheduled)
+           ORDER BY x.occurred_at, (x.mrr_before > 0) DESC, x.id
+           LIMIT 1) l ON true
+     WHERE m.merchant_id = p_merchant AND m.subscription_id = ANY(p_subscriptions);
+    PERFORM billing.write_mrr_history(p_merchant, p_as_of);
+    UPDATE billing.subscription_mrr m
+       SET recorded_currency = m.currency, recorded_product_id = m.product_id, recorded_price_id = m.price_id,
+           recorded_mrr = m.mrr, recorded_ends_at = m.ends_at
+      FROM mrr_history_input i
+     WHERE m.merchant_id = p_merchant AND m.customer_id = i.customer_id AND m.subscription_id = i.subscription_id
+       AND ROW(m.recorded_currency, m.recorded_product_id, m.recorded_price_id, m.recorded_mrr, m.recorded_ends_at)
+           IS DISTINCT FROM ROW(m.currency, m.product_id, m.price_id, m.mrr, m.ends_at);
+    DELETE FROM mrr_history_input;
+END;
+$$;
+COMMENT ON FUNCTION billing.restate_mrr_history(p_merchant uuid, p_subscriptions uuid[], p_as_of timestamptz) IS 'Writes the MRR history of subscriptions whose start or price became known again from their start, under the merchant''s MRR lock: each to its first live change at what it added then, else to p_as_of at what it adds now (billing.write_mrr_history); their rows are then recorded, so the commit settles nothing of them. Live movements stand.';

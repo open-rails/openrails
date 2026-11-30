@@ -2,6 +2,8 @@ import type { AdminClient } from "./client"
 import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
+  AccessReport,
+  AccessReportLine,
   AdminAccess,
   AlertWebhook,
   Allowance,
@@ -145,6 +147,12 @@ export const CYCLE_FILTERS = [
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
+// AccessReportLineFilter narrows an access report's lines.
+export interface AccessReportLineFilter {
+  verdict?: AccessReportLine["verdict"]
+  psp_id?: string
+}
+
 export function filtersFrom<K extends string>(
   params: URLSearchParams,
   keys: readonly K[]
@@ -640,6 +648,36 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
+  // --- Access report ---
+
+  // startAccessReport replaces the merchant's access report with a new one,
+  // read in the background. It changes nothing: its ends and access changes
+  // are proposals the pending actions approve.
+  const startAccessReport = () =>
+    api<AccessReport>("/merchant/access-report", { method: "POST" })
+
+  const getAccessReport = (signal?: AbortSignal) =>
+    api<AccessReport>("/merchant/access-report", { signal })
+
+  const listAccessReportLines = (
+    filter: AccessReportLineFilter,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<AccessReportLine>>("/merchant/access-report/lines", {
+      query: { ...filter, ...page },
+      signal,
+    })
+
+  // listVerificationProposals is the open proposals a by-id read of a record
+  // OpenRails was uncertain of raised: an access report's ends and access
+  // changes, an imported end's schedule delete.
+  const listVerificationProposals = (cursor?: string, signal?: AbortSignal) =>
+    api<ListPage<Finding>>("/merchant/proposals", {
+      query: { source: "verification", limit: 100, cursor },
+      signal,
+    })
+
   // --- Settings ---
 
   const getMerchantConfiguration = (signal?: AbortSignal) =>
@@ -796,6 +834,10 @@ export function createEndpoints(client: AdminClient) {
     getForecast,
     listPendingActions,
     decidePendingActions,
+    startAccessReport,
+    getAccessReport,
+    listAccessReportLines,
+    listVerificationProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,

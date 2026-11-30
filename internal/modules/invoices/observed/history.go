@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -56,6 +58,13 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{Bill: &bill}, nil
 	} else if !db.IsNotFound(err) {
 		return History{}, err
+	}
+	if sub.PriceID == uuid.Nil {
+		if sub.Status.Live() {
+			// A live one's renewal is the provider's to state (ScheduleBill).
+			return History{}, nil
+		}
+		return History{}, ErrPriceUnknown
 	}
 	at := receipt.OccurredAt.UTC().Truncate(time.Microsecond)
 	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})

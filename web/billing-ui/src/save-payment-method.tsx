@@ -26,7 +26,7 @@ import {
   type TokenizedCardData,
 } from "./tokenized-card-form"
 import { cn } from "cn"
-import { useScopeProps } from "./scope-context"
+import { useScopeProps } from "./scope-props"
 
 export interface SavePaymentMethodProps {
   /** The PSP to save the card with, from OpenRails's payment config. */

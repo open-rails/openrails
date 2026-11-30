@@ -544,7 +544,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeBillingArchivePlatformCards, 409, invalid, "The merchant holds cards in the platform vault; export or remove them first."},
 	{CodeBillingArchiveIntegrity, 422, invalid, "The billing archive failed integrity validation."},
 
-	// Customer links (openrails.dev).
+	// Customer links (openrails.app).
 }
 
 var errorCodeIndex = func() map[ErrorCode]ErrorCodeInfo {

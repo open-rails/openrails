@@ -116,6 +116,7 @@ export function createMutations(
     resolveFinding,
     clearDestructiveHold,
     decidePendingActions,
+    startAccessReport,
     resumeSubscription,
     revokeProductAccess,
     updateCustomer,
@@ -204,6 +205,7 @@ export function createMutations(
           ),
       })
     },
+    // A resolved finding leaves the findings and the bell.
     resolveFinding: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       const opsKey = keys.ops()
@@ -218,7 +220,12 @@ export function createMutations(
           outcome: "approve" | "ignore"
           notes: string
         }) => resolveFinding(id, outcome, notes),
-        onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
+        onSuccess: () =>
+          Promise.all(
+            [opsKey, keys.notifications()].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey })
+            )
+          ),
       })
     },
     clearDestructiveHold: (queryClient: QueryClient) => {
@@ -230,13 +237,26 @@ export function createMutations(
         onSuccess: invalidateTreeOnSuccess(queryClient, opsKey),
       })
     },
-    // A decision changes the forecast and the queue; a count that moved
-    // reloads them so the person sees the set as it is now.
+    // A new report replaces the last one; its page reads it while it runs.
+    startAccessReport: (queryClient: QueryClient) => {
+      const opsKey = merchantQueryKeys().ops()
+      return mutationOptions({
+        mutationKey: [...opsKey, "access-report", "start"],
+        mutationFn: () => startAccessReport(),
+        onSuccess: () =>
+          queryClient.invalidateQueries({
+            queryKey: [...opsKey, "access-report"],
+          }),
+      })
+    },
+    // A decision changes the forecast, the queue, its proposals and the
+    // access report's; a count that moved reloads them so the person sees
+    // the set as it is now.
     decidePendingActions: (queryClient: QueryClient) => {
       const opsKey = merchantQueryKeys().ops()
       const reload = () =>
         Promise.all(
-          ["forecast", "pending-actions"].map((name) =>
+          ["forecast", "pending-actions", "access-report"].map((name) =>
             queryClient.invalidateQueries({ queryKey: [...opsKey, name] })
           )
         )

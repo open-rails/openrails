@@ -201,8 +201,8 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// off: it waits unverified, still on its card.
 		asOf := sub.CurrentPeriodStartsAt.Add(time.Hour)
 		_, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: sub.CustomerID}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "known-nmi-membership", Customer: sub.CustomerID, Price: sub.PriceID, Rail: "nmi", RailSubscriptionID: *sub.RailSubscriptionID,
-				StartedAt: *sub.CurrentPeriodStartsAt, PaidThrough: sub.CurrentPeriodEndsAt, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Minute)}}}})
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "known-nmi-membership", Customer: sub.CustomerID, Price: *sub.PriceID, Rail: "nmi", RailSubscriptionID: *sub.RailSubscriptionID,
+				StartedAt: *sub.CurrentPeriodStartsAt, PaidThrough: sub.CurrentPeriodEndsAt, End: declaredEnd("user_canceled", sub.CurrentPeriodEndsAt, asOf.Add(-time.Minute), false)}}})
 		require.NoError(t, err)
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)

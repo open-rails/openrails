@@ -69,9 +69,9 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	snap := &RemoteSnapshot{
 		Provider:  ProviderNMI,
 		FetchedAt: now,
-		// Per-subscription scope: the v5 GET's E_NOT_FOUND or tombstone IS
-		// authoritative absence at NMI (canceled records are deleted), so this
-		// one-row roster is exhaustive FOR THIS SUBJECT.
+		// Per-subscription scope: the v5 GET's tombstone IS authoritative
+		// absence at NMI (canceled records are deleted), so this one-row
+		// roster is exhaustive FOR THIS SUBJECT; its E_NOT_FOUND is not.
 		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
 		Capabilities: Capabilities{Subscriptions: true, Transactions: subj.PeriodEnd != nil},
 	}
@@ -100,6 +100,10 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	liveness, err := p.Client.GetRecurringLiveness(ctx, subj.RailSubscriptionID)
 	if err != nil {
 		return nil, err
+	}
+	if !liveness.Found && !liveness.Deleted {
+		// NMI never held it under this key: no evidence of its state.
+		snap.Coverage.SubscriptionsExhaustive, snap.Capabilities.Subscriptions = false, false
 	}
 	if liveness.Found {
 		sub := RemoteSubscription{RailSubscriptionID: subj.RailSubscriptionID, Status: SubscriptionStatusUnknown}

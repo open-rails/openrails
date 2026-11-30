@@ -16,6 +16,8 @@ import type {
 export type Direction = "up_is_good" | "down_is_good" | "neutral"
 
 export interface Registry {
+  // loaded: the schema has been read; until then nothing is known of any measure.
+  loaded: boolean
   measures: MetricsMeasure[]
   measure: (name: string) => MetricsMeasure | undefined
   // direction is which way a change of the measure is good news.
@@ -40,6 +42,7 @@ export function registry(schema?: MetricsSchema): Registry {
     return (first ?? []).filter((d) => rest.every((r) => r.includes(d)))
   }
   return {
+    loaded: schema !== undefined,
     measures: schema?.measures ?? [],
     measure: (name) => byName.get(name),
     direction: (name) =>
@@ -70,6 +73,7 @@ export function useRegistry(): Registry {
 const ACRONYMS: Record<string, string> = {
   psp: "PSP",
   mrr: "MRR",
+  cmrr: "CMRR",
   nrr: "NRR",
   grr: "GRR",
   arpa: "ARPA",

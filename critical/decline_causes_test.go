@@ -482,14 +482,14 @@ func TestDeclineCauses(t *testing.T) {
 		require.NotNil(t, waiting.Dunning)
 		require.True(t, waiting.Dunning.WaitingForNewCard)
 		require.Nil(t, waiting.Dunning.NextRetryAt, "no retry is scheduled on the card")
-		sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
+		sales := len(p.charges())
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/retry-now", a.aliceToken, map[string]any{}, map[string]string{"Idempotency-Key": "same-card"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_not_retryable"`)
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
-		require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "neither dunning nor the customer charges the card")
+		require.Len(t, p.charges(), sales, "neither dunning nor the customer charges the card")
 	})
 	t.Run("OR-J45-S17/an-nmi-catch-all-decline-is-classified-by-its-response-text", func(t *testing.T) {
 		scheduleDecline := func(t *testing.T, text string) (*authorityWorld, *nmiJournal, *billing.Subscription, *river.Client[pgx.Tx], billing.PaymentAttempt) {

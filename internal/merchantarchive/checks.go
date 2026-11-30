@@ -51,6 +51,8 @@ var excludedTables = map[string]string{
 	"carts":                         "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operation_log":                 "the source deployment's record of the provider operations it ran: operator evidence, never moved",
 	"reconciliation_findings":       "operator observations",
+	"access_reports":                "operator observations: a person's read of the providers; the destination reads them again",
+	"access_report_lines":           "operator observations: a person's read of the providers; the destination reads them again",
 	"destructive_run_before_images": "unsupported byte-exact undo history; any rows refused",
 	"subscription_verifications":    "derived: re-detected from unverified subscriptions",
 	"stored_card_checks":            "derived: re-planned from subscriptions",
@@ -113,6 +115,8 @@ var excludedColumns = map[string]string{
 	"nmi_bulk_checkpoints":              "merchant_id psp_id window_starts_at window_ends_at next_page started_at",
 	"solana_pay_references":             "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
 	"solana_pay_receipts":               "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
+	"access_reports":                    "merchant_id id status requested_by started_at completed_at failure after_psp_id after_subscription_id created_at updated_at",
+	"access_report_lines":               "merchant_id report_id subscription_id customer_id psp_id rail verdict reason recorded provider mrr currency change access_ends_at proposal_id read_at",
 	"reconciliation_findings":           "id merchant_id finding_type rail psp_id subject_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id pull_id dismissed_at",
 	"destructive_run_before_images":     "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
 
