@@ -306,6 +306,18 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     )
   ).toHaveCount(1)
   await page.keyboard.press("Escape")
+  // A churn tile reads its rate and draws what it is made of each day: the
+  // cancel decisions, the ends for a failed payment.
+  for (const [tile, label] of [
+    ["kpi-voluntary-churn", "Cancellations each day"],
+    ["kpi-involuntary-churn", "Ended for failed payment each day"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
+    const opened = page.locator(`[data-expanded-widget="${tile}"]`)
+    await expect(opened.locator("[data-expanded-label]")).toContainText(label)
+    await page.keyboard.press("Escape")
+    await expect(opened).toHaveCount(0)
+  }
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
