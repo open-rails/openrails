@@ -287,7 +287,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		return true
 	}
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
-	psphold.Clear(ctx, r.Log, pspID)
+	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
 	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
 		return status.Verdict != providerposture.Unknown
 	}
