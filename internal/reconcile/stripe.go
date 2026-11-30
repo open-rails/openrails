@@ -69,6 +69,9 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	if params.Reversals {
 		return f.fetchReversals(ctx, params, snap)
 	}
+	if params.RecentStripeInvoices {
+		return f.fetchRecentInvoices(ctx, params, snap)
+	}
 	snap.Coverage.TransactionsExhaustive = true
 	snap.Coverage.TransactionsPaginatedComplete = true
 	snap.Coverage.TransactionWindowSince = timePtrIfSet(params.Since)
@@ -98,8 +101,11 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	if err != nil {
 		return nil, fmt.Errorf("stripe charges: %w", err)
 	}
+	chargeIndices := make(map[string][]int, len(charges))
 	for _, obj := range charges {
-		snap.Transactions = append(snap.Transactions, normalizeStripeCharge(obj))
+		transaction := normalizeStripeCharge(obj)
+		chargeIndices[transaction.TransactionID] = append(chargeIndices[transaction.TransactionID], len(snap.Transactions))
+		snap.Transactions = append(snap.Transactions, transaction)
 	}
 
 	reader := &subscriptions.HTTPStripeLivenessProber{SecretKey: f.SecretKey, HTTPClient: f.client()}
@@ -109,11 +115,11 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 				return fmt.Errorf("Stripe invoice %s belongs to another customer", bill.ID)
 			}
 			for _, payment := range bill.Payments {
-				for i := range snap.Transactions {
-					if payment.ChargeID != "" && snap.Transactions[i].TransactionID == payment.ChargeID {
-						copy := bill
-						snap.Transactions[i].StripeBill = &copy
-					}
+				if payment.ChargeID == "" {
+					continue
+				}
+				for _, i := range chargeIndices[payment.ChargeID] {
+					snap.Transactions[i].StripeBill = &bill
 				}
 			}
 			snap.Transactions = append(snap.Transactions, stripeBillFact(bill))

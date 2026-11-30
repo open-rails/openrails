@@ -46,6 +46,9 @@ type StripeBillPayment struct {
 	PaymentMethodRef string
 	Amount           int64
 	PaidAt           time.Time
+	// CapturedCharge is the provider response ReadBill verified. Durable
+	// invoice facts need only the typed payment fields above.
+	CapturedCharge json.RawMessage `json:"-"`
 }
 
 type stripeBillList struct {
@@ -140,6 +143,16 @@ func (p *HTTPStripeLivenessProber) VisitSubscriptionBills(ctx context.Context, s
 // transaction identities come from actual provider payment objects, not the
 // invoice id, paid flag or retry counter.
 func (p *HTTPStripeLivenessProber) ReadBill(ctx context.Context, invoiceID string) (StripeBill, error) {
+	return p.readBill(ctx, invoiceID, false)
+}
+
+// ReadBillWithCaptures also retains the verified Charge JSON for a targeted
+// receipt read, which needs the charge's reversal status and metadata.
+func (p *HTTPStripeLivenessProber) ReadBillWithCaptures(ctx context.Context, invoiceID string) (StripeBill, error) {
+	return p.readBill(ctx, invoiceID, true)
+}
+
+func (p *HTTPStripeLivenessProber) readBill(ctx context.Context, invoiceID string, retainCaptures bool) (StripeBill, error) {
 	if strings.TrimSpace(invoiceID) == "" {
 		return StripeBill{}, fmt.Errorf("Stripe invoice ID is required")
 	}
@@ -178,7 +191,7 @@ func (p *HTTPStripeLivenessProber) ReadBill(ctx context.Context, invoiceID strin
 		return bill, err
 	}
 	appendPayment := func(raw json.RawMessage) error {
-		payment, err := p.readBillPayment(ctx, invoiceID, raw)
+		payment, err := p.readBillPayment(ctx, invoiceID, raw, retainCaptures)
 		if err != nil {
 			return err
 		}
@@ -228,7 +241,7 @@ func parseStripeBillLine(raw json.RawMessage) (StripeBillLine, error) {
 		PeriodStart: stripeTime(line.Period.Start), PeriodEnd: stripeTime(line.Period.End), Raw: raw}, nil
 }
 
-func (p *HTTPStripeLivenessProber) readBillPayment(ctx context.Context, invoiceID string, raw json.RawMessage) (StripeBillPayment, error) {
+func (p *HTTPStripeLivenessProber) readBillPayment(ctx context.Context, invoiceID string, raw json.RawMessage, retainCapture bool) (StripeBillPayment, error) {
 	var env struct {
 		ID, Status, Currency string
 		Invoice              json.RawMessage `json:"invoice"`
@@ -309,6 +322,9 @@ func (p *HTTPStripeLivenessProber) readBillPayment(ctx context.Context, invoiceI
 		return r, fmt.Errorf("Stripe invoice payment %s Charge belongs to another PaymentIntent", r.ID)
 	}
 	r.PaymentMethodRef = strings.TrimSpace(charge.PaymentMethod)
+	if retainCapture {
+		r.CapturedCharge = body
+	}
 	return r, nil
 }
 

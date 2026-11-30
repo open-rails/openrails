@@ -1140,6 +1140,9 @@
     "OR-J38-S72": [
       "TestManualProviderRefresh/OR-J38-S72/operator-refresh-coalesces-requests-and-retries"
     ],
+    "OR-J38-S78": [
+      "TestManualProviderRefresh/OR-J38-S78/recent-stripe-receipt-recovers-while-an-old-invoice-is-unreadable"
+    ],
     "OR-J38-S76": [
       "TestPSPImportSafeguards/OR-J38-S76/a-failed-import-is-never-applied"
     ],

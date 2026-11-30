@@ -122,6 +122,9 @@ type RunParams struct {
 	// disputes are diffed. It proves no coverage and resolves only reversal
 	// findings it read again.
 	Reversals bool
+	// RecentStripeInvoices runs the supplementary positive Stripe receipt
+	// read without proving coverage (FetchParams.RecentStripeInvoices).
+	RecentStripeInvoices bool
 	// TransactionsOnly reads the window's transactions without the roster
 	// (FetchParams.TransactionsOnly).
 	TransactionsOnly bool
@@ -413,9 +416,9 @@ type DisputeRecorder interface {
 }
 
 // runProvider fetches, diffs, persists, applies (enforce), and auto-resolves
-// for one provider. A returned error means the provider's reconciliation did
-// not complete (e.g. fetch failure or circuit-breaker abort) and NOTHING was
-// persisted or fixed for it.
+// for one provider. A failed full fetch stops before applying any facts.
+// The supplementary Stripe invoice read can apply its verified captures
+// before reporting an incomplete read.
 func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Provider, params RunParams) (*ProviderReport, []FindingRecord, []MutationRecord, []MutationRecord, error) {
 	rep := &ProviderReport{
 		Provider:           provider,
@@ -447,11 +450,13 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		Rail:                    binding.Rail,
 		AccountID:               binding.AccountID,
 		Reversals:               params.Reversals,
+		RecentStripeInvoices:    params.RecentStripeInvoices,
 		SkipSolanaPlanDiscovery: params.SkipSolanaPlanDiscovery,
 		TransactionsOnly:        params.TransactionsOnly,
 		Chain:                   params.Chain,
 	})
-	if err != nil {
+	fetchErr := err
+	if fetchErr != nil && (!params.RecentStripeInvoices || snap == nil) {
 		return rep, nil, nil, nil, fmt.Errorf("fetch: %w", err)
 	}
 	snap.PspID = binding.ID.String()
@@ -603,7 +608,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		findings = append(findings, unconfirmed...)
 	}
 
-	if snap.Capabilities.Transactions && !params.Reversals {
+	if snap.Capabilities.Transactions && !params.Reversals && !params.RecentStripeInvoices {
 		history, historyNote := e.fetchHistory(ctx, provider, params)
 		rep.Dunning = computeDunningForensics(provider, snap, local, history, historyNote, now)
 	}
@@ -820,7 +825,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			return rep, records, planned, appliedChanges, fmt.Errorf("recover from ccbill rows: %w", err)
 		}
 	}
-	return rep, records, planned, appliedChanges, nil
+	return rep, records, planned, appliedChanges, fetchErr
 }
 
 // narrowToReversals makes a snapshot a reversals-lane read whatever its

@@ -275,6 +275,9 @@ type FetchParams struct {
 	// roster, vault, charges or bills. A fetcher that cannot narrow may read
 	// more; the engine keeps only the reversals.
 	Reversals bool
+	// RecentStripeInvoices looks for verified captures on recently created
+	// Stripe subscription invoices. It never proves coverage.
+	RecentStripeInvoices bool
 	// SkipSolanaPlanDiscovery skips per-plan subscription enumeration when a
 	// read is catching up transaction windows or comparing known subscriptions.
 	SkipSolanaPlanDiscovery bool

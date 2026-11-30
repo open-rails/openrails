@@ -523,6 +523,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	}
 	if provider == reconcile.ProviderStripe {
 		w.runReversals(ctx, engine, params, provider, pspID, horizon, now, &out)
+		w.runRecentStripeInvoices(ctx, engine, params, pspID, horizon, now, &out)
 	}
 	applied := func() bool {
 		res, err := engine.Run(ctx, params)
@@ -593,6 +594,33 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		}
 	}
 	return out
+}
+
+// runRecentStripeInvoices recovers present Stripe captures independently of
+// older invoices we may be unable to read. Only the full read moves a
+// watermark or contributes an absence proof.
+func (w *ProviderRefreshWorker) runRecentStripeInvoices(ctx context.Context, engine *reconcile.Engine, params reconcile.RunParams, pspID uuid.UUID, horizon, now time.Time, out *providerRefreshProviderResult) {
+	params.RecentStripeInvoices = true
+	params.Mutations = &reconcile.LocalMutationPolicy{Insert: params.Mutations.Insert}
+	params.Since, params.Until = horizon.Add(-w.batch()), horizon
+	res, err := engine.Run(ctx, params)
+	if err != nil {
+		w.Log.WarnContext(ctx, "Provider Refresh: recent Stripe invoice read was incomplete", logx.Err(err), "psp_id", pspID)
+	}
+	if res == nil {
+		return
+	}
+	if rep := res.Summary.Providers[string(reconcile.ProviderStripe)]; rep != nil {
+		out.NewFindings += rep.NewFindings
+		out.UpdatedFindings += rep.UpdatedFindings
+	}
+	if n := len(res.AppliedChanges); n > 0 {
+		out.AppliedChanges += n
+		out.Changed = true
+		if _, err := webhookhealth.Drift(ctx, w.DB, pspID, now, n); err != nil {
+			w.Log.WarnContext(ctx, "Provider Refresh: record webhook drift failed", logx.Err(err), "psp_id", pspID)
+		}
+	}
 }
 
 // continuePaced queues the paced PSP's own refresh, unless one is waiting.
@@ -809,7 +837,7 @@ type providerRefreshProviderResult struct {
 	UpdatedFindings int
 	WatermarkErrors int
 	ProviderErrors  int
-	// LaneErrors counts a failed reversals read; the full read still ran.
+	// LaneErrors counts failed supplementary reads; the full read still ran.
 	LaneErrors int
 	Held       int
 	Changed    bool

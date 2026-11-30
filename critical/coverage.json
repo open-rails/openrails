@@ -1968,6 +1968,11 @@
       "name": "Starting the workers queues no provider refresh; the operator command coalesces requests and retries the same job"
     },
     {
+      "id": "OR-J38-S78",
+      "journey": "J38",
+      "name": "A recent verified Stripe receipt lands while an older invoice is unreadable without advancing the historical watermark; the older receipt lands when its history can be read"
+    },
+    {
       "id": "OR-J38-S76",
       "journey": "J38",
       "name": "A failed PSP import cannot be applied"
