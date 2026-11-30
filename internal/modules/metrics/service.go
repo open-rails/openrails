@@ -443,9 +443,17 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	return rows, nil
 }
 
-// readTx is the merchant's transaction the plan's statements read in.
+// readTx is the merchant's transaction the plan's statements read in, with
+// no JIT: their aggregates over one merchant's facts run in milliseconds, and
+// the cohort read's estimates (correlated subplans) made PostgreSQL compile
+// it for most of a second.
 func (s *Service) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	return s.db.MerchantTx(ctx, fn)
+	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
 }
 
 // Explain is EXPLAIN (ANALYZE, FORMAT JSON) of each of the plan's
