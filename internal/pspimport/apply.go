@@ -538,11 +538,7 @@ func (l *lander) declare(groups []customerGroup, known map[string]bool) (declara
 					})
 				}
 			}
-			typ := data.Type
-			if typ == "sale" {
-				typ = ""
-			}
-			d.book.Transactions = append(d.book.Transactions, billing.DeclaredTransaction{SourceID: receiptSource, RailSubscriptionID: subRef, TransactionID: data.TransactionID, Type: typ,
+			d.book.Transactions = append(d.book.Transactions, billing.DeclaredTransaction{SourceID: receiptSource, RailSubscriptionID: subRef, TransactionID: data.TransactionID, Type: data.Type,
 				Success: data.Success, Amount: data.Amount, Currency: catalog.Currency(data.Currency), OccurredAt: data.OccurredAt, StripeInvoice: data.StripeInvoice})
 			if receiptSource == "" {
 				d.txns[src] = append(d.txns[src], r.ID)

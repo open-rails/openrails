@@ -94,7 +94,8 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 	}
 	line := r.Lines(http.StatusOK)
 	settled := func(page metrics.Page) {
-		out := billing.MetricsPageAnswer{Currencies: make([]catalog.Currency, len(page.Currencies)), Freshness: page.Freshness}
+		out := billing.MetricsPageAnswer{Range: page.Range, Timezone: page.Timezone,
+			Currencies: make([]catalog.Currency, len(page.Currencies)), Freshness: page.Freshness}
 		for i, code := range page.Currencies {
 			out.Currencies[i] = catalog.Currency(code)
 		}

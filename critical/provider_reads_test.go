@@ -303,6 +303,8 @@ func TestPSPImportReads(t *testing.T) {
 
 		sub := only(t, iw, customerOf(iw.alice))
 		require.Equal(t, ref, *sub.RailSubscriptionID, "a declined month splits no schedule into a churn and a reactivation")
+		require.NotNil(t, sub.CancelType)
+		require.Equal(t, "unknown", *sub.CancelType, "NMI records no reason a deleted schedule ended: it stays unknown, never the provider's")
 		page, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customerOf(iw.alice), PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 4, "every sale of the run is its payment")

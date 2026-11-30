@@ -24,10 +24,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orck/admin/components/ui/select"
-import type { Compare, Widget } from "#orck/admin/lib/api/metrics"
-import { currencyScale } from "#orck/admin/lib/format"
+import type { Compare, MetricsPage, Widget } from "#orck/admin/lib/api/metrics"
 
-import { metricsRange, resolvedDates, type DashboardRange } from "./range"
+import { metricsRange, resolvedDates } from "./range"
 import { FreshnessNote } from "./freshness-note"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
@@ -172,50 +171,23 @@ function firstArea(access: AdminAccess): string {
   return "/settings"
 }
 
-// useCurrencies lists the currencies with activity in the range (cash, MRR,
-// usage, credits sold, or credit held in a merchant's own unit), the one
-// with the most cash (in major units) first, read beside the layout. Its
-// read reports each PSP's known-through as the widgets' reads beside it do:
-// the note beside the range and the PSP pickers take them from it, so they
-// say what the figures shown knew, and nothing polls them. known: both reads
-// have answered, so the page's currency is settled.
-function useCurrencies(range: DashboardRange) {
+// usePage is the page as the server settles it, read in the same batch as
+// its widgets once they are on it: its range's dates, the currencies with
+// activity there (cash, MRR, usage, credits sold, or credit held in a
+// merchant's own unit), the most cash first, the one shown (the one picked
+// if it has activity, else the first) and each PSP's known-through. The
+// note beside the range and the PSP pickers take them from it, so they say
+// what the figures shown knew, and nothing polls them.
+function usePage(page: MetricsPage, enabled: boolean) {
   const { adminQueries } = useAdminServices()
-  const { data, isPending } = useQuery(
-    adminQueries.widgetMetrics({
-      measures: ["cash", "usage_charged", "credits_sold", "mrr"],
-      by: ["currency"],
-      range: metricsRange(range),
-    })
-  )
-  const { data: held, isPending: holding } = useQuery(
-    adminQueries.widgetMetrics({
-      measures: ["balance"],
-      by: ["currency"],
-      range: metricsRange(range),
-      filters: { account: ["customer_units"] },
-    })
-  )
-  const currencies = React.useMemo(() => {
-    if (!data) return []
-    const cash = data.columns.findIndex((c) => c.name === "cash")
-    const major = (row: (typeof data.rows)[number]) =>
-      Number(row[cash] ?? 0) / 10 ** (currencyScale(String(row[0])) ?? 0)
-    const listed = [...data.rows]
-      .sort((a, b) => major(b) - major(a))
-      .map((row) => String(row[0]))
-    for (const row of held?.rows ?? []) {
-      if (!listed.includes(String(row[0]))) listed.push(String(row[0]))
-    }
-    return listed
-  }, [data, held])
+  const { data } = useQuery(adminQueries.metricsPage(page, enabled))
   const dates = React.useMemo(
     () => (data ? resolvedDates(data) : undefined),
     [data]
   )
   return {
-    currencies,
-    known: !isPending && !holding,
+    currencies: (data?.currencies ?? []) as string[],
+    currency: data?.currency ?? undefined,
     freshness: data?.freshness,
     dates,
   }
@@ -275,13 +247,17 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  const { currencies, known, freshness, dates } = useCurrencies(view.range)
-  // The page's currency: the one picked if it has activity, else the one
-  // with the most cash.
-  const currency =
-    view.currency && currencies.includes(view.currency)
-      ? view.currency
-      : currencies[0]
+  // The page its widgets read on: their range and the currency picked.
+  const page = React.useMemo<MetricsPage>(
+    () => ({ range: metricsRange(view.range), currency: view.currency ?? "" }),
+    [view.range, view.currency]
+  )
+  // Read with the widgets: they are on the page once it is measured and
+  // the schema says what they take.
+  const { currencies, currency, freshness, dates } = usePage(
+    page,
+    !!widgets && mounted && registry.loaded
+  )
   const shown = React.useMemo(
     () => ({ ...view, currency, dates }),
     [view, currency, dates]
@@ -481,10 +457,10 @@ function MetricsDashboard() {
     <WidgetTile
       widget={w}
       view={shown}
+      page={page}
       registry={registry}
       psps={psps}
       empty={empty}
-      currencyKnown={known}
       editable={editable}
       onEdit={() => setEditing({ widget: w, added: false })}
       onDelete={() => void removeWidget(w)}

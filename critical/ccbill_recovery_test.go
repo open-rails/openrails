@@ -289,8 +289,8 @@ func TestCCBillRecovery(t *testing.T) {
 		}, 30*time.Second, 20*time.Millisecond, "the import's recovery reads CCBill's status")
 
 		chargeback := ccbillSubscription(t, w, "0223344556600000301")
-		require.Equal(t, "chargeback", chargeback.cancelType, "a chargeback CCBill issued ended it")
-		require.Nil(t, chargeback.canceledAt, "the status read dates no chargeback")
+		require.Equal(t, "unknown", chargeback.cancelType, "the status read counts a chargeback but dates none: it may be an earlier period's")
+		require.Nil(t, chargeback.canceledAt)
 		for ref, canceled := range map[string]time.Time{"0223344556600000302": now.Add(-5 * ccbillDay), "0223344556600000303": now.Add(-20 * ccbillDay), "0223344556600000307": now.Add(-20 * ccbillDay)} {
 			s := ccbillSubscription(t, w, ref)
 			require.Equal(t, "user", s.cancelType, "%s: the member canceled", ref)
@@ -309,7 +309,7 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, "user", recorded.cancelType, "a reason its source recorded is kept")
 		require.NotNil(t, recorded.canceledAt)
 		require.True(t, recorded.canceledAt.Equal(recordedCancel), "and its decision: %s", recorded.canceledAt)
-		causes := map[string]string{"0223344556600000301": "chargeback", "0223344556600000303": "canceled", "0223344556600000305": "unknown"}
+		causes := map[string]string{"0223344556600000301": "unknown", "0223344556600000303": "canceled", "0223344556600000305": "unknown"}
 		for ref, cause := range causes {
 			require.Equal(t, 1, recoveryCount(t, w, "subscription_mrr", "subscription_id = $2 AND cause = $3", ccbillSubscription(t, w, ref).id, cause), "%s: its churn is %s", ref, cause)
 		}
@@ -337,7 +337,8 @@ func TestCCBillRecovery(t *testing.T) {
 			member("0223344556600000403", now.Add(-30*ccbillDay), now.Add(-5*ccbillDay)),
 			member("0223344556600000404", now.Add(-20*ccbillDay), now.Add(-2*ccbillDay)),
 			member("0223344556600000405", now.Add(-35*ccbillDay), now.Add(-8*ccbillDay)),
-			member("0223344556600000406", deep, now.Add(-45*ccbillDay)))
+			member("0223344556600000406", deep, now.Add(-45*ccbillDay)),
+			member("0223344556600000407", now.Add(-40*ccbillDay), now.Add(-2*ccbillDay)))
 		// CCBill's history: a rebill of 23.00, a signup at 19.00 every 30
 		// days, a rebill of 19.00 (two options bill it), a chargeback and the
 		// member's cancel twelve days before the paid time ran out.
@@ -345,7 +346,9 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: "0223344556600000402", Username: "member402", Email: "member402@critical.invalid", At: now.Add(-6 * ccbillDay),
 			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000403", TransactionID: "0912233445500000403", At: now.Add(-12 * ccbillDay), Amount: "19.00"})
-		dataLink.AddChargeback(ccbillmock.Chargeback{SubscriptionID: "0223344556600000404", At: now.Add(-3 * ccbillDay), Amount: "19.00"})
+		dataLink.AddChargeback(ccbillmock.Chargeback{SubscriptionID: "0223344556600000404", At: now.Add(-2*ccbillDay - 2*time.Hour), Amount: "19.00"})
+		// A chargeback of a period the member renewed after ended nothing.
+		dataLink.AddChargeback(ccbillmock.Chargeback{SubscriptionID: "0223344556600000407", At: now.Add(-30 * ccbillDay), Amount: "19.00"})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000405", At: now.Add(-20 * ccbillDay), Expires: now.Add(-8 * ccbillDay)})
 
 		fleet := recoveryFleet(t, w)
@@ -367,7 +370,8 @@ func TestCCBillRecovery(t *testing.T) {
 		charged := ccbillSubscription(t, w, "0223344556600000404")
 		require.Equal(t, "chargeback", charged.cancelType)
 		require.NotNil(t, charged.canceledAt)
-		require.True(t, charged.canceledAt.Equal(now.Add(-3*ccbillDay)), "dated by the chargeback: %s", charged.canceledAt)
+		require.True(t, charged.canceledAt.Equal(now.Add(-2*ccbillDay-2*time.Hour)), "dated by the chargeback: %s", charged.canceledAt)
+		require.Equal(t, "unknown", ccbillSubscription(t, w, "0223344556600000407").cancelType, "a chargeback dated before its last paid period is not why it ended")
 		canceled := ccbillSubscription(t, w, "0223344556600000405")
 		require.Equal(t, "user", canceled.cancelType, "a cancel before the paid time ran out is the member's")
 		require.True(t, canceled.canceledAt.Equal(now.Add(-20*ccbillDay).Truncate(ccbillDay)), "on its cancel date: %s", canceled.canceledAt)
