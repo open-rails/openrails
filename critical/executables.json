@@ -1331,6 +1331,18 @@
     "OR-J16-S75": [
       "TestDueWork/OR-J16-S75/a-verified-stripe-row-records-every-charge-stripe-made-while-unanswered"
     ],
+    "OR-J16-S80": [
+      "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"
+    ],
+    "OR-J16-S81": [
+      "TestResumedCollection/OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once"
+    ],
+    "OR-J16-S82": [
+      "TestResumedCollection/OR-J16-S82/a-resumed-case-charges-only-the-current-period"
+    ],
+    "OR-J16-S83": [
+      "TestResumedCollection/OR-J16-S83/a-subscription-unpaid-past-the-cutoff-ends-without-a-charge"
+    ],
     "OR-J16-S54": [
       "TestDunningSchedule/OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning"
     ],

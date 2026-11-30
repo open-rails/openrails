@@ -2568,6 +2568,26 @@
       "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing is verified with both renewals' charges recorded: the verifier reads the account once over the row's window, not only the latest invoice its record names, and the row is active with access"
     },
     {
+      "id": "OR-J16-S80",
+      "journey": "J16",
+      "name": "An NMI renewal declined while OpenRails was not collecting is charged only after a read of NMI finds it unpaid and the schedule live; its case collects NMI's current renewal and runs the merchant's schedule and window from OpenRails' first own attempt"
+    },
+    {
+      "id": "OR-J16-S81",
+      "journey": "J16",
+      "name": "A do-not-retry answer to a resumed case's first own attempt ends it at once and stops the NMI schedule"
+    },
+    {
+      "id": "OR-J16-S82",
+      "journey": "J16",
+      "name": "A resumed case's charge pays only NMI's current period: the weeks missed are never billed, and the paid period ends where NMI charges the next"
+    },
+    {
+      "id": "OR-J16-S83",
+      "journey": "J16",
+      "name": "A subscription last paid more than six months before collection resumes ends unpaid without a charge, and its NMI schedule is stopped"
+    },
+    {
       "id": "OR-J16-S54",
       "journey": "J16",
       "name": "A provider-declared failure inside the merchant's longer dunning schedule stays in dunning: converge reads the subscription's case policy, not the built-in window"
