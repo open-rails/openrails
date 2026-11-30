@@ -255,6 +255,17 @@ SELECT EXISTS (
       AND pa.ends_at IS NULL AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
 );
 
+-- name: HasLiveProductAccess :one
+-- Whether the customer holds the product at at_time.
+SELECT EXISTS (
+    SELECT 1 FROM billing.product_access pa
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
+      AND pa.product_id = sqlc.arg(product_id)::uuid
+      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
+      AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)
+);
+
 -- name: ListProductAccessPage :many
 -- One keyset page of windows, newest first, of the named customers and
 -- products (null: any): live at at_time when live_only, else every window

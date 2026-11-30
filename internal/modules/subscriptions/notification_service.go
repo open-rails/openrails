@@ -3,14 +3,17 @@ package subscriptions
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // NotificationService records source facts and optional account-inbox mutations
@@ -38,6 +41,24 @@ func (r *NotificationService) CreateIfAbsent(ctx context.Context, notification *
 		}
 		notification.CreatedAt = at
 		return publishInbox(ctx, txdb, tx, notification)
+	})
+}
+
+// RecordAccessEnded records the customer's access-ended notice once per close.
+func (r *NotificationService) RecordAccessEnded(ctx context.Context, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
+	return r.CreateIfAbsent(ctx, &models.NotificationEvent{
+		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+closedAt.Format(time.RFC3339Nano)),
+		CustomerID: customer,
+		EventType:  models.NotificationPremiumEnded,
+		CreatedAt:  now,
+		Data: billing.NotificationData{
+			Reason:         string(PremiumEndReasonAccessEnded),
+			EndedAt:        &closedAt,
+			AccessEnded:    true,
+			ProductID:      product,
+			Source:         source,
+			SubscriptionID: subscription,
+		},
 	})
 }
 

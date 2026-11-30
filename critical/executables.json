@@ -3467,6 +3467,15 @@
     ],
     "OR-J27-S19": [
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
+    ],
+    "OR-J29-S74": [
+      "TestDueWork/OR-J29-S74/a-staff-revoke-tells-the-customer-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S75": [
+      "TestDueWork/OR-J29-S75/a-timed-grant-lapse-sends-once-without-a-missing-notice-finding"
+    ],
+    "OR-J29-S76": [
+      "TestDueWork/OR-J29-S76/a-revoke-with-a-missing-notice-is-found-and-told-once"
     ]
   }
 }

@@ -5386,6 +5386,21 @@
       "id": "OR-J27-S19",
       "journey": "J27",
       "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+    },
+    {
+      "id": "OR-J29-S74",
+      "journey": "J29",
+      "name": "A staff revoke of a customer's last window tells them once at the revoke and files no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S75",
+      "journey": "J29",
+      "name": "A timed grant that lapses is told by the hourly pass as its normal send, with no missing-notice finding"
+    },
+    {
+      "id": "OR-J29-S76",
+      "journey": "J29",
+      "name": "A revoke whose notice went missing is still found and told once by the notify pass"
     }
   ]
 }
