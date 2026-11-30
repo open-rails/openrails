@@ -3,6 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:35750618b106b4e7130bc691d7926ff600bf7b9681cd85cb867815619707ac0d
 migration 0002_access_report.up.sql sha256:6d2ceeaf487ae430b47ea26f53fa13a8e6a3774fed28f1c43f613f221d9a933b
+migration 0005_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -918,6 +919,7 @@ table billing.grants
   column quantity integer
   column import_as_of timestamp with time zone
   column import_root_id uuid
+  column start_known boolean NOT NULL DEFAULT true
   constraint grants_access_grant_reason_check CHECK (((NOT ((kind = 'access'::text) AND (source_type = 'grant'::text) AND (event = 'grant'::text))) OR ((grant_reason IS NOT NULL) AND (actor IS NOT NULL))))
   constraint grants_access_product_check CHECK (((kind <> 'access'::text) OR ((product_id IS NOT NULL) AND (spec_snapshot IS NULL) AND (source_id IS NOT NULL))))
   constraint grants_actor_check CHECK (((actor IS NULL) OR ((octet_length(actor) >= 1) AND (octet_length(actor) <= 255))))
@@ -937,6 +939,7 @@ table billing.grants
   constraint grants_quantity_check CHECK (((quantity IS NULL) OR (quantity >= 1)))
   constraint grants_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 255)))
   constraint grants_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'subscription'::text, 'admin'::text, 'grace'::text, 'grant'::text])))
+  constraint grants_start_known_check CHECK ((start_known OR (import_as_of IS NOT NULL)))
   constraint grants_termination_no_window_check CHECK (((event = 'grant'::text) OR (ends_at IS NULL)))
   constraint grants_valid_window_check CHECK (((ends_at IS NULL) OR (starts_at < ends_at)))
   index CREATE UNIQUE INDEX grants_access_idempotency_key ON billing.grants USING btree (merchant_id, source_id) WHERE ((kind = 'access'::text) AND (event = 'grant'::text) AND (source_type = 'grant'::text) AND (grant_reason <> 'migration'::text) AND (import_root_id IS NULL))

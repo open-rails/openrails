@@ -84,7 +84,7 @@ export type AccessReportTotals = {
 
 export type AccessTenure = {
   as_of: string
-  seconds: Record<string, number> | null
+  seconds: Record<string, number | null> | null
 }
 
 export type AccessVerdictTotal = {
@@ -2452,7 +2452,7 @@ export type ProductAccessGrant = {
   granted_by: string | null
   note: string | null
   status: string
-  starts_at: string
+  starts_at: string | null
   ends_at: string | null
   revoked_at: string | null
   revoke_reason: string | null

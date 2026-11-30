@@ -1125,7 +1125,6 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		}
 		for _, invalid := range []billing.DeclaredAdminGrant{
 			{Customer: customer, Product: product.ID, SourceID: "invalid-window", StartsAt: start, EndsAt: &start},
-			{Customer: customer, Product: product.ID, SourceID: "missing-start"},
 			{Product: product.ID, SourceID: "removed-without-customer", Removed: true},
 			{Customer: customer, SourceID: "removed-without-product", Removed: true},
 			{Customer: customer, Product: product.ID, Removed: true},

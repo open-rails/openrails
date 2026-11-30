@@ -2628,6 +2628,11 @@
       "name": "A live access window wider than its grant is cut back to the grant's dates"
     },
     {
+      "id": "OR-J27-S18",
+      "journey": "J27",
+      "name": "An imported admin grant of unknown start runs from when it was recorded, reads no start, and leaves tenure through it unknown"
+    },
+    {
       "id": "OR-J04-S42",
       "journey": "J04",
       "name": "An engine renewal is billed by the next hourly billing pass; its renewal grace reaches two passes past the due instant, so access holds across the gap"
