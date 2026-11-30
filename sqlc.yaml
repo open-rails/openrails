@@ -13,7 +13,6 @@ sql:
       - "internal/migrate/postgres/0008_unknown_is_null.up.sql"
       - "internal/migrate/postgres/0009_reported_cycle_terms.up.sql"
       - "internal/migrate/postgres/0010_overview_range_tiles.up.sql"
-      - "internal/migrate/postgres/0011_restate_unknown_starts.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

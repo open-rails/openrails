@@ -325,60 +325,6 @@ func TestUnknownStarts(t *testing.T) {
 		require.Len(t, rows, 1)
 		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "one join: access that opened at the import's evidence is none")
 	})
-	t.Run("OR-J58-S07/a-book-imported-before-unknown-starts-were-null-is-restated-to-openings", func(t *testing.T) {
-		c := newClaimWorld(t)
-		paid := c.now.Add(2 * claimDay)
-		m := c.schedule(t, c.now.Add(-40*claimDay), paid)
-		res := c.importJSONBook(t, c.startlessBook(t, m, "before-0008", paid, nil))
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
-		mid := c.a.alpha.MerchantID().UUID()
-		table := func(name string) string { return pgx.Identifier{c.a.schema, name}.Sanitize() }
-		exec := func(sql string, args ...any) {
-			t.Helper()
-			_, err := c.a.pool.Exec(t.Context(), sql, args...)
-			require.NoError(t, err)
-		}
-
-		// What 0008 left of a book imported before it: the placeholder (the
-		// paid cycle's start) as its bound, its MRR history new there, its
-		// grant and access window starting there.
-		placeholder := paid.Add(-7 * claimDay)
-		exec("UPDATE "+table("subscriptions")+" SET started_at = $3 WHERE merchant_id = $1 AND id = $2", mid, id, placeholder)
-		exec("SELECT "+table("restate_mrr_history")+"($1, ARRAY[$2]::uuid[], now())", mid, id)
-		exec("UPDATE "+table("subscriptions")+" SET started_at = NULL, first_seen_at = $3 WHERE merchant_id = $1 AND id = $2", mid, id, placeholder)
-		exec("ALTER TABLE " + table("grants") + " DISABLE TRIGGER immutable_grants")
-		exec("UPDATE "+table("grants")+" SET starts_at = $3, first_seen_at = NULL WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2 AND event = 'grant'",
-			mid, id.String(), placeholder)
-		exec("ALTER TABLE " + table("grants") + " ENABLE TRIGGER immutable_grants")
-		exec("UPDATE "+table("product_access")+" SET starts_at = $3 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2", mid, id.String(), placeholder)
-		require.Equal(t, []string{"new"}, kindsOf(c.movementKinds(t, m.customer)), "the placeholder books it as new")
-
-		// The repair, twice: the second changes nothing.
-		for range 2 {
-			exec("SELECT "+table("restate_unknown_starts")+"($1)", mid)
-		}
-
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND started_at IS NULL AND first_seen_at = (SELECT min(f.created_at) FROM "+table("reconciliation_findings")+
-			" f WHERE f.merchant_id = $1 AND f.finding_type = 'life.import.start_unknown' AND f.subject_key = 'subscription:' || $2::text)", id),
-			"its bound is the evidence, when OpenRails recorded it unknown, never the paid cycle's start")
-		require.Equal(t, []string{"opening"}, kindsOf(c.movementKinds(t, m.customer)), "its MRR opens, never new")
-		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'opening' AND occurred_at = (SELECT s.first_seen_at FROM "+table("subscriptions")+
-			" s WHERE s.merchant_id = $1 AND s.id = $3)", m.customer.UUID(), id), "at its bound")
-		require.Equal(t, 1, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2 AND event = 'grant' AND starts_at IS NULL AND first_seen_at = created_at", id.String()),
-			"the period's grant has no start, held from when it was recorded")
-		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'subscription' AND source_id = $2 AND starts_at = (SELECT g.first_seen_at FROM "+table("grants")+
-			" g WHERE g.merchant_id = $1 AND g.id = grant_id)", id.String()), "its window opens at the grant's bound")
-		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "access stands")
-
-		week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-		rows := metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_mrr"}, Range: week, Filters: usdOnly})
-		require.Len(t, rows, 1)
-		require.Zero(t, whole(t, rows[0]["net_new_mrr"]), "no new MRR")
-		rows = metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, Range: week})
-		require.Len(t, rows, 1)
-		require.Zero(t, whole(t, rows[0]["net_new_members"]), "its access opened: no join")
-	})
 }
 
 // kindsOf is a movement map's kinds, sorted.
