@@ -219,7 +219,7 @@ func (q *Queries) ListCCBillAccountPSPsElsewhere(ctx context.Context, arg ListCC
 }
 
 const listPSPWebhookDigests = `-- name: ListPSPWebhookDigests :many
-SELECT account_id, webhook_digest FROM billing.psps
+SELECT id, webhook_digest FROM billing.psps
 WHERE merchant_id = $1::uuid AND rail = $2::text AND superseded_at IS NULL
 `
 
@@ -229,7 +229,7 @@ type ListPSPWebhookDigestsParams struct {
 }
 
 type ListPSPWebhookDigestsRow struct {
-	AccountID     string
+	ID            uuid.UUID
 	WebhookDigest *string
 }
 
@@ -244,7 +244,7 @@ func (q *Queries) ListPSPWebhookDigests(ctx context.Context, arg ListPSPWebhookD
 	var items []ListPSPWebhookDigestsRow
 	for rows.Next() {
 		var i ListPSPWebhookDigestsRow
-		if err := rows.Scan(&i.AccountID, &i.WebhookDigest); err != nil {
+		if err := rows.Scan(&i.ID, &i.WebhookDigest); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -342,26 +342,24 @@ func (q *Queries) ListRailArmedMerchants(ctx context.Context, arg ListRailArmedM
 }
 
 const lockStripePSPWebhook = `-- name: LockStripePSPWebhook :one
-SELECT id FROM billing.psps
-WHERE merchant_id = $1::uuid AND rail = 'stripe' AND account_id = $2::text
+SELECT key FROM billing.psps
+WHERE merchant_id = $1::uuid AND rail = 'stripe' AND id = $2::uuid
   AND superseded_at IS NULL
-ORDER BY id
-LIMIT 1
 FOR UPDATE
 `
 
 type LockStripePSPWebhookParams struct {
 	MerchantID uuid.UUID
-	AccountID  string
+	ID         uuid.UUID
 }
 
 // Locks the Stripe PSP's row: a queued endpoint pass and a pass settling take
 // it in turn, so a change either reaches the pass or queues the next one.
-func (q *Queries) LockStripePSPWebhook(ctx context.Context, arg LockStripePSPWebhookParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockStripePSPWebhook, arg.MerchantID, arg.AccountID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+func (q *Queries) LockStripePSPWebhook(ctx context.Context, arg LockStripePSPWebhookParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockStripePSPWebhook, arg.MerchantID, arg.ID)
+	var key string
+	err := row.Scan(&key)
+	return key, err
 }
 
 const markPSPCredentialDuplicate = `-- name: MarkPSPCredentialDuplicate :exec
