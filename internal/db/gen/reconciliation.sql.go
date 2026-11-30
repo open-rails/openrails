@@ -397,7 +397,8 @@ type CorrectSubscriptionStartParams struct {
 	ID         uuid.UUID
 }
 
-// A correction adopts the provider's start date.
+// A correction adopts the provider's start date (first_seen_at goes with an
+// unknown one).
 func (q *Queries) CorrectSubscriptionStart(ctx context.Context, arg CorrectSubscriptionStartParams) error {
 	_, err := q.db.Exec(ctx, correctSubscriptionStart,
 		arg.StartedAt,
@@ -972,7 +973,8 @@ type ListActiveSubsMissingAccessProjectionRow struct {
 // running period with a subscription grant but no subscription window (live or
 // revoked) of its product overlapping the period; a recorded revoke is never
 // re-granted. Subscriptions without a grant are derive.subscription.missing's.
-// NULL customer_id = merchant-wide.
+// A period whose start no source recorded is held from now to its end. NULL
+// customer_id = merchant-wide.
 func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg ListActiveSubsMissingAccessProjectionParams) ([]ListActiveSubsMissingAccessProjectionRow, error) {
 	rows, err := q.db.Query(ctx, listActiveSubsMissingAccessProjection,
 		arg.MerchantID,
