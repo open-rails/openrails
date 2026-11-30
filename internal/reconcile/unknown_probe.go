@@ -232,6 +232,7 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 		RailSubscriptionID: railSubID,
 		Status:             stripeRemoteStatus(rec.Status, rec.LatestInvoiceRetryExhausted),
 		RawStatus:          rec.Status,
+		Paused:             rec.Status == "paused",
 		CustomerID:         rec.CustomerID,
 		PlanID:             rec.PriceID,
 	}

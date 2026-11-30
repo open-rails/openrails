@@ -181,8 +181,10 @@ func providerCover(provider Provider, snap *RemoteSnapshot, hours, months int) (
 	return cover, true
 }
 
-// historyFloor reads a schedule's whole record: NMI keeps no sale before it.
-var historyFloor = time.Unix(0, 0).UTC()
+// historyFloor is where a read of a schedule's whole record starts: the
+// earliest date NMI's Query API documentation names (its sample query's
+// start_date=20060913), which states no earlier bound.
+var historyFloor = time.Date(2006, time.September, 13, 0, 0, 0, 0, time.UTC)
 
 // readBack reads again each schedule whose read held no approved charge, from
 // its known start or, when its start is unknown, over its whole record: the
@@ -363,7 +365,7 @@ func recordPaidThroughRefuted(ctx context.Context, q *gen.Queries, sub *models.S
 func recordPaidThroughUnpaid(ctx context.Context, q *gen.Queries, sub *models.Subscription, claim gen.BillingSubscriptionPaidThroughClaim, from time.Time) error {
 	ev := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
 		"claimed_paid_through": claim.PaidThrough.UTC().Format(time.RFC3339), "claimed_at": claim.ClaimedAt.UTC().Format(time.RFC3339), "provider_paid_through": nil, "held": false}
-	since := "in its whole record"
+	since := "in its whole record (since " + historyFloor.Format(time.DateOnly) + ")"
 	if !from.Equal(historyFloor) {
 		ev["no_approved_charge_since"] = from.UTC().Format(time.RFC3339)
 		since = "since " + from.UTC().Format(time.RFC3339)

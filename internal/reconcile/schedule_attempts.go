@@ -20,8 +20,8 @@ import (
 // that cycle's rebill, later ones its retries; a cycle is its price's, never
 // the period's width, and without one only the first cycle is placed. An
 // attempt's amount and currency are the provider's (an accounting amount in
-// its own currency), unknown when it states none; its cycle bills the
-// subscription's terms. OpenRails' own retries
+// its own currency), unknown when it states none, its cycle then billing the
+// price. OpenRails' own retries
 // share these transaction ids and are recorded when they complete. The
 // cycles it records on drop what a host reported of them without NMI's id.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
@@ -67,12 +67,14 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 				currency = ""
 			}
 		}
-		cycle := terms
-		if cycle == nil {
-			if currency == "" {
+		// A charge of stated terms makes its cycle's; one stating none takes
+		// the price's.
+		var cycle *attempts.CycleTerms
+		if currency == "" {
+			if terms == nil {
 				continue // nothing denominates its cycle
 			}
-			cycle = &attempts.CycleTerms{Currency: currency}
+			cycle = terms
 		}
 		answer := t.Evidence("")
 		charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)

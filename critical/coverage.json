@@ -5436,6 +5436,26 @@
       "id": "OR-J57-S08",
       "journey": "J57",
       "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
+    },
+    {
+      "id": "OR-J60-S09",
+      "journey": "J60",
+      "name": "Reconcile's create-subscription takes Stripe's start for a subscription Stripe began months before, never its current period's start"
+    },
+    {
+      "id": "OR-J60-S10",
+      "journey": "J60",
+      "name": "A resume of a subscription whose period start no source recorded leaves it unknown, never the instant of the resume"
+    },
+    {
+      "id": "OR-J60-S11",
+      "journey": "J60",
+      "name": "CCBill's RenewalFailure states no amount or currency: the decline's attempt records none, never the price's, and its cycle bills the price"
+    },
+    {
+      "id": "OR-J60-S12",
+      "journey": "J60",
+      "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
     }
   ]
 }
