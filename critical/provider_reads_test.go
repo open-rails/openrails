@@ -162,12 +162,36 @@ func TestProviderReads(t *testing.T) {
 
 	t.Run("OR-J60-S10/a-resume-leaves-a-period-start-no-source-recorded-unknown", func(t *testing.T) {
 		a, p := newNMIWorld(t)
-		// The book recorded the membership's renewal, not when it began.
-		sub := nmiMembershipDeclared(t, a, p, catalog.Value(168), func(book *billing.DeclaredBilling) { book.Subscriptions[0].StartedAt = time.Time{} })
+		p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD",
+			AccessDurationHours: catalog.Value(168)})
+		require.NoError(t, err)
+		paidAt, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour)
+		vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		vault := p.core.Vault(vaultID)
+		schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: paidAt, NextBilling: due, Order: "legacy-nmi-membership"})
+		sale := p.core.AddScheduleSale(schedule, paidAt)
+		require.NoError(t, p.persist(t.Context()))
+		customer := customerOf(a.alice)
+		// The book recorded the membership's latest charge, not when it began.
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: paidAt, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, CreatedAt: paidAt,
+				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "startless-nmi-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule, PaidThrough: &due,
+				PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID},
+				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
+			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: schedule, TransactionID: sale.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD",
+				OccurredAt: paidAt, NextBillingAt: &due}}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, a.alpha, customer)
 		enableLifecycleMaintenance(t, a)
 		require.Equal(t, billing.SubscriptionActive, sub.Status)
 		require.Nil(t, sub.CurrentPeriodStartsAt, "no source dates its period's start")
-		due := *sub.CurrentPeriodEndsAt
+		require.True(t, due.Equal(*sub.CurrentPeriodEndsAt))
 		path := "/v1/me/subscriptions/" + sub.ID.String()
 		a.clock.Advance(24 * time.Hour)
 		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{"reason": "Pause renewal"})
@@ -181,7 +205,7 @@ func TestProviderReads(t *testing.T) {
 		resumed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
-		require.Equal(t, due, *resumed.CurrentPeriodEndsAt)
+		require.True(t, due.Equal(*resumed.CurrentPeriodEndsAt))
 		require.Nil(t, resumed.CurrentPeriodStartsAt, "a resume buys no period and dates none: never the instant of the resume")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
 	})
