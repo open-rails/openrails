@@ -16,7 +16,7 @@ const cCBillHistoryFloor = `-- name: CCBillHistoryFloor :one
 SELECT started_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND deleted_at IS NULL AND (price_id IS NULL OR NOT start_known)
+  AND deleted_at IS NULL AND price_id IS NULL AND start_known AND started_at IS NOT NULL
 ORDER BY started_at
 LIMIT 1
 `
@@ -26,8 +26,8 @@ type CCBillHistoryFloorParams struct {
 	PspID      uuid.UUID
 }
 
-// The earliest start among the PSP's subscriptions still waiting for their
-// price or start; no row when none waits.
+// The earliest known start among the PSP's subscriptions still waiting for
+// their price; no row when none waits with a known start.
 func (q *Queries) CCBillHistoryFloor(ctx context.Context, arg CCBillHistoryFloorParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, cCBillHistoryFloor, arg.MerchantID, arg.PspID)
 	var started_at time.Time
@@ -35,9 +35,31 @@ func (q *Queries) CCBillHistoryFloor(ctx context.Context, arg CCBillHistoryFloor
 	return started_at, err
 }
 
+const cCBillHistoryWaitsForStart = `-- name: CCBillHistoryWaitsForStart :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions
+    WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+      AND deleted_at IS NULL AND (NOT start_known OR started_at IS NULL)
+) AS waits
+`
+
+type CCBillHistoryWaitsForStartParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Whether a subscription of the PSP waits for its start: a start its source
+// did not record bounds no read.
+func (q *Queries) CCBillHistoryWaitsForStart(ctx context.Context, arg CCBillHistoryWaitsForStartParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cCBillHistoryWaitsForStart, arg.MerchantID, arg.PspID)
+	var waits bool
+	err := row.Scan(&waits)
+	return waits, err
+}
+
 const deletePSPHistoryWatermark = `-- name: DeletePSPHistoryWatermark :exec
 DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'history'
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain IN ('history', 'history_rows')
 `
 
 type DeletePSPHistoryWatermarkParams struct {
@@ -51,19 +73,22 @@ func (q *Queries) DeletePSPHistoryWatermark(ctx context.Context, arg DeletePSPHi
 	return err
 }
 
-const getPSPHistoryWatermark = `-- name: GetPSPHistoryWatermark :one
+const getPSPHistoryMark = `-- name: GetPSPHistoryMark :one
 SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'history'
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = $3::text
+  AND event_domain IN ('history', 'history_rows')
 `
 
-type GetPSPHistoryWatermarkParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
+type GetPSPHistoryMarkParams struct {
+	MerchantID  uuid.UUID
+	PspID       uuid.UUID
+	EventDomain string
 }
 
-// How far back the PSP's history has been read.
-func (q *Queries) GetPSPHistoryWatermark(ctx context.Context, arg GetPSPHistoryWatermarkParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, getPSPHistoryWatermark, arg.MerchantID, arg.PspID)
+// One of the PSP's history marks: history (read back to) or history_rows
+// (the earliest window answered with a row).
+func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getPSPHistoryMark, arg.MerchantID, arg.PspID, arg.EventDomain)
 	var watermark_at time.Time
 	err := row.Scan(&watermark_at)
 	return watermark_at, err
@@ -145,7 +170,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, stat
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
   AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
 ORDER BY id
 `
 
@@ -209,7 +234,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND rail_subscription_key = ANY($3::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
 `
 
 type ListCCBillUnknownsByKeyParams struct {
@@ -303,20 +328,27 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 	return result.RowsAffected(), nil
 }
 
-const upsertPSPHistoryWatermark = `-- name: UpsertPSPHistoryWatermark :exec
+const upsertPSPHistoryMark = `-- name: UpsertPSPHistoryMark :exec
 INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES ($1::uuid, $2::uuid, 'history', $3::timestamptz)
+SELECT $1::uuid, $2::uuid, $3::text, $4::timestamptz
+WHERE $3::text IN ('history', 'history_rows')
 ON CONFLICT (merchant_id, psp_id, event_domain)
 DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now()
 `
 
-type UpsertPSPHistoryWatermarkParams struct {
+type UpsertPSPHistoryMarkParams struct {
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
+	EventDomain string
 	WatermarkAt time.Time
 }
 
-func (q *Queries) UpsertPSPHistoryWatermark(ctx context.Context, arg UpsertPSPHistoryWatermarkParams) error {
-	_, err := q.db.Exec(ctx, upsertPSPHistoryWatermark, arg.MerchantID, arg.PspID, arg.WatermarkAt)
+func (q *Queries) UpsertPSPHistoryMark(ctx context.Context, arg UpsertPSPHistoryMarkParams) error {
+	_, err := q.db.Exec(ctx, upsertPSPHistoryMark,
+		arg.MerchantID,
+		arg.PspID,
+		arg.EventDomain,
+		arg.WatermarkAt,
+	)
 	return err
 }

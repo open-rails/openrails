@@ -26,7 +26,7 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, stat
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
   AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
 ORDER BY id;
 
 -- name: ListCCBillUnknownsByKey :many
@@ -36,30 +36,42 @@ SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown');
+  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown');
 
 -- name: CCBillHistoryFloor :one
--- The earliest start among the PSP's subscriptions still waiting for their
--- price or start; no row when none waits.
+-- The earliest known start among the PSP's subscriptions still waiting for
+-- their price; no row when none waits with a known start.
 SELECT started_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND deleted_at IS NULL AND (price_id IS NULL OR NOT start_known)
+  AND deleted_at IS NULL AND price_id IS NULL AND start_known AND started_at IS NOT NULL
 ORDER BY started_at
 LIMIT 1;
 
--- name: GetPSPHistoryWatermark :one
--- How far back the PSP's history has been read.
-SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'history';
+-- name: CCBillHistoryWaitsForStart :one
+-- Whether a subscription of the PSP waits for its start: a start its source
+-- did not record bounds no read.
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+      AND deleted_at IS NULL AND (NOT start_known OR started_at IS NULL)
+) AS waits;
 
--- name: UpsertPSPHistoryWatermark :exec
+-- name: GetPSPHistoryMark :one
+-- One of the PSP's history marks: history (read back to) or history_rows
+-- (the earliest window answered with a row).
+SELECT watermark_at FROM billing.psp_refresh_watermarks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = sqlc.arg(event_domain)::text
+  AND event_domain IN ('history', 'history_rows');
+
+-- name: UpsertPSPHistoryMark :exec
 INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'history', sqlc.arg(watermark_at)::timestamptz)
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(event_domain)::text, sqlc.arg(watermark_at)::timestamptz
+WHERE sqlc.arg(event_domain)::text IN ('history', 'history_rows')
 ON CONFLICT (merchant_id, psp_id, event_domain)
 DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();
 
 -- name: DeletePSPHistoryWatermark :exec
 -- The PSP's history is read back again from now.
 DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'history';
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain IN ('history', 'history_rows');
