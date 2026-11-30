@@ -474,6 +474,14 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			CurrentPeriodEndsAt:   &periodEndsAt,
 			StartedAt:             &periodStartsAt,
 		}
+		switch {
+		case params.StartUnknown:
+			seen := periodStartsAt
+			subscription.StartedAt, subscription.FirstSeenAt = nil, &seen
+		case params.StartedAt != nil && params.StartedAt.Before(periodStartsAt):
+			started := params.StartedAt.UTC()
+			subscription.StartedAt = &started
+		}
 		// OpenRails' cranker collects every Solana membership.
 		if params.Rail == models.RailSolana {
 			subscription.CollectionPolicy = models.CollectionPolicyEngine
@@ -584,9 +592,10 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		}
 	}
 
-	if params.InitialPaymentReversal == "" {
+	if params.InitialPaymentReversal == "" && !params.StartUnknown && (params.StartedAt == nil || !params.StartedAt.Before(periodStartsAt)) {
 		// The first period and, when it was charged, what was paid: the
-		// customer's receipt.
+		// customer's receipt. A subscription that began before OpenRails
+		// recorded it starts nothing here.
 		start, end := periodStartsAt.UTC(), periodEndsAt.UTC()
 		data := billing.NotificationData{SubscriptionID: billing.SubscriptionID(subscription.ID), PeriodStartsAt: &start, PeriodEndsAt: &end}
 		amount, currency := membershipCharge(params, price)
@@ -1278,18 +1287,24 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 			return err
 		}
 
-		// Reactivation buys no period: the paid period keeps its start.
-		periodStartsAt := now
+		// Reactivation buys no period: the paid period keeps its start, which
+		// stays unknown when no source recorded it.
+		var periodStartsAt *time.Time
 		if start := subscription.CurrentPeriodStartsAt; start != nil && start.Before(now) {
-			periodStartsAt = start.UTC()
+			at := start.UTC()
+			periodStartsAt = &at
 		}
 		periodEndsAt := params.CurrentPeriodEndsAt.UTC()
 
 		// An explicit reactivation decision; it is not a payment fact.
-		if _, err := Transition(subscription, lifecycle.Reinstate{PeriodStart: periodStartsAt, PeriodEnd: periodEndsAt}, now); err != nil {
+		reinstate := lifecycle.Reinstate{PeriodEnd: periodEndsAt}
+		if periodStartsAt != nil {
+			reinstate.PeriodStart = *periodStartsAt
+		}
+		if _, err := Transition(subscription, reinstate, now); err != nil {
 			return fmt.Errorf("reactivate membership %s: %w", subscription.ID, err)
 		}
-		subscription.CurrentPeriodStartsAt = &periodStartsAt
+		subscription.CurrentPeriodStartsAt = periodStartsAt
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
 		subscription.CancelFeedback = nil
 		subscription.ClearRetrySchedule()

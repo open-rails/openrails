@@ -149,13 +149,10 @@ func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReport
 		data.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(sub.Plan.MonthFrequency))
 	}
 	f.add(FactPlan, data.Plan)
+	// A paused schedule is not ended: NMI may resume it. It lands live,
+	// paid through its next billing date, and a read of NMI decides it.
 	if next := nmiTime(sub.NextBillingDate); !next.IsZero() {
 		data.NextBillingAt = &next
-	}
-	// A paused schedule bills nothing: its paid time ends at its next
-	// billing date. NMI states no pause date.
-	if nmiFlag(sub.PausedSubscription) {
-		data.Ended, data.EndedAt = true, data.NextBillingAt
 	}
 	data.Evidence, _ = json.Marshal(map[string]any{"source": "nmi_psp_import", "subscription": sub, "recurring": row})
 	remote, err := reconcile.NMIRemoteSubscription(sub, now)

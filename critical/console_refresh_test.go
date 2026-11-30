@@ -26,7 +26,7 @@ func TestConsoleRefresh(t *testing.T) {
 				return nil, nil
 			}},
 			"console-idle-dashboard-reads-and-redraws-nothing")
-		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+		require.NotZero(t, counts["POST /v1/metrics/batch"], "the dashboard reads its widgets")
 		require.Empty(t, writes(counts), "watching the dashboard writes nothing")
 	})
 
@@ -39,9 +39,18 @@ func TestConsoleRefresh(t *testing.T) {
 		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-dashboard-reads-each-figure-once")
-		t.Logf("dashboard metrics reads: %d", counts["POST /v1/metrics/query"])
+		t.Logf("dashboard metrics requests: %d", counts["POST /v1/metrics/batch"])
 		require.Equal(t, 1, counts["GET /v1/metrics/dashboard"], "the layout is read once")
 		require.Empty(t, writes(counts), "opening the dashboard writes nothing")
+	})
+
+	t.Run("OR-J42-S53/the-overview-asks-its-figures-in-one-request", func(t *testing.T) {
+		a, _, _ := staleAndLive(t, true)
+		staff := consoleStaff(t, a, "console-one-request", billing.MerchantMetricsRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-dashboard-loads-in-one-request")
+		require.Equal(t, 1, counts["POST /v1/metrics/batch"], "the overview asks its figures in one request")
+		require.Zero(t, counts["POST /v1/metrics/query"], "and no figure on its own")
 	})
 
 	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {

@@ -216,6 +216,8 @@ export function rowCurrency(
 export interface StatChange {
   amount: number
   share: number | null
+  // before is the value compared with.
+  before: number
 }
 
 // statChange is a figure's change from its comparison row: defined only for
@@ -255,43 +257,34 @@ export function changeOf(
   return {
     amount: now - before,
     share: before !== 0 ? (now - before) / Math.abs(before) : null,
+    before,
   }
 }
 
-// changeText says a change: its amount in the figure's unit (points for a
-// ratio) and, when known, its share; what rounds to nothing is no change.
-export function changeText(
+// moved reports a change that shows: a ratio's points, anything else's
+// share or, against zero, its amount, rounding to something.
+export function moved(change: StatChange, unit?: string): boolean {
+  if (unit === "ratio") return Math.round(change.amount * 1000) !== 0
+  if (change.share !== null) return Math.round(change.share * 1000) !== 0
+  return Math.round(change.amount) !== 0
+}
+
+// changeLine says a change in one line: how far (a ratio's points, anything
+// else's percentage) from what, and when: "165.0% from 428 in the previous
+// 30 days". Against zero it says only from what; no bare amount.
+export function changeLine(
   change: StatChange,
+  when: string,
   unit?: string,
   currency?: string,
   units?: MerchantUnits
 ): string {
-  const sign = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "")
-  const amount =
-    unit === "ratio"
-      ? `${sign(change.amount)}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
-      : `${sign(change.amount)}${formatMeasure(String(Math.abs(Math.round(change.amount))), unit, currency, units)}`
-  if (change.share === null) return amount
-  return `${amount} · ${sign(change.share)}${(Math.abs(change.share) * 100).toFixed(1)}%`
-}
-
-// moved reports a change that shows: its share or, without one, its amount
-// rounds to something.
-export function moved(change: StatChange, unit?: string): boolean {
-  if (change.share !== null) return Math.round(change.share * 1000) !== 0
-  return unit === "ratio"
-    ? Math.round(change.amount * 1000) !== 0
-    : Math.round(change.amount) !== 0
-}
-
-// comparedWith names the period a stat's change compares with: a one-day
-// range compares with yesterday, a window a year before with last year.
-export function comparedWith(result: MetricsResult): string {
-  if (!result.compare_range) return "previous period"
-  const span =
-    Date.parse(result.compare_range.to) - Date.parse(result.compare_range.from)
-  if (result.compare_range.to !== result.range.from) return "last year"
-  return span === 86_400_000 ? "yesterday" : "previous period"
+  const from = `${formatMeasure(unit === "money" ? String(Math.round(change.before)) : change.before, unit, currency, units)} ${when}`
+  if (!moved(change, unit)) return `No change from ${from}`
+  if (unit === "ratio")
+    return `${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
+  if (change.share === null) return `From ${from}`
+  return `${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
 }
 
 // collectedRevenue is the renewal revenue a read collected over its range,
@@ -304,6 +297,60 @@ export function collectedRevenue(collected: MetricsResult): string | null {
   if (!measure) return null
   const row = collected.rows[0]
   return row ? String(row[measure.index] ?? 0) : "0"
+}
+
+// Undated is the renewals no one has dated yet: how many, their MRR, what
+// the forecast counts of them from that MRR, and the PSPs whose read would
+// date them.
+export interface Undated {
+  count: number
+  mrr: string
+  estimated: string
+  psps: string[]
+}
+
+// undatedOf sums an undated renewals read by psp; keyOf names a PSP.
+export function undatedOf(
+  result: MetricsResult | undefined,
+  keyOf: (id: string) => string
+): Undated | null {
+  if (!result) return null
+  const idx = indexColumns(result.columns)
+  const count = idx.measures.find((m) => m.name === "undated_renewals")
+  const mrr = idx.measures.find((m) => m.name === "undated_renewal_mrr")
+  const due = idx.measures.find((m) => m.name === "estimated_renewals_due")
+  const psp = idx.dims.find((d) => d.name === "psp")
+  if (!count || !mrr) return null
+  let n = 0
+  let money = 0
+  let estimated = 0
+  const psps: string[] = []
+  for (const row of result.rows) {
+    const c = Number(row[count.index] ?? 0)
+    if (c <= 0) continue
+    n += c
+    money += Number(row[mrr.index] ?? 0)
+    if (due) estimated += Number(row[due.index] ?? 0)
+    const id = psp ? String(row[psp.index] ?? "") : ""
+    if (id && !psps.includes(keyOf(id))) psps.push(keyOf(id))
+  }
+  return n > 0
+    ? { count: n, mrr: String(money), estimated: String(estimated), psps }
+    : null
+}
+
+// undatedText says what the forecast estimated from MRR and what would
+// date it: "2,836 renewals estimated from MRR ($62,924), no confirmed date
+// until mobius is read".
+export function undatedText(
+  undated: Undated,
+  mrr: string,
+  text: (s: string) => string
+): string {
+  const who = undated.psps.length
+    ? undated.psps.join(", ")
+    : text("its provider")
+  return `${undated.count.toLocaleString()} ${text(undated.count === 1 ? "renewal" : "renewals")} ${text("estimated from MRR")} (${mrr}), ${text("no confirmed date until")} ${who} ${text(undated.psps.length > 1 ? "are read" : "is read")}`
 }
 
 // One axis (or donut total) may only combine the same measurement unit and

@@ -62,7 +62,9 @@ type AccessLine struct {
 
 	snap  *RemoteSnapshot
 	bound *time.Time
-	ends  bool
+	// from is the bound's paying charge, nil when unknown.
+	from *time.Time
+	ends bool
 }
 
 // LoadAccessSubjects loads one page of a report's subscriptions with what
@@ -219,6 +221,20 @@ func readNMIAccess(ctx context.Context, d *db.DB, client *nmi.NMIClient, subject
 		return
 	}
 	snaps, err := readNMISchedules(ctx, d, client, subs, since, now)
+	// A read with no approved charge is read back to the schedule's start.
+	var back []*models.Subscription
+	for _, i := range idx {
+		s := subjects[i]
+		if snap := snaps[s.Sub.ID]; snap != nil && snap.Capabilities.Subscriptions {
+			if cover, known := providerCover(ProviderNMI, snap, s.hours, s.months); known && cover.none {
+				back = append(back, s.Sub)
+			}
+		}
+	}
+	var older map[uuid.UUID]*RemoteSnapshot
+	if len(back) > 0 {
+		older, _, _ = readBack(ctx, d, client, back, now)
+	}
 	for _, i := range idx {
 		s := subjects[i]
 		snap := snaps[s.Sub.ID]
@@ -261,11 +277,16 @@ func readNMIAccess(ctx context.Context, d *db.DB, client *nmi.NMIClient, subject
 				v.Status = billing.AccessProviderLive
 			}
 		}
-		v.LastCharge = lastApproved(snap)
-		if paid, known := providerPaidThrough(ProviderNMI, snap, s.hours, s.months, since); known {
-			v.PaidThrough = timePtr(paid)
+		paidBy := snap
+		if back := older[s.Sub.ID]; back != nil {
+			paidBy = back
 		}
-		lines[i] = concludeProvider(s, v, snap, now)
+		v.LastCharge = lastApproved(paidBy)
+		var cover *paidCover
+		if c, known := providerCover(ProviderNMI, paidBy, s.hours, s.months); known {
+			cover = &c
+		}
+		lines[i] = concludeProvider(s, v, snap, cover, now)
 	}
 }
 
@@ -293,7 +314,10 @@ func probeAccess(ctx context.Context, r AccessReader, s *AccessSubject, now time
 		return s.line(billing.AccessUnread, "unknown: the provider holds no subscription of this id under this account, which proves nothing of it", v)
 	}
 	v.RawStatus = strPtr(normalizeRaw(remote))
-	v.PaidThrough = utcPtr(remote.NextBillingAt)
+	var cover *paidCover
+	if c, known := providerCover(r.Provider, snap, s.hours, s.months); known {
+		cover = &c
+	}
 	switch remote.Status {
 	case SubscriptionStatusActive, SubscriptionStatusPastDue:
 		v.Status, v.NextChargeAt = billing.AccessProviderLive, utcPtr(remote.NextBillingAt)
@@ -307,7 +331,7 @@ func probeAccess(ctx context.Context, r AccessReader, s *AccessSubject, now time
 		v.Status = billing.AccessProviderUnknown
 	}
 	v.LastCharge = lastApproved(snap)
-	return concludeProvider(s, v, snap, now)
+	return concludeProvider(s, v, snap, cover, now)
 }
 
 // concludeRecorded concludes a subscription OpenRails charges from the
@@ -351,14 +375,23 @@ func concludeRecorded(s *AccessSubject, now time.Time) AccessLine {
 
 // concludeProvider concludes a provider-run subscription from its provider's
 // read, the provider winning for what it records: its schedule's state, its
-// next charge and what its payments cover.
-func concludeProvider(s *AccessSubject, v billing.AccessProvider, snap *RemoteSnapshot, now time.Time) AccessLine {
+// next charge and what its payments cover (cover, nil when the read cannot
+// tell). A schedule whose record holds no approved charge since its start
+// bounds nothing: what paid it is unknown.
+func concludeProvider(s *AccessSubject, v billing.AccessProvider, snap *RemoteSnapshot, cover *paidCover, now time.Time) AccessLine {
+	unpaid := cover != nil && cover.none
+	if cover != nil && !cover.none {
+		v.PaidThrough = timePtr(cover.end)
+	}
 	l := s.line("", "", v)
 	l.snap = snap
 	access := s.accessThrough()
 	canceled := s.Sub.Status == models.StatusCanceled
 	bound := v.PaidThrough
-	if bound == nil && v.Status == billing.AccessProviderLive {
+	if cover != nil && bound != nil {
+		l.from = cover.startPtr()
+	}
+	if bound == nil && v.Status == billing.AccessProviderLive && !unpaid {
 		bound = v.NextChargeAt
 	}
 	over := access != nil && bound != nil && access.After(bound.Add(claimSlack))
@@ -386,6 +419,8 @@ func concludeProvider(s *AccessSubject, v billing.AccessProvider, snap *RemoteSn
 	case live && over:
 		l.Verdict, l.Reason = billing.AccessConflict, "the provider records it paid through "+day(*bound)+", OpenRails through "+day(*access)
 		shorten()
+	case live && unpaid:
+		l.Verdict, l.Reason = billing.AccessLegacyClaim, "its schedule is live, but its provider records no approved charge of it since its start: what paid it is unknown"
 	case live && (bound == nil || bound.After(now)):
 		l.Verdict, l.Reason = billing.AccessCurrent, "the provider confirms it"
 		if bound != nil {
@@ -507,7 +542,7 @@ func proposeAccess(ctx context.Context, d *db.DB, r AccessReader, l *AccessLine,
 		f.RecommendedAction = "its provider records it paid through " + day(*l.bound) + ", not " + day(*s.accessThrough()) + "; approving moves it there and ends access beyond it"
 		c.Kind = billing.ChangeCorrectSubscription
 		c.To["paid_through"] = timeOrNil(l.bound)
-		c.Apply.Correct = &CorrectSubscriptionAction{SubscriptionID: s.Sub.ID, PaidThrough: utcPtr(l.bound), End: end}
+		c.Apply.Correct = &CorrectSubscriptionAction{SubscriptionID: s.Sub.ID, PaidThrough: utcPtr(l.bound), PaidFrom: utcPtr(l.from), End: end}
 		if end != nil {
 			c.To["status"] = "canceled"
 		}
@@ -593,23 +628,19 @@ func utcPtr(t *time.Time) *time.Time {
 var ErrNothingPaid = errors.New("the provider's record covers nothing since the subscription started")
 
 // CorrectPaidThrough moves sub's paid-through to paid, its provider's
-// record, one cycle long (never before a known start; unknown without a
-// cycle); access beyond it ends.
-func CorrectPaidThrough(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, paid, now time.Time) (*models.Subscription, error) {
+// record, its period starting at paidFrom, the charge that paid it (nil:
+// unknown, never derived from a cycle; never before a known start); access
+// beyond it ends.
+func CorrectPaidThrough(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, paidFrom *time.Time, paid, now time.Time) (*models.Subscription, error) {
 	if sub.StartedAt != nil && !paid.After(*sub.StartedAt) {
 		return nil, ErrNothingPaid
 	}
-	hours, months, err := cycleOf(ctx, d, sub)
-	if err != nil {
-		return nil, err
-	}
 	var start *time.Time
-	if hours > 0 || months > 0 {
-		at := addCycle(paid, -hours, -months)
-		start = &at
-	}
-	if sub.StartedAt != nil && (start == nil || start.Before(*sub.StartedAt)) {
-		at := sub.StartedAt.UTC()
+	if paidFrom != nil && paidFrom.Before(paid) {
+		at := paidFrom.UTC()
+		if sub.StartedAt != nil && at.Before(*sub.StartedAt) {
+			at = sub.StartedAt.UTC()
+		}
 		start = &at
 	}
 	return lc.CorrectPaidThrough(ctx, d, sub.ID, start, paid.UTC(), now)

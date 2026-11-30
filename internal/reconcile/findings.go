@@ -206,8 +206,12 @@ type MaterializeSubscriptionAction struct {
 	Status         models.SubscriptionStatus
 	PeriodStartsAt *time.Time
 	PeriodEndsAt   *time.Time
-	StartedAt      *time.Time
-	CustomerEmail  string
+	// StartedAt is the subscription's start as its provider states it; nil
+	// when it states none, FirstSeenAt then the earliest evidence it had
+	// begun: its earliest charge in the read, else the read itself.
+	StartedAt     *time.Time
+	FirstSeenAt   *time.Time
+	CustomerEmail string
 	// IdentityVia documents how identity resolved (vault_id | email) for the
 	// resolution evidence.
 	IdentityVia string
@@ -282,11 +286,13 @@ type AdoptPaymentMethodAction struct {
 
 // GrantAccessAction grants a subscription's product for one window (PS-4
 // current-period grant / PS-1 materialization).
+// GrantAccessAction grants a subscription's window of its product; StartsAt
+// nil is a start no source recorded, held from when it is granted.
 type GrantAccessAction struct {
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
 	ProductID      uuid.UUID
-	StartsAt       time.Time
+	StartsAt       *time.Time
 	EndsAt         *time.Time
 }
 

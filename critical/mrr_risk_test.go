@@ -566,7 +566,7 @@ func TestMRRRisk(t *testing.T) {
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "card_expiring keeps no case")
 	})
 
-	t.Run("OR-J42-S53/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged", func(t *testing.T) {
+	t.Run("OR-J42-S54/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		began := a.clock.Now()
 		due := *sub.CurrentPeriodEndsAt

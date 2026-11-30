@@ -1021,12 +1021,14 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 	for _, r := range rows {
 		b := accounts[r.PspID]
 		if b == nil {
-			b = &backlog{oldest: r.UnverifiedAt}
+			b = &backlog{}
 			accounts[r.PspID] = b
 		}
 		b.count++
-		if r.UnverifiedAt.Before(b.oldest) {
-			b.oldest = r.UnverifiedAt
+		// A row no record dates entering unverified has no known age.
+		since := r.UnverifiedAt
+		if since != nil && (b.oldest.IsZero() || since.Before(b.oldest)) {
+			b.oldest = *since
 		}
 		// A row awaiting its provider is our stale record, reported as its
 		// PSP's known-through; only a read that could not tell escalates.
@@ -1034,10 +1036,10 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 			b.awaiting++
 			continue
 		}
-		if now.Sub(r.UnverifiedAt) < unverifiedUnresolvedAfter {
+		if since == nil || now.Sub(*since) < unverifiedUnresolvedAfter {
 			continue
 		}
-		evidence := map[string]any{"subscription_id": billing.SubscriptionID(r.ID).String(), "rail": r.Rail, "unverified_since": r.UnverifiedAt.UTC(), "reads": r.Reads}
+		evidence := map[string]any{"subscription_id": billing.SubscriptionID(r.ID).String(), "rail": r.Rail, "unverified_since": since.UTC(), "reads": r.Reads}
 		if r.LastReadAt != nil {
 			evidence["last_read_at"] = r.LastReadAt.UTC()
 		}
@@ -1045,19 +1047,22 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 			Type: findingUnverifiedUnresolved, Shape: ShapeMismatch, Class: ClassAdmin, Severity: SeverityHigh,
 			SubjectKey: "subscription:" + r.ID.String(), Provider: "self", Evidence: evidence,
 			RecommendedAction: fmt.Sprintf("Subscription %s has been unverified since %s: provider reads found no payment, decline or cancellation to settle it. Access is held. Check the schedule at %s and record the outcome.",
-				billing.SubscriptionID(r.ID), r.UnverifiedAt.UTC().Format(time.RFC3339), r.Rail),
+				billing.SubscriptionID(r.ID), since.UTC().Format(time.RFC3339), r.Rail),
 		})
 	}
 	for psp, b := range accounts {
-		age := max(now.Sub(b.oldest), 0)
+		evidence := map[string]any{"psp_id": psp.String(), "count": b.count, "awaiting_provider": b.awaiting, "oldest_since": nil, "oldest_age_seconds": nil}
 		severity := SeverityLow
-		if age >= unverifiedUnresolvedAfter {
-			severity = SeverityMedium
+		if !b.oldest.IsZero() {
+			age := max(now.Sub(b.oldest), 0)
+			if age >= unverifiedUnresolvedAfter {
+				severity = SeverityMedium
+			}
+			evidence["oldest_since"], evidence["oldest_age_seconds"] = b.oldest.UTC(), int64(age.Seconds())
 		}
 		out = append(out, ConvergeFinding{
 			Type: findingUnverifiedBacklog, Shape: ShapeMismatch, Class: ClassAuto, Severity: severity,
-			SubjectKey: "psp:" + psp.String(), Provider: "self",
-			Evidence: map[string]any{"psp_id": psp.String(), "count": b.count, "awaiting_provider": b.awaiting, "oldest_since": b.oldest.UTC(), "oldest_age_seconds": int64(age.Seconds())},
+			SubjectKey: "psp:" + psp.String(), Provider: "self", Evidence: evidence,
 		})
 	}
 	return out, nil
