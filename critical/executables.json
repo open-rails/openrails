@@ -1403,6 +1403,9 @@
       "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/closed-account",
       "TestNMIAccountUpdater/OR-J12-S22/a-schedule-nmi-paused-for-an-advised-card-waits-for-another-card/contact-customer"
     ],
+    "OR-J12-S23": [
+      "TestCardGuard/OR-J12-S23/an-ipv6-client-is-limited-by-its-64-not-by-each-address"
+    ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
     ],
