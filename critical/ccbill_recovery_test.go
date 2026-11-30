@@ -540,16 +540,16 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S08/a-ccbill-refresh-reads-a-cancel-as-the-members-only-where-ccbill-dates-it-before-the-expiry", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
-			declareCCBillAccount(w, account, dataLink.URL())
+			declareCCBill(w, dataLink.URL())
+			// Lifecycle repairs need full writes: the merchant's refresh then
+			// reads its unverified rows too.
 			w.posture = "full"
 		})
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		price := ccbillMemberPrice(t, w.alpha)
 		now := w.clock.Now().UTC().Truncate(time.Second)
-		lapsed, paid := now.Add(-3*time.Hour), now.Add(10*ccbillDay)
+		lapsed, paid := now.Add(-48*time.Hour), now.Add(10*ccbillDay)
 		late, gone, member := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		land := importLegacyCCBill(t, w.alpha, now)
 		land(legacyCCBillMember(late, price, "0223344556600000801", "0812233445500000801", lapsed))
@@ -557,18 +557,16 @@ func TestCCBillRecovery(t *testing.T) {
 		land(legacyCCBillMember(member, price, "0223344556600000803", "0812233445500000803", paid))
 		// None of their webhooks came. CCBill's rows: a cancel after the paid
 		// time ran out, an expiry with no cancel, and a cancel inside it.
-		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-time.Hour), Expires: lapsed})
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-30 * time.Minute), Expires: lapsed})
 		dataLink.AddExpiry(ccbillmock.Expiry{SubscriptionID: "0223344556600000802", Expires: lapsed})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
 		dataLink.AddMember(ccbillmock.Member{SubscriptionID: "0223344556600000803", Username: "member803", Email: "member803@critical.invalid", Signup: paid.Add(-720 * time.Hour), Expiry: &paid})
-		psp, _, run := liveCCBillRefresh(t, w)
-		database, err := producerDB(w.pool, w.schema)
-		require.NoError(t, err)
-		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
-			return database.Gen(ctx).UpsertPSPRefreshWatermark(ctx, gen.UpsertPSPRefreshWatermarkParams{MerchantID: w.alpha.MerchantID().UUID(), PspID: psp, WatermarkAt: now.Add(-30 * time.Hour)})
-		}))
+		fleet := hostFleet(t, w)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
 
-		require.Positive(t, drainPaced(t, w, run))
 		kind := func(customer billing.CustomerID) string {
 			t.Helper()
 			sub := onlySubscription(t, w.alpha, customer)
@@ -581,5 +579,6 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, "user", kind(member), "a cancel CCBill dates before the expiry is the member's")
 		require.True(t, entitledTo(t, w.alpha, member, "ccbill:member"), "the member keeps the time paid for")
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+		require.Empty(t, dataLink.Unexpected())
 	})
 }
