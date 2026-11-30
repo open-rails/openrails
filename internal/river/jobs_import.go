@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	KindPSPImport  = pspimport.JobKind
+	KindImport     = pspimport.JobKind
 	QueuePSPImport = pspimport.JobQueue
 )
 
-// PSPImportWorker runs PSP import steps on their own queue. A step waiting for
+// PSPImportWorker runs roster import steps on their own queue. A step waiting for
 // its PSP's next request slot snoozes until it opens. A failing step
 // retries, waiting attempt⁴ seconds and at most an hour: one a provider, Vault
 // or the database did not answer for, up to the step's attempts; any other
@@ -28,7 +28,7 @@ type PSPImportWorker struct {
 	Importer func() *pspimport.Importer
 }
 
-func (PSPImportWorker) Kind() string { return KindPSPImport }
+func (PSPImportWorker) Kind() string { return KindImport }
 
 // NextRetry waits pspimport.RetryDelay after a failed attempt.
 func (PSPImportWorker) NextRetry(job *river.Job[pspimport.JobArgs]) time.Time {
@@ -41,7 +41,7 @@ func (w *PSPImportWorker) Work(ctx context.Context, job *river.Job[pspimport.Job
 		return errors.New("psp import: importer not wired")
 	}
 	mid, id := billing.MerchantID(job.Args.MerchantID), billing.PSPImportID(job.Args.ImportID)
-	err := im.Run(ctx, mid, id, job.Args.Step, job.Args.ApprovalActor, job.Args.ApprovedKinds)
+	err := im.Run(ctx, mid, id, job.Args.Step)
 	if wait, paced := pspimport.Paced(err); paced {
 		return river.JobSnooze(wait)
 	}

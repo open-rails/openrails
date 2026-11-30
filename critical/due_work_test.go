@@ -40,7 +40,8 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 }
 
 // stripePastDueMembership imports a Stripe subscription whose provider is
-// still dunning it: past_due, Stripe's own retries unknown to OpenRails.
+// still dunning it: past_due, as Stripe's read states it, Stripe's own
+// retries unknown to OpenRails.
 func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
 	t.Helper()
 	var accounts *stripeAccounts
@@ -61,17 +62,12 @@ func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *b
 	end := a.clock.Now().Truncate(time.Second)
 	start := end.Add(-30 * 24 * time.Hour)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := old.AddSubscription(old.AddCustomer(a.alice.Email, "Dunned member", nil), "pm_dunned", "price_legacy_monthly", 1000, start, end)
-	book := billing.DeclaredBilling{AsOf: end, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "dunned-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: start, PaidThrough: &end, Dunning: &billing.DunningEvidence{Retries: 1, ScheduleLive: true}}}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	sub := subscriptionState(t, a, subs.Items[0].ID, "past_due")
+	stripeCustomer := old.AddCustomer(a.alice.Email, "Dunned member", nil)
+	remote := old.AddSubscription(stripeCustomer, "pm_dunned", "price_legacy_monthly", 1000, start, end)
+	// Stripe failed the renewal and is still retrying it.
+	old.SetSubscriptionStatus(remote, "past_due", true)
+	imported := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_dunned", remote)
+	sub := subscriptionState(t, a, imported.ID, "past_due")
 	return a, accounts, sub
 }
 
@@ -125,13 +121,14 @@ func TestDueWork(t *testing.T) {
 		require.NotNil(t, grace, "a dunned provider subscription waits out its grace")
 		require.Nil(t, retry, "the provider runs its own retries")
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
-		require.Eventually(t, func() bool { return accounts.read("sk_test_old", "/v1/subscriptions/"+remote) }, 20*time.Second, 20*time.Millisecond,
+		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from the provider is a question to it, by id")
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -213,9 +210,16 @@ func TestDueWork(t *testing.T) {
 				w.posture = "full"
 			})
 			dataLink.SetClock(w.clock.Now)
-			paid := w.clock.Now().Truncate(time.Second).Add(24 * time.Hour)
-			customer, sub, _ := importCCBillMember(t, w, "0223344556600000779", paid)
-			dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: paid.Add(-720 * time.Hour)})
+			customer := billing.CustomerID(uuid.New())
+			book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+			next := w.clock.Now().Truncate(time.Second).Add(24 * time.Hour)
+			ccbillMemberOn(&book, dataLink, ccbillMemberPrice(t, w.alpha), customer, "0223344556600000779", next.Add(-720*time.Hour), next)
+			landBook(t, w.alpha, book)
+			settleImport(t, w)
+			settled := onlySubscription(t, w.alpha, customer)
+			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
+			require.NotNil(t, settled.CurrentPeriodEndsAt)
+			paid := *settled.CurrentPeriodEndsAt
 			w.clock.Advance(paid.Add(47 * time.Hour).Sub(w.clock.Now()))
 			fleet := quietFleet(t, w)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)

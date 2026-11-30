@@ -8,11 +8,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // A CCBill PSP's DataLink history is read back from now, a day per request,
@@ -28,6 +31,40 @@ import (
 // than any cycle with no row at all before the earliest day DataLink
 // answered with one. It ends at that point in any case, and once nothing
 // waits. It only reads.
+
+// KindCCBillHistory reads a CCBill PSP's DataLink history back for what its
+// subscriptions did not record.
+const KindCCBillHistory = "openrails.ccbill_history"
+
+// CCBillHistoryArgs names the PSP; one is outstanding per PSP.
+type CCBillHistoryArgs struct {
+	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
+	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+}
+
+func (CCBillHistoryArgs) Kind() string { return KindCCBillHistory }
+
+func (CCBillHistoryArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+		rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// QueueCCBillHistory queues each PSP's history read, in d's transaction; one
+// already outstanding stands.
+func QueueCCBillHistory(ctx context.Context, d *db.DB, psps []uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	for _, psp := range psps {
+		args := CCBillHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}
+		opts := args.InsertOpts()
+		if _, err := d.InsertRiverJob(ctx, args, &opts); err != nil {
+			return fmt.Errorf("queue the ccbill history read: %w", err)
+		}
+	}
+	return nil
+}
 
 // historyDay is one DataLink request: the longest range CCBill answers.
 const historyDay = 24 * time.Hour

@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/config"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -30,7 +29,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,26 +67,72 @@ func ccbillMemberPrice(t *testing.T, client *openrails.Client) billing.PriceID {
 	return price.ID
 }
 
-// legacyCCBillMember is a host's legacy book row: a CCBill membership paid
-// through paidThrough under the id ref, with its initial sale.
-func legacyCCBillMember(customer billing.CustomerID, price billing.PriceID, ref, sale string, paidThrough time.Time) (billing.DeclaredSubscription, billing.DeclaredTransaction) {
-	start := paidThrough.Add(-720 * time.Hour)
-	return billing.DeclaredSubscription{SourceID: "legacy-" + ref, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: start, PaidThrough: &paidThrough,
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "legacy-" + ref, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paidThrough}},
-		billing.DeclaredTransaction{RailSubscriptionID: ref, TransactionID: sale, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start}
+// ccbillSale is the charge that paid a CCBill member through the end of
+// paidThrough's day.
+type ccbillSale struct {
+	transaction string
+	paidThrough time.Time
 }
 
-// importLegacyCCBill lands the members as the host's legacy book.
-func importLegacyCCBill(t *testing.T, client *openrails.Client, asOf time.Time) func(billing.DeclaredSubscription, billing.DeclaredTransaction) {
+// legacyCCBillMember is a host's book row of a CCBill membership under the id
+// ref (a legacy column may have dropped its leading 0), and the sale that
+// paid it through paidThrough's day.
+func legacyCCBillMember(customer billing.CustomerID, price billing.PriceID, ref, sale string, paidThrough time.Time) (billing.DeclaredSubscription, ccbillSale) {
+	return billing.DeclaredSubscription{SourceID: "legacy-" + ref, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: ref},
+		ccbillSale{transaction: sale, paidThrough: paidThrough}
+}
+
+// importLegacyCCBill lands each member as the host's book; CCBill then bills
+// its sale, a renewal a cycle before its paid-through, under the id the book
+// gave: the book lands it awaiting CCBill, the renewal pays its period. A
+// member the book ended is not billed.
+func importLegacyCCBill(t *testing.T, a *authorityWorld, asOf time.Time) func(billing.DeclaredSubscription, ccbillSale) {
 	t.Helper()
-	return func(sub billing.DeclaredSubscription, sale billing.DeclaredTransaction) {
+	accnum, subacc := ccbillAccount(t, a.alpha)
+	return importLegacyCCBillVia(t, a, asOf, func(event string, fields map[string]any) (int, string) {
+		return ccbillNoticeTo(t, a, accnum, subacc, event, fields)
+	})
+}
+
+// importLegacyCCBillVia is importLegacyCCBill posting CCBill's renewal with
+// post.
+func importLegacyCCBillVia(t *testing.T, a *authorityWorld, asOf time.Time, post func(event string, fields map[string]any) (int, string)) func(billing.DeclaredSubscription, ccbillSale) {
+	t.Helper()
+	return func(sub billing.DeclaredSubscription, sale ccbillSale) {
 		t.Helper()
 		book := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: sub.Customer}},
-			Subscriptions: []billing.DeclaredSubscription{sub}, Transactions: []billing.DeclaredTransaction{sale}}
-		res, err := client.ImportBilling(t.Context(), book)
+			Subscriptions: []billing.DeclaredSubscription{sub}}
+		res, err := a.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
 		require.Equal(t, []string{sub.SourceID}, res.Imported, "%v", res.Reasons)
+		if sub.End != nil {
+			return
+		}
+		at := sale.paidThrough.UTC().Add(-720 * time.Hour)
+		status, body := post("RenewalSuccess", map[string]any{"subscriptionId": sub.RailSubscriptionID, "transactionId": sale.transaction,
+			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": at.Format(time.DateTime), "renewalDate": at.Format(time.DateOnly),
+			"nextRenewalDate": sale.paidThrough.UTC().Format(time.DateOnly)})
+		require.Equal(t, http.StatusOK, status, body)
 	}
+}
+
+// ccbillAccount is the merchant's CCBill account and subaccount.
+func ccbillAccount(t *testing.T, client *openrails.Client) (string, string) {
+	t.Helper()
+	psps, err := client.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	for _, psp := range psps.Items {
+		if psp.Rail == billing.RailCCBill {
+			return psp.ClientAccnum, psp.ClientSubacc
+		}
+	}
+	t.Fatal("the merchant declares no CCBill PSP")
+	return "", ""
+}
+
+// ccbillPaidThrough is the end of paid's day: CCBill pays through a date.
+func ccbillPaidThrough(paid time.Time) time.Time {
+	return ccbill.DayEnd(paid.UTC().Truncate(24 * time.Hour))
 }
 
 // ccbillNotice posts a CCBill webhook as CCBill sends it and returns the
@@ -143,13 +187,6 @@ func onlySubscription(t *testing.T, client *openrails.Client, customer billing.C
 	return subs.Items[0]
 }
 
-func reasonOf(r billing.PSPImportRecord) string {
-	if r.Reason == nil {
-		return ""
-	}
-	return *r.Reason
-}
-
 func entitledTo(t *testing.T, client *openrails.Client, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
 	access, err := client.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
@@ -166,8 +203,8 @@ func TestCCBillIdentity(t *testing.T) {
 		// Payments are never in the future: the business clock stays put, and
 		// alice's and dave's paid periods have just ended.
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		paid, due := now.Add(5*24*time.Hour), now.Add(-time.Hour)
-		land := importLegacyCCBill(t, a.alpha, now)
+		paid, due := now.Add(5*24*time.Hour), now.Add(-25*time.Hour)
+		land := importLegacyCCBill(t, a, now)
 		land(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
 		land(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
 		land(legacyCCBillMember(carolID, price, "334455667788990011", "0812233445566778803", paid))
@@ -203,7 +240,7 @@ func TestCCBillIdentity(t *testing.T) {
 			sub := onlySubscription(t, a.alpha, carolID)
 			require.Equal(t, "0334455667788990011", *sub.RailSubscriptionID)
 			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
-			require.Equal(t, "chargeback", *sub.CancelType)
+			require.Equal(t, "chargeback", string(*sub.CancelType))
 			require.False(t, entitledTo(t, a.alpha, carolID, "ccbill:member"), "a chargeback ends access now")
 			payments := ccbillPayments(t, a.world, carolID)
 			require.Contains(t, payments, "chargeback:0812233445566778803", "%v", payments)
@@ -211,7 +248,7 @@ func TestCCBillIdentity(t *testing.T) {
 
 		t.Run("renewal-extends-paid-through-and-access", func(t *testing.T) {
 			at := a.clock.Now().UTC()
-			require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(due))
+			require.True(t, onlySubscription(t, a.alpha, alice).CurrentPeriodEndsAt.Equal(ccbillPaidThrough(due)))
 			next := due.Add(720 * time.Hour)
 			status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider, "transactionId": "0912233445566778801",
 				"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": at.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
@@ -289,12 +326,12 @@ func TestCCBillIdentity(t *testing.T) {
 
 		t.Run("a-replayed-legacy-book-names-the-respelled-row", func(t *testing.T) {
 			renewed := onlySubscription(t, a.alpha, alice)
-			sub, sale := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
-			one := 1
-			res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}, SubscriptionsExhaustive: true, ExpectedSubscriptions: &one,
-				Customers: []billing.DeclaredCustomer{{Customer: alice}}, Subscriptions: []billing.DeclaredSubscription{sub}, Transactions: []billing.DeclaredTransaction{sale}})
+			sub, _ := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
+			res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
+				Customers: []billing.DeclaredCustomer{{Customer: alice}}, Subscriptions: []billing.DeclaredSubscription{sub}})
 			require.NoError(t, err)
 			require.Empty(t, res.Blocked, "%v", res.Reasons)
+			require.Equal(t, []string{sub.SourceID}, res.Skipped, "the book names the row it landed")
 			after := onlySubscription(t, a.alpha, alice)
 			require.Equal(t, ccbillProvider, *after.RailSubscriptionID, "a host book never respells a row")
 			require.Equal(t, billing.SubscriptionStatus("active"), after.Status, "the book names the row it holds: nothing is absent")
@@ -339,14 +376,14 @@ func TestCCBillIdentity(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		due := now.Add(-time.Hour)
 		sub, sale := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
-		sub.End = declaredEnd("unknown", sub.PaidThrough, due, false)
-		importLegacyCCBill(t, a.alpha, now)(sub, sale)
+		sub.End = &billing.DeclaredEnd{At: due}
+		importLegacyCCBill(t, a, now)(sub, sale)
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
 		require.NotNil(t, ended.CancelType)
-		require.Equal(t, "unknown", *ended.CancelType, "a host's book is no provider: an end it gives no reason for is unknown")
+		require.Equal(t, "unknown", string(*ended.CancelType), "a host's book is no provider: an end it gives no reason for is unknown")
 		// CCBill renews it: the end was the source's word, and the charge revives it.
-		next := due.Add(720 * time.Hour)
+		next := now.Add(720 * time.Hour)
 		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider, "transactionId": "0912233445566778801",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
 			"cardType": "VISA", "last4": "1111"})
@@ -372,7 +409,7 @@ func TestCCBillIdentity(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC()
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", now.Add(-3*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", now.Add(-3*time.Hour)))
 		rebill := func(txn string, at time.Time) {
 			t.Helper()
 			status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ccbillProvider, "transactionId": txn,
@@ -412,7 +449,7 @@ func TestCCBillIdentity(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due))
 		armDestructive(t, a, true)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
@@ -422,7 +459,7 @@ func TestCCBillIdentity(t *testing.T) {
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the pull lands the cancel")
 		require.NotNil(t, ended.CancelType)
-		require.Equal(t, "unknown", *ended.CancelType, "a cancel CCBill dates after the paid time ran out may be its failed rebill's: no member's")
+		require.Equal(t, "unknown", string(*ended.CancelType), "a cancel CCBill dates after the paid time ran out may be its failed rebill's: no member's")
 		decided, err := ccbill.ParseDate(canceled.UTC().Format(time.DateOnly))
 		require.NoError(t, err)
 		require.NotNil(t, ended.CanceledAt)
@@ -447,8 +484,8 @@ func TestCCBillIdentity(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		bob, carol := customerOf(a.bob), customerOf(authtest.NewUser(t, a.auth))
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		paid, due := now.Add(5*24*time.Hour), now.Add(-time.Hour)
-		land := importLegacyCCBill(t, a.alpha, now)
+		paid, due := now.Add(5*24*time.Hour), now.Add(-25*time.Hour)
+		land := importLegacyCCBill(t, a, now)
 		land(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
 		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))
 		cancel := func(sub string, at time.Time) {
@@ -460,7 +497,7 @@ func TestCCBillIdentity(t *testing.T) {
 		cancel("0223344556677889900", now)
 		canceled := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
-		require.Equal(t, "user", *canceled.CancelType, "a CCBill cancellation is its member's")
+		require.Equal(t, "user", string(*canceled.CancelType), "a CCBill cancellation is its member's")
 		status, body := ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778802"})
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "the reactivation resumes it")
@@ -472,7 +509,7 @@ func TestCCBillIdentity(t *testing.T) {
 		cancel("0334455667788990011", due.Add(-24*time.Hour))
 		lapsed := onlySubscription(t, a.alpha, carol)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), lapsed.Status)
-		require.Equal(t, "user", *lapsed.CancelType)
+		require.Equal(t, "user", string(*lapsed.CancelType))
 		next := due.Add(720 * time.Hour)
 		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
@@ -496,7 +533,7 @@ func TestCCBillIdentity(t *testing.T) {
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		paid := now.Add(5 * 24 * time.Hour)
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", paid))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", paid))
 		before := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionActive, before.Status)
 		require.Nil(t, before.CanceledAt)
@@ -546,14 +583,14 @@ func TestCCBillIdentity(t *testing.T) {
 				require.Equal(t, transaction, findings.Items[0].Evidence["transaction_id"])
 				require.Empty(t, ccbillPayments(t, a.world, bob))
 			}
-			importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(bob, price, unknown[1:], "0812233445566779903", now.Add(-3*time.Hour)))
+			importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, unknown[1:], "0812233445566779903", now.Add(-3*time.Hour)))
 			for range 2 {
 				status, body := ccbillNotice(t, a, "RenewalSuccess", fields)
 				require.Equal(t, http.StatusOK, status, body)
 				require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, bob)[transaction])
 				payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: bob})
 				require.NoError(t, err)
-				require.Len(t, payments.Items, 2, "the imported sale and one rebill")
+				require.Len(t, payments.Items, 2, "its sale and one rebill")
 			}
 		})
 	})
@@ -566,8 +603,8 @@ func TestCCBillIdentity(t *testing.T) {
 		due := now.Add(-time.Hour)
 		// Alice canceled; Carol's end is a chargeback.
 		provided, sale := legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", due)
-		provided.End = declaredEnd("user_canceled", provided.PaidThrough, due, false)
-		land := importLegacyCCBill(t, a.alpha, now)
+		provided.End = &billing.DeclaredEnd{At: due, CancelType: billing.CancelTypeUser}
+		land := importLegacyCCBill(t, a, now)
 		land(provided, sale)
 		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))
 		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566778803",
@@ -581,11 +618,11 @@ func TestCCBillIdentity(t *testing.T) {
 			kind        string
 			restored    bool
 		}{{alice, ccbillProvider, "0912233445566778801", "user", false}, {carol, "0334455667788990011", "0912233445566778803", "chargeback", false}} {
-			require.Equal(t, member.kind, *onlySubscription(t, a.alpha, member.customer).CancelType)
+			require.Equal(t, member.kind, string(*onlySubscription(t, a.alpha, member.customer).CancelType))
 			// CCBill then reports a failed-rebill cancel, and bills again.
 			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": member.sub, "reason": "failedRB", "source": "failedRB"})
 			require.Equal(t, http.StatusOK, status, body)
-			require.Equal(t, member.kind, *onlySubscription(t, a.alpha, member.customer).CancelType, "a lapse never replaces a decided end")
+			require.Equal(t, member.kind, string(*onlySubscription(t, a.alpha, member.customer).CancelType), "a lapse never replaces a decided end")
 			next := due.Add(720 * time.Hour)
 			status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": member.sub, "transactionId": member.rebill,
 				"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
@@ -598,110 +635,47 @@ func TestCCBillIdentity(t *testing.T) {
 				continue
 			}
 			require.Equal(t, billing.SubscriptionStatus("canceled"), after.Status, "%s stays ended", member.kind)
-			require.Equal(t, member.kind, *after.CancelType)
+			require.Equal(t, member.kind, string(*after.CancelType))
 			require.False(t, entitledTo(t, a.alpha, member.customer, "ccbill:member"))
 		}
-	})
-
-	t.Run("OR-J38-S38/datalink-import-matches-a-zero-dropped-legacy-id", func(t *testing.T) {
-		iw := newImportWorld(t, "ccbill")
-		price := ccbillMemberPrice(t, iw.alphaRemote)
-		alice, bob := customerOf(iw.alice), customerOf(iw.bob)
-		now := iw.clock.Now().UTC()
-		paid := now.Truncate(24 * time.Hour).Add(5 * 24 * time.Hour)
-		importLegacyCCBill(t, iw.alpha, now)(legacyCCBillMember(alice, price, ccbillStored, "0812233445566778801", paid))
-		_, err := iw.alpha.SetPSPImportMappings(t.Context(), billing.SetPSPImportMappingsParams{Mappings: []billing.PSPImportMapping{
-			{Mapping: "legacy_ccbill_subscription", Key: "223344556677889900", Customer: &bob}}})
-		require.NoError(t, err)
-
-		// CCBill states its next rebill as a date: the cadence it implies is 30 days.
-		signup, rebilled := paid.Add(-720*time.Hour), now.Add(-10*24*time.Hour).Truncate(24*time.Hour).Add(18*time.Hour)
-		next := rebilled.Add(30 * 24 * time.Hour)
-		iw.ccbill.AddMember(ccbillmock.Member{SubscriptionID: ccbillProvider, Username: iw.alice.Username, Email: iw.alice.Email, Signup: signup, Rebill: &paid})
-		iw.ccbill.AddMember(ccbillmock.Member{SubscriptionID: "0223344556677889900", Username: "legacy-bob", Email: "legacy-bob@critical.invalid", Signup: signup, Rebill: &next})
-		iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556677889900", At: rebilled, Amount: "10.00"})
-		iw.ccbill.AddMember(ccbillmock.Member{SubscriptionID: "0112233445566778898", Username: "stranger", Email: "stranger@critical.invalid", Signup: signup, Rebill: &paid})
-		since := rebilled.Add(-24 * time.Hour)
-		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since, Rules: []billing.PSPImportRule{
-			{Fact: "subscription_ref", Via: billing.PSPImportViaMapping, Mapping: "legacy_ccbill_subscription"},
-			{Fact: "email", Via: billing.PSPImportViaDirectory}}})
-
-		recs := iw.records(t, imp.ID)
-		require.Equal(t, billing.PSPImportHeld, recs[ccbillProvider].State, reasonOf(recs[ccbillProvider]))
-		require.Equal(t, alice, *recs[ccbillProvider].Customer)
-		require.Equal(t, ccbillProvider, *onlySubscription(t, iw.alpha, alice).RailSubscriptionID, "the provider's spelling wins")
-		require.Equal(t, billing.PSPImportLinked, recs["0223344556677889900"].State, reasonOf(recs["0223344556677889900"]))
-		require.Equal(t, "rule:1", *recs["0223344556677889900"].LinkedVia, "the legacy id maps it")
-		require.Equal(t, bob, *recs["0223344556677889900"].Customer)
-		require.Equal(t, billing.PSPImportUnmatched, recs["0112233445566778898"].State, "another number is another subscription")
-
-		recs = iw.apply(t, imp.ID)
-		require.Equal(t, billing.PSPImportImported, recs["0223344556677889900"].State, reasonOf(recs["0223344556677889900"]))
-		require.Equal(t, "0223344556677889900", *onlySubscription(t, iw.alpha, bob).RailSubscriptionID)
-		held := onlySubscription(t, iw.alpha, alice)
-		require.Equal(t, ccbillProvider, *held.RailSubscriptionID)
-		require.Equal(t, "provider", iw.held(t, ccbillProvider).Authority, "Apply hands the held host row to the provider")
-		require.True(t, iw.entitled(t, alice, "ccbill:member"))
 	})
 
 	t.Run("OR-J38-S39/provider-refresh-respells-and-records-the-rebill", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
-		w := newWorld(t, func(w *world) {
+		a := ccbillWebhookWorld(t, func(w *world) {
 			rebill = w.clock.Now().Truncate(time.Second).Add(-24 * time.Hour)
 			feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
 			declareCCBill(w, feed.URL)
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 		})
-		price := ccbillMemberPrice(t, w.alpha)
+		price := ccbillMemberPrice(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
-		start := rebill.Add(-720 * time.Hour)
-		book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored,
-				StartedAt: start, PaidThrough: &rebill,
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: ccbillStored, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: rebill}}},
-			Transactions: []billing.DeclaredTransaction{
-				{RailSubscriptionID: ccbillStored, TransactionID: "0812233445566778801", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start},
-				{RailSubscriptionID: ccbillStored, TransactionID: "0912233445566778801", Type: "sale", Success: true, Currency: "USD", OccurredAt: rebill},
-			}}
-		res, err := w.alpha.ImportBilling(t.Context(), book)
-		require.NoError(t, err)
-		require.Empty(t, res.Blocked, "%+v", res.Reasons)
-		fleet := hostFleet(t, w)
+		importLegacyCCBill(t, a, a.clock.Now())(legacyCCBillMember(customer, price, ccbillStored, "0812233445566778801", rebill))
+		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			return len(attributionJobs(t, fleet, rivertype.JobStateScheduled)) == 1
-		}, 20*time.Second, 20*time.Millisecond, "the import's read waits for the pull")
-		refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
-		require.Equal(t, ccbillProvider, *onlySubscription(t, w.alpha, customer).RailSubscriptionID, "the roster's spelling wins")
-		payments := ccbillPayments(t, w, customer)
+		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
+		require.Equal(t, ccbillProvider, *onlySubscription(t, a.alpha, customer).RailSubscriptionID, "the roster's spelling wins")
+		payments := ccbillPayments(t, a.world, customer)
 		require.EqualValues(t, 10_000_000, payments["0912233445566778801"], "the pull records the rebill of the row it names: %v", payments)
 	})
 
 	t.Run("OR-J38-S40", func(t *testing.T) {
 		var feed *httptest.Server
 		var rebill time.Time
-		w := newWorld(t, func(w *world) {
+		a := ccbillWebhookWorld(t, func(w *world) {
 			rebill = w.clock.Now().Truncate(time.Second).Add(-10 * 24 * time.Hour)
 			feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
 			declareCCBill(w, feed.URL)
+			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 		})
-		price := ccbillMemberPrice(t, w.alpha)
+		price := ccbillMemberPrice(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
-		start, paid := rebill.Add(-720*time.Hour), rebill.Add(720*time.Hour)
-		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
-			Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored,
-				StartedAt: start, PaidThrough: &paid,
-				AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: ccbillStored, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paid}}},
-			Transactions: []billing.DeclaredTransaction{
-				{RailSubscriptionID: ccbillStored, TransactionID: "0812233445566778801", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start},
-				{RailSubscriptionID: ccbillStored, TransactionID: "0912233445566778801", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: rebill},
-			}})
-		require.NoError(t, err)
-		require.Empty(t, res.Blocked, "%+v", res.Reasons)
-		require.Equal(t, billing.SubscriptionStatus("active"), onlySubscription(t, w.alpha, customer).Status)
+		// The book's row, paid through a cycle past the rebill DataLink holds.
+		importLegacyCCBill(t, a, a.clock.Now())(legacyCCBillMember(customer, price, ccbillStored, "0912233445566778801", rebill.Add(720*time.Hour)))
+		require.Equal(t, billing.SubscriptionStatus("active"), onlySubscription(t, a.alpha, customer).Status)
 
 		for _, pass := range []struct {
 			name      string
@@ -712,12 +686,12 @@ func TestCCBillIdentity(t *testing.T) {
 			{"enforce-without-insert-matches-by-identity", reconcile.ModeEnforce, &reconcile.LocalMutationPolicy{Overwrite: true}},
 		} {
 			t.Run(pass.name, func(t *testing.T) {
-				run := ccbillPull(t, w, feed, rebill.Add(-24*time.Hour), pass.mode, pass.mutations)
+				run := ccbillPull(t, a.world, feed, rebill.Add(-24*time.Hour), pass.mode, pass.mutations)
 				for _, f := range run.Findings {
 					require.NotContains(t, []reconcile.FindingType{reconcile.FindingRemoteSubMissingLocal, reconcile.FindingLocalActiveRemoteDead, reconcile.FindingStatusMismatch},
 						f.Type, "the roster names the held row: %s %s %s", f.Type, f.SubjectKey, f.RecommendedAction)
 				}
-				sub := onlySubscription(t, w.alpha, customer)
+				sub := onlySubscription(t, a.alpha, customer)
 				require.Equal(t, billing.SubscriptionStatus("active"), sub.Status)
 				require.Nil(t, sub.CanceledAt)
 				require.Equal(t, ccbillStored, *sub.RailSubscriptionID, "only a mirror write respells the row")

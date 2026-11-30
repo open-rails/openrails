@@ -167,26 +167,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PSPImportWorker{Importer: r.PSPImporter}); err != nil {
 		return fmt.Errorf("add psp import worker: %w", err)
 	}
-	// Access reports: a person's read of every subscription holding access.
-	if err := addWorker(workers, &riverjobs.AccessReportWorker{Reports: r.AccessReports}); err != nil {
-		return fmt.Errorf("add access report worker: %w", err)
-	}
-	// Declared charges without an amount, read from their provider by the
-	// job their import queued.
-	if err := addWorker(workers, &riverjobs.ChargeAttributionWorker{
-		DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver, Rails: r.RailConfigs,
-	}); err != nil {
-		return fmt.Errorf("add charge attribution worker: %w", err)
-	}
-	// What an import's subscriptions did not know, read from their providers
-	// by the job the import queued.
-	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, Pulls: r.Verifier.Builder}
-	if r.SolanaRPCResolver != nil {
-		recovery.Solana = r.SolanaRPCResolver
-	}
-	if err := addWorker(workers, recovery); err != nil {
-		return fmt.Errorf("add import recovery worker: %w", err)
-	}
 	// One PSP's new transactions, read forward once a day.
 	if err := addWorker(workers, &riverjobs.PSPTransactionsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
 		return fmt.Errorf("add psp transactions worker: %w", err)
@@ -199,8 +179,8 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
 		return fmt.Errorf("add psp reads worker: %w", err)
 	}
-	// A CCBill PSP's DataLink history, read back for what its imports did
-	// not record, a live account's a request an hour.
+	// A CCBill PSP's DataLink history, read back for what its imported
+	// subscriptions did not record, a live account's a request an hour.
 	if err := addWorker(workers, &riverjobs.CCBillHistoryWorker{DB: r.DB, Clock: clock, Pulls: r.Verifier.Builder}); err != nil {
 		return fmt.Errorf("add ccbill history worker: %w", err)
 	}

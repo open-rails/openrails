@@ -113,8 +113,6 @@ type transactionData struct {
 	// Recurring is a charge a provider's schedule made (NMI's source
 	// recurring).
 	Recurring bool `json:"recurring,omitempty"`
-	// StripeInvoice is the complete invoice a Stripe charge paid.
-	StripeInvoice *billing.DeclaredStripeInvoice `json:"stripe_invoice,omitempty"`
 	// Remote is the transaction as a pull reads it.
 	Remote *reconcile.RemoteTransaction `json:"remote,omitempty"`
 }

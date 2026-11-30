@@ -86,7 +86,7 @@ func newMerchantCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, forecast what they hold, or purge the merchant"}
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
 	held, released, armed, disarmed := true, false, true, false
-	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(), newMerchantAccessReportCmd(),
+	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
 			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
 				"(renewals, retries, proactive deletes) while what a person asks for runs; readonly sends nothing, and is where "+

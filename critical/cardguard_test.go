@@ -235,11 +235,13 @@ func TestCardGuard(t *testing.T) {
 		price, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "legacy-monthly", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: true})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(iw.alice.ID))
-		started, ended := iw.clock.Now().Add(-60*24*time.Hour), iw.clock.Now().Add(-30*24*time.Hour)
+		ended := iw.clock.Now().Add(-30 * 24 * time.Hour)
 		book := billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}}
+		// CCBill's own ids pass the Luhn check: they are no card numbers.
 		references := []string{"510000000000000008", "520000000000000007"}
 		for i, ref := range references {
-			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: started, PaidThrough: &ended, End: declaredEnd("provider_terminated", &ended, ended, false), Evidence: json.RawMessage(fmt.Sprintf(`{"ccbill_sub_id":%s,"provider_reference":"%s"}`, ref, ref))})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref,
+				End: &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeExpired}})
 		}
 		result, err := iw.alphaRemote.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
@@ -256,33 +258,21 @@ func TestCardGuard(t *testing.T) {
 		for _, sub := range subscriptions.Items {
 			require.NotNil(t, sub.RailSubscriptionID)
 			found = append(found, *sub.RailSubscriptionID)
-			var raw []byte
-			err := iw.pool.QueryRow(t.Context(), "SELECT gateway_response FROM "+pgx.Identifier{iw.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", iw.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&raw)
-			require.NoError(t, err)
-			var evidence struct {
-				CCBillSubID json.Number `json:"ccbill_sub_id"`
-				Reference   string      `json:"provider_reference"`
-			}
-			require.NoError(t, json.Unmarshal(raw, &evidence))
-			require.Equal(t, *sub.RailSubscriptionID, evidence.CCBillSubID.String())
-			require.Equal(t, *sub.RailSubscriptionID, evidence.Reference)
 		}
 		require.ElementsMatch(t, references, found)
 		require.NotEmpty(t, archiveBytes(t, iw.alphaRemote), "archive validation must accept the same provider references")
-		for _, field := range []string{"typed-reference", "evidence", "escaped-evidence"} {
+		for _, field := range []string{"typed-reference", "feedback"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book
 				refused.Subscriptions = []billing.DeclaredSubscription{book.Subscriptions[0]}
 				refused.Subscriptions[0].SourceID = "refused-" + field
 				refused.Subscriptions[0].RailSubscriptionID = "not-a-card"
-				refused.Subscriptions[0].Evidence = nil
+				refused.Subscriptions[0].End = &billing.DeclaredEnd{At: ended}
 				switch field {
 				case "typed-reference":
 					refused.Subscriptions[0].RailSubscriptionID = "5100000000000008"
-				case "evidence":
-					refused.Subscriptions[0].Evidence = json.RawMessage(`{"reference":"5200-0000-0000-0007"}`)
-				case "escaped-evidence":
-					refused.Subscriptions[0].Evidence = json.RawMessage(`{"reference":"\u0035\u0033\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0030\u0036"}`)
+				case "feedback":
+					refused.Subscriptions[0].End.Feedback = "charge it to 5200-0000-0000-0007 instead"
 				}
 				_, err := iw.alphaRemote.ImportBilling(t.Context(), refused)
 				require.Error(t, err)

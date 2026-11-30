@@ -1279,38 +1279,6 @@ func (q *Queries) ListOpenGeneralLedgerAccounts(ctx context.Context, merchantID 
 	return items, nil
 }
 
-const listPSPImportCurrencies = `-- name: ListPSPImportCurrencies :many
-SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.psp_import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND data->>'currency' IS NOT NULL
-`
-
-type ListPSPImportCurrenciesParams struct {
-	MerchantID uuid.UUID
-	ImportID   uuid.UUID
-}
-
-// ListPSPImportCurrencies: the currencies a PSP import's records name.
-func (q *Queries) ListPSPImportCurrencies(ctx context.Context, arg ListPSPImportCurrenciesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportCurrencies, arg.MerchantID, arg.ImportID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var currency string
-		if err := rows.Scan(&currency); err != nil {
-			return nil, err
-		}
-		items = append(items, currency)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSellableCurrencies = `-- name: ListSellableCurrencies :many
 SELECT currency::text AS currency FROM billing.prices WHERE merchant_id = $1::uuid
 UNION

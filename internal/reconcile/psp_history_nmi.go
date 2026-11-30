@@ -287,7 +287,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 			continue // its charges wait for its price, as its finding says
 		}
 		var unresolved *UnresolvedReceiptError
-		if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, declaredImportLookback); err != nil && !errors.As(err, &unresolved) {
+		if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
 			return fmt.Errorf("record history of %s: %w", billing.SubscriptionID(sub), err)
 		}
 		if err := recordScheduleAttempts(attempts.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
@@ -387,10 +387,10 @@ func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
 	if begin == nil {
 		begin = s.FirstSeenAt
 	}
-	if begin != nil && at.Before(begin.Add(-claimSlack)) {
+	if begin != nil && at.Before(begin.Add(-boundarySlack)) {
 		return false
 	}
-	return s.EndedAt == nil || !at.After(s.EndedAt.Add(claimSlack))
+	return s.EndedAt == nil || !at.After(s.EndedAt.Add(boundarySlack))
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose
@@ -401,7 +401,7 @@ func tieByFilteredReport(ctx context.Context, client *nmi.NMIClient, charges []*
 	subOf := map[string]uuid.UUID{}
 	for _, c := range charges {
 		for _, s := range c.candidates {
-			if s.RailSubscriptionID != nil && *s.RailSubscriptionID != "" && !InferredSchedule(*s.RailSubscriptionID) {
+			if s.RailSubscriptionID != nil && *s.RailSubscriptionID != "" {
 				bySchedule[*s.RailSubscriptionID] = append(bySchedule[*s.RailSubscriptionID], c)
 				subOf[*s.RailSubscriptionID] = s.ID
 			}

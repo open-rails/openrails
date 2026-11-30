@@ -333,7 +333,7 @@ func TestCustomerMessages(t *testing.T) {
 			price := ccbillMemberPrice(t, a.alpha)
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			const ref, sale = "556677889900112244", "0812233445566778822"
-			importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+			importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 			for range 2 {
 				status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
 					"amount": "3.00", "currencyCode": "840", "reason": "customer request", "timestamp": now.Add(-time.Hour).Format(time.DateTime)})
@@ -761,7 +761,7 @@ func TestCustomerMessages(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112255", "0812233445566778833"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		for range 2 {
 			status, body := ccbillNotice(t, a, "Void", map[string]any{"subscriptionId": ref, "transactionId": sale, "amount": "10.00", "currencyCode": "840", "reason": "voided"})
 			require.Equal(t, http.StatusOK, status, body)

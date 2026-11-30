@@ -46,7 +46,7 @@ type SubscriptionHistoryTransition struct {
 	FromStatus    *SubscriptionStatus `json:"from_status"`
 	ToStatus      SubscriptionStatus  `json:"to_status"`
 	Decision      string              `json:"decision,omitempty"`
-	CancelType    string              `json:"cancel_type,omitempty"`
+	CancelType    CancelType          `json:"cancel_type,omitempty"`
 	FromPeriodEnd *time.Time          `json:"from_period_end"`
 	ToPeriodEnd   *time.Time          `json:"to_period_end"`
 }

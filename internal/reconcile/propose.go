@@ -35,10 +35,10 @@ type ProposeParams struct {
 	// Excluded are provider subscriptions held by one customer and linked to
 	// another: nothing is proposed about them until a person links them.
 	Excluded map[string]bool
-	// PullID tags every proposal; RunID is the reconcile run they are seen in.
-	PullID, RunID uuid.UUID
-	Contacts      identity.Directory
-	Now           time.Time
+	// ImportID tags every proposal; RunID is the reconcile run they are seen in.
+	ImportID, RunID uuid.UUID
+	Contacts        identity.Directory
+	Now             time.Time
 }
 
 // ProposeResult is what one page proposed.
@@ -58,8 +58,8 @@ func Propose(ctx context.Context, d *db.DB, p ProposeParams) (ProposeResult, err
 	if err != nil {
 		return out, err
 	}
-	if p.Binding.ID == uuid.Nil || p.Snapshot == nil || p.PullID == uuid.Nil || p.RunID == uuid.Nil {
-		return out, errors.New("reconcile: a proposal pass names its PSP, snapshot, pull and run")
+	if p.Binding.ID == uuid.Nil || p.Snapshot == nil || p.ImportID == uuid.Nil || p.RunID == uuid.Nil {
+		return out, errors.New("reconcile: a proposal pass names its PSP, snapshot, import and run")
 	}
 	provider := Provider(p.Binding.Rail)
 	snap := p.Snapshot
@@ -80,11 +80,6 @@ func Propose(ctx context.Context, d *db.DB, p ProposeParams) (ProposeResult, err
 	payments, err := loader.PaymentsByTransactionIDs(ctx, provider, p.Binding.ID, txnIDs)
 	if err != nil {
 		return out, fmt.Errorf("load local payments: %w", err)
-	}
-	if len(txnIDs) > 0 {
-		if local.Attributions, err = loader.ChargeAttributions(ctx, p.Binding.ID, txnIDs); err != nil {
-			return out, fmt.Errorf("load charge attributions: %w", err)
-		}
 	}
 	now := p.Now.UTC()
 	findings := diffProvider(provider, snap, local, payments, now, diffOptions{EvidenceFloor: EvidenceFloorFor(ctx, d, mid.UUID()), Dunning: merchantDunningPolicy(ctx, d), Pull: true})
@@ -114,7 +109,7 @@ func Propose(ctx context.Context, d *db.DB, p ProposeParams) (ProposeResult, err
 				continue
 			}
 		}
-		f.PSPID, f.Source, f.PullID = p.Binding.ID, billing.ProposalSourcePull, p.PullID
+		f.PSPID, f.Source, f.ImportID = p.Binding.ID, billing.ProposalSourcePull, p.ImportID
 		if _, err := store.UpsertFinding(ctx, p.RunID, *f); err != nil {
 			return out, fmt.Errorf("persist proposal %s/%s: %w", f.Type, f.SubjectKey, err)
 		}

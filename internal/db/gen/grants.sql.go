@@ -272,49 +272,6 @@ func (q *Queries) GetGrantTermination(ctx context.Context, arg GetGrantTerminati
 	return i, err
 }
 
-const getLatestImportedGrant = `-- name: GetLatestImportedGrant :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
-WHERE merchant_id = $1::uuid AND source_type = 'grant'
-  AND source_id = $2::text AND kind = 'access' AND event = 'grant'
-  AND grant_reason = 'import' AND actor = 'import'
-ORDER BY import_as_of DESC NULLS LAST
-LIMIT 1
-`
-
-type GetLatestImportedGrantParams struct {
-	MerchantID uuid.UUID
-	SourceID   string
-}
-
-func (q *Queries) GetLatestImportedGrant(ctx context.Context, arg GetLatestImportedGrantParams) (BillingGrant, error) {
-	row := q.db.QueryRow(ctx, getLatestImportedGrant, arg.MerchantID, arg.SourceID)
-	var i BillingGrant
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.ProductID,
-		&i.Kind,
-		&i.SourceType,
-		&i.SourceID,
-		&i.PaymentID,
-		&i.Event,
-		&i.SupersedesID,
-		&i.SpecSnapshot,
-		&i.StartsAt,
-		&i.EndsAt,
-		&i.Reason,
-		&i.CreatedAt,
-		&i.Actor,
-		&i.GrantReason,
-		&i.Quantity,
-		&i.ImportAsOf,
-		&i.ImportRootID,
-		&i.FirstSeenAt,
-	)
-	return i, err
-}
-
 const getSubscriptionPeriodBill = `-- name: GetSubscriptionPeriodBill :one
 SELECT b.period_starts_at::timestamptz AS period_starts_at
 FROM billing.invoices b
@@ -491,71 +448,6 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Billi
 		arg.Actor,
 		arg.GrantReason,
 		arg.Quantity,
-	)
-	var i BillingGrant
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.ProductID,
-		&i.Kind,
-		&i.SourceType,
-		&i.SourceID,
-		&i.PaymentID,
-		&i.Event,
-		&i.SupersedesID,
-		&i.SpecSnapshot,
-		&i.StartsAt,
-		&i.EndsAt,
-		&i.Reason,
-		&i.CreatedAt,
-		&i.Actor,
-		&i.GrantReason,
-		&i.Quantity,
-		&i.ImportAsOf,
-		&i.ImportRootID,
-		&i.FirstSeenAt,
-	)
-	return i, err
-}
-
-const insertImportedGrant = `-- name: InsertImportedGrant :one
-INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, event,
-    starts_at, first_seen_at, ends_at, actor, grant_reason, import_as_of, import_root_id
-) VALUES (
-    $1::uuid, $2::uuid, $3::uuid,
-    'access', 'grant', $4::text, 'grant',
-    $5::timestamptz, $6::timestamptz, $7::timestamptz, 'import', 'import',
-    $8::timestamptz, $9::uuid
-)
-ON CONFLICT DO NOTHING
-RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at
-`
-
-type InsertImportedGrantParams struct {
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	ProductID    uuid.UUID
-	SourceID     string
-	StartsAt     *time.Time
-	FirstSeenAt  *time.Time
-	EndsAt       *time.Time
-	ImportAsOf   time.Time
-	ImportRootID *uuid.UUID
-}
-
-func (q *Queries) InsertImportedGrant(ctx context.Context, arg InsertImportedGrantParams) (BillingGrant, error) {
-	row := q.db.QueryRow(ctx, insertImportedGrant,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ProductID,
-		arg.SourceID,
-		arg.StartsAt,
-		arg.FirstSeenAt,
-		arg.EndsAt,
-		arg.ImportAsOf,
-		arg.ImportRootID,
 	)
 	var i BillingGrant
 	err := row.Scan(
@@ -1478,19 +1370,5 @@ type LockAccessGrantKeyParams struct {
 // Requests under one product-access Idempotency-Key run one at a time.
 func (q *Queries) LockAccessGrantKey(ctx context.Context, arg LockAccessGrantKeyParams) error {
 	_, err := q.db.Exec(ctx, lockAccessGrantKey, arg.MerchantID, arg.IdempotencyKey)
-	return err
-}
-
-const lockImportedGrantSource = `-- name: LockImportedGrantSource :exec
-SELECT pg_advisory_xact_lock(hashtextextended('imported-grant:' || $1::uuid::text || ':' || $2::text, 0))
-`
-
-type LockImportedGrantSourceParams struct {
-	MerchantID uuid.UUID
-	SourceID   string
-}
-
-func (q *Queries) LockImportedGrantSource(ctx context.Context, arg LockImportedGrantSourceParams) error {
-	_, err := q.db.Exec(ctx, lockImportedGrantSource, arg.MerchantID, arg.SourceID)
 	return err
 }

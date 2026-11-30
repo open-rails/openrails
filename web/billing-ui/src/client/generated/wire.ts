@@ -6,91 +6,9 @@ export type ListPage<T> = {
   next_cursor: string | null
 }
 
-export type AccessAmount = {
-  amount: string
-  currency: string
-}
-
-export type AccessCharge = {
-  transaction_id: string
-  at: string
-  amount: string | null
-  currency: string | null
-}
-
-export type AccessProvider = {
-  source: "ccbill_status" | "nmi_schedule" | "none" | "recorded_charges" | "solana_chain" | "stripe_subscription"
-  object_id: string | null
-  read_at: string | null
-  status: "ended" | "live" | "unknown"
-  raw_status: string | null
-  next_charge_at: string | null
-  paid_through: string | null
-  last_charge: AccessCharge | null
-}
-
-export type AccessRecorded = {
-  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
-  source: "import" | "provider"
-  access_through: string | null
-  paid_through_claim: string | null
-  end_claim: string | null
-  provider_ended_at: string | null
-  last_charge: AccessCharge | null
-}
-
-export type AccessReport = {
-  status: "completed" | "failed" | "running"
-  requested_by: string
-  started_at: string
-  completed_at: string | null
-  failure: string | null
-  lines: number
-  psps: AccessReportPSP[]
-  totals: AccessReportTotals
-}
-
-export type AccessReportLine = {
-  subscription_id: string
-  customer_id: string
-  psp_id: string
-  rail: "ccbill" | "nmi" | "solana" | "stripe"
-  verdict: "conflict" | "current" | "ended" | "legacy_claim" | "unread"
-  reason: string
-  recorded: AccessRecorded
-  provider: AccessProvider
-  mrr: string | null
-  currency: string | null
-  change: "end" | "shorten" | null
-  access_ends_at: string | null
-  proposal: string | null
-}
-
-export type AccessReportPSP = {
-  psp_id: string
-  rail: "ccbill" | "nmi" | "solana" | "stripe"
-  subscriptions: number
-  unread: string | null
-}
-
-export type AccessReportTotals = {
-  verdicts: AccessVerdictTotal[]
-  confirmed_mrr: AccessAmount[]
-  unconfirmed_mrr: AccessAmount[]
-  ends: number
-  shortened: number
-  access_lost_now: number
-}
-
 export type AccessTenure = {
   as_of: string
   seconds: Record<string, number | null> | null
-}
-
-export type AccessVerdictTotal = {
-  verdict: "conflict" | "current" | "ended" | "legacy_claim" | "unread"
-  count: number
-  mrr: AccessAmount[]
 }
 
 export type AccountingSettings = {
@@ -304,10 +222,10 @@ export type BillingFieldSettings = {
 
 export type BillingImportResult = {
   imported: string[]
+  updated: string[]
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
-  reported_attempts: ReportedAttemptCounts
 }
 
 export type BillingPolicy = {
@@ -874,24 +792,17 @@ export type DeclaredAdminGrant = {
   source_id?: string
   starts_at?: string
   ends_at?: string
-  removed?: boolean
 }
 
 export type DeclaredBilling = {
   as_of?: string
-  subscriptions_exhaustive?: boolean
-  expected_subscriptions?: number
   default_psp?: PSPRef
   customers?: DeclaredCustomer[]
   payment_methods?: DeclaredPaymentMethod[]
   psp_customers?: DeclaredPSPCustomer[]
   subscriptions?: DeclaredSubscription[]
-  transactions?: DeclaredTransaction[]
-  transaction_refs?: DeclaredTransactionRef[]
-  reported_attempts?: DeclaredReportedAttempt[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
-  historical_payments?: DeclaredHistoricalPayment[]
 }
 
 export type DeclaredCustomer = {
@@ -900,36 +811,9 @@ export type DeclaredCustomer = {
 
 export type DeclaredEnd = {
   at?: string
-  reason?: "chargeback" | "payment_failed" | "unknown" | "user_canceled"
   canceled_at?: string
-  schedule_live?: boolean
-}
-
-export type DeclaredHistoricalPayment = {
-  source_id?: string
-  customer?: string
-  psp?: PSPRef
-  rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  transaction_id?: string
-  amount?: string
-  currency?: string
-  paid_at?: string
-  refunds?: DeclaredHistoricalRefund[]
-}
-
-export type DeclaredHistoricalRefund = {
-  transaction_id?: string
-  amount?: string
-  refunded_at?: string
-}
-
-export type DeclaredInvoiceLine = {
-  price?: string
-  product?: string
-  quantity?: number
-  unit_amount?: string
-  description?: string
-  access_ends_at?: string
+  cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
+  feedback?: string
 }
 
 export type DeclaredPSPCustomer = {
@@ -941,24 +825,12 @@ export type DeclaredPSPCustomer = {
 }
 
 export type DeclaredPaymentMethod = {
+  source_id?: string
   customer?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
   psp?: PSPRef
   rail_customer_ref?: string
   rail_method_ref?: string
-  recurring_transaction_id?: string
-  card?: CardDetails
-  created_at?: string
-}
-
-export type DeclaredProviderSchedule = {
-  source_reference?: string
-  amount?: string
-  currency?: string
-  quantity?: number
-  interval_hours?: number
-  interval_months?: number
-  first_due_at?: string
 }
 
 export type DeclaredPurchase = {
@@ -967,67 +839,13 @@ export type DeclaredPurchase = {
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
   psp?: PSPRef
   transaction_id?: string
-  currency?: string
-  amount?: string
   paid_at?: string
-  lines?: DeclaredInvoiceLine[]
-  settlement?: DeclaredSettlement
-  evidence?: unknown
+  lines?: DeclaredPurchaseLine[]
 }
 
-export type DeclaredReportedAttempt = {
-  source_id?: string
-  customer?: string
-  psp?: PSPRef
-  kind?: "checkout" | "renewal"
-  rail_subscription_id?: string
-  transaction_id?: string
-  outcome?: "approved" | "declined" | "error" | "refused"
-  at?: string
-  currency?: string
-}
-
-export type DeclaredSettlement = {
-  asset?: string
-  quantity?: string
-  from_wallet?: string
-  to_wallet?: string
-}
-
-export type DeclaredStripeInvoice = {
-  id?: string
-  customer_reference?: string
-  status?: string
-  reason?: string
-  currency?: string
-  total?: string
-  amount_due?: string
-  amount_paid?: string
-  amount_remaining?: string
-  amount_off_stripe?: string
-  starting_balance?: string
-  pre_payment_credit?: string
-  due_at?: string
-  lines?: DeclaredStripeInvoiceLine[]
-  payments?: DeclaredStripeInvoicePayment[]
-}
-
-export type DeclaredStripeInvoiceLine = {
-  id?: string
-  price_reference?: string
-  description?: string
-  quantity?: number
-  amount?: string
-  period_start?: string
-  period_end?: string
-}
-
-export type DeclaredStripeInvoicePayment = {
-  id?: string
-  charge_id?: string
-  payment_intent_id?: string
-  amount?: string
-  paid_at?: string
+export type DeclaredPurchaseLine = {
+  product?: string
+  access_ends_at?: string
 }
 
 export type DeclaredSubscription = {
@@ -1037,36 +855,9 @@ export type DeclaredSubscription = {
   product?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id?: string
+  rail_transaction_id?: string
   psp?: PSPRef
-  started_at?: string
-  paid_through?: string
   end?: DeclaredEnd
-  dunning?: DunningEvidence
-  payment_method?: PaymentMethodRef
-  accepted_schedule?: DeclaredProviderSchedule
-  evidence?: unknown
-}
-
-export type DeclaredTransaction = {
-  source_id?: string
-  original_transaction_id?: string
-  rail_subscription_id?: string
-  transaction_id?: string
-  type?: string
-  success?: boolean
-  amount?: string
-  currency?: string
-  occurred_at?: string
-  next_billing_at?: string
-  stripe_invoice?: DeclaredStripeInvoice
-}
-
-export type DeclaredTransactionRef = {
-  source_id?: string
-  customer?: string
-  psp?: PSPRef
-  transaction_id?: string
-  rail_subscription_id?: string
 }
 
 export type DefaultPaymentMethod = {
@@ -1144,13 +935,6 @@ export type DriftField = {
   field: string
   openrails_value: string
   remote_value: string
-}
-
-export type DunningEvidence = {
-  retries?: number
-  last_retry_at?: string
-  next_retry_at?: string
-  schedule_live?: boolean
 }
 
 export type DunningPolicy = {
@@ -1252,7 +1036,7 @@ export type Finding = {
   resolved_by: string | null
   operator_notes: string | null
   source: "pull" | "verification" | null
-  pull_id: string | null
+  import_id: string | null
   change: FindingChange | null
   approval_run_id: string | null
   created_at: string
@@ -2021,14 +1805,13 @@ export type PSPImport = {
   error_code: "psp_credentials_rejected" | "psp_not_readable" | "pull_roster_implausible" | null
   rules: PSPImportRule[]
   counts: PSPImportCount[]
-  proposals: PSPImportProposals
   created_at: string
   updated_at: string
 }
 
 export type PSPImportCount = {
   kind: "customer" | "subscription" | "transaction"
-  state: "blocked" | "conflict" | "held" | "imported" | "linked" | "unmatched"
+  state: "awaiting_read" | "awaiting_schedule" | "blocked" | "conflict" | "landed" | "linked" | "read" | "unmatched" | "unresolved"
   records: number
 }
 
@@ -2042,28 +1825,9 @@ export type PSPImportLink = {
   customer?: string | null
 }
 
-export type PSPImportMapping = {
-  mapping?: string
-  key?: string
-  customer?: string | null
-}
-
-export type PSPImportMappingsResult = {
-  set: number
-  deleted: number
-}
-
 export type PSPImportPriceLink = {
   record?: string
   price?: string | null
-}
-
-export type PSPImportProposals = {
-  open: number
-  corrections: number
-  approved: number
-  dismissed: number
-  superseded: number
 }
 
 export type PSPImportRecord = {
@@ -2075,7 +1839,7 @@ export type PSPImportRecord = {
   subscription_ref: string | null
   occurred_at: string | null
   facts: PSPImportFact[]
-  state: "blocked" | "conflict" | "held" | "imported" | "linked" | "unmatched"
+  state: "awaiting_read" | "awaiting_schedule" | "blocked" | "conflict" | "landed" | "linked" | "read" | "unmatched" | "unresolved"
   customer: string | null
   linked_via: string | null
   manual_price: string | null
@@ -2086,8 +1850,7 @@ export type PSPImportRecord = {
 export type PSPImportRule = {
   fact: string
   pattern?: string
-  via: "customer_id" | "directory" | "mapping"
-  mapping?: string
+  via: "customer_id" | "directory"
 }
 
 export type PSPKnownThrough = {
@@ -2281,12 +2044,6 @@ export type PaymentMethodHealth = {
   last_charged_at: string | null
   last_charge_outcome: "failed" | "succeeded" | null
   active: boolean
-}
-
-export type PaymentMethodRef = {
-  rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  rail_customer_ref?: string
-  rail_method_ref?: string
 }
 
 export type PaymentMethodSubscription = {
@@ -2725,14 +2482,6 @@ export type Renewal = {
   attempts: PaymentAttempt[]
 }
 
-export type ReportedAttemptCounts = {
-  placed: number
-  confirmed: number
-  contradicted: number
-  unplaced: number
-  checkouts: number
-}
-
 export type ResolveFindingParams = {
   outcome?: "approve" | "ignore"
   notes?: string
@@ -2845,10 +2594,6 @@ export type SetMeterParams = {
   expected_revision?: number
 }
 
-export type SetPSPImportMappingsParams = {
-  mappings?: PSPImportMapping[]
-}
-
 export type SetSubscriptionPaymentMethodParams = {
   payment_method_id?: string | null
 }
@@ -2928,7 +2673,7 @@ export type Subscription = {
   current_period_starts_at: string | null
   current_period_ends_at: string | null
   canceled_at: string | null
-  cancel_type: string | null
+  cancel_type: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user" | null
   cancel_feedback: string | null
   resumable: boolean
   cancel_scheduled: boolean
@@ -3079,7 +2824,7 @@ export type SubscriptionHistoryTransition = {
   from_status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified" | null
   to_status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
   decision?: string
-  cancel_type?: string
+  cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
   from_period_end: string | null
   to_period_end: string | null
 }

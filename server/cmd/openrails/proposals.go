@@ -42,7 +42,7 @@ func newProposalsCmd() *cobra.Command {
 		return hosttools.ProposalsOptions{Config: cfg, PGXPool: pool, MerchantID: mid, Actor: cliActor(), Format: format, Out: os.Stdout}, nil
 	}
 	set := func(c *cobra.Command, ids []string) (hosttools.ProposalSet, error) {
-		s := hosttools.ProposalSet{IDs: ids, PSP: psp, Pull: pull, Kind: kind, Source: source, Expect: expect}
+		s := hosttools.ProposalSet{IDs: ids, PSP: psp, Import: pull, Kind: kind, Source: source, Expect: expect}
 		if len(ids) > 0 && (psp != "" || pull != "" || kind != "" || source != "") {
 			return s, fmt.Errorf("name proposal ids or a filtered set, not both")
 		}
@@ -66,7 +66,7 @@ func newProposalsCmd() *cobra.Command {
 
 	filters := func(c *cobra.Command) {
 		c.Flags().StringVar(&psp, "psp", "", "Only proposals raised by this PSP key")
-		c.Flags().StringVar(&pull, "pull", "", "Only proposals the pull of this PSP import (pim_…) raised")
+		c.Flags().StringVar(&pull, "import", "", "Only proposals this import (pim_…) raised")
 		c.Flags().StringVar(&kind, "kind", "", "Only proposals of this change kind (record_charge, cancel_subscription, …)")
 		c.Flags().StringVar(&source, "source", "", "Only proposals from this source: pull, verification")
 	}
@@ -78,7 +78,7 @@ func newProposalsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return hosttools.ProposalsList(c.Context(), slog.Default(), opts, hosttools.ProposalSet{PSP: psp, Pull: pull, Kind: kind, Source: source})
+			return hosttools.ProposalsList(c.Context(), slog.Default(), opts, hosttools.ProposalSet{PSP: psp, Import: pull, Kind: kind, Source: source})
 		},
 	}
 	filters(list)

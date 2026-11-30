@@ -35,6 +35,11 @@ import (
 // chargebacks, its card) are read from its provider.
 const PSPReadImport = "import"
 
+// PSPReadResolveSchedule is a subscription a book named only by one of its
+// charges (no rail_subscription_id): the read finds the schedule that charge
+// billed (ResolveImportedSchedule), or refuses it (ImportUnreadable).
+const PSPReadResolveSchedule = "resolve_schedule"
+
 // KindPSPReads reads one PSP's due rows.
 const KindPSPReads = "openrails.psp_reads"
 
@@ -149,25 +154,22 @@ func QueuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 }
 
 // QueueImportReads queues a read of each of ids an import landed whose rail
-// has a batch reader (NMI), in one transaction.
+// has a batch reader (NMI), in d's transaction.
 func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids []uuid.UUID, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	rows, err := d.Gen(ctx).ListSubscriptionRails(ctx, gen.ListSubscriptionRailsParams{MerchantID: merchantID, Ids: ids})
 	if err != nil {
 		return err
 	}
 	var queued []uuid.UUID
 	for _, r := range rows {
-		// No schedule NMI holds: its finding says what states it.
-		if r.Rail == string(models.RailNMI) && r.RailSubscriptionID != nil && !InferredSchedule(*r.RailSubscriptionID) {
+		if r.Rail == string(models.RailNMI) && r.RailSubscriptionID != nil {
 			queued = append(queued, r.ID)
 		}
 	}
-	if len(queued) == 0 {
-		return nil
-	}
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return QueuePSPReads(ctx, d.NewWithPgxTx(tx), merchantID, PSPReadImport, queued, now)
-	})
+	return QueuePSPReads(ctx, d, merchantID, PSPReadImport, queued, now)
 }
 
 // ReadQueued reads up to pspReadsPerRun of the PSP's due rows in its rail's
@@ -404,16 +406,15 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 // liveStatus: a subscription not ended, which a read is decided for.
 func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusCanceled }
 
-// settlePSPRead records what a provider's read gives of one subscription.
-// Its start is the provider's when no earlier sale of its customer shows the
-// subscription began before; otherwise a bound. The provider records when it
-// last charged an ended subscription, not when it ended: an undated end stays
-// undated, live until at least then. An ended subscription's transactions
-// are recorded here; a live one's by its decision. What the read cannot give
-// stays unknown, its finding saying why.
+// settlePSPRead records what a provider's read gives of one subscription:
+// its start and, through its plan, its price, where no source recorded them.
+// An ended subscription's transactions are recorded here; a live one's by
+// its decision. The read settles the row (subscriptions.StampProviderRead);
+// one the provider does not hold, or whose price its record does not give,
+// is an import.subscription.unreadable finding.
 func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
 	if read.Unheld {
-		return noteRecovery(ctx, d.Gen(ctx), sub, "the provider holds no subscription "+sub.RailSubscriptionID+" under this account")
+		return ImportUnreadable(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, "the provider holds no subscription "+sub.RailSubscriptionID+" under this account")
 	}
 	var price *models.Price
 	reason := ""
@@ -423,51 +424,29 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			return fmt.Errorf("plan price: %w", err)
 		}
 	}
-	var start, bound *time.Time
+	var start *time.Time
 	if sub.StartedAt == nil && read.Terms != nil && read.Terms.StartedAt != nil {
-		if read.Earlier == nil {
-			start = read.Terms.StartedAt
-		} else {
-			bound = read.Terms.StartedAt
-		}
+		start = read.Terms.StartedAt
 	}
 	var txns []RemoteTransaction
 	if read.Snapshot != nil {
 		txns = read.Snapshot.Transactions
 	}
-	seen := lastApprovedSale(txns)
 	err := d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		refused, err := FillSubscriptionUnknowns(ctx, txdb, sub.ID, price, start, nil, now, nil)
+		refused, err := FillSubscriptionUnknowns(ctx, txdb, sub.ID, price, start, now, nil)
 		if err != nil {
 			return err
 		}
 		if refused != "" {
 			reason = refused
 		}
-		if bound != nil {
-			if err := boundStart(ctx, txdb, sub, *bound, *read.Earlier, now); err != nil {
-				return err
-			}
-		}
-		if sub.LastSeenAt != nil {
-			endReason := "the provider records no approved charge of it, nor when it ended"
-			if seen != nil {
-				if _, err := q.RaiseSubscriptionLastSeen(ctx, gen.RaiseSubscriptionLastSeenParams{SeenAt: *seen, Now: now, MerchantID: sub.MerchantID, ID: sub.ID}); err != nil {
-					return err
-				}
-				endReason = "the provider records no charge of it after the latest evidence it was live, nor when it ended"
-				if seen.After(*sub.LastSeenAt) {
-					endReason, sub.LastSeenAt = "the provider records its last approved charge, not when it ended", seen
-				}
-			}
-			if err := noteEndRecovery(ctx, q, sub, endReason); err != nil {
-				return err
-			}
+		if err := subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now); err != nil {
+			return err
 		}
 		if reason != "" {
-			return noteRecovery(ctx, q, sub, reason)
+			return ImportUnreadable(ctx, q, sub.MerchantID, sub.ID, reason)
 		}
 		return nil
 	})
@@ -485,15 +464,14 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	}
 	if !liveStatus(sub.Status) && len(txns) > 0 {
 		// Its charges are its paid cycles; its declines, its attempts. They
-		// wait for its price, as its finding says; a receipt no bill can
-		// hold is kept as a finding.
+		// wait for its price; a receipt no bill can hold is kept as a finding.
 		current, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, sub.ID)
 		if err != nil {
 			return err
 		}
 		if current.PriceID != uuid.Nil {
 			var unresolved *UnresolvedReceiptError
-			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, declaredImportLookback); err != nil && !errors.As(err, &unresolved) {
+			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
 				return fmt.Errorf("record charges: %w", err)
 			}
 			if err := recordScheduleAttempts(attempts.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
@@ -505,21 +483,6 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
 	}
 	return nil
-}
-
-// lastApprovedSale is the latest approved sale of txns, nil when none.
-func lastApprovedSale(txns []RemoteTransaction) *time.Time {
-	var last time.Time
-	for _, t := range txns {
-		if t.Success && t.Type == TransactionTypeSale && t.OccurredAt.After(last) {
-			last = t.OccurredAt
-		}
-	}
-	if last.IsZero() {
-		return nil
-	}
-	at := last.UTC()
-	return &at
 }
 
 // applyPSPCards gives each stored card the details its provider now holds.

@@ -29,7 +29,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -289,12 +288,18 @@ func TestMerchantConsole(t *testing.T) {
 			require.Len(t, subs, 1)
 			require.Equal(t, want.ref, *subs[0].RailSubscriptionID)
 			require.Equal(t, want.price, *subs[0].PriceID)
-			require.Equal(t, billing.SubscriptionActive, subs[0].Status)
+			// Landed awaiting NMI's read, which the running fleet makes.
+			require.Eventually(t, func() bool {
+				current := iw.subscriptions(t, want.customer)
+				return len(current) == 1 && current[0].Status == billing.SubscriptionActive
+			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles %s", want.ref)
 		}
 		require.True(t, iw.entitled(t, billing.CustomerID(uuid.MustParse(carol.ID)), "member:gold"))
 		records := iw.records(t, imp.ID)
 		require.Equal(t, "manual", *records[vault].LinkedVia)
-		require.Equal(t, billing.PSPImportImported, records[legacy].State)
+		require.Eventually(t, func() bool {
+			return iw.records(t, imp.ID)[legacy].State == billing.PSPImportRead
+		}, time.Minute, 100*time.Millisecond, "the landed schedule is read")
 		require.Len(t, iw.nmi.Sales(), 3, "the seeded sales only: nothing was charged")
 		require.Empty(t, iw.nmi.Calls())
 		require.Empty(t, iw.nmi.Unexpected())
@@ -305,124 +310,6 @@ func TestMerchantConsole(t *testing.T) {
 		verified, err := iw.alpha.VerifyPrice(t.Context(), gold.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
-	})
-
-	t.Run("OR-J38-S31/console-mapping-upload-and-ccbill-price", func(t *testing.T) {
-		iw := bootImportWorld(t, "ccbill")
-		flex := "681cb38f-afb9-4665-931f-2b896072178a"
-		price := func(product, key, rbo string, amount int64, archived bool) *billing.Price {
-			t.Helper()
-			p, err := iw.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: "ccbill", FlexID: flex, RecurringBillingOptionID: rbo,
-				UnitAmount: &amount, Currency: "USD", BillingIntervalHours: new(720), Archived: archived})
-			require.NoError(t, err)
-			return p
-		}
-		for _, key := range []string{"premium", "basic"} {
-			_, err := iw.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
-			require.NoError(t, err)
-		}
-		premium := price("premium", "ccbill-23", "0000000023", 23_000_000, false)
-		picked := price("basic", "ccbill-999-a", "0000000999", 9_990_000, false)
-		price("basic", "ccbill-999-b", "0000001999", 9_990_000, true)
-		carol, dave := authtest.NewUser(t, iw.auth), authtest.NewUser(t, iw.auth)
-		signup := iw.clock.Now().Add(-40 * 24 * time.Hour)
-		rebilled := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour).Add(18 * time.Hour)
-		next := rebilled.Add(30 * 24 * time.Hour)
-		// The legacy site's emails are not the directory's: only the
-		// merchant's username mapping links these members.
-		member := func(u authtest.User, rebill string) string {
-			id := iw.ccbill.AddMember(ccbillmock.Member{Username: u.Username, Email: u.Username + "@legacy.invalid", Signup: signup, Rebill: &next})
-			iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: id, At: rebilled, Amount: rebill})
-			return id
-		}
-		m23, m999, unmapped := member(iw.alice, "23.00"), member(carol, "9.99"), member(dave, "23.00")
-		iw.start(t)
-		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}})
-		_, err := iw.api.UpdatePSPImport(t.Context(), imp.ID, billing.UpdatePSPImportParams{Rules: &[]billing.PSPImportRule{{Fact: "username", Via: billing.PSPImportViaMapping, Mapping: "legacy"}}})
-		require.NoError(t, err)
-		_, err = iw.api.SetPSPImportMappings(t.Context(), billing.SetPSPImportMappingsParams{Mappings: []billing.PSPImportMapping{{Mapping: "legacy", Key: dave.Username, Customer: new(billing.CustomerID(uuid.MustParse(dave.ID)))}}})
-		require.NoError(t, err)
-		csv := []string{"mapping,key,customer", "legacy," + iw.alice.Username + "," + iw.alice.ID, "legacy," + carol.Username + "," + carol.ID}
-		for i := range 147 {
-			csv = append(csv, fmt.Sprintf("legacy,former-member-%03d,%s", i, uuid.NewString()))
-		}
-		csv = append(csv, "legacy,"+dave.Username+",")
-
-		counts := consoleBrowser(t, iw.authorityWorld,
-			map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, iw.authorityWorld)}, "csv": strings.Join(csv, "\r\n") + "\r\n", "blocked": m999, "picked": picked.ID.String()},
-			nil, "console-mapping-upload-and-ccbill-price")
-
-		require.Equal(t, 2, counts["POST /v1/merchant/psp-import-mappings"], "150 rows go out 100 a request")
-		records := iw.records(t, imp.ID)
-		require.Equal(t, "rule:1", *records[m23].LinkedVia)
-		require.Equal(t, billing.PSPImportImported, records[m23].State)
-		require.Equal(t, billing.PSPImportUnmatched, records[unmapped].State, "the upload deleted its mapping")
-		require.Equal(t, picked.ID, *records[m999].ManualPrice)
-		require.Equal(t, billing.PSPImportImported, records[m999].State)
-		subs := iw.subscriptions(t, customerOf(iw.alice))
-		require.Len(t, subs, 1)
-		require.Equal(t, premium.ID, *subs[0].PriceID)
-		subs = iw.subscriptions(t, billing.CustomerID(uuid.MustParse(carol.ID)))
-		require.Len(t, subs, 1)
-		require.Equal(t, picked.ID, *subs[0].PriceID, "the price picked by hand")
-		require.Empty(t, iw.subscriptions(t, billing.CustomerID(uuid.MustParse(dave.ID))))
-	})
-
-	t.Run("OR-J38-S32/console-proposals-group-approve-held-dismiss", func(t *testing.T) {
-		iw := newImportWorld(t, "nmi")
-		start := openPeriod(iw)
-		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		iw.premium(t, "gold")
-		carol := authtest.NewUser(t, iw.auth)
-		renewed := []string{iw.nmiMember(t, iw.alice.Email, "gold", "20.00", start), iw.nmiMember(t, carol.Email, "gold", "20.00", start)}
-		gone := iw.nmiMember(t, iw.bob.Email, "gold", "20.00", start)
-		since := start.Add(-24 * time.Hour)
-		first := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
-		iw.apply(t, first.ID)
-		// NMI billed two renewals OpenRails has not seen, and deleted a schedule.
-		for _, ref := range renewed {
-			iw.renewEarly(ref)
-		}
-		iw.nmi.DeleteSchedule(gone)
-
-		// Approving the access-ending change needs customer support's manage
-		// permission, as the cancel route it runs does.
-		staff := consoleOperator(t, iw.authorityWorld, billing.MerchantCustomerManage)
-		counts := consoleBrowser(t, iw.authorityWorld, map[string]any{"tokens": map[string]string{"staff": staff}, "first": first.ID.String()},
-			nil, "console-proposals-group-approve-held-dismiss")
-		for _, step := range []string{"link", "apply"} {
-			require.Zero(t, counts["POST /v1/merchant/psp-imports/"+first.ID.String()+"/"+step], "the console offers no %s of a superseded import", step)
-		}
-
-		imports, err := iw.alpha.ListPSPImports(t.Context(), billing.PSPImportListParams{})
-		require.NoError(t, err)
-		reconciled := imports.Items[0]
-		require.Equal(t, billing.PSPImportApplied, reconciled.Status)
-		require.Equal(t, billing.PSPImportProposals{Approved: 2, Dismissed: 1, Superseded: 2}, reconciled.Proposals)
-		page, err := iw.alpha.ListProposals(t.Context(), billing.ProposalListParams{Pull: reconciled.ID, Status: "fixed", PageRequest: billing.PageRequest{Limit: 100}})
-		require.NoError(t, err)
-		var run *billing.RunID
-		approved := 0
-		for _, f := range page.Items {
-			if f.Resolution == nil || *f.Resolution != "approved" {
-				continue
-			}
-			approved++
-			require.Equal(t, billing.ChangeRecordCharge, f.Change.Kind)
-			if run == nil {
-				run = f.ApprovalRunID
-			}
-			require.Equal(t, *run, *f.ApprovalRunID, "Apply approved its corrections under one run")
-		}
-		require.Equal(t, 2, approved)
-		for _, customer := range []billing.CustomerID{customerOf(iw.alice), billing.CustomerID(uuid.MustParse(carol.ID))} {
-			require.Equal(t, []int64{20_000_000, 20_000_000}, paidAmounts(t, &trailWorld{iw}, customer), "the missed renewal is recorded once, exactly")
-		}
-		bob := iw.subscriptions(t, customerOf(iw.bob))
-		require.Len(t, bob, 1)
-		require.Equal(t, billing.SubscriptionActive, bob[0].Status, "held, then dismissed: access stays")
-		require.True(t, iw.entitled(t, customerOf(iw.bob), "member:premium"))
-		require.Empty(t, iw.nmi.Calls())
 	})
 
 	t.Run("OR-J38-S33/console-parked-signup-lands-after-mapping", func(t *testing.T) {

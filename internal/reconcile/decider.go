@@ -146,8 +146,7 @@ type EvidenceBundle struct {
 	// Zero means no completed pull is on record: the floor falls back to this
 	// pass's Snapshot.FetchedAt, so a caller that forgets it gets the stricter
 	// answer. With neither, the floor is inert; the only plane in that
-	// position (LIFE, no snapshot) cannot reach a cancel. The declared import
-	// leaves it zero on purpose: its AsOf declaration is the observation.
+	// position (LIFE, no snapshot) cannot reach a cancel.
 	EvidenceFloor time.Time
 }
 
@@ -273,16 +272,9 @@ type Decision struct {
 	// renewal or decline that landed during a pull must not be overwritten.
 	DecidedStatus    string
 	DecidedPeriodEnd *time.Time
-	// Declared marks a decision on a declared legacy book: the operator's
-	// dunning evidence is a decline fact, and replayed history sends no
-	// customer notices.
-	Declared bool
-	// DeclaredKind is the reason a declared book recorded for the end it
-	// declares, "" for none.
-	DeclaredKind lifecycle.CancelKind
 	// ReadAt is when the provider read the decision rests on was made; zero
-	// for a declared book or first-party evidence, which rest on what
-	// OpenRails knows of the PSP.
+	// for first-party evidence, which rests on what OpenRails knows of the
+	// PSP.
 	ReadAt time.Time
 }
 
@@ -318,7 +310,7 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWindow time.Duration) Decision {
 	d := awaitAdvisedCard(sub, decide(sub, ev, now, dunningWindow), now)
 	d.DecidedStatus, d.DecidedPeriodEnd = sub.Status, sub.PeriodEnd
-	if snap := ev.Snapshot; snap != nil && snap.Provider != ProviderDeclared {
+	if snap := ev.Snapshot; snap != nil {
 		d.ReadAt = snap.FetchedAt
 	}
 	return d
@@ -611,10 +603,9 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    let gateCancelCertainty decide: it survives only on a first-party
 	//    certainty leg, otherwise it parks.
 	if remoteSub != nil && remoteSub.Status == SubscriptionStatusPastDue {
-		if periodEnd.After(now) && snap.Provider != ProviderDeclared {
+		if periodEnd.After(now) {
 			// A paid-through row: OpenRails' own recovery charge does not move
 			// NMI's date, so a stale roster date is no failure of this period.
-			// A declared book's dunning state is the operator's own word.
 			base.Reason = "roster_past_due_within_paid_period"
 			return base
 		}
@@ -789,9 +780,6 @@ func paidPeriod(txns []RemoteTransaction, cutoff time.Time, end *time.Time, cycl
 	}
 	return &from, &to
 }
-
-// ProviderDeclared names the snapshot a declared legacy import synthesizes.
-const ProviderDeclared Provider = "declared"
 
 func laterOf(a, b time.Time) time.Time {
 	if a.After(b) {

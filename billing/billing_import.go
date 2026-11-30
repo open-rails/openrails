@@ -11,11 +11,12 @@ import (
 // and why one ended, comps and one-off sales' access. It carries no money and
 // no provider-statable dates: a read of the provider supplies those.
 //
-// A book is keyed by its rows' source ids and may be posted again at any time:
-// each run creates what is new and fills in what the book owns (an end's cancel
-// type and feedback, an end no provider read has settled), and never changes a
-// fact a provider read established. A book never cancels anything: a row it
-// omits is not visited.
+// A book is keyed by its rows' source ids and is a delta: post only what is
+// new or changed, as often as needed. Each run creates what is new and
+// updates what the book owns (how and why a subscription ended, comps, card
+// and customer links); it never changes a fact a read of the provider
+// established, and a row it omits is not visited. A book never cancels
+// anything at a provider.
 type DeclaredBilling struct {
 	// AsOf is when the source's book was read. A comp that names no start
 	// starts here.
@@ -77,8 +78,10 @@ func (r PSPRef) String() string {
 
 // DeclaredPaymentMethod is a reference to a card a PSP stores for the
 // customer, idempotent by (psp, rail_customer_ref, rail_method_ref). Its
-// display facts are read from the provider.
+// display facts are read from the provider. One another customer holds is
+// refused alone (ImportReasonForeignCustomer), never reassigned.
 type DeclaredPaymentMethod struct {
+	SourceID string     `json:"source_id"`
 	Customer CustomerID `json:"customer"`
 	Rail     Rail       `json:"rail"`
 	// PSP is the account holding the vault entry; falls back to DefaultPSP.
@@ -110,10 +113,16 @@ type DeclaredSubscription struct {
 	// Price is the provider price of its PSP mapping what the subscription
 	// bills; a source that does not know it names the Product it grants
 	// instead. Exactly one of the two is set.
-	Price              PriceID   `json:"price,omitzero"`
-	Product            ProductID `json:"product,omitzero"`
-	Rail               Rail      `json:"rail"`
-	RailSubscriptionID string    `json:"rail_subscription_id"`
+	Price   PriceID   `json:"price,omitzero"`
+	Product ProductID `json:"product,omitzero"`
+	Rail    Rail      `json:"rail"`
+	// RailSubscriptionID is the provider's subscription. A source that lost it
+	// names RailTransactionID instead, one charge of the subscription (NMI):
+	// it lands as any other, holding its access, its record
+	// PSPImportAwaitingSchedule until a read of the provider finds the schedule
+	// that charge billed. Exactly one is set.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	RailTransactionID  string `json:"rail_transaction_id,omitempty"`
 	// PSP is the merchant account owning this subscription at the provider;
 	// falls back to DefaultPSP.
 	PSP PSPRef `json:"psp,omitzero"`
@@ -123,7 +132,10 @@ type DeclaredSubscription struct {
 
 // DeclaredEnd is how a subscription ended, as its source recorded it. Each
 // field is optional: what the source did not record stays unknown, never
-// defaulted.
+// defaulted. A later book's CancelType, Feedback and CanceledAt replace an
+// earlier one's; At applies only while no read of the provider has settled
+// the subscription. An end of a subscription a read holds live ends nothing:
+// it is kept for when a read ends it (ImportReasonLiveAtProvider).
 type DeclaredEnd struct {
 	// At is when its access ended.
 	At time.Time `json:"at,omitzero"`
@@ -135,7 +147,8 @@ type DeclaredEnd struct {
 	Feedback string `json:"feedback,omitempty"`
 }
 
-// CancelType is why a subscription ended, as a book states it.
+// CancelType is why a subscription ended. A book states one of the first
+// four.
 type CancelType string
 
 const (
@@ -147,12 +160,23 @@ const (
 	CancelTypeExpired CancelType = "expired"
 	// CancelTypeChargeback: a chargeback ended it.
 	CancelTypeChargeback CancelType = "chargeback"
+	// CancelTypeUpgrade: a tier upgrade superseded it.
+	CancelTypeUpgrade CancelType = "upgrade"
+	// CancelTypeProvider: its provider ended it.
+	CancelTypeProvider CancelType = "provider"
+	// CancelTypeAbandoned: its first payment never completed.
+	CancelTypeAbandoned CancelType = "abandoned"
+	// CancelTypeUnknown: its source recorded the end, not why.
+	CancelTypeUnknown CancelType = "unknown"
 )
 
 // DeclaredAdminGrant is a comped product window with no payment behind it,
-// keyed by SourceID within the merchant and landed once. A zero StartsAt
-// starts at the book's AsOf; a nil EndsAt is indefinite. Omitting a grant does
-// not remove it.
+// keyed by SourceID within the merchant. A zero StartsAt starts at the book's
+// AsOf; a nil EndsAt is indefinite. A later book may change the window (it
+// takes effect from when it lands) or end it; naming only SourceID and EndsAt
+// ends a comp an earlier book landed (an unknown SourceID is skipped). A
+// window that ends by its start grants nothing. Omitting a grant does not
+// remove it.
 type DeclaredAdminGrant struct {
 	Customer CustomerID `json:"customer"`
 	Product  ProductID  `json:"product"`
@@ -184,13 +208,78 @@ type DeclaredPurchaseLine struct {
 }
 
 // BillingImportResult reports each source id's outcome: Imported created it,
-// Updated filled in what the book owns, Skipped found nothing new, Blocked
-// did not land it. Reasons says why a source was blocked, or why a book fact
-// was not applied. Customers and payment methods are idempotent upserts.
+// Updated changed what the book owns, Skipped found nothing new, Blocked did
+// not land it. Reasons says why a source was blocked, or what of a landed one
+// was not applied, each as "<ImportReason>: <detail>".
 type BillingImportResult struct {
 	Imported []string          `json:"imported"`
 	Updated  []string          `json:"updated"`
 	Skipped  []string          `json:"skipped"`
 	Blocked  []string          `json:"blocked"`
 	Reasons  map[string]string `json:"reasons"`
+}
+
+// ImportReason is the stable code that begins each BillingImportResult
+// reason ("<code>: <detail>"): ImportReasonOf reads it back.
+type ImportReason string
+
+// Permanent refusals: the row lands only once the book or the merchant's
+// catalog changes.
+const (
+	// ImportReasonInvalid: the row is malformed (a field missing or out of
+	// range, a source id repeated in the book).
+	ImportReasonInvalid ImportReason = "invalid"
+	// ImportReasonUnknownPrice: no price of the merchant has this id.
+	ImportReasonUnknownPrice ImportReason = "unknown_price"
+	// ImportReasonUnknownProduct: no product of the merchant has this id.
+	ImportReasonUnknownProduct ImportReason = "unknown_product"
+	// ImportReasonPriceNotPSPs: the price is OpenRails' own, or not bound to
+	// the row's PSP.
+	ImportReasonPriceNotPSPs ImportReason = "price_not_psps"
+	// ImportReasonForeignCustomer: another customer holds the provider object.
+	ImportReasonForeignCustomer ImportReason = "foreign_customer"
+	// ImportReasonSourceMoved: the source id landed as another object, or
+	// names another customer or product than it did.
+	ImportReasonSourceMoved ImportReason = "source_moved"
+)
+
+// Transient refusals: the same row may land in a later book.
+const (
+	// ImportReasonProductHeld: the customer holds a live subscription of the
+	// product or its tier group.
+	ImportReasonProductHeld ImportReason = "product_held"
+	// ImportReasonDeleting: the card is being deleted at its provider.
+	ImportReasonDeleting ImportReason = "deleting"
+)
+
+// Notes on a landed or skipped row: nothing to retry.
+const (
+	// ImportReasonProviderRead: a read of its provider settled the row
+	// first; the book's end time was not applied.
+	ImportReasonProviderRead ImportReason = "provider_read"
+	// ImportReasonLiveAtProvider: the book ends a subscription its provider's
+	// read holds live. Why it ended and the feedback are kept for when a read
+	// ends it, the subscription is read again, and an operator finding says so.
+	ImportReasonLiveAtProvider ImportReason = "live_at_provider"
+	// ImportReasonPSPCustomerKept: the customer already maps another customer
+	// object on this PSP, which is kept.
+	ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"
+	// ImportReasonUnresolved: a read of its provider could not settle the row
+	// (for one named by a charge, find the schedule it billed); the detail says
+	// why. It waits, unchanged, and an operator finding names it.
+	ImportReasonUnresolved ImportReason = "unresolved"
+)
+
+// ImportReasonOf is the code a reason begins with, "" when it has none.
+func ImportReasonOf(reason string) ImportReason {
+	code, _, ok := strings.Cut(reason, ":")
+	if !ok {
+		return ""
+	}
+	return ImportReason(code)
+}
+
+// Transient reports a refusal a later book may land.
+func (r ImportReason) Transient() bool {
+	return r == ImportReasonProductHeld || r == ImportReasonDeleting
 }

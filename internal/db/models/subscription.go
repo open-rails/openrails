@@ -47,6 +47,23 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
+// MRRCause is the MRR cause of a cancel of this type (billing.mrr_cancel_cause).
+func (c CancelType) MRRCause() string {
+	switch c {
+	case CancelTypeUser:
+		return "canceled"
+	case CancelTypeMerchant:
+		return "merchant_canceled"
+	case CancelTypeChargeback:
+		return "chargeback"
+	case CancelTypeUpgrade:
+		return "upgrade"
+	case CancelTypeExpired, CancelTypeAbandoned:
+		return "expired"
+	}
+	return "unknown"
+}
+
 // CancelFinal reports a canceled subscription no resume undoes: a merchant's
 // cancel (account deletion included), a chargeback's, one its provider
 // confirmed, a start that never paid, or one OpenRails ended at its provider.

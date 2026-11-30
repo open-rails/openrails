@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/proposals"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -298,42 +297,6 @@ func TestRoutePermissions(t *testing.T) {
 		open, err := a.alpha.GetFinding(t.Context(), grant)
 		require.NoError(t, err)
 		require.Nil(t, open.Resolution, "a refused approval leaves the finding open")
-	})
-	t.Run("OR-J01-S24/a-psp-import-applies-only-the-corrections-its-approver-may-approve", func(t *testing.T) {
-		// A host book holds alice on a legacy price NMI no longer bills: the
-		// pull proposes the correction to the provider's price and terms.
-		iw := newImportWorld(t, "nmi")
-		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
-		iw.nmi.AddPlan(nmimock.Plan{ID: "legacy23", Name: "Legacy", Amount: "23.00", Days: 30})
-		iw.nmi.AddPlan(nmimock.Plan{ID: "current19", Name: "Current", Amount: "19.00", Days: 30})
-		prices := iw.premium(t, "legacy23", "current19")
-		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
-		paid := iw.clock.Now().Add(5 * 24 * time.Hour)
-		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
-			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &paid})
-		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
-		imp := iw.manual(t, "nmi")
-		correct := proposalOf(t, iw.proposals(t, imp.ID), billing.ChangeCorrectSubscription, subscriptionOf(t, iw, customerOf(iw.alice), schedule).ID.String())
-
-		// A configuration-only person cannot apply it: the correction would
-		// move what alice is billed.
-		apply := "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"
-		status, raw := iw.request(t, "POST", apply, consoleStaff(t, iw.authorityWorld, "import-person", billing.MerchantConfigManage), nil)
-		require.Equal(t, http.StatusForbidden, status, string(raw))
-		require.Contains(t, string(raw), `"code":"permission_required"`)
-		held, err := iw.alpha.GetFinding(t.Context(), correct.ID)
-		require.NoError(t, err)
-		require.Nil(t, held.Resolution, "a refused apply approves nothing")
-		// Holding customer support's manage permission too, the apply runs
-		// and approves the correction.
-		status, raw = iw.request(t, "POST", apply, consoleStaff(t, iw.authorityWorld, "import-support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage), nil)
-		require.Equal(t, http.StatusAccepted, status, string(raw))
-		iw.await(t, imp.ID, billing.PSPImportApplied)
-		applied, err := iw.alpha.GetFinding(t.Context(), correct.ID)
-		require.NoError(t, err)
-		require.NotNil(t, applied.Resolution, "the apply left the correction open; notes %q, evidence %v", deref(applied.Notes), applied.Evidence)
-		require.Equal(t, "approved", *applied.Resolution)
 	})
 	t.Run("OR-J01-S25/an-approval-is-one-operation-however-many-changes-it-carries", func(t *testing.T) {
 		a := newAuthorityWorld(t)

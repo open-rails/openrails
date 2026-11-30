@@ -322,7 +322,7 @@ func TestReadonlyGates(t *testing.T) {
 			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price.ID, "334455667788990011", "0812233445566778899", now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price.ID, "334455667788990011", "0812233445566778899", now.Add(5*24*time.Hour)))
 		sub := onlySubscription(t, a.alpha, customerOf(a.alice))
 		change := func(key string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": upper.ID}, map[string]string{"Idempotency-Key": key})
