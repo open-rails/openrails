@@ -333,7 +333,11 @@ func TestReportedAttempts(t *testing.T) {
 
 		// Legacy's later approval of b's renewal settles it.
 		bLogs = append(bLogs, renewal(b, "b2", "", true, c.now.Add(-30*time.Minute)))
-		c.importBook(t, c.reportedBook(b, paid, nil, bLogs))
+		res = c.importBook(t, c.reportedBook(b, paid, nil, bLogs))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 2}, res.ReportedAttempts, "b's decline again, and its approval")
+		require.Equal(t, 3, c.count(t, "reported_attempts", "true"))
+		require.Equal(t, 1, c.count(t, "renewal_declines", "settled_at IS NULL"), "b's decline is settled by its approval")
 		c.a.clock.Advance(2 * time.Minute) // past the metrics cache
 		risk, reported = atRisk()
 		require.Equal(t, mrr/2, risk, "only a is at risk now")
