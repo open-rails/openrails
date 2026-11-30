@@ -2025,7 +2025,12 @@
     {
       "id": "OR-J38-S51",
       "journey": "J38",
-      "name": "A second CCBill sale on an invoice that closed holding an earlier late sale is recorded once and held for refund beside it, with its own late-payment finding and repair to cancel its CCBill subscription; it is not refused as a duplicate and grants nothing"
+      "name": "A second CCBill sale on an invoice that closed (canceled or expired) holding an earlier late sale is recorded once and held for refund beside it, with its own late-payment finding and repair to cancel its CCBill subscription; it is not refused as a duplicate and grants nothing"
+    },
+    {
+      "id": "OR-J38-S52",
+      "journey": "J38",
+      "name": "A card challenge answered after its invoice was canceled, and after a lapsed CCBill page's sale was held on it or completed it, is recorded once against the invoice and held for refund beside that sale, its full refund queued with a late-payment finding; it is not refused as a duplicate, grants nothing, and the sale still holds the invoice"
     },
     {
       "id": "OR-J38-S41",
@@ -2375,7 +2380,7 @@
     {
       "id": "OR-J22-S58",
       "journey": "J22",
-      "name": "A reinstatement posts the usage of the revoked time first, from the lots live then, as a revocation does: the reinstated lot funds none of it"
+      "name": "A reinstatement posts the usage of the revoked time first, from the lots live then, as a revocation does: the reinstated lot funds none of it; in a merchant's unit, where nothing is owed, that usage is forgiven"
     },
     {
       "id": "OR-J26-S54",

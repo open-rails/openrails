@@ -274,9 +274,10 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 
 // ReinstateCreditGrant reverses a grant's revocation under the customer's money
 // lock: the usage and running charges since post first, then the units the
-// revocation froze return to its balance and their money to deferral. Reinstating a live grant returns it with Replayed set, as does
-// a retry under idempotencyKey, even after a later revocation. actor is the
-// staff subject the event names, "" for none.
+// revocation froze return to its balance and their money to deferral.
+// Reinstating a live grant returns it with Replayed set, as does a retry under
+// idempotencyKey, even after a later revocation. actor is the staff subject the
+// event names, "" for none.
 func (s *MoneyService) ReinstateCreditGrant(ctx context.Context, grantID uuid.UUID, reason, idempotencyKey, actor string) (*billing.CreditGrant, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
