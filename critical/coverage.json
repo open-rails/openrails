@@ -4900,7 +4900,7 @@
     {
       "id": "OR-J15-S95",
       "journey": "J15",
-      "name": "An imported subscription whose start the source did not record counts from the earliest evidence the book holds (its renewal), the API showing no start; its MRR history begins there, and NMI's start date replaces it and writes the history again from the start"
+      "name": "An imported subscription whose start the source did not record stores it unknown beside the earliest evidence the book holds (its renewal), the API showing no start; its MRR opens there as opening, never new, and NMI's start date fills it in and restates the opening as new at the start"
     },
     {
       "id": "OR-J15-S96",
@@ -5060,7 +5060,7 @@
     {
       "id": "OR-J55-S04",
       "journey": "J55",
-      "name": "A canceled member's runway past the book's horizon is a claim, its access kept and its derived period start recorded as derived, until NMI's read settles it: a runway NMI's payments do not cover ends where they do (never before now), and one they cover stands"
+      "name": "A canceled member's runway past the book's horizon is a claim, its access kept and its period start left unknown, until NMI's read settles it: a runway NMI's payments do not cover ends where they do (never before now), and one they cover stands"
     },
     {
       "id": "OR-J55-S05",
@@ -5200,7 +5200,30 @@
     {
       "id": "OR-J57-S03",
       "journey": "J57",
-      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary"
+      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary",
+      "id": "OR-J58-S01",
+      "journey": "J58",
+      "name": "A book without starts stores a subscription's start, a derived period start and a comp's start as unknown (NULL) beside their evidence bound; the API and the customer's access list show no start; access runs from the bound to the paid-through and not past it, and an unpriced member keeps its renewal grace"
+    },
+    {
+      "id": "OR-J58-S02",
+      "journey": "J58",
+      "name": "An unknown start enters MRR as an opening movement at its earliest evidence, never as new: MRR counts it from there, new MRR and subscriber gains are zero for it in that month and on the import's day, and no cohort holds its customer"
+    },
+    {
+      "id": "OR-J58-S03",
+      "journey": "J58",
+      "name": "NMI's start date fills an unknown start in and restates its opening as new at the real start, once, resolving the finding"
+    },
+    {
+      "id": "OR-J58-S04",
+      "journey": "J58",
+      "name": "A provider start later than a charge the record holds is the schedule's, not the subscription's: it is not stored, nothing is restated, and the finding names both"
+    },
+    {
+      "id": "OR-J58-S05",
+      "journey": "J58",
+      "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end, until NMI's record dates it and the churn lands then"
     }
   ]
 }

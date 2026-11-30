@@ -170,7 +170,7 @@ func TestImportEvidence(t *testing.T) {
 		require.Equal(t, billing.SubscriptionCanceled, landed.Status)
 		require.True(t, entitled(t, c.a.alpha, long.customer, "nmi:member"), "access is kept while the runway is a claim")
 		require.Equal(t, 1, c.count(t, "subscription_end_claims", "subscription_id = $2", landed.ID.UUID()), "the runway is the source's claim")
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND NOT period_start_known", landed.ID.UUID()), "the period's start is the import's derivation, recorded as one")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_starts_at IS NULL", landed.ID.UUID()), "the import derives no period start: it is unknown")
 
 		fleet := quietFleet(t, c.a.world)
 		var jobErrors []string
@@ -364,7 +364,7 @@ func TestImportEvidence(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.import_recovery")
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "id = $2 AND end_known AND start_known", sub.ID.UUID()) == 1
+			return c.count(t, "subscriptions", "id = $2 AND ended_at IS NOT NULL AND started_at IS NOT NULL AND first_seen_at IS NULL AND last_seen_at IS NULL", sub.ID.UUID()) == 1
 		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start and its end")
 		dated := onlySubscription(t, c.a.alpha, m.customer)
 		require.NotNil(t, dated.EndedAt)
