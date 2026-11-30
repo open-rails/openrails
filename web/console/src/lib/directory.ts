@@ -53,15 +53,12 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
     })
     return () => abort.abort()
   }, [auth, subject, attempt])
+  // A re-read keeps the last answer until its own arrives.
   const current =
-    result?.auth === auth &&
-    result.subject === subject &&
-    result.attempt === attempt
-      ? result
-      : undefined
+    result?.auth === auth && result.subject === subject ? result : undefined
   return {
     data: current,
-    pending: !current,
+    pending: current?.attempt !== attempt,
     retry: () => setAttempt((value) => value + 1),
   }
 }

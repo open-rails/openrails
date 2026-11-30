@@ -16,7 +16,7 @@ import "react-grid-layout/css/styles.css"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { Button } from "#orck/admin/components/ui/button"
-import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import { DashboardSkeleton } from "#orck/admin/components/page-skeleton"
 import {
   Select,
   SelectContent,
@@ -142,12 +142,6 @@ function reflowHeight(widget: Widget): string {
   if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
-// The loading skeleton's rows: auto-fit, so a few placeholders spread over
-// the row rather than leaving empty tracks.
-const TILE_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3"
-const CHART_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3"
 
 // stackedWidgets orders widgets by their grid position (top-left first) for
 // the single-column mobile flow.
@@ -456,23 +450,17 @@ function MetricsDashboard() {
     [widgets]
   )
 
-  if (loading && !widgets) {
+  if (loading && !widgets)
     return (
-      <div className="flex flex-col gap-4">
-        {header}
-        <PaymentSetup />
-        <div className={TILE_FLOW}>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[164px]" />
-          ))}
-        </div>
-        <div className={CHART_FLOW}>
-          <Skeleton className="h-64" />
-          <Skeleton className="h-64" />
-        </div>
-      </div>
+      <DashboardSkeleton
+        before={
+          <>
+            {header}
+            <PaymentSetup />
+          </>
+        }
+      />
     )
-  }
   if (!widgets)
     return (
       <div className="flex flex-col gap-4">

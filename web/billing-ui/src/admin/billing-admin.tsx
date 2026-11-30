@@ -2,6 +2,7 @@ import { AdminUIContext } from "./ui-context"
 import {
   Component,
   memo,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -18,8 +19,9 @@ import {
   type AdminContextValue,
 } from "./context"
 import { AdminRouter, useLocation } from "./router"
-import { AdminPages } from "./routes"
+import { AdminPages, preloadAdminPage } from "./routes"
 import { AppLayout } from "./layouts/app-layout"
+import { FrameSkeleton } from "./components/page-skeleton"
 import { ConfirmProvider } from "./components/confirm"
 import { Toaster } from "./components/ui/sonner"
 import { RouteError } from "./components/route-error"
@@ -53,6 +55,32 @@ export function BillingAdmin(props: BillingAdminProps) {
       selected={selected}
       onSelected={setSelected}
     />
+  )
+}
+
+/**
+ * BillingAdmin's frame while its host connects (restores the session, picks
+ * the merchant, reads its access): the same layout, every figure a
+ * placeholder. path is the page's, beneath basePath; its code starts loading.
+ */
+export function BillingAdminSkeleton(
+  props: Pick<
+    BillingAdminProps,
+    "appearance" | "className" | "style" | "language"
+  > & { path?: string }
+) {
+  const theme = useAdminTheme(props.appearance?.theme)
+  const path = props.path || "/"
+  useEffect(() => preloadAdminPage(path), [path])
+  return (
+    <div
+      lang={props.language ?? "en"}
+      className={["orba", props.className].filter(Boolean).join(" ")}
+      data-orba-theme={theme}
+      style={{ ...appearanceStyle(props.appearance, "orba"), ...props.style }}
+    >
+      <FrameSkeleton path={path} />
+    </div>
   )
 }
 

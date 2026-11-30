@@ -2239,6 +2239,9 @@
     "OR-J01-S41": [
       "TestConsoleFirstRun/OR-J01-S41/the-setup-link-creates-the-owner-then-the-first-merchant-and-asks-for-a-payment-provider"
     ],
+    "OR-J01-S42": [
+      "TestConsoleFirstRun/OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it"
+    ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
     ],
@@ -3383,9 +3386,6 @@
     ],
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
-    ],
-    "OR-J58-S07": [
-      "TestUnknownStarts/OR-J58-S07/a-book-imported-before-unknown-starts-were-null-is-restated-to-openings"
     ],
     "OR-J57-S04": [
       "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"

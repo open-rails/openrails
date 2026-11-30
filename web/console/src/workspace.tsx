@@ -22,6 +22,12 @@ import { NewMerchantPage } from "./pages/new-merchant"
 import { useOwnAccounts } from "./lib/own-accounts"
 import { takeMerchantFromHash } from "./lib/merchant"
 import { Redirect, useRedirect } from "./lib/redirect"
+import {
+  BILLING_APPEARANCE,
+  ConsoleLoading,
+  ConsoleShell,
+  PageLoading,
+} from "./frame"
 import type { BootstrapConfig } from "./config"
 
 const requestedMerchant = takeMerchantFromHash()
@@ -36,8 +42,6 @@ const TeamPage = lazy(() =>
 const AccountPage = lazy(() =>
   import("./pages/account").then((m) => ({ default: m.AccountPage }))
 )
-
-const BILLING_APPEARANCE = { theme: "inherit" } as const
 
 export function MerchantWorkspace({
   config,
@@ -55,9 +59,9 @@ export function MerchantWorkspace({
       sessionStorage.getItem(`openrails.console.merchant.${subject}`) ??
       ""
   )
+  const merchants = directory.data?.merchants
   const merchant =
-    directory.data?.merchants.find((item) => item.id === selected) ??
-    directory.data?.merchants[0]
+    merchants?.find((item) => item.id === selected) ?? merchants?.[0]
   const selectMerchant = useCallback(
     (id: string) => {
       sessionStorage.setItem(`openrails.console.merchant.${subject}`, id)
@@ -65,38 +69,54 @@ export function MerchantWorkspace({
     },
     [subject]
   )
-  const props = {
-    config,
+  // Read once per merchant: the read that chose the Billing tab opens it.
+  const billingAccess = useBillingAdminAccess({
+    baseUrl: config.api_base_url,
     auth,
     merchant,
-    merchants: directory.data?.merchants ?? [],
-    root: directory.data?.root ?? false,
-    selectMerchant,
-    // A merchant just created: read the directory again and act on it.
-    merchantCreated(created: BillingAdminMerchant) {
-      selectMerchant(created.id)
-      directory.retry()
-    },
-  }
+    exchange: config.exchange ?? undefined,
+  })
+  // Until the directory first answers the frame shows: it decides the group
+  // whose access the tabs read.
+  if (!directory.data) return <ConsoleLoading />
+  const data = billingAccess.data
+  const billing =
+    !!data &&
+    (data.admin === "read" ||
+      data.admin === "update" ||
+      data.catalog === "read" ||
+      data.catalog === "update" ||
+      data.merchant_config === "read" ||
+      data.merchant_config === "update" ||
+      data.metrics === true)
+  const alert = directory.data.error ? (
+    <div role="alert" className="console-empty">
+      {directory.data.error.message}{" "}
+      <button onClick={directory.retry}>Try again</button>
+    </div>
+  ) : billingAccess.error ? (
+    <div role="alert" className="console-empty">
+      {billingAccess.error.message}{" "}
+      <button onClick={billingAccess.refetch}>Try again</button>
+    </div>
+  ) : null
   return (
-    <>
-      {directory.data?.error && (
-        <div role="alert" className="console-empty">
-          {directory.data.error.message}{" "}
-          <button onClick={directory.retry}>Try again</button>
-        </div>
-      )}
-      <BillingCapability {...props}>
-        {(billing, pending, access) => (
-          <Workspace
-            {...props}
-            billing={billing}
-            billingAccess={access}
-            loading={directory.pending || pending}
-          />
-        )}
-      </BillingCapability>
-    </>
+    <Workspace
+      config={config}
+      auth={auth}
+      merchant={merchant}
+      merchants={directory.data.merchants}
+      root={directory.data.root}
+      selectMerchant={selectMerchant}
+      merchantCreated={(created) => {
+        selectMerchant(created.id)
+        directory.retry()
+      }}
+      billing={billing}
+      billingAccess={data}
+      loading={directory.pending || billingAccess.isPending}
+      alert={alert}
+    />
   )
 }
 
@@ -110,65 +130,8 @@ interface WorkspaceProps {
   merchantCreated(merchant: BillingAdminMerchant): void
   billing: boolean
   billingAccess?: AdminAccess
-  loading?: boolean
-}
-
-type Capability = (
-  billing: boolean,
-  pending: boolean,
-  access?: AdminAccess
-) => ReactNode
-
-function BillingCapability(
-  props: Omit<WorkspaceProps, "billing"> & { children: Capability }
-) {
-  if (!props.merchant) return props.children(false, false)
-  return <ReadBillingCapability {...props} merchant={props.merchant} />
-}
-
-function ReadBillingCapability({
-  config,
-  auth,
-  merchant,
-  children,
-}: Omit<WorkspaceProps, "billing"> & {
-  merchant: BillingAdminMerchant
-  children: Capability
-}) {
-  const access = useBillingAdminAccess({
-    baseUrl: config.api_base_url,
-    auth,
-    merchant,
-    exchange: config.exchange ?? undefined,
-  })
-  const data = access.data
-  return (
-    <>
-      {access.isPending && (
-        <p role="status" className="console-empty">
-          Loading billing permissions…
-        </p>
-      )}
-      {access.error && (
-        <div role="alert" className="console-empty">
-          {access.error.message}{" "}
-          <button onClick={access.refetch}>Try again</button>
-        </div>
-      )}
-      {children(
-        !!data &&
-          (data.admin === "read" ||
-            data.admin === "update" ||
-            data.catalog === "read" ||
-            data.catalog === "update" ||
-            data.merchant_config === "read" ||
-            data.merchant_config === "update" ||
-            data.metrics === true),
-        access.isPending,
-        data
-      )}
-    </>
-  )
+  loading: boolean
+  alert: ReactNode
 }
 
 function Workspace({
@@ -182,6 +145,7 @@ function Workspace({
   billing,
   billingAccess,
   loading,
+  alert,
 }: WorkspaceProps) {
   const identity = useIdentity()
   const [rootGroup, setRootGroup] = useState<boolean>()
@@ -222,58 +186,53 @@ function Workspace({
   const initial = billing ? "/billing" : hasAccess ? "/access" : "/account"
   return (
     <AuthUiProvider appearance={{ theme }}>
-      <div
-        className={`console-shell ${theme === "dark" ? "dark" : ""}`}
-        data-theme={theme}
+      <ConsoleShell
+        theme={theme}
+        header={
+          <>
+            {merchants.length > 0 && (
+              <label>
+                Merchant{" "}
+                <select
+                  value={merchant?.id ?? ""}
+                  onChange={(event) => selectMerchant(event.target.value)}
+                >
+                  {merchants.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.display_name || item.slug}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {root && <Link to="/merchants/new">New merchant</Link>}
+            <button
+              onClick={() =>
+                setTheme((value) => (value === "light" ? "dark" : "light"))
+              }
+            >
+              {theme === "light" ? "Dark" : "Light"} theme
+            </button>
+            <button onClick={() => void identity.signOut()}>Sign out</button>
+          </>
+        }
+        tabs={
+          <>
+            {billing && <Link to="/billing">Billing</Link>}
+            {hasAccess && <Link to="/access">Access</Link>}
+            {team && <Link to="/team">Team</Link>}
+            <Link to="/account">Account</Link>
+          </>
+        }
       >
-        <header className="console-header">
-          <Link to="/">OpenRails</Link>
-          {merchants.length > 0 && (
-            <label>
-              Merchant{" "}
-              <select
-                value={merchant?.id ?? ""}
-                onChange={(event) => selectMerchant(event.target.value)}
-              >
-                {merchants.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.display_name || item.slug}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {root && <Link to="/merchants/new">New merchant</Link>}
-          <button
-            onClick={() =>
-              setTheme((value) => (value === "light" ? "dark" : "light"))
-            }
-          >
-            {theme === "light" ? "Dark" : "Light"} theme
-          </button>
-          <button onClick={() => void identity.signOut()}>Sign out</button>
-        </header>
-        <nav className="console-tabs" aria-label="Console">
-          {billing && <Link to="/billing">Billing</Link>}
-          {hasAccess && <Link to="/access">Access</Link>}
-          {team && <Link to="/team">Team</Link>}
-          <Link to="/account">Account</Link>
-        </nav>
-        <Suspense
-          fallback={
-            <p role="status" className="console-empty">
-              Loading…
-            </p>
-          }
-        >
+        {alert}
+        <Suspense fallback={<PageLoading />}>
           <Routes>
             <Route
               index
               element={
                 loading || access?.status === "loading" ? (
-                  <p role="status" className="console-empty">
-                    Loading console access…
-                  </p>
+                  <PageLoading />
                 ) : (
                   <Redirect to={initial} />
                 )
@@ -283,9 +242,7 @@ function Workspace({
               path="billing/*"
               element={
                 loading ? (
-                  <p role="status" className="console-empty">
-                    Loading billing…
-                  </p>
+                  <PageLoading />
                 ) : billing && merchant ? (
                   <BillingAdmin
                     baseUrl={config.api_base_url}
@@ -405,7 +362,7 @@ function Workspace({
             />
           </Routes>
         </Suspense>
-      </div>
+      </ConsoleShell>
     </AuthUiProvider>
   )
 }
