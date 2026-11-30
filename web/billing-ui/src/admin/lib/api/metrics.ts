@@ -17,6 +17,7 @@ export type {
   MetricsMeasure,
   MetricsPage,
   MetricsPageAnswer,
+  MetricsPageProduct,
   MetricsSchema,
   MetricsThreshold,
   PSPKnownThrough,
@@ -92,8 +93,9 @@ export interface MetricsResult {
 // A kpi is a tile's value, its change and a sparkline; a forecast is a
 // figure over its range and the money of the query's other measures that
 // reaches it; a breakdown is a count's total and its count at each value of
-// one dimension; a heading is a section title and programs the dispute
-// program standings, both with no query.
+// one dimension; a matrix a measure by two dimensions, rows then columns; a
+// heading is a section title and programs the dispute program standings,
+// both with no query.
 export type WidgetViz =
   | "kpi"
   | "forecast"
@@ -105,6 +107,7 @@ export type WidgetViz =
   | "donut"
   | "table"
   | "cohort"
+  | "matrix"
   | "funnel"
   | "heading"
   | "programs"
@@ -125,6 +128,7 @@ export const CHART_VIZ: WidgetViz[] = [
   "donut",
   "table",
   "cohort",
+  "matrix",
   "funnel",
 ]
 

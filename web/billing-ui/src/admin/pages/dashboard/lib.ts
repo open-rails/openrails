@@ -83,6 +83,24 @@ export interface ColumnIndex {
   currency: number
 }
 
+// A product is read by product_id, or by product_group: a tier group's
+// products as one, else the product.
+export const PRODUCT_DIM = "product_id"
+export const GROUP_DIM = "product_group"
+const PRODUCT_DIMS = [GROUP_DIM, PRODUCT_DIM]
+
+export const isProductDim = (dim: string) => PRODUCT_DIMS.includes(dim)
+
+// productDim is the dimension a result is split by product on, if any.
+export function productDim<T extends { name: string }>(
+  dims: T[]
+): T | undefined {
+  return (
+    dims.find((d) => d.name === GROUP_DIM) ??
+    dims.find((d) => d.name === PRODUCT_DIM)
+  )
+}
+
 export function indexColumns(columns: MetricsColumn[]): ColumnIndex {
   const idx: ColumnIndex = { time: -1, dims: [], measures: [], currency: -1 }
   columns.forEach((c, i) => {
@@ -102,6 +120,12 @@ export interface PivotSeries {
   dimensions: MetricsCell[]
   unit?: string
   currency?: string
+  // product is the product (product_group or product_id) a series split by
+  // product counts.
+  product?: string
+  // stack is the stack it joins in a stacked chart: its measure's, unless
+  // products' figures may not be summed.
+  stack?: string
   // color is the series' own when its value has one (a member state).
   color?: string
 }
@@ -166,16 +190,19 @@ export function dimValue(
   return DIM_VALUES[dim]?.find((v) => v.value === String(value ?? ""))
 }
 
-// ownOrder sorts series whose one dimension has its own values into their
-// order, each in its colour; any other series keeps its order.
+// ownOrder sorts series whose one dimension (beside a product's) has its
+// own values into their order, each in its colour; any other series keeps
+// its order.
 export function ownOrder<T extends PivotSeries>(
   series: T[],
   dims: string[]
 ): T[] {
-  const own = dims.length === 1 ? DIM_VALUES[dims[0]] : undefined
+  const rest = dims.filter((d) => !isProductDim(d))
+  const own = rest.length === 1 ? DIM_VALUES[rest[0]] : undefined
   if (!own) return series
+  const at = dims.indexOf(rest[0])
   const rank = (s: T) =>
-    own.findIndex((v) => v.value === String(s.dimensions[0] ?? ""))
+    own.findIndex((v) => v.value === String(s.dimensions[at] ?? ""))
   return [...series]
     .sort((a, b) => rank(a) - rank(b))
     .map((s) => ({ ...s, color: own[rank(s)]?.color }))
@@ -257,30 +284,42 @@ export function moved(change: StatChange, unit?: string): boolean {
   return Math.round(change.amount) !== 0
 }
 
-// changeLine says a change in one line, signed, from what: a count's
-// percentage ("+165.0% from 428"), money's amount ("+$1,761 from $79,754"),
-// a ratio's points ("+1.0 pp from 13.0%"). The page's comparison says when.
+const roundedMoney = (n: number, currency?: string, units?: MerchantUnits) =>
+  formatMeasure(String(Math.round(n)), "money", currency, units)
+
+// changeAmount says how far a change moved, signed: a count's percentage
+// ("+165.0%"), money's amount ("+$1,761"), a ratio's points ("+1.0 pp").
+export function changeAmount(
+  change: StatChange,
+  unit?: string,
+  currency?: string,
+  units?: MerchantUnits
+): string {
+  if (!moved(change, unit)) return "No change"
+  const sign = change.amount > 0 ? "+" : "−"
+  if (unit === "ratio")
+    return `${sign}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
+  if (unit === "money")
+    return `${sign}${roundedMoney(Math.abs(change.amount), currency, units)}`
+  if (change.share === null)
+    return `${sign}${Math.abs(change.amount).toLocaleString()}`
+  return `${sign}${(Math.abs(change.share) * 100).toFixed(1)}%`
+}
+
+// changeLine says a change in one line, signed, from what: "+165.0% from
+// 428", "+$1,761 from $79,754", "+1.0 pp from 13.0%". The page's comparison
+// says when.
 export function changeLine(
   change: StatChange,
   unit?: string,
   currency?: string,
   units?: MerchantUnits
 ): string {
-  const money = (n: number) =>
-    formatMeasure(String(Math.round(n)), "money", currency, units)
   const from =
     unit === "money"
-      ? money(change.before)
+      ? roundedMoney(change.before, currency, units)
       : formatMeasure(change.before, unit, currency, units)
-  if (!moved(change, unit)) return `No change from ${from}`
-  const sign = change.amount > 0 ? "+" : "−"
-  if (unit === "ratio")
-    return `${sign}${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
-  if (unit === "money")
-    return `${sign}${money(Math.abs(change.amount))} from ${from}`
-  if (change.share === null)
-    return `${sign}${Math.abs(change.amount).toLocaleString()} from ${from}`
-  return `${sign}${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
+  return `${changeAmount(change, unit, currency, units)} from ${from}`
 }
 
 // collectedRevenue is the renewal revenue a read collected over its range,
@@ -351,23 +390,38 @@ export function undatedText(
 
 // One axis (or donut total) may only combine the same measurement unit and
 // currency. Counts do not become money just because a currency dimension exists.
-export function groupSeries<T extends PivotSeries>(
+// With productName, each product's series are a group apart, named by it:
+// figures that count each product's customers apart never share a stack.
+export interface SeriesGroup<T extends PivotSeries> {
+  key: string
+  label: string
+  product?: string
   series: T[]
-): { key: string; label: string; series: T[] }[] {
-  const groups = new Map<string, { key: string; label: string; series: T[] }>()
+}
+
+export function groupSeries<T extends PivotSeries>(
+  series: T[],
+  productName?: (id: string) => string
+): SeriesGroup<T>[] {
+  const groups = new Map<string, SeriesGroup<T>>()
   for (const item of series) {
     const currency = item.unit === "money" ? item.currency : undefined
-    const key = JSON.stringify([item.unit ?? "number", currency ?? null])
+    const product = productName ? (item.product ?? null) : null
+    const key = JSON.stringify([
+      item.unit ?? "number",
+      currency ?? null,
+      product,
+    ])
     let group = groups.get(key)
     if (!group) {
-      group = {
-        key,
-        label:
-          item.unit === "money"
-            ? currency || "Amount (currency not supplied)"
-            : item.unit || "Values",
-        series: [],
-      }
+      const label =
+        item.unit === "money"
+          ? currency || "Amount (currency not supplied)"
+          : item.unit || "Values"
+      group =
+        product !== null
+          ? { key, label: productName!(product), product, series: [] }
+          : { key, label, series: [] }
       groups.set(key, group)
     }
     group.series.push(item)
@@ -407,7 +461,11 @@ export function exactKey(seriesKey: string): string {
 const IDENTIFIER_DIMS = new Set([
   "psp",
   "product_id",
+  "product_group",
   "price_id",
+  "from_plan",
+  "to_plan",
+  "plan",
   "customer",
   "card_bin",
   "currency",
@@ -421,6 +479,10 @@ export function dimValueLabel(dim: string, value: MetricsCell): string {
   if (own) return own.label
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
 }
+
+// DimLabel names a dimension's value for people: dimValueLabel, or one that
+// also names PSPs by key and products by name.
+export type DimLabel = (dim: string, value: MetricsCell) => string
 
 // undatedPSPs is the keys of the stale PSPs with data and no known-through:
 // the result is incomplete over its whole range for them.
@@ -436,9 +498,14 @@ export function undatedPSPs(result: MetricsResult): string[] {
 // A ratio with nothing to divide by is no data, not 0%: it stays null; so
 // does a value the server reports missing past a stale PSP's known-through,
 // or anywhere while one it sums has none.
-export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
+export function pivotTimeSeries(
+  result: Drawn,
+  currency?: string,
+  label: DimLabel = dimValueLabel
+): Pivoted {
   const idx = indexColumns(result.columns)
   if (idx.time < 0) return { data: [], series: [] }
+  const product = productDim(idx.dims)
   const { undated } = result
   const buckets = new Map<string, Record<string, number | string | null>>()
   const series = new Map<string, PivotSeries>()
@@ -454,7 +521,7 @@ export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
     }
     const dimensions = idx.dims.map((d) => row[d.index])
     const dimLabel = idx.dims
-      .map((d) => dimValueLabel(d.name, row[d.index]))
+      .map((d) => label(d.name, row[d.index]))
       .filter(Boolean)
       .join(" · ")
     for (const m of idx.measures) {
@@ -472,6 +539,7 @@ export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
           unit: m.unit,
           currency:
             m.unit === "money" ? rowCurrency(row, idx, currency) : undefined,
+          product: product ? String(row[product.index] ?? "") : undefined,
         }
         series.set(identity, item)
       }
@@ -513,11 +581,12 @@ export type DonutSlice = PivotSeries & {
 export function donutSlices(
   result: Pick<MetricsResult, "columns" | "rows">,
   currency?: string,
-  pspKey: (id: string) => string = (id) => id
+  label: DimLabel = dimValueLabel
 ): DonutSlice[] {
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
   if (!primary) return []
+  const product = productDim(idx.dims)
   const slices = result.rows
     .map((row, i) => {
       const key = `slice-${i}`
@@ -526,12 +595,7 @@ export function donutSlices(
         key,
         label:
           idx.dims
-            .map((d) => {
-              const value = String(row[d.index] ?? "")
-              return d.name === "psp" && value
-                ? pspKey(value)
-                : dimValueLabel(d.name, value)
-            })
+            .map((d) => label(d.name, row[d.index]))
             .filter(Boolean)
             .join(" · ") || primary.name,
         measure: primary.name,
@@ -541,6 +605,7 @@ export function donutSlices(
           primary.unit === "money"
             ? rowCurrency(row, idx, currency)
             : undefined,
+        product: product ? String(row[product.index] ?? "") : undefined,
         value: Number(cell ?? 0),
         [exactKey(key)]: cell ?? 0,
       }
@@ -675,21 +740,27 @@ export function churnSplitQuery(
 }
 
 // otherChurn is the churn of the types neither churn tile shows, each with
-// its rate, when not zero: an unknown cause, chargebacks.
+// its rate, when not zero: an unknown cause, chargebacks; by product when
+// the tile is split by it.
 export function otherChurn(
   result: MetricsResult | undefined
-): { type: string; rate: number }[] {
+): { type: string; rate: number; product?: string }[] {
   if (!result) return []
   const idx = indexColumns(result.columns)
   const dim = idx.dims.find((d) => d.name === "churn_type")
+  const product = productDim(idx.dims)
   const rate = idx.measures[0]
   if (!dim || !rate) return []
-  const out: { type: string; rate: number }[] = []
+  const out: { type: string; rate: number; product?: string }[] = []
   for (const row of result.rows) {
     const type = String(row[dim.index] ?? "")
     const value = Number(row[rate.index] ?? 0)
     if (!SHOWN_CHURN.includes(type) && value > 0)
-      out.push({ type, rate: value })
+      out.push({
+        type,
+        rate: value,
+        product: product ? String(row[product.index] ?? "") : undefined,
+      })
   }
   return out
 }

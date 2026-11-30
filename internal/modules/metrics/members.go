@@ -57,7 +57,8 @@ const subscriptionHistory = `tr AS MATERIALIZED (
 // state changes only where one of its facts does: a window opens or closes,
 // a subscription's status moves, its card's version changes, it becomes
 // delinquent. Between those points the state holds, so each stretch is read
-// once and counted at the edges it covers by its start and end.
+// once and counted at the edges it covers by its start and end. By product,
+// each customer's holding of each product is a member of its own.
 func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "members" {
 		return stmt{}, fmt.Errorf("metrics: members compiles members alone (registry bug)")
@@ -65,63 +66,86 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	b := &binder{}
 	m := b.arg(merchantID)
 	edges, asOf := b.arg(snapshotEdges(plan, leaves)), b.arg(plan.AsOf)
+	sc := bindProducts(plan, b)
 	var ranks []string
 	for _, r := range memberStateRanks(plan.Filters["member_state"]) {
 		ranks = append(ranks, fmt.Sprint(r))
 	}
-	sel, group := "u.edge AS bucket", "u.edge"
-	if slices.Contains(plan.Dims, "member_state") {
-		sel += ", (" + b.arg(memberRanks) + "::text[])[grid.rank] AS dim_member_state"
-		group += ", 2"
+	sel, group := []string{"u.edge AS bucket"}, []string{"1"}
+	for _, d := range plan.Dims {
+		switch d {
+		case "member_state":
+			sel = append(sel, "("+b.arg(memberRanks)+"::text[])[grid.rank] AS dim_member_state")
+		case "product_id", "product_group":
+			sel = append(sel, "grid.product AS dim_"+d)
+		default:
+			return stmt{}, fmt.Errorf("metrics: members lacks dimension %s (registry bug)", d)
+		}
+		group = append(group, fmt.Sprint(len(sel)))
 	}
-	sql := memberSegments(edges, asOf) + `, dl AS (
-  SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank, 1 AS d FROM st, g
+	pr, prJoin, prOn, prGroup := "", "", "", ""
+	if sc.by != "" {
+		pr, prJoin, prOn, prGroup = ", pr.product", "\n  CROSS JOIN (SELECT DISTINCT st.product FROM st) pr", " AND a.product = pr.product", ", 3"
+	}
+	sql := memberSegments(edges, asOf, sc) + `, dl AS (
+  SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank` + sc.unit("st") + `, 1 AS d FROM st, g
   UNION ALL
-  SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank, -1 FROM st, g WHERE st.q <> 'infinity'
+  SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank` + sc.unit("st") + `, -1 FROM st, g WHERE st.q <> 'infinity'
 ), grid AS (
-  SELECT n.m, rk.rank, sum(COALESCE(a.d, 0)) OVER (PARTITION BY rk.rank ORDER BY n.m) AS n
-  FROM g CROSS JOIN generate_series(1, cardinality(g.edges)) n(m) CROSS JOIN unnest(ARRAY[` + strings.Join(ranks, ", ") + `]::int[]) rk(rank)
-  LEFT JOIN (SELECT dl.i, dl.rank, sum(dl.d) AS d FROM dl GROUP BY 1, 2) a ON a.i = n.m AND a.rank = rk.rank
+  SELECT n.m, rk.rank` + pr + `, sum(COALESCE(a.d, 0)) OVER (PARTITION BY rk.rank` + pr + ` ORDER BY n.m) AS n
+  FROM g CROSS JOIN generate_series(1, cardinality(g.edges)) n(m) CROSS JOIN unnest(ARRAY[` + strings.Join(ranks, ", ") + `]::int[]) rk(rank)` + prJoin + `
+  LEFT JOIN (SELECT dl.i, dl.rank` + sc.unit("dl") + `, sum(dl.d) AS d FROM dl GROUP BY 1, 2` + prGroup + `) a ON a.i = n.m AND a.rank = rk.rank` + prOn + `
 )
-SELECT ` + sel + `, COALESCE(sum(grid.n), 0)::bigint AS m_members
+SELECT ` + strings.Join(sel, ", ") + `, COALESCE(sum(grid.n), 0)::bigint AS m_members
 FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
 JOIN e ON e.k = u.k
 CROSS JOIN g
 LEFT JOIN grid ON grid.m = array_position(g.edges, e.at)
-GROUP BY ` + group
+GROUP BY ` + strings.Join(group, ", ")
 	return stmt{family: FamMembers, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
-// memberSegments is the CTEs through st: each customer's stretches between
-// the edges' first and last instant (an edge after the query's instant reads
-// it) over which its member_state holds, its rank (memberRanks' order, from
-// 1), and opening: the windows beginning at its start all have no recorded
-// start.
-func memberSegments(edges, asOf string) string {
+// memberWindows is the CTEs through w: the edges (an edge after the query's
+// instant reads it), their first and last instant, and each live access
+// window of a product granting a key overlapping them, of sc's products.
+// opens: its start is none of the member's: no source recorded it, or it is
+// a renewal grace, which continues a paid period.
+func memberWindows(edges, asOf string, sc productScope) string {
 	return `WITH e AS (
   SELECT u.k, least(u.edge, ` + asOf + `) AS at FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
 ), g AS (
   SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
 ), w AS MATERIALIZED (
-  SELECT x.customer_id, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown
+  SELECT x.customer_id` + sc.unit("x") + `, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown,
+         COALESCE(x.start_unknown, false) OR x.source_type = 'grace' AS opens
   FROM (
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+    SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
            least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at,
            (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id) AS start_unknown
     FROM billing.product_access pa, g
-    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)
+    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)` + sc.in("pa") + `
       AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > g.lo
     UNION ALL
-    SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
+    SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity',
            (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id)
     FROM billing.product_access pa, g
-    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi
+    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi` + sc.in("pa") + `
   ) x
   WHERE x.starts_at < x.closes_at
     AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
-), s AS MATERIALIZED (
+)`
+}
+
+// memberSegments is the CTEs through st, after memberWindows: each member's
+// stretches between the edges' first and last instant over which its
+// member_state holds, its rank (memberRanks' order, from 1), and opening:
+// every window beginning at its start opens. By product (sc), each
+// customer's holding of each product is a member of its own: its state from
+// that product's windows and subscriptions.
+func memberSegments(edges, asOf string, sc productScope) string {
+	return memberWindows(edges, asOf, sc) + `, s AS MATERIALIZED (
   SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
   FROM billing.subscriptions x
@@ -140,31 +164,31 @@ func memberSegments(edges, asOf string) string {
   FROM billing.payment_method_versions v
   WHERE v.merchant_id = @m AND v.payment_method_id IN (SELECT s.method FROM s)
 ), c AS MATERIALIZED (
-  SELECT m.customer_id, least(fa.first_at, fs.first_at) AS first_at, COALESCE(fs.unknown_start, false) AS unknown_start, d.entered_at AS delinquent_at
-  FROM (SELECT DISTINCT w.customer_id FROM w) m
+  SELECT m.customer_id` + sc.unit("m") + `, least(fa.first_at, fs.first_at) AS first_at, COALESCE(fs.unknown_start, false) AS unknown_start, d.entered_at AS delinquent_at
+  FROM (SELECT DISTINCT w.customer_id` + sc.unit("w") + ` FROM w) m
   CROSS JOIN LATERAL (SELECT min(pa.starts_at) AS first_at FROM billing.product_access pa
-    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL) fa
+    WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL` + sc.sameRaw("pa", "m") + sc.in("pa") + `) fa
   CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(x.started_at IS NULL) AS unknown_start FROM billing.subscriptions x
-    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL) fs
+    WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL` + sc.sameRaw("x", "m") + sc.in("x") + `) fs
   LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
     WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
 ), pts AS (
-  SELECT DISTINCT p.customer_id, greatest(p.at, g.lo) AS at
+  SELECT DISTINCT p.customer_id` + sc.unit("p") + `, greatest(p.at, g.lo) AS at
   FROM (
-    SELECT w.customer_id, w.a AS at FROM w
-    UNION ALL SELECT w.customer_id, w.b FROM w
-    UNION ALL SELECT w.customer_id, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
-    UNION ALL SELECT w.customer_id, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
-    UNION ALL SELECT w.customer_id, x.at FROM w JOIN rd ON rd.subscription_id = w.subscription_id CROSS JOIN LATERAL (VALUES (rd.a), (rd.b)) x(at)
+    SELECT w.customer_id` + sc.unit("w") + `, w.a AS at FROM w
+    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, w.b FROM w
+    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
+    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
+    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, x.at FROM w JOIN rd ON rd.subscription_id = w.subscription_id CROSS JOIN LATERAL (VALUES (rd.a), (rd.b)) x(at)
       WHERE x.at > w.a AND x.at < w.b
-    UNION ALL SELECT c.customer_id, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
+    UNION ALL SELECT c.customer_id` + sc.unit("c") + `, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
   ) p, g
   WHERE p.at <= g.hi
 ), seg AS (
-  SELECT pts.customer_id, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id ORDER BY pts.at), 'infinity') AS q FROM pts
+  SELECT pts.customer_id` + sc.unit("pts") + `, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id` + sc.unit("pts") + ` ORDER BY pts.at), 'infinity') AS q FROM pts
 ), st AS (
-  SELECT seg.customer_id, seg.p, seg.q,
-         COALESCE(bool_and(w.start_unknown) FILTER (WHERE w.a = seg.p), false) AS opening,
+  SELECT seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q,
+         COALESCE(bool_and(w.opens) FILTER (WHERE w.a = seg.p), false) AS opening,
          least(min(CASE
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
@@ -179,23 +203,24 @@ func memberSegments(edges, asOf string) string {
       WHEN w.subscription_id IS NOT NULL THEN 7
       ELSE 8 END), CASE WHEN c.delinquent_at <= seg.p THEN 1 END) AS rank
   FROM seg
-  JOIN w ON w.customer_id = seg.customer_id AND w.a <= seg.p AND w.b > seg.p
-  JOIN c ON c.customer_id = seg.customer_id
+  JOIN w ON w.customer_id = seg.customer_id` + sc.same("w", "seg") + ` AND w.a <= seg.p AND w.b > seg.p
+  JOIN c ON c.customer_id = seg.customer_id` + sc.same("c", "seg") + `
   LEFT JOIN s ON s.id = w.subscription_id
   LEFT JOIN hist h ON h.subscription_id = w.subscription_id AND h.a <= seg.p AND h.b > seg.p
   LEFT JOIN cards cv ON cv.method = s.method AND cv.a <= seg.p AND cv.b > seg.p
-  GROUP BY seg.customer_id, seg.p, seg.q, c.delinquent_at
+  GROUP BY seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q, c.delinquent_at
 )`
 }
 
-// compileMemberStateMoves is net_new_members by member_state: each
-// customer's entries into a state less its leaves of it in the range, from
-// its stretches. A run of access beginning is an entry into its first state,
-// unless it opens on windows of unrecorded start (an opening, no entry); a
-// change of state within a run is a leave of one and an entry into the next;
-// a run ending is a leave. The stretches start a microsecond before the
-// range, so its first instant's changes are its own.
-func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+// compileMemberMoves is net_new_members: each member's runs of access
+// (memberWindows, joined where they meet) in the range, a join at a run's
+// start less a leave at its end; by product, each customer's runs of each
+// product. A run whose windows at its start all open is an opening, no join.
+// By member_state it reads the stretches: a run's start is an entry into its
+// first state, a change of state within a run a leave of one and an entry
+// into the next. The windows start a microsecond before the range, so its
+// first instant's moves are its own.
+func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "net_new_members" {
 		return stmt{}, fmt.Errorf("metrics: member moves compile net_new_members alone (registry bug)")
 	}
@@ -203,32 +228,62 @@ func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure
 	m := b.arg(merchantID)
 	edges, asOf := b.arg([]time.Time{plan.From.Add(-time.Microsecond), plan.To}), b.arg(plan.AsOf)
 	from, to := b.arg(plan.From), b.arg(plan.To)
+	sc := bindProducts(plan, b)
 	var sel, group, where []string
 	if plan.HasTime {
 		sel, group = append(sel, "date_trunc("+b.arg(plan.Grain)+", x.at, "+b.arg(plan.zone().String())+") AS bucket"), append(group, "1")
 	}
-	if slices.Contains(plan.Dims, "member_state") {
-		sel, group = append(sel, "("+b.arg(memberRanks)+"::text[])[x.rank] AS dim_member_state"), append(group, fmt.Sprint(len(sel)+1))
+	for _, d := range plan.Dims {
+		switch d {
+		case "member_state":
+			sel = append(sel, "("+b.arg(memberRanks)+"::text[])[x.rank] AS dim_member_state")
+		case "product_id", "product_group":
+			sel = append(sel, "x.product AS dim_"+d)
+		default:
+			return stmt{}, fmt.Errorf("metrics: member moves lack dimension %s (registry bug)", d)
+		}
+		group = append(group, fmt.Sprint(len(sel)))
 	}
+	byState := slices.Contains(plan.Dims, "member_state")
 	if f := plan.Filters["member_state"]; f != nil {
+		byState = true
 		where = append(where, "x.rank = ANY("+b.arg(memberStateRanks(f))+"::int[])")
 	}
 	sel = append(sel, "COALESCE(sum(x.d), 0)::bigint AS m_net_new_members")
 	where = append(where, "x.at >= "+from, "x.at < "+to, "x.at <= "+asOf)
-	sql := memberSegments(edges, asOf) + `, run AS (
-  SELECT st.p, st.q, st.rank, st.opening, g.lo,
-         lag(st.q) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_q,
-         lag(st.rank) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_rank,
-         lead(st.p) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS next_p
+	unit := "w.customer_id" + sc.unit("w")
+	sql := memberWindows(edges, asOf, sc) + `, o AS (
+  SELECT w.customer_id` + sc.unit("w") + `, w.a, w.b,
+         max(w.b) OVER (PARTITION BY ` + unit + ` ORDER BY w.a, w.b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
+  FROM w
+), r AS (
+  SELECT o.*, count(*) FILTER (WHERE o.reach IS NULL OR o.reach < o.a) OVER (PARTITION BY o.customer_id` + sc.unit("o") + ` ORDER BY o.a, o.b) AS run FROM o
+), runs AS (
+  SELECT r.customer_id` + sc.unit("r") + `, min(r.a) AS a, max(r.b) AS b FROM r GROUP BY r.customer_id` + sc.unit("r") + `, r.run
+), x AS (
+  SELECT runs.a AS at, 1 AS d` + sc.unit("runs") + ` FROM runs, g
+   WHERE runs.a > g.lo AND EXISTS (SELECT 1 FROM w WHERE w.customer_id = runs.customer_id` + sc.same("w", "runs") + ` AND w.a = runs.a AND NOT w.opens)
+  UNION ALL
+  SELECT runs.b, -1` + sc.unit("runs") + ` FROM runs WHERE runs.b <> 'infinity'
+)`
+	if byState {
+		unit = "st.customer_id" + sc.unit("st")
+		sql = memberSegments(edges, asOf, sc) + `, run AS (
+  SELECT st.p, st.q, st.rank, st.opening, g.lo` + sc.unit("st") + `,
+         lag(st.q) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_q,
+         lag(st.rank) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_rank,
+         lead(st.p) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS next_p
   FROM st, g
 ), x AS (
-  SELECT run.p AS at, run.rank, 1 AS d FROM run
+  SELECT run.p AS at, run.rank, 1 AS d` + sc.unit("run") + ` FROM run
    WHERE run.p > run.lo AND (CASE WHEN run.prev_q = run.p THEN run.prev_rank <> run.rank ELSE NOT run.opening END)
   UNION ALL
-  SELECT run.p, run.prev_rank, -1 FROM run WHERE run.p > run.lo AND run.prev_q = run.p AND run.prev_rank <> run.rank
+  SELECT run.p, run.prev_rank, -1` + sc.unit("run") + ` FROM run WHERE run.p > run.lo AND run.prev_q = run.p AND run.prev_rank <> run.rank
   UNION ALL
-  SELECT run.q, run.rank, -1 FROM run WHERE run.q <> 'infinity' AND run.next_p IS DISTINCT FROM run.q
-)
+  SELECT run.q, run.rank, -1` + sc.unit("run") + ` FROM run WHERE run.q <> 'infinity' AND run.next_p IS DISTINCT FROM run.q
+)`
+	}
+	sql += `
 SELECT ` + strings.Join(sel, ", ") + `
 FROM x
 WHERE ` + strings.Join(where, " AND ")
@@ -284,25 +339,3 @@ SELECT ` + sel + `,
 FROM ` + from
 	return stmt{family: FamUnconfirmed, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
-
-// memberMovesSQL is each customer's joins and leaves of holding access: the
-// runs of the union of its live windows of products granting a key. A run's
-// start is an opening when no window of a recorded start begins there.
-const memberMovesSQL = `SELECT r.merchant_id, r.customer_id, x.at, x.delta, x.opening
-  FROM (
-    SELECT pa.merchant_id, pa.customer_id,
-           range_agg(tstzrange(pa.starts_at, least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')), '[)')) AS held
-    FROM billing.product_access pa
-    WHERE pa.deleted_at IS NULL
-      AND pa.starts_at < least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity'))
-      AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id)
-    GROUP BY pa.merchant_id, pa.customer_id
-  ) r
-  CROSS JOIN LATERAL unnest(r.held) AS run(span)
-  CROSS JOIN LATERAL (VALUES
-    (lower(run.span), 1, NOT EXISTS (SELECT 1 FROM billing.product_access k
-       JOIN billing.grants g ON g.merchant_id = k.merchant_id AND g.customer_id = k.customer_id AND g.id = k.grant_id
-       WHERE k.merchant_id = r.merchant_id AND k.customer_id = r.customer_id AND k.deleted_at IS NULL
-         AND k.starts_at = lower(run.span) AND g.starts_at IS NOT NULL)),
-    (upper(run.span), -1, false)) AS x(at, delta, opening)
-  WHERE x.at < 'infinity'`

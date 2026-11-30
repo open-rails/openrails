@@ -123,8 +123,10 @@ func (s *Service) forecastRates(ctx context.Context, plan *Plan) (currencies []s
 		Dims:     []string{"currency"}, From: plan.From, To: plan.To, Zone: plan.Zone, AsOf: plan.AsOf, Limit: MaxLimit,
 		Filters: map[string][]string{},
 	}
-	if f := plan.Filters["currency"]; f != nil {
-		sub.Filters["currency"] = f
+	for _, d := range []string{"currency", "product_id", "product_group"} {
+		if f := plan.Filters[d]; f != nil {
+			sub.Filters[d] = f
+		}
 	}
 	rows, err := s.run(ctx, &sub)
 	if err != nil {

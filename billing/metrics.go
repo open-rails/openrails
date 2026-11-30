@@ -87,6 +87,10 @@ type QueryMetricsBatchParams struct {
 type MetricsPage struct {
 	Range    MetricsRange     `json:"range"`
 	Currency catalog.Currency `json:"currency"`
+	// Products narrows the page to these of its products (their ids): each
+	// query whose measures all take product_id and whose filters name no
+	// product reads their products alone.
+	Products []string `json:"products"`
 }
 
 // MetricsBatchQuery is one query of a batch, answered by its id.
@@ -102,20 +106,36 @@ type MetricsBatchAnswer struct {
 	ID   *string            `json:"id"`
 	// Currency is the page's currency when it was applied to the query.
 	Currency *catalog.Currency `json:"currency"`
-	Result   *MetricsResult    `json:"result"`
-	Error    *ErrorDetails     `json:"error"`
+	// Products are the page's products applied to the query, null when none.
+	Products []string       `json:"products"`
+	Result   *MetricsResult `json:"result"`
+	Error    *ErrorDetails  `json:"error"`
 }
 
 // MetricsPageAnswer is a page as the server settled it: its range as
 // resolved in the merchant's timezone, the currencies with activity there,
-// the most cash first, the one applied (null when none has activity) and
-// each PSP's known-through at the read.
+// the most cash first, the one applied (null when none has activity), the
+// products its product picker offers and each PSP's known-through at the
+// read.
 type MetricsPageAnswer struct {
-	Range      MetricsResultRange `json:"range"`
-	Timezone   string             `json:"timezone"`
-	Currencies []catalog.Currency `json:"currencies"`
-	Currency   *catalog.Currency  `json:"currency"`
-	Freshness  []PSPKnownThrough  `json:"freshness"`
+	Range      MetricsResultRange   `json:"range"`
+	Timezone   string               `json:"timezone"`
+	Currencies []catalog.Currency   `json:"currencies"`
+	Currency   *catalog.Currency    `json:"currency"`
+	Products   []MetricsPageProduct `json:"products"`
+	Freshness  []PSPKnownThrough    `json:"freshness"`
+}
+
+// MetricsPageProduct is a product a page's figures may be narrowed to, as a
+// customer holds it: a tier group, whose tiers are one product, named by the
+// group, else a product the merchant priced. ID is its product_group value
+// (tier_group:<name> or prod_<uuid>), ProductIDs its products; it is archived
+// when they all are. Those on sale come first, then the archived, by name.
+type MetricsPageProduct struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Archived   bool        `json:"archived"`
+	ProductIDs []ProductID `json:"product_ids"`
 }
 
 // MetricsResultRange is the [From, To) a result covers.
@@ -206,6 +226,10 @@ type MetricsMeasure struct {
 	// Per is a dimension a query groups the measure by or filters to one
 	// value of (balance by account): its sum across it means nothing.
 	Per string `json:"per,omitempty"`
+	// PerProduct: the measure counts customers, so by product_id each
+	// product's figure stands alone (a customer holding two products counts
+	// in each) and products' figures are never summed.
+	PerProduct bool `json:"per_product,omitempty"`
 }
 
 // MetricsDimension is one axis to group or filter by.
@@ -248,6 +272,10 @@ type DashboardProfile struct {
 	Credits       bool `json:"credits"`
 	// Checkouts: the merchant's customers pay checkouts OpenRails records.
 	Checkouts bool `json:"checkouts"`
+	// Plans: the merchant sells more than one recurring plan (a product's
+	// recurring price; its revisions are one plan), so customers can move
+	// between them.
+	Plans bool `json:"plans"`
 }
 
 // DashboardWidget is one tile: a metrics query, how to draw it, and where.

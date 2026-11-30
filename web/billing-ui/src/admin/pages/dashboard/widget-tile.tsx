@@ -56,6 +56,7 @@ import {
 import { cn } from "#orck/admin/lib/utils"
 
 import {
+  GROUP_DIM,
   churnSplitQuery,
   deepLinkFor,
   filteredCurrency,
@@ -65,10 +66,18 @@ import {
   otherChurn,
   pspNarrowable,
 } from "./lib"
+import {
+  awaitsProducts,
+  productName,
+  productNarrowed,
+  productsInView,
+  type ShownProduct,
+} from "./products"
 import { ProgramsView } from "./programs"
 import {
   chartQuery,
   collectedQuery,
+  inCurrency,
   rangeLabel,
   rangeWords,
   resolvedDates,
@@ -78,7 +87,7 @@ import {
   type DashboardView,
   type RangeWords,
 } from "./range"
-import { tileInfo, type TileInfo } from "./info"
+import { productNotes, tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
 import { usePSPKeys, WidgetVizView } from "./widget-viz"
@@ -98,7 +107,8 @@ interface TileProps {
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
   // page is what the dashboard's reads are batched under: the server applies
-  // its currency, so a widget reads once, before the page settles it.
+  // its currency and narrows to its products, so a widget reads once,
+  // before the page settles them.
   page?: MetricsPage
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
@@ -194,16 +204,18 @@ function QueryTile({
   const [psp, setPSP] = useWidgetPSP(widget.id)
   const narrowed = (q: QueryMetricsParams) =>
     narrowable && psp ? { ...q, filters: { ...q.filters, psp: [psp] } } : q
-  // What it reads: on a page, the page applies the currency; and what it
-  // shows: in the page's currency, once settled.
-  const read = narrowed(
-    page
-      ? widgetQuery(widget, view)
-      : widgetQuery(widget, view, registry.takesCurrency)
-  )
-  const query = narrowed(widgetQuery(widget, view, registry.takesCurrency))
-  // Its query is final once the schema says what it takes.
-  const ready = registry.loaded
+  // What it reads: on a page, the page applies the currency and products;
+  // and what it shows: in the page's currency, once settled, its products
+  // as its result is split.
+  const onPage = !!page
+  const read = narrowed(widgetQuery(widget, view, registry, onPage))
+  const query = onPage ? inCurrency(read, view.currency, registry) : read
+  const products = useShownProducts(query, view)
+  // Its query is final once the schema says what it takes; off a page, once
+  // it knows what a picked tier group holds.
+  const ready =
+    registry.loaded &&
+    (onPage || !awaitsProducts(widget.query.measures, view, registry))
   // A measure read from a rollup kept per UTC date says so on its title.
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
@@ -226,13 +238,18 @@ function QueryTile({
   // A tile with a chart of its own draws that each day; any other, its
   // figure by day.
   const chart = widget.viz === "kpi" ? widget.chart : null
-  const drawn = (q: QueryMetricsParams) =>
+  const drawn = (q: QueryMetricsParams, paged: boolean) =>
     chart
-      ? chartQuery(chart, q, registry.dims(chart.measures))
+      ? productNarrowed(
+          chartQuery(chart, q, registry.dims(chart.measures)),
+          view,
+          registry,
+          paged
+        )
       : sparkQuery(q, rate)
-  const sparkQ = drawn(query)
+  const sparkQ = drawn(query, onPage)
   const spark = useQuery({
-    ...adminQueries.widgetMetrics(drawn(read), page),
+    ...adminQueries.widgetMetrics(drawn(read, onPage), page),
     enabled: !empty && ready && widget.viz === "kpi",
   })
   const words = rangeWords(view.range, view.compare)
@@ -241,7 +258,12 @@ function QueryTile({
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
-      collectedQuery(view, filteredCurrency(read)),
+      productNarrowed(
+        collectedQuery(view, filteredCurrency(read)),
+        view,
+        registry,
+        onPage
+      ),
       page
     ),
     enabled: !empty && ready && forecast,
@@ -249,7 +271,12 @@ function QueryTile({
   // A forecast names the renewals no one has dated, by the PSP to read.
   const undatedRead = useQuery({
     ...adminQueries.widgetMetrics(
-      undatedQuery(view, filteredCurrency(read)),
+      productNarrowed(
+        undatedQuery(view, filteredCurrency(read)),
+        view,
+        registry,
+        onPage
+      ),
       page
     ),
     enabled: !empty && ready && forecast,
@@ -268,8 +295,11 @@ function QueryTile({
       "",
     ]
     return {
-      key: c.type,
-      label: adminText(label),
+      key: c.product === undefined ? c.type : `${c.product}:${c.type}`,
+      label:
+        c.product === undefined
+          ? adminText(label)
+          : `${productName(products, c.product)}: ${adminText(label)}`,
       value: formatMeasure(c.rate, "ratio"),
       tip: tip ? adminText(tip) : undefined,
     }
@@ -307,6 +337,8 @@ function QueryTile({
               <InfoButton
                 widget={widget}
                 data={data}
+                view={view}
+                products={products}
                 collected={forecast ? collected.data : undefined}
                 undated={undated}
                 registry={registry}
@@ -363,6 +395,7 @@ function QueryTile({
               undated={undated}
               registry={registry}
               query={query}
+              products={products}
               onExpand={
                 widget.viz === "kpi" && data
                   ? () => setExpanded(true)
@@ -380,6 +413,7 @@ function QueryTile({
           sparkQuery={sparkQ}
           query={query}
           words={words}
+          products={products}
           registry={registry}
           onClose={() => setExpanded(false)}
         />
@@ -399,6 +433,7 @@ function ExpandedTile({
   sparkQuery: sq,
   query,
   words,
+  products,
   registry,
   onClose,
 }: {
@@ -408,6 +443,7 @@ function ExpandedTile({
   sparkQuery: QueryMetricsParams
   query: QueryMetricsParams
   words: RangeWords
+  products: ShownProduct[]
   registry: Registry
   onClose: () => void
 }) {
@@ -435,12 +471,13 @@ function ExpandedTile({
             {adminText(per)}
           </DialogDescription>
         </DialogHeader>
-        <div className="h-20">
+        <div className="max-h-40 min-h-20 overflow-y-auto">
           <WidgetVizView
             viz="kpi"
             result={data}
             query={query}
             words={words}
+            products={products}
             registry={registry}
           />
         </div>
@@ -451,6 +488,7 @@ function ExpandedTile({
               result={spark}
               query={sq}
               label={widget.chart ? adminText(widget.chart.label) : undefined}
+              products={products}
               registry={registry}
             />
           ) : (
@@ -467,6 +505,8 @@ function ExpandedTile({
 function InfoButton({
   widget,
   data,
+  view,
+  products,
   collected,
   undated,
   registry,
@@ -476,6 +516,8 @@ function InfoButton({
 }: {
   widget: Widget
   data?: MetricsResult
+  view: DashboardView
+  products: ShownProduct[]
   collected?: MetricsResult
   undated?: Undated | null
   registry: Registry
@@ -486,15 +528,16 @@ function InfoButton({
   asOf: string | null
 }) {
   const { text: adminText } = useAdminUI()
-  const info = tileInfo(
-    widget,
-    data,
-    registry,
-    adminText,
+  const info = tileInfo(widget, data, registry, adminText, {
     currency,
     collected,
-    undated
-  )
+    undated,
+    products,
+  })
+  const notes = [
+    ...info.notes,
+    ...productNotes(widget.query, data, view, products, registry, adminText),
+  ]
   const figures = [...info.figures, ...extra]
   return (
     <Popover>
@@ -540,7 +583,7 @@ function InfoButton({
             <AdminMessage id={": this is the figure as of then."} />
           </p>
         ) : null}
-        {info.notes.map((note) => (
+        {notes.map((note) => (
           <p key={note} className="mt-1.5">
             {note}
           </p>
@@ -622,6 +665,7 @@ function TileBody({
   undated,
   registry,
   query,
+  products,
   onExpand,
 }: {
   loading: boolean
@@ -634,6 +678,7 @@ function TileBody({
   undated?: Undated | null
   registry: Registry
   query: QueryMetricsParams
+  products: ShownProduct[]
   // onExpand opens the tile large; a tile without it draws in place.
   onExpand?: () => void
 }) {
@@ -671,6 +716,7 @@ function TileBody({
       collected={collected}
       words={words}
       undated={undated}
+      products={products}
       registry={registry}
     />
   )
@@ -713,4 +759,19 @@ function staleAsOf(data: MetricsResult): string | null {
   return Date.now() - Date.parse(data.known_through) >= 86_400_000
     ? data.known_through
     : null
+}
+
+// useShownProducts are the products a tile covers, the same array while
+// its products and the page's hold, so its charts are not drawn again.
+function useShownProducts(
+  query: QueryMetricsParams,
+  view: DashboardView
+): ShownProduct[] {
+  const own = query.filters?.[GROUP_DIM]?.join(",") ?? ""
+  const { products, offered } = view
+  return React.useMemo(
+    () =>
+      productsInView(own ? own.split(",") : undefined, { products, offered }),
+    [own, products, offered]
+  )
 }

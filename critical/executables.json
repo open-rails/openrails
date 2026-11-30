@@ -1989,6 +1989,18 @@
     "OR-J53-S29": [
       "TestOverviewRange/OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day"
     ],
+    "OR-J53-S30": [
+      "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
+    ],
+    "OR-J38-S140": [
+      "TestPlans/OR-J38-S140/console-plans-section-reads-net-expansion-with-its-change-and-info"
+    ],
+    "OR-J53-S40": [
+      "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
+    ],
+    "OR-J53-S41": [
+      "TestPlans/OR-J53-S41/an-opening-beside-a-customers-known-subscription-is-no-expansion"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],
@@ -3292,6 +3304,12 @@
     "OR-J42-S54": [
       "TestKnownThroughMetrics/OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does"
     ],
+    "OR-J42-S55": [
+      "TestConsoleRefresh/OR-J42-S55/a-product-picker-narrows-the-dashboard-to-the-products-picked"
+    ],
+    "OR-J42-S56": [
+      "TestConsoleRefresh/OR-J42-S56/member-tiles-count-each-products-holders-apart"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
@@ -3438,6 +3456,9 @@
     ],
     "OR-J58-S08": [
       "TestUnknownStarts/OR-J58-S08/an-ended-multi-period-import-grants-no-window-it-cannot-show"
+    ],
+    "OR-J58-S09": [
+      "TestUnknownStarts/OR-J58-S09/access-that-begins-on-a-renewal-grace-is-an-opening-not-a-join"
     ],
     "OR-J57-S04": [
       "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"

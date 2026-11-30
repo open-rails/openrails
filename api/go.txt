@@ -2074,6 +2074,7 @@ pkg openrails/billing, type DashboardProfile struct
 pkg openrails/billing, type DashboardProfile struct, CardPayments bool `json:"card_payments"`
 pkg openrails/billing, type DashboardProfile struct, Checkouts bool `json:"checkouts"`
 pkg openrails/billing, type DashboardProfile struct, Credits bool `json:"credits"`
+pkg openrails/billing, type DashboardProfile struct, Plans bool `json:"plans"`
 pkg openrails/billing, type DashboardProfile struct, Subscriptions bool `json:"subscriptions"`
 pkg openrails/billing, type DashboardProfile struct, Usage bool `json:"usage"`
 pkg openrails/billing, type DashboardWidget struct
@@ -3193,6 +3194,7 @@ pkg openrails/billing, type MetricsBatchAnswer struct, Currency *catalog.Currenc
 pkg openrails/billing, type MetricsBatchAnswer struct, Error *ErrorDetails `json:"error"`
 pkg openrails/billing, type MetricsBatchAnswer struct, ID *string `json:"id"`
 pkg openrails/billing, type MetricsBatchAnswer struct, Page *MetricsPageAnswer `json:"page"`
+pkg openrails/billing, type MetricsBatchAnswer struct, Products []string `json:"products"`
 pkg openrails/billing, type MetricsBatchAnswer struct, Result *MetricsResult `json:"result"`
 pkg openrails/billing, type MetricsBatchQuery struct
 pkg openrails/billing, type MetricsBatchQuery struct, ID string `json:"id"`
@@ -3227,6 +3229,7 @@ pkg openrails/billing, type MetricsMeasure struct, Group MetricsGroup `json:"gro
 pkg openrails/billing, type MetricsMeasure struct, Money bool `json:"money,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Name string `json:"name"`
 pkg openrails/billing, type MetricsMeasure struct, Per string `json:"per,omitempty"`
+pkg openrails/billing, type MetricsMeasure struct, PerProduct bool `json:"per_product,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Program DisputeProgram `json:"program,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Thresholds []MetricsThreshold `json:"thresholds"`
 pkg openrails/billing, type MetricsMeasure struct, UTCDays bool `json:"utc_days,omitempty"`
@@ -3237,13 +3240,20 @@ pkg openrails/billing, type MetricsOrder struct, Dir string `json:"dir,omitempty
 pkg openrails/billing, type MetricsOrder struct, Measure string `json:"measure,omitempty"`
 pkg openrails/billing, type MetricsPage struct
 pkg openrails/billing, type MetricsPage struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type MetricsPage struct, Products []string `json:"products"`
 pkg openrails/billing, type MetricsPage struct, Range MetricsRange `json:"range"`
 pkg openrails/billing, type MetricsPageAnswer struct
 pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
 pkg openrails/billing, type MetricsPageAnswer struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MetricsPageAnswer struct, Freshness []PSPKnownThrough `json:"freshness"`
+pkg openrails/billing, type MetricsPageAnswer struct, Products []MetricsPageProduct `json:"products"`
 pkg openrails/billing, type MetricsPageAnswer struct, Range MetricsResultRange `json:"range"`
 pkg openrails/billing, type MetricsPageAnswer struct, Timezone string `json:"timezone"`
+pkg openrails/billing, type MetricsPageProduct struct
+pkg openrails/billing, type MetricsPageProduct struct, Archived bool `json:"archived"`
+pkg openrails/billing, type MetricsPageProduct struct, ID string `json:"id"`
+pkg openrails/billing, type MetricsPageProduct struct, Name string `json:"name"`
+pkg openrails/billing, type MetricsPageProduct struct, ProductIDs []ProductID `json:"product_ids"`
 pkg openrails/billing, type MetricsRange struct
 pkg openrails/billing, type MetricsRange struct, From string `json:"from,omitempty"`
 pkg openrails/billing, type MetricsRange struct, Last string `json:"last,omitempty"`

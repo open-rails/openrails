@@ -3555,7 +3555,7 @@
     {
       "id": "OR-J53-S25",
       "journey": "J53",
-      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half, and a level by a dimension its change does not take has no comparison"
+      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half, and MRR by product compares the same way"
     },
     {
       "id": "OR-J53-S26",
@@ -3576,6 +3576,21 @@
       "id": "OR-J53-S29",
       "journey": "J53",
       "name": "A legacy book holds memberships ended on a failed payment, on the customer's cancel and for no recorded reason: the involuntary churn tile's chart draws only the failed payment's customer, on the day their MRR went to none"
+    },
+    {
+      "id": "OR-J53-S30",
+      "journey": "J53",
+      "name": "A merchant selling two products: the page lists them for the overview's product picker, MRR sums the products asked, and each product's members and their change stand alone, a customer holding both counted in each and a leave of one product a leave of that product alone"
+    },
+    {
+      "id": "OR-J53-S40",
+      "journey": "J53",
+      "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; by product the lines sum to it; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
+    },
+    {
+      "id": "OR-J53-S41",
+      "journey": "J53",
+      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole; the membership of unknown start is in no plan's base for the plan movement matrix"
     },
     {
       "id": "OR-J43-S01",
@@ -4683,6 +4698,11 @@
       "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads active"
     },
     {
+      "id": "OR-J38-S140",
+      "journey": "J38",
+      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, each tile saying what it counts, and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
+    },
+    {
       "id": "OR-J24-S76",
       "journey": "J24",
       "name": "An hourly usage series across a clock change has the local day's 25 hours, the repeated 01:00 twice, each its own usage; by day the same window is one bucket"
@@ -5098,6 +5118,16 @@
       "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure"
     },
     {
+      "id": "OR-J42-S55",
+      "journey": "J42",
+      "name": "A merchant selling two products gets a product picker beside the range, all products by default: picking one names it on the page of every metrics batch, the MRR tile reads that product's alone and its info says so, the pick stays in the URL and a reload reads it at once, All products clears it; a merchant selling one product has no picker"
+    },
+    {
+      "id": "OR-J42-S56",
+      "journey": "J42",
+      "name": "A merchant selling two products sees each product's members apart on the overview: the Members tile a line per product with its count (a customer holding both counted in each) and an info saying so, members by state today a donut per product, and one product picked the plain figure"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
@@ -5336,6 +5366,11 @@
       "id": "OR-J58-S08",
       "journey": "J58",
       "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
+    },
+    {
+      "id": "OR-J58-S09",
+      "journey": "J58",
+      "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
     },
     {
       "id": "OR-J57-S04",

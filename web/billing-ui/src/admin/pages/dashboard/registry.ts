@@ -30,6 +30,9 @@ export interface Registry {
   values: (measures: string[], dim: string) => string[] | null
   // takesCurrency: every measure of the query may be filtered by currency.
   takesCurrency: (query: QueryMetricsParams) => boolean
+  // perProduct: every named measure counts each product's customers apart,
+  // so products' figures are never summed.
+  perProduct: (measures: string[]) => boolean
 }
 
 export function registry(schema?: MetricsSchema): Registry {
@@ -60,6 +63,9 @@ export function registry(schema?: MetricsSchema): Registry {
     },
     takesCurrency: (query) =>
       query.measures.length > 0 && dims(query.measures).includes("currency"),
+    perProduct: (measures) =>
+      measures.length > 0 &&
+      measures.every((m) => byName.get(m)?.per_product === true),
   }
 }
 

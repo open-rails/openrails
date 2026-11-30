@@ -236,7 +236,7 @@ func unconfirmedMRR(t *testing.T) {
 	tile := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: window, Filters: map[string][]string{"currency": {"USD"}, "risk_reason": overviewRisk}})
 	require.Zero(t, whole(t, only(t, tile)["mrr_at_risk"]), "unconfirmed is no risk")
 	members := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: window}), "member_state", "members")
-	require.Equal(t, int64(1), members["unconfirmed"], "Yan is a member whose provider has not confirmed her")
+	require.Equal(t, int64(1), members["unknown"], "Yan is a member whose provider has not confirmed her")
 }
 
 // A weekly plan, from three days before a month's end. Alice, Bob, Carol and
