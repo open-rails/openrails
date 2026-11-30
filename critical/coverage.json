@@ -5343,6 +5343,11 @@
       "name": "A default change NMI never received is retried without pinning the subscription to its old card"
     },
     {
+      "id": "OR-J12-S80",
+      "journey": "J12",
+      "name": "A default change whose schedule is gone reports the failure without pinning"
+    },
+    {
       "id": "OR-J60-S01",
       "journey": "J60",
       "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"

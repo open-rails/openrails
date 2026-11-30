@@ -137,12 +137,15 @@ var ErrCardNotForSubscription = apperr.New(http.StatusConflict, billing.CodePaym
 // ErrSubscriptionNotMoved: the default changes, but a subscription keeps its card.
 var ErrSubscriptionNotMoved = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it.")
 
+// ErrSubscriptionMoveFailed: the default changes, but a subscription cannot move.
+var ErrSubscriptionMoveFailed = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription could not be moved to it.")
+
 // PaymentSourceSwapper repoints an NMI schedule's payment source through the
 // durable swap intent: EnqueueSwap in the caller's transaction, ExecuteSwap
 // once it commits.
 type PaymentSourceSwapper interface {
 	EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap PaymentSourceSwap) (uuid.UUID, error)
-	ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused bool, err error)
+	ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused, failed bool, err error)
 }
 
 // PaymentSourceSwap is one schedule's move onto a card.
@@ -200,17 +203,21 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 			return err
 		}
 		if needs == nil {
-			refused := false
+			refused, failed := false, false
 			for _, id := range swaps {
 				// Durable: the executor finishes what does not settle inline.
-				if failed, err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
+				if refusal, failure, err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
 					s.Log.WarnContext(ctx, "default payment method: schedule swap left to the executor", logx.Err(err), "intent_id", id)
-				} else if failed {
-					refused = true
+				} else {
+					refused = refused || refusal
+					failed = failed || failure
 				}
 			}
 			if refused {
 				return ErrSubscriptionNotMoved
+			}
+			if failed {
+				return ErrSubscriptionMoveFailed
 			}
 			return nil
 		}

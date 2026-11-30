@@ -565,9 +565,11 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 
 // ExecuteSwap runs a committed swap inline; what does not settle is the
 // executor's.
-func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused bool, err error) {
+func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused, failed bool, err error) {
 	row, err := t.Runner.ExecuteFirstByID(ctx, intentID)
-	return row.Status == StatusFailedTerminal && EvidenceString(row, "code") == EvidenceCodeProviderRefused, err
+	terminal := row.Status == StatusFailedTerminal
+	refused = terminal && EvidenceString(row, "code") == EvidenceCodeProviderRefused
+	return refused, terminal && !refused, err
 }
 
 // swapParams is the durable swap of sub's schedule onto target, validated
