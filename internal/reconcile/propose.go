@@ -231,10 +231,10 @@ func compareFacts(provider Provider, snap *RemoteSnapshot, idx *localIndex, plan
 		to["schedule"] = map[string]any{"source": providerScheduleSource(models.Rail(s.Rail), s.RailSubscriptionID), "amount": r.Amount,
 			"interval_days": r.IntervalDays, "interval_months": r.IntervalMonths, "first_due_at": timeOrNil(r.NextBillingAt)}
 	}
-	if !r.CreatedAt.IsZero() && !sameDay(r.CreatedAt, s.StartedAt) {
+	if !r.CreatedAt.IsZero() && (s.StartedAt == nil || !sameDay(r.CreatedAt, *s.StartedAt)) {
 		started := r.CreatedAt.UTC()
 		act.StartedAt = &started
-		from["started_at"], to["started_at"] = s.StartedAt.UTC().Format(time.RFC3339), started.Format(time.RFC3339)
+		from["started_at"], to["started_at"] = timeOrNil(s.StartedAt), started.Format(time.RFC3339)
 	}
 	// A chargeback's kind and date decide when its access is retracted, and
 	// OpenRails' dispute handling owns them: no correction moves a row into

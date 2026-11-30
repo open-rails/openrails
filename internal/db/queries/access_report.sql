@@ -114,7 +114,7 @@ ORDER BY psp_id;
 -- A paid-through its provider's record does not cover: a live row's paid
 -- period ends where the record does, an ended row's end moves to ends_at.
 UPDATE billing.subscriptions
-SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period_starts_at ELSE sqlc.arg(period_starts_at)::timestamptz END,
+SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period_starts_at ELSE sqlc.narg(period_starts_at)::timestamptz END,
     current_period_ends_at = CASE WHEN status = 'canceled' THEN current_period_ends_at ELSE sqlc.arg(period_ends_at)::timestamptz END,
     ended_at = CASE WHEN status = 'canceled' THEN sqlc.arg(ends_at)::timestamptz ELSE ended_at END,
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()

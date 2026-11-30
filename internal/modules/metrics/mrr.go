@@ -427,6 +427,12 @@ FROM ` + from
 	return stmt{family: FamCommitted, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
+// cohortKnown leaves out a customer whose MRR in the currency includes an
+// opening: a subscription whose start no source recorded may have begun
+// before any other, so its cohort is unknown.
+const cohortKnown = `NOT EXISTS (SELECT 1 FROM billing.mrr_movements o WHERE o.merchant_id = m.merchant_id AND o.customer_id = m.customer_id
+	    AND o.currency = m.currency AND o.kind = 'opening')`
+
 // compileCohort reads the movements by the cohort month (their cohort_at)
 // and the months since it, in the merchant's zone: a cohort's value at the
 // end of month k is its movements through that month. Its size is its
@@ -478,11 +484,13 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
 	FROM billing.mrr_movements m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
+	  AND ` + cohortKnown + `
 	GROUP BY 1, 2, 3
 ), a AS (
 	SELECT m.currency, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, count(DISTINCT m.customer_id)::bigint AS members
 	FROM billing.mrr_movements m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
+	  AND ` + cohortKnown + `
 	GROUP BY 1, 2
 ), g AS (
 	SELECT k.currency, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,

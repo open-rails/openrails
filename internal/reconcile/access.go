@@ -589,22 +589,28 @@ func utcPtr(t *time.Time) *time.Time {
 }
 
 // ErrNothingPaid refuses a paid-through at or before the subscription's
-// start: there is no paid period to place.
+// known start: there is no paid period to place.
 var ErrNothingPaid = errors.New("the provider's record covers nothing since the subscription started")
 
 // CorrectPaidThrough moves sub's paid-through to paid, its provider's
-// record, one cycle long (never before its start); access beyond it ends.
+// record, one cycle long (never before a known start; unknown without a
+// cycle); access beyond it ends.
 func CorrectPaidThrough(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, paid, now time.Time) (*models.Subscription, error) {
-	if !paid.After(sub.StartedAt) {
+	if sub.StartedAt != nil && !paid.After(*sub.StartedAt) {
 		return nil, ErrNothingPaid
 	}
 	hours, months, err := cycleOf(ctx, d, sub)
 	if err != nil {
 		return nil, err
 	}
-	start := addCycle(paid, -hours, -months)
-	if hours <= 0 && months <= 0 || start.Before(sub.StartedAt) {
-		start = sub.StartedAt.UTC()
+	var start *time.Time
+	if hours > 0 || months > 0 {
+		at := addCycle(paid, -hours, -months)
+		start = &at
+	}
+	if sub.StartedAt != nil && (start == nil || start.Before(*sub.StartedAt)) {
+		at := sub.StartedAt.UTC()
+		start = &at
 	}
 	return lc.CorrectPaidThrough(ctx, d, sub.ID, start, paid.UTC(), now)
 }

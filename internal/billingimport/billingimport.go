@@ -523,7 +523,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		var unknown []uuid.UUID
 		for _, f := range facts {
 			unknownReason := f.Rail == string(models.RailCCBill) && f.End != nil && f.End.Reason == billing.EndUnknown
-			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown || f.EndUnknown || unknownReason) {
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.HasUnknowns() || unknownReason) {
 				unknown = append(unknown, o.SubscriptionID)
 			}
 		}
@@ -568,7 +568,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		// Access commits with the memberships it derives from: a converge
 		// running between the two would otherwise see a member without a
 		// grant and record the import's own effect as a repair.
-		if err := deriveImportedAccess(ctx, q, merchantID, opts.Book, opts.Clock); err != nil {
+		if err := deriveImportedAccess(ctx, q, merchantID, opts.Book, opts.Clock, asOf); err != nil {
 			return fmt.Errorf("derive imported access: %w", err)
 		}
 		// What the book landed adds MRR from its start, at its own dates:
@@ -677,7 +677,7 @@ const FailpointKind = "billing_import"
 // deriveImportedAccess derives, for exactly the book's customers, the grants
 // an operator convergence would: an imported member is entitled without a
 // merchant-wide pass.
-func deriveImportedAccess(ctx context.Context, q *gen.Queries, merchantID billing.MerchantID, book DeclaredBilling, clock clockwork.Clock) error {
+func deriveImportedAccess(ctx context.Context, q *gen.Queries, merchantID billing.MerchantID, book DeclaredBilling, clock clockwork.Clock, asOf time.Time) error {
 	customers := map[uuid.UUID]struct{}{}
 	for _, c := range book.Customers {
 		customers[c.Customer.UUID()] = struct{}{}
@@ -704,6 +704,9 @@ func deriveImportedAccess(ctx context.Context, q *gen.Queries, merchantID billin
 		return err
 	}
 	ledger := grants.New(q, merchantID.UUID())
+	// A period whose start no source recorded is held from the book's
+	// horizon.
+	ledger.SetClock(func() time.Time { return asOf.UTC() })
 	for _, sub := range subs {
 		if err := ledger.DeriveSubscriptionGrant(ctx, gen.ListUngrantedSubscriptionsRow(sub)); err != nil {
 			return fmt.Errorf("customer %s subscription %s: %w", sub.CustomerID, sub.ID, err)

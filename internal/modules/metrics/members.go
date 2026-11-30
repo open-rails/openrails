@@ -68,24 +68,26 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 ), g AS (
   SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
 ), w AS MATERIALIZED (
-  SELECT x.customer_id, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews
+  SELECT x.customer_id, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown
   FROM (
     SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
-           least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at
+           least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at,
+           (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id) AS start_unknown
     FROM billing.product_access pa, g
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= g.hi AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)
       AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > g.lo
     UNION ALL
     SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
-           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity'
+           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity',
+           (SELECT gr.starts_at IS NULL FROM billing.grants gr WHERE gr.merchant_id = pa.merchant_id AND gr.customer_id = pa.customer_id AND gr.id = pa.grant_id)
     FROM billing.product_access pa, g
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= g.hi
   ) x
   WHERE x.starts_at < x.closes_at
     AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
 ), s AS MATERIALIZED (
-  SELECT x.id, x.started_at, x.start_known AND x.period_start_known AS start_known, x.canceled_at,
+  SELECT x.id, x.started_at, x.canceled_at,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
   FROM billing.subscriptions x
   LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
@@ -103,7 +105,7 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
   FROM (SELECT DISTINCT w.customer_id FROM w) m
   CROSS JOIN LATERAL (SELECT min(pa.starts_at) AS first_at FROM billing.product_access pa
     WHERE pa.merchant_id = @m AND pa.customer_id = m.customer_id AND pa.deleted_at IS NULL) fa
-  CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(NOT x.start_known) AS unknown_start FROM billing.subscriptions x
+  CROSS JOIN LATERAL (SELECT min(x.started_at) AS first_at, bool_or(x.started_at IS NULL) AS unknown_start FROM billing.subscriptions x
     WHERE x.merchant_id = @m AND x.customer_id = m.customer_id AND x.deleted_at IS NULL) fs
   LEFT JOIN LATERAL (SELECT min(d.entered_at) AS entered_at FROM billing.customer_delinquency d
     WHERE d.merchant_id = @m AND d.customer_id = m.customer_id AND d.state = 'delinquent') d ON true
@@ -125,8 +127,9 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews THEN 1
       WHEN h.status = 'canceled' THEN 2
       WHEN h.status = 'unverified' THEN 3
+      WHEN w.source_type = 'subscription' AND w.start_unknown THEN 6
       WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
-        CASE WHEN NOT s.start_known THEN 6 WHEN c.first_at < s.started_at THEN 5 WHEN c.unknown_start THEN 6 ELSE 4 END
+        CASE WHEN c.first_at < s.started_at THEN 5 WHEN c.unknown_start THEN 6 ELSE 4 END
       WHEN w.subscription_id IS NOT NULL THEN 7
       ELSE 8 END), CASE WHEN c.delinquent_at <= seg.p THEN 1 END) AS rank
   FROM seg

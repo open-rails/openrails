@@ -252,8 +252,9 @@ type SubscriptionAccess struct {
 	SourceID       string         `json:"source_id,omitempty"`
 	SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
 	Rail           Rail           `json:"rail,omitempty"`
-	StartsAt       time.Time      `json:"starts_at"`
-	EndsAt         *time.Time     `json:"ends_at,omitempty"`
+	// StartsAt is null when no source recorded when the access began.
+	StartsAt *time.Time `json:"starts_at"`
+	EndsAt   *time.Time `json:"ends_at,omitempty"`
 }
 
 // ProductSummary names the product a subscription or payment is for. It is

@@ -670,10 +670,11 @@ type BillingGrant struct {
 	SupersedesID *uuid.UUID
 	// The keys a historical entitlement grant carried; NULL on access grants.
 	SpecSnapshot []byte
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	Reason       *string
-	CreatedAt    time.Time
+	// A grant's start, NULL when no source recorded it (first_seen_at then bounds it); a revoke, expire or supersede event's valid-time instant.
+	StartsAt  *time.Time
+	EndsAt    *time.Time
+	Reason    *string
+	CreatedAt time.Time
 	// Who granted a free product: the operator or credential. Required on grant-sourced access grants.
 	Actor *string
 	// Why a free product was granted: comp, staff, import or migration. Required on grant-sourced access grants; reason stays a free-text note.
@@ -684,8 +685,8 @@ type BillingGrant struct {
 	ImportAsOf *time.Time
 	// Original imported admin grant for a replacement window. Replacements take effect no earlier than import_as_of; the root retains the permanent source key.
 	ImportRootID *uuid.UUID
-	// false: the import that declared this comp recorded no start. starts_at is then when OpenRails first recorded it (its first import's as_of): access runs from there, reads show no start and access tenure through it is unknown. Nothing fills it in.
-	StartKnown bool
+	// Set exactly when a grant's start is unknown: the earliest evidence it was held (an imported comp's first as_of, a period's import as_of). Its window is known held from there; nothing reads it as the start.
+	FirstSeenAt *time.Time
 }
 
 // Internal typed financial emission and deduplication journal; the public feed is eventlog_events, read through GET /v1/app/events. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
@@ -1190,7 +1191,7 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// One change of a customer's MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
+// One change of a customer's MRR in one currency: new (first MRR), reactivation (MRR again after none), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel), correction (a prune or an undo) or opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, the business did not change). Written at the commit of the transaction that made it, or by an import at the instants of its subscriptions' history (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
 type BillingMrrMovement struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1202,7 +1203,7 @@ type BillingMrrMovement struct {
 	MrrAfter   int64
 	// 1 when the customer gains MRR from none, -1 when it loses all, 0 otherwise.
 	LogoDelta int32
-	// When the customer first had MRR in the currency: its cohort.
+	// When the customer first had MRR in the currency in the record: its cohort, unknown when its movements include an opening.
 	CohortAt  time.Time
 	Cause     string
 	Voluntary *bool
@@ -1734,8 +1735,9 @@ type BillingProductAccess struct {
 	GrantID    uuid.UUID
 	SourceType string
 	// The source's own id: the payment of a purchase, the subscription of a period or grace allowance, the idempotency key of a free grant.
-	SourceID     string
-	PaymentID    *uuid.UUID
+	SourceID  string
+	PaymentID *uuid.UUID
+	// When the window is known held from: its grant's start, or for a grant whose start no source recorded, its grant's first_seen_at. Readers of the start itself read the grant.
 	StartsAt     time.Time
 	EndsAt       *time.Time
 	RevokedAt    *time.Time
@@ -2364,15 +2366,18 @@ type BillingSubscription struct {
 	CollectionPolicy   string
 	RailSubscriptionID *string
 	// The subscription's own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer's default card for the currency of its price.
-	PaymentMethodID       *uuid.UUID
+	PaymentMethodID *uuid.UUID
+	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	StartedAt             time.Time
-	EndedAt               *time.Time
-	GraceEndsAt           *time.Time
-	LastRetryAt           *time.Time
-	RetryAttempts         *int32
-	NextRetryAt           *time.Time
+	// When it began; NULL when no source recorded it (first_seen_at then bounds it). Its provider's record or a later book fills it in.
+	StartedAt *time.Time
+	// When it ended or ends; NULL on a canceled row whose source recorded that it ended, not when (last_seen_at then bounds it).
+	EndedAt       *time.Time
+	GraceEndsAt   *time.Time
+	LastRetryAt   *time.Time
+	RetryAttempts *int32
+	NextRetryAt   *time.Time
 	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
 	CanceledAt *time.Time
 	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
@@ -2415,12 +2420,10 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import's as_of), its MRR history begins there, and the API shows no start; its provider's record or a later book replaces it.
-	StartKnown bool
-	// false: its source recorded that it ended, not when. ended_at is then the latest evidence OpenRails holds that it was live (its last recorded charge attempt, its cancel, else its start); it grants nothing, adds no MRR and no churn, and the API shows no end, until its provider's record or a later book dates it.
-	EndKnown bool
-	// false: current_period_starts_at is what an import derived (the paid-through less one cycle of its price, or the book's as_of for a period the member is in), not a provider receipt's: access runs from it, and no reader takes it for a paid cycle's start. The next write of the period clears it.
-	PeriodStartKnown bool
+	// Set exactly when started_at is NULL: the earliest evidence OpenRails holds that it had begun (a recorded charge of it, its cancel decision, its end, else its import's as_of). Readers of when it is known to exist take COALESCE(started_at, first_seen_at); nothing reads it as the start. Its MRR opens there.
+	FirstSeenAt *time.Time
+	// Set exactly when a canceled row's end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider's record or a later book dates the end.
+	LastSeenAt *time.Time
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.

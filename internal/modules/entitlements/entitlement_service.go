@@ -93,8 +93,15 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 		return nil, err
 	}
 	out := make([]*models.ProductAccess, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, models.ProductAccessFromGen(row))
+	for _, r := range rows {
+		a := models.ProductAccessFromGen(gen.BillingProductAccess{
+			ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
+			SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
+			RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+			DestructiveRunID: r.DestructiveRunID, DestructiveRunClass: r.DestructiveRunClass, Quantity: r.Quantity,
+		})
+		a.StartUnknown = r.GrantStartsAt == nil
+		out = append(out, a)
 	}
 	return out, nil
 }
@@ -110,11 +117,13 @@ func (s *EntitlementService) FirstLiveAccess(ctx context.Context, customer uuid.
 		return nil, err
 	}
 	r := rows[0]
-	return models.ProductAccessFromGen(gen.BillingProductAccess{
+	a := models.ProductAccessFromGen(gen.BillingProductAccess{
 		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
 		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
 		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}), nil
+	})
+	a.StartUnknown = r.GrantStartsAt == nil
+	return a, nil
 }
 
 // AccessExistsBySource reports whether a source already gave the product. A
@@ -241,7 +250,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			}
 			revoked, err := q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
 				MerchantID: merchantID.UUID(), CustomerID: p.CustomerID, SourceID: p.SourceID, PaymentID: p.PaymentID, EndsAt: p.EndsAt,
-				ProductID: p.ProductID, SourceType: string(p.SourceType), StartsAt: start,
+				ProductID: p.ProductID, SourceType: string(p.SourceType), StartsAt: &start,
 			})
 			if err != nil {
 				return err
