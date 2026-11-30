@@ -102,9 +102,9 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
     "This merchant is read-only until its provider writes are turned on"
   )
   await expect(setup.getByRole("button")).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "Merchant" })).toContainText(
-    "first-shop"
-  )
+  await expect(
+    page.getByRole("button", { name: "Merchant", exact: true })
+  ).toContainText("first-shop")
   await page.screenshot({
     path: info.outputPath("payment-provider.png"),
     fullPage: true,
@@ -164,9 +164,9 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
   await expect(setup).toContainText(
     "Connect a payment provider to take payments"
   )
-  await expect(page.getByRole("button", { name: "Merchant" })).toContainText(
-    "first-shop"
-  )
+  await expect(
+    page.getByRole("button", { name: "Merchant", exact: true })
+  ).toContainText("first-shop")
   await expect(page.locator('[data-skeleton="dashboard"]')).toHaveCount(0)
   await page.waitForLoadState("networkidle")
   expect(reads.get("POST /auth/v1/token"), "one restore").toBe(1)
@@ -188,10 +188,12 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
   await expect(page.locator('[data-setup="psp"]')).toBeVisible()
 
   // 1. One merchant switcher, top-left in the sidebar: no other picker.
-  const switcher = page.getByRole("button", { name: "Merchant" })
+  const switcher = page.getByRole("button", { name: "Merchant", exact: true })
   await expect(switcher).toHaveCount(1)
   await expect(switcher).toContainText("first-shop")
-  await expect(page.getByRole("combobox", { name: "Merchant" })).toHaveCount(0)
+  await expect(
+    page.getByRole("combobox", { name: "Merchant", exact: true })
+  ).toHaveCount(0)
   await switcher.click()
   await expect(
     page.getByRole("menuitem", { name: "New merchant" })
@@ -200,7 +202,7 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
 
   // 2. The profile button is the far right of the top bar; the overview's
   // period row sits at the right beneath it.
-  const profile = page.getByRole("button", { name: "Account" })
+  const profile = page.getByRole("button", { name: "Account", exact: true })
   const controls = page.locator("[data-page-controls]")
   await expect(controls.getByLabel("Date range")).toBeVisible()
   const top = (await profile.boundingBox())!
