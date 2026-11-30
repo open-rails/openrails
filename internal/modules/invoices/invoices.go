@@ -8,7 +8,6 @@ package invoices
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -39,16 +38,15 @@ const (
 )
 
 var (
-	ErrNotFound        = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
-	ErrNotPayable      = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
-	ErrNotCancelable   = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
-	ErrRenewalCancel   = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
-	ErrInProgress      = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
-	ErrTotalChanged    = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
-	ErrOptionMissing   = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
-	ErrRecurringLine   = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
-	ErrAmountNotTotal  = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
-	errLateApprovalDup = errors.New("invoice payment contradicts the recorded one")
+	ErrNotFound       = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "Invoice not found.")
+	ErrNotPayable     = apperr.New(http.StatusConflict, billing.CodeInvoiceNotPayable, "The invoice takes no payment.")
+	ErrNotCancelable  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "The invoice cannot be canceled.")
+	ErrRenewalCancel  = apperr.New(http.StatusConflict, billing.CodeInvoiceNotCancelable, "A renewal is not canceled; cancel its subscription.")
+	ErrInProgress     = apperr.New(http.StatusConflict, billing.CodeInvoicePaymentInProgress, "A payment on this invoice is unresolved.")
+	ErrTotalChanged   = apperr.New(http.StatusConflict, billing.CodeInvoiceTotalChanged, "The invoice's total is not expected_total.")
+	ErrOptionMissing  = apperr.New(http.StatusUnprocessableEntity, billing.CodePaymentOptionUnavailable, "No PSP that can take these lines accepts this payment.")
+	ErrRecurringLine  = apperr.New(http.StatusConflict, billing.CodeInvoiceHasRecurringLine, "An invoice with a recurring line is paid by its customer; it cannot be recorded as paid.")
+	ErrAmountNotTotal = apperr.New(http.StatusConflict, billing.CodePaymentExceedsDue, "A recorded payment must equal the invoice's total.")
 )
 
 // LineError refuses a line of a create or pay: already owned (409), sold
