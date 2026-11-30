@@ -82,6 +82,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
   A held engine case's `grace_ends_at` is the held instant; `EndHeldOutcome` ends it on the next due pass once the merchant is armed. Its held finding closes when the case ends by any route.
 - Access while dunning is a grace grant (`dunningAccess`), unless
   `access_during_dunning` is `suspend`.
+  A renewal recovered under `access_during_dunning: suspend` is backdated to its original due date, so the customer pays for the days without access.
 
 **Due pass.** `riverjobs.DunningWorker` (`openrails.dunning`) runs in each
 hourly `openrails.billing_pass`. It reads merchant ids
