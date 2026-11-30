@@ -2062,6 +2062,7 @@
     "internal/reconcile": [
       "func (k *TransitionKind) UnmarshalText(b []byte) error {\n\tfor _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod} {\n\t\tif v.String() == string(b) {\n\t\t\t*k = v\n\t\t\treturn nil\n\t\t}\n\t}\n\treturn fmt.Errorf(\"unknown transition %q\", b)\n}",
       "func (k TransitionKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }",
+      "type CCBillTerms struct {\n\tSource        string    `json:\"source\"`\n\tTransactionID string    `json:\"transaction_id,omitempty\"`\n\tAt            time.Time `json:\"at\"`\n\tAmount        string    `json:\"amount\"`\n\tCurrency      string    `json:\"currency,omitempty\"`\n\n\tAccounting bool `json:\"accounting,omitempty\"`\n\tCycleDays  int  `json:\"cycle_days,omitempty\"`\n\n\tInitialAmount string `json:\"initial_amount,omitempty\"`\n\tInitialDays   int    `json:\"initial_days,omitempty\"`\n\n\tRenewedOn time.Time `json:\"renewed_on,omitzero\"`\n\tNextOn    time.Time `json:\"next_on,omitzero\"`\n}",
       "type Capabilities struct {\n\tSubscriptions bool `json:\"subscriptions\"`\n\tTransactions  bool `json:\"transactions\"`\n\tRefunds       bool `json:\"refunds\"`\n\tChargebacks   bool `json:\"chargebacks\"`\n\tVault         bool `json:\"vault\"`\n}",
       "type CatchUpArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type Change struct {\n\tbilling.FindingChange\n\tApply ChangeApply `json:\"apply\"`\n}",
@@ -2109,6 +2110,7 @@
       "type Recommendation struct {\n\tAction       string           `json:\"action\"`\n\tParams       map[string]any   `json:\"params,omitempty\"`\n\tAlternatives []Recommendation `json:\"alternatives,omitempty\"`\n}"
     ],
     "internal/river": [
+      "type CCBillHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type CleanupExpiredDataArgs struct {\n\tAfter *uuid.UUID `json:\"after,omitempty\"`\n}",
       "type PacedProviderRefreshArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PassReport struct {\n\tOverdue []string `json:\"overdue\"`\n}",
@@ -5007,6 +5009,26 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
+    "internal/reconcile/ccbill_recovery.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "ccbill": "github.com/open-rails/openrails/internal/integrations/ccbill",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "models": "github.com/open-rails/openrails/internal/db/models",
+      "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
+      "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
+      "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
+      "strings": "strings",
+      "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/reconcile/change.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "fmt": "fmt",
@@ -5271,6 +5293,20 @@
       "river": "github.com/riverqueue/river",
       "slog": "log/slog",
       "time": "time"
+    },
+    "internal/river/jobs_ccbill_history.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "clockwork": "github.com/jonboulle/clockwork",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "reconcile": "github.com/open-rails/openrails/internal/reconcile",
+      "river": "github.com/riverqueue/river",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/river/jobs_cleanup.go": {
       "billing": "github.com/open-rails/openrails/billing",
