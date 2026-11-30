@@ -25,7 +25,7 @@ sql:
       - "internal/migrate/postgres/0022_risk_product_reads.up.sql"
       - "internal/migrate/postgres/0023_drop_reconciliation_state.up.sql"
       - "internal/migrate/postgres/0024_psp_transactions_mark.up.sql"
-      - "internal/migrate/postgres/0024_general_import.up.sql"
+      - "internal/migrate/postgres/0025_general_import.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
