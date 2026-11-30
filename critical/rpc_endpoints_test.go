@@ -179,13 +179,13 @@ func TestSolanaEndpoints(t *testing.T) {
 	t.Run("OR-J37-S78/a-node-that-has-not-finalized-a-transfer-cools-no-endpoint", func(t *testing.T) {
 		s, front := newEndpointWorld(t)
 		invoice := s.invoice(t, false)
-		tx := s.walletTransaction(t, invoice)
-		sig := tx.Signatures[0].String()
+		prepared := s.walletTransaction(t, invoice)
+		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
+			Reference: invoice.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
+		require.NoError(t, err)
 		// The merchant's node lists the transfer but cannot read it at
 		// finalized yet: it answers not found once.
 		front.withholdFinalized(sig)
-		_, err := s.node.Land(tx, s.clock.Now())
-		require.NoError(t, err)
 		startFleet(t, s.world)
 		s.confirm(t, invoice, sig)
 		require.Eventually(t, func() bool {
