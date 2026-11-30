@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,8 +176,114 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		}
 		res.CompareRange = &RangeOut{From: prev.From.UTC(), To: prev.To.UTC()}
 		res.CompareRows = prevRows
+		if !plan.HasTime {
+			if err := s.levelChanges(ctx, plan, prev.To, res); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return res, nil
+}
+
+// levelChanges compares a figure's levels by their change: each level's
+// comparison is the level less its change since the comparison window's
+// end, read from the measure its registry entry names (Change), so the
+// difference is the business's and what opened in the record (an import's
+// unknown starts) is no growth. A level whose change cannot be read under
+// the query's dimensions and filters has no comparison: never the level
+// then.
+func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time, res *Result) error {
+	type pair struct{ level, change int }
+	var pairs []pair
+	var changes []*Measure
+	var blank []int
+	for i, m := range plan.Measures {
+		if m.Change == "" {
+			continue
+		}
+		c := measureByName[m.Change]
+		takes := !slices.ContainsFunc(plan.Dims, func(d string) bool { return !c.allowsDim(d) })
+		for d := range plan.Filters {
+			takes = takes && c.allowsDim(d)
+		}
+		if !takes {
+			blank = append(blank, i)
+			continue
+		}
+		pairs = append(pairs, pair{level: i, change: len(changes)})
+		changes = append(changes, c)
+	}
+	if len(pairs) == 0 && len(blank) == 0 {
+		return nil
+	}
+	n := len(plan.Dims)
+	key := func(row []any) string { return fmt.Sprint(row[:n]) }
+	moved := map[string][]any{}
+	if len(changes) > 0 {
+		sub := *plan
+		sub.Measures, sub.From, sub.To, sub.Compare, sub.Order = changes, since, plan.To, "", nil
+		rows, err := s.run(ctx, &sub)
+		if err != nil {
+			return fmt.Errorf("metrics: level changes: %w", err)
+		}
+		for _, row := range rows {
+			moved[key(row)] = row[n:]
+		}
+	}
+	before := map[string][]any{}
+	for _, row := range res.CompareRows {
+		before[key(row)] = row
+	}
+	out := make([][]any, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		k := key(row)
+		cmp := make([]any, len(row))
+		if prev, ok := before[k]; ok {
+			copy(cmp, prev)
+		} else {
+			copy(cmp[:n], row[:n])
+		}
+		delete(before, k)
+		for _, i := range blank {
+			cmp[n+i] = nil
+		}
+		for _, p := range pairs {
+			var change any
+			if m, ok := moved[k]; ok {
+				change = m[p.change]
+			}
+			cmp[n+p.level] = less(row[n+p.level], change)
+		}
+		out = append(out, cmp)
+	}
+	for _, prev := range res.CompareRows {
+		if _, left := before[key(prev)]; !left {
+			continue
+		}
+		for _, p := range pairs {
+			prev[n+p.level] = nil
+		}
+		for _, i := range blank {
+			prev[n+i] = nil
+		}
+		out = append(out, prev)
+	}
+	res.CompareRows = out
+	return nil
+}
+
+// less is a level cell less a change cell of its unit; a missing change is
+// none, an unknown level unknown.
+func less(level, change any) any {
+	switch v := level.(type) {
+	case MoneyCell:
+		c, _ := change.(MoneyCell)
+		return v - c
+	case int64:
+		c, _ := change.(int64)
+		return v - c
+	}
+	return nil
 }
 
 // yearBefore is t a year earlier on zone's calendar: a day's start is the
@@ -215,6 +322,8 @@ type leaf struct {
 	n     int64
 	f     float64
 	float bool
+	// unknown: no value can be told (a forecast without a rate's history).
+	unknown bool
 }
 
 func (l leaf) add(o leaf) (leaf, error) {
@@ -307,6 +416,9 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err := s.runRunoff(ctx, plan, groups); err != nil {
 		return nil, err
 	}
+	if err := s.runForecast(ctx, plan, groups); err != nil {
+		return nil, err
+	}
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, st := range stmts {
 			if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
@@ -386,6 +498,7 @@ func scanStmt(ctx context.Context, tx pgx.Tx, plan *Plan, st stmt, groups map[st
 			if err != nil {
 				return fmt.Errorf("measure %s: %w", st.leaves[v].Name, err)
 			}
+			value.unknown = st.unknownNull && vals[i] == nil
 			r.vals[v] = value
 			i++
 		}
@@ -543,7 +656,7 @@ func assemble(plan *Plan, groups map[string]*group) ([][]any, error) {
 		for _, g := range groups {
 			key := strings.Join(g.dims, "\x00")
 			for _, v := range g.vals {
-				if v.value() != 0 {
+				if v.value() != 0 || v.unknown {
 					signal[key] = true
 				}
 			}
@@ -621,6 +734,8 @@ func measureValue(m *Measure, g *group) (any, error) {
 	}
 	v := g.vals[m.Name]
 	switch {
+	case v.unknown:
+		return nil, nil
 	case m.Unit == UnitMoney:
 		return MoneyCell(v.n), nil
 	case v.float:
@@ -664,6 +779,9 @@ func componentRat(m *Measure, g *group) (*big.Rat, bool) {
 		return num, true
 	}
 	v := g.vals[m.Name]
+	if v.unknown {
+		return nil, false
+	}
 	if v.float {
 		r, ok := new(big.Rat).SetString(strconv.FormatFloat(v.f, 'f', -1, 64))
 		if !ok {

@@ -286,14 +286,24 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	for _, l := range leaves {
 		sel = append(sel, l.Expr+" AS m_"+l.Name)
 	}
+	// A forecast's churn knows when its cancel was decided: the latest open
+	// decision of a subscription it ended.
+	decided := "NULL::timestamptz"
+	if prior {
+		decided = `(SELECT max(sc.decided_at) FROM billing.mrr_movement_lines l
+    JOIN billing.subscription_cancellations sc ON sc.merchant_id = l.merchant_id AND sc.subscription_id = l.subscription_id AND sc.reversed_at IS NULL
+    WHERE l.merchant_id = ` + m + ` AND l.movement_id = mv.id AND l.delta < 0)`
+	}
 	sql := `WITH mv AS (
-  SELECT m.currency, m.kind, m.logo_delta, m.voluntary, m.occurred_at,
+  SELECT m.id, m.currency, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at,
          max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id, m.currency ORDER BY m.occurred_at, m.id
            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS began
   FROM billing.mrr_movements m
   WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + b.arg(uniq[0]) + ` AND m.occurred_at < ` + b.arg(hi) + currency + `
 ), ev AS (
-  SELECT mv.currency, mv.kind, mv.logo_delta, mv.voluntary, mv.occurred_at, mv.began FROM mv WHERE mv.kind IN ('churn', 'correction')
+  SELECT mv.currency, mv.kind, mv.logo_delta, mv.voluntary, mv.cause, mv.occurred_at, mv.began,
+         CASE WHEN mv.kind = 'churn' THEN ` + decided + ` END AS decided_at
+  FROM mv WHERE mv.kind IN ('churn', 'correction')
 ), g AS (
   SELECT m.currency, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
   FROM billing.mrr_movements m

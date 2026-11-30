@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -63,7 +64,31 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		sel += ", (" + b.arg(MemberStates) + "::text[])[grid.rank] AS dim_member_state"
 		group += ", grid.rank"
 	}
-	sql := `WITH e AS (
+	sql := memberSegments(edges, asOf) + `, dl AS (
+  SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank, 1 AS d FROM st, g
+  UNION ALL
+  SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank, -1 FROM st, g WHERE st.q <> 'infinity'
+), grid AS (
+  SELECT n.m, rk.rank, sum(COALESCE(a.d, 0)) OVER (PARTITION BY rk.rank ORDER BY n.m) AS n
+  FROM g CROSS JOIN generate_series(1, cardinality(g.edges)) n(m) CROSS JOIN unnest(ARRAY[` + strings.Join(ranks, ", ") + `]::int[]) rk(rank)
+  LEFT JOIN (SELECT dl.i, dl.rank, sum(dl.d) AS d FROM dl GROUP BY 1, 2) a ON a.i = n.m AND a.rank = rk.rank
+)
+SELECT ` + sel + `, COALESCE(sum(grid.n), 0)::bigint AS m_members
+FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
+JOIN e ON e.k = u.k
+CROSS JOIN g
+LEFT JOIN grid ON grid.m = array_position(g.edges, e.at)
+GROUP BY ` + group
+	return stmt{family: FamMembers, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// memberSegments is the CTEs through st: each customer's stretches between
+// the edges' first and last instant (an edge after the query's instant reads
+// it) over which its member_state holds, its rank (MemberStates' order, from
+// 1), and opening: the windows beginning at its start all have no recorded
+// start.
+func memberSegments(edges, asOf string) string {
+	return `WITH e AS (
   SELECT u.k, least(u.edge, ` + asOf + `) AS at FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
 ), g AS (
   SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
@@ -122,7 +147,9 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 ), seg AS (
   SELECT pts.customer_id, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id ORDER BY pts.at), 'infinity') AS q FROM pts
 ), st AS (
-  SELECT seg.p, seg.q, least(min(CASE
+  SELECT seg.customer_id, seg.p, seg.q,
+         COALESCE(bool_and(w.start_unknown) FILTER (WHERE w.a = seg.p), false) AS opening,
+         least(min(CASE
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews THEN 1
       WHEN h.status = 'canceled' THEN 2
@@ -139,22 +166,63 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
   LEFT JOIN hist h ON h.subscription_id = w.subscription_id AND h.a <= seg.p AND h.b > seg.p
   LEFT JOIN cards cv ON cv.method = s.method AND cv.a <= seg.p AND cv.b > seg.p
   GROUP BY seg.customer_id, seg.p, seg.q, c.delinquent_at
-), dl AS (
-  SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank, 1 AS d FROM st, g
+)`
+}
+
+// compileMemberStateMoves is net_new_members by member_state: each
+// customer's entries into a state less its leaves of it in the range, from
+// its stretches. A run of access beginning is an entry into its first state,
+// unless it opens on windows of unrecorded start (an opening, no entry); a
+// change of state within a run is a leave of one and an entry into the next;
+// a run ending is a leave. The stretches start a microsecond before the
+// range, so its first instant's changes are its own.
+func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+	if len(leaves) != 1 || leaves[0].Name != "net_new_members" {
+		return stmt{}, fmt.Errorf("metrics: member moves compile net_new_members alone (registry bug)")
+	}
+	b := &binder{}
+	m := b.arg(merchantID)
+	edges, asOf := b.arg([]time.Time{plan.From.Add(-time.Microsecond), plan.To}), b.arg(plan.AsOf)
+	from, to := b.arg(plan.From), b.arg(plan.To)
+	var sel, group, where []string
+	if plan.HasTime {
+		sel, group = append(sel, "date_trunc("+b.arg(plan.Grain)+", x.at, "+b.arg(plan.zone().String())+") AS bucket"), append(group, "1")
+	}
+	if slices.Contains(plan.Dims, "member_state") {
+		sel, group = append(sel, "("+b.arg(MemberStates)+"::text[])[x.rank] AS dim_member_state"), append(group, fmt.Sprint(len(sel)+1))
+	}
+	if f := plan.Filters["member_state"]; f != nil {
+		var ranks []int
+		for i, s := range MemberStates {
+			if slices.Contains(f, s) {
+				ranks = append(ranks, i+1)
+			}
+		}
+		where = append(where, "x.rank = ANY("+b.arg(ranks)+"::int[])")
+	}
+	sel = append(sel, "COALESCE(sum(x.d), 0)::bigint AS m_net_new_members")
+	where = append(where, "x.at >= "+from, "x.at < "+to, "x.at <= "+asOf)
+	sql := memberSegments(edges, asOf) + `, run AS (
+  SELECT st.p, st.q, st.rank, st.opening, g.lo,
+         lag(st.q) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_q,
+         lag(st.rank) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS prev_rank,
+         lead(st.p) OVER (PARTITION BY st.customer_id ORDER BY st.p) AS next_p
+  FROM st, g
+), x AS (
+  SELECT run.p AS at, run.rank, 1 AS d FROM run
+   WHERE run.p > run.lo AND (CASE WHEN run.prev_q = run.p THEN run.prev_rank <> run.rank ELSE NOT run.opening END)
   UNION ALL
-  SELECT width_bucket(st.q - interval '1 microsecond', g.edges) + 1, st.rank, -1 FROM st, g WHERE st.q <> 'infinity'
-), grid AS (
-  SELECT n.m, rk.rank, sum(COALESCE(a.d, 0)) OVER (PARTITION BY rk.rank ORDER BY n.m) AS n
-  FROM g CROSS JOIN generate_series(1, cardinality(g.edges)) n(m) CROSS JOIN unnest(ARRAY[` + strings.Join(ranks, ", ") + `]::int[]) rk(rank)
-  LEFT JOIN (SELECT dl.i, dl.rank, sum(dl.d) AS d FROM dl GROUP BY 1, 2) a ON a.i = n.m AND a.rank = rk.rank
+  SELECT run.p, run.prev_rank, -1 FROM run WHERE run.p > run.lo AND run.prev_q = run.p AND run.prev_rank <> run.rank
+  UNION ALL
+  SELECT run.q, run.rank, -1 FROM run WHERE run.q <> 'infinity' AND run.next_p IS DISTINCT FROM run.q
 )
-SELECT ` + sel + `, COALESCE(sum(grid.n), 0)::bigint AS m_members
-FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
-JOIN e ON e.k = u.k
-CROSS JOIN g
-LEFT JOIN grid ON grid.m = array_position(g.edges, e.at)
-GROUP BY ` + group
-	return stmt{family: FamMembers, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+SELECT ` + strings.Join(sel, ", ") + `
+FROM x
+WHERE ` + strings.Join(where, " AND ")
+	if len(group) > 0 {
+		sql += "\nGROUP BY " + strings.Join(group, ", ")
+	}
+	return stmt{family: FamMemberMoves, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: plan.HasTime}, nil
 }
 
 // compileUnconfirmed is the MRR at each edge of the subscriptions unverified

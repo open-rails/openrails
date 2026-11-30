@@ -11,6 +11,7 @@ sql:
       - "internal/migrate/postgres/0006_ccbill_history.up.sql"
       - "internal/migrate/postgres/0007_reported_attempts.up.sql"
       - "internal/migrate/postgres/0008_unknown_is_null.up.sql"
+      - "internal/migrate/postgres/0009_overview_range_tiles.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
