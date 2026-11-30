@@ -216,6 +216,16 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // follow what the merchant sells, and a PSP reads as its key in the cash
   // donut and the attempts table.
   await page.setViewportSize({ width: 1440, height: 900 })
+  // Viewing the overview saves nothing: a board nobody changed keeps
+  // following the defaults.
+  const saves: string[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().includes("/v1/merchant/dashboard")
+    )
+      saves.push(request.url())
+  })
   await open(page, "/")
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
@@ -382,6 +392,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       )
       .toBe(true)
   }
+
+  await page.waitForTimeout(1_200)
+  expect(saves).toEqual([])
 
   // Lists lead with who and what: the customer's contact and the plan, on
   // the customer's page what each subscription and payment bought.

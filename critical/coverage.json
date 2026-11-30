@@ -5083,6 +5083,11 @@
       "name": "The console's overview asks its figures in one request: the page and every widget's reads go in one POST /v1/metrics/batch, answered line by line, and no figure is asked on its own"
     },
     {
+      "id": "OR-J42-S54",
+      "journey": "J42",
+      "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"

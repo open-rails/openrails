@@ -3282,6 +3282,9 @@
     "OR-J42-S53": [
       "TestConsoleRefresh/OR-J42-S53/the-overview-asks-its-figures-in-one-request"
     ],
+    "OR-J42-S54": [
+      "TestKnownThroughMetrics/OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
