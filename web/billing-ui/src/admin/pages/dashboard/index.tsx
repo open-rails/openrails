@@ -2,7 +2,8 @@ import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 // The merchant's dashboard: a per-merchant widget grid over the metrics API
 // on react-grid-layout v2 — drag, resize, add, edit, remove; the layout
-// persists via PUT (debounced). With no saved row it is the health overview
+// persists via PUT (debounced) once its viewer changes it, never on the
+// grid's own compaction. With no saved row it is the health overview
 // built for the merchant's profile. The page's range, currency and
 // comparison apply to every widget.
 import type { AdminAccess } from "#orck/client/generated/wire"
@@ -295,6 +296,26 @@ function MetricsDashboard() {
     [persist]
   )
 
+  // A drag or a resize that moved its widget is the viewer's change; the
+  // grid's own compaction of a board on first view is not, so a board nobody
+  // changed is never saved and keeps following the overview's defaults.
+  const onMoved = (
+    layout: Layout,
+    before: Layout[number] | null,
+    after: Layout[number] | null
+  ) => {
+    if (
+      !before ||
+      !after ||
+      (before.x === after.x &&
+        before.y === after.y &&
+        before.w === after.w &&
+        before.h === after.h)
+    )
+      return
+    onLayoutChange(layout)
+  }
+
   const onLayoutChange = (layout: Layout) => {
     if (!widgets || !editable) return
     const byId = new Map(layout.map((l) => [l.i, l]))
@@ -531,7 +552,8 @@ function MetricsDashboard() {
               margin: [12, 12],
             }}
             dragConfig={{ handle: ".widget-drag-handle" }}
-            onLayoutChange={onLayoutChange}
+            onDragStop={onMoved}
+            onResizeStop={onMoved}
           >
             {widgets.map((w) => (
               <div key={w.id}>{tile(w)}</div>

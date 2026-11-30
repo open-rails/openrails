@@ -257,22 +257,30 @@ export function moved(change: StatChange, unit?: string): boolean {
   return Math.round(change.amount) !== 0
 }
 
-// changeLine says a change in one line: how far (a ratio's points, anything
-// else's percentage) from what, and when: "165.0% from 428 in the previous
-// 30 days". Against zero it says only from what; no bare amount.
+// changeLine says a change in one line, signed, from what: a count's
+// percentage ("+165.0% from 428"), money's amount ("+$1,761 from $79,754"),
+// a ratio's points ("+1.0 pp from 13.0%"). The page's comparison says when.
 export function changeLine(
   change: StatChange,
-  when: string,
   unit?: string,
   currency?: string,
   units?: MerchantUnits
 ): string {
-  const from = `${formatMeasure(unit === "money" ? String(Math.round(change.before)) : change.before, unit, currency, units)} ${when}`
+  const money = (n: number) =>
+    formatMeasure(String(Math.round(n)), "money", currency, units)
+  const from =
+    unit === "money"
+      ? money(change.before)
+      : formatMeasure(change.before, unit, currency, units)
   if (!moved(change, unit)) return `No change from ${from}`
+  const sign = change.amount > 0 ? "+" : "−"
   if (unit === "ratio")
-    return `${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
-  if (change.share === null) return `From ${from}`
-  return `${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
+    return `${sign}${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
+  if (unit === "money")
+    return `${sign}${money(Math.abs(change.amount))} from ${from}`
+  if (change.share === null)
+    return `${sign}${Math.abs(change.amount).toLocaleString()} from ${from}`
+  return `${sign}${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
 }
 
 // collectedRevenue is the renewal revenue a read collected over its range,

@@ -1982,6 +1982,12 @@
     "OR-J53-S27": [
       "TestOverviewRange/OR-J53-S27/a-provider-run-renewal-no-read-dates-counts-from-its-mrr-and-is-named-undated"
     ],
+    "OR-J53-S28": [
+      "TestOverviewRange/OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none"
+    ],
+    "OR-J53-S29": [
+      "TestOverviewRange/OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],
@@ -3275,6 +3281,9 @@
     ],
     "OR-J42-S53": [
       "TestConsoleRefresh/OR-J42-S53/the-overview-asks-its-figures-in-one-request"
+    ],
+    "OR-J42-S54": [
+      "TestKnownThroughMetrics/OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does"
     ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"

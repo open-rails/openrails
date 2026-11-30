@@ -306,6 +306,10 @@ export function tileInfo(
     info.notes.push(
       `${text("From legacy records, not yet confirmed by NMI:")} ${atRisk.renewals} ${text("of")} ${atRisk.all} ${text("at risk, their renewal declined.")}`
     )
+  if (widget.chart)
+    info.notes.push(
+      `${text("Its chart:")} ${text(widget.chart.label).toLowerCase()}.`
+    )
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(
       text(

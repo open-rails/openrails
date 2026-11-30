@@ -26,6 +26,9 @@ func (b *binder) arg(v any) string {
 // evidence (a failed payment); an end no one recorded a reason for is unknown.
 const churnTypeExpr = `CASE WHEN mv.voluntary THEN 'voluntary' WHEN mv.cause = 'chargeback' THEN 'chargeback' WHEN mv.cause = 'expired' THEN 'involuntary' ELSE 'unknown' END`
 
+// movementChurnType is churnTypeExpr over the movements read as m.
+var movementChurnType = strings.ReplaceAll(churnTypeExpr, "mv.", "m.")
+
 // churnTypes joins every churn_type to each row (each type sees every
 // subscriber), restricted to a churn_type filter.
 func churnTypes(plan *Plan, b *binder) (join string, where []string) {

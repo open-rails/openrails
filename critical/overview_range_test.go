@@ -26,6 +26,121 @@ func TestOverviewRange(t *testing.T) {
 	t.Run("OR-J53-S25/a-levels-comparison-across-an-import-counts-only-real-movements", levelAcrossImport)
 	t.Run("OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before", forecastFromChurn)
 	t.Run("OR-J53-S27/a-provider-run-renewal-no-read-dates-counts-from-its-mrr-and-is-named-undated", undatedRenewals)
+	t.Run("OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none", voluntaryCancelsByDay)
+	t.Run("OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day", failedPaymentEndsByDay)
+}
+
+// chartByDay is a tile's chart each day of the last 30, as the console draws
+// it: the days with a count.
+func chartByDay(t *testing.T, client *openrails.Client, w billing.DashboardWidget) map[string]int64 {
+	t.Helper()
+	require.NotNil(t, w.Chart, w.ID)
+	q := billing.QueryMetricsParams{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: []string{"time"}, Grain: "day", Range: &billing.MetricsRange{Last: "30d"}}
+	out := map[string]int64{}
+	for _, row := range metricTable(t, client, q) {
+		if n := whole(t, row[w.Chart.Measures[0]]); n != 0 {
+			out[row["time"].(string)] = n
+		}
+	}
+	return out
+}
+
+// dayOf is the UTC day t falls on, as a time bucket names it.
+func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Format(time.RFC3339) }
+
+// Alice cancels twenty days ago; Bob cancels and takes it back an hour
+// later; the merchant cancels Carol's eight days ago. Of a legacy book,
+// Ann's cancel was decided twenty-five days ago and Ben's no one dated. The
+// voluntary churn tile draws each day's cancel decisions, by when they were
+// made: Alice's, Carol's and Ann's on their days, Bob's and Ben's on none.
+func voluntaryCancelsByDay(t *testing.T) {
+	day := 24 * time.Hour
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-22 * day) })
+	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
+	alice := buyCard(t, a, p, a.aliceToken, plan, "cancels-alice", "4242")
+	bob := buyCard(t, a, p, a.bobToken, plan, "cancels-bob", "4343")
+	carol := buyCard(t, a, p, carolToken, plan, "cancels-carol", "4444")
+	a.clock.Advance(2 * day)
+	customerCancel(t, a, alice.ID)
+	aliceDay := a.clock.Now()
+	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bob.ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "stops renewing"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	a.clock.Advance(time.Hour)
+	_, err := a.alpha.ResumeSubscription(t.Context(), bob.ID)
+	require.NoError(t, err)
+	a.clock.Advance(12 * day)
+	_, err = a.alpha.CancelSubscription(t.Context(), carol.ID, billing.CancelSubscriptionParams{Reason: "The merchant ends it"})
+	require.NoError(t, err)
+	carolDay := a.clock.Now()
+	a.clock.Advance(8*day - 2*time.Hour)
+
+	board, err := a.alpha.GetDashboard(t.Context())
+	require.NoError(t, err)
+	tile := widget(t, board.Widgets, "kpi-voluntary-churn")
+	require.NotNil(t, tile.Chart, "the tile draws its cancellations each day")
+	require.Equal(t, "Cancellations each day", tile.Chart.Label)
+	require.Equal(t, map[string]int64{dayOf(aliceDay): 1, dayOf(carolDay): 1}, chartByDay(t, a.alpha, tile),
+		"each cancel on the day it was decided; Bob took his back")
+
+	iw := bootImportWorld(t, "ccbill")
+	price := ccbillMemberPrice(t, iw.alpha)
+	now := iw.clock.Now().UTC().Truncate(time.Second)
+	decided := now.Add(-25 * day)
+	book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+	for _, m := range []struct {
+		ref string
+		end time.Time
+		at  *time.Time
+	}{{"01", now.Add(-10 * day), &decided}, {"02", now.Add(-15 * day), nil}} {
+		customer := billing.CustomerID(uuid.New())
+		sub, sale := legacyCCBillMember(customer, price, "9100000000000013"+m.ref, "0810000000000013"+m.ref, m.end)
+		sub.AcceptedSchedule, sub.End = nil, &billing.DeclaredEnd{At: m.end, Reason: billing.EndUserCanceled, CanceledAt: m.at}
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
+		book.Subscriptions, book.Transactions = append(book.Subscriptions, sub), append(book.Transactions, sale)
+	}
+	res, err := iw.alpha.ImportBilling(t.Context(), book)
+	require.NoError(t, err)
+	require.Len(t, res.Imported, 2, "%v", res.Reasons)
+	board, err = iw.alpha.GetDashboard(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{dayOf(decided): 1}, chartByDay(t, iw.alpha, widget(t, board.Widgets, "kpi-voluntary-churn")),
+		"Ann's cancel on the day legacy recorded it; Ben's no one dated is on no day")
+}
+
+// Of a legacy book, Dee's membership ended twelve days ago on a failed
+// payment, Cal's twenty days ago on his own cancel and Eve's six days ago
+// for no recorded reason. The involuntary churn tile draws Dee alone, on
+// the day her MRR went to none.
+func failedPaymentEndsByDay(t *testing.T) {
+	day := 24 * time.Hour
+	iw := bootImportWorld(t, "ccbill")
+	price := ccbillMemberPrice(t, iw.alpha)
+	now := iw.clock.Now().UTC().Truncate(time.Second)
+	book := billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+	ends := []struct {
+		ref    string
+		end    time.Time
+		reason billing.EndReason
+	}{{"01", now.Add(-12 * day), billing.EndPaymentFailed}, {"02", now.Add(-20 * day), billing.EndUserCanceled}, {"03", now.Add(-6 * day), billing.EndUnknown}}
+	for _, m := range ends {
+		customer := billing.CustomerID(uuid.New())
+		sub, sale := legacyCCBillMember(customer, price, "9100000000000014"+m.ref, "0810000000000014"+m.ref, m.end)
+		sub.AcceptedSchedule, sub.End = nil, &billing.DeclaredEnd{At: m.end, Reason: m.reason}
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
+		book.Subscriptions, book.Transactions = append(book.Subscriptions, sub), append(book.Transactions, sale)
+	}
+	res, err := iw.alpha.ImportBilling(t.Context(), book)
+	require.NoError(t, err)
+	require.Len(t, res.Imported, 3, "%v", res.Reasons)
+
+	board, err := iw.alpha.GetDashboard(t.Context())
+	require.NoError(t, err)
+	tile := widget(t, board.Widgets, "kpi-involuntary-churn")
+	require.NotNil(t, tile.Chart, "the tile draws its failed-payment ends each day")
+	require.Equal(t, "Ended for failed payment each day", tile.Chart.Label)
+	require.Equal(t, map[string]int64{dayOf(ends[0].end): 1}, chartByDay(t, iw.alpha, tile),
+		"Dee on the day her MRR ended; a cancel or an end of no recorded reason is not a failed payment")
 }
 
 // Four legacy CCBill members: Ann's current cycle is a sale the book holds,

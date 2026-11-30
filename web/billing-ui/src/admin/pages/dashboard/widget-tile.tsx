@@ -67,6 +67,7 @@ import {
 } from "./lib"
 import { ProgramsView } from "./programs"
 import {
+  chartQuery,
   collectedQuery,
   rangeLabel,
   rangeWords,
@@ -222,9 +223,16 @@ function QueryTile({
   const rate = widget.query.measures.some(
     (m) => registry.measure(m)?.unit === "ratio"
   )
-  const sparkQ = sparkQuery(query, rate)
+  // A tile with a chart of its own draws that each day; any other, its
+  // figure by day.
+  const chart = widget.viz === "kpi" ? widget.chart : null
+  const drawn = (q: QueryMetricsParams) =>
+    chart
+      ? chartQuery(chart, q, registry.dims(chart.measures))
+      : sparkQuery(q, rate)
+  const sparkQ = drawn(query)
   const spark = useQuery({
-    ...adminQueries.widgetMetrics(sparkQuery(read, rate), page),
+    ...adminQueries.widgetMetrics(drawn(read), page),
     enabled: !empty && ready && widget.viz === "kpi",
   })
   const words = rangeWords(view.range, view.compare)
@@ -405,16 +413,25 @@ function ExpandedTile({
 }) {
   const { text: adminText } = useAdminUI()
   const measure = registry.measure(widget.query.measures[0] ?? "")
-  const flow = measure?.class === "additive" || measure?.class === "distinct"
+  // A chart of its own counts; a figure by day is a flow's bars or a level's
+  // or a rate's line.
+  const flow =
+    !!widget.chart ||
+    measure?.class === "additive" ||
+    measure?.class === "distinct"
   const dates = resolvedDates(data)
-  const per = sq.grain === "day" ? "each day" : `each ${sq.grain}`
+  const per = widget.chart
+    ? widget.chart.label
+    : sq.grain === "day"
+      ? "each day"
+      : `each ${sq.grain}`
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
       <DialogContent className="sm:max-w-3xl" data-expanded-widget={widget.id}>
         <DialogHeader>
           <DialogTitle>{widget.title}</DialogTitle>
-          <DialogDescription>
-            {dates ? `${rangeLabel(dates)}, ` : ""}
+          <DialogDescription data-expanded-label>
+            {dates ? `${rangeLabel(dates)}: ` : ""}
             {adminText(per)}
           </DialogDescription>
         </DialogHeader>
@@ -433,6 +450,7 @@ function ExpandedTile({
               viz={flow ? "bar" : "line"}
               result={spark}
               query={sq}
+              label={widget.chart ? adminText(widget.chart.label) : undefined}
               registry={registry}
             />
           ) : (

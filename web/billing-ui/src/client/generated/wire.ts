@@ -835,6 +835,12 @@ export type Dashboard = {
   updated_by: string | null
 }
 
+export type DashboardChart = {
+  measures: string[]
+  filters: Record<string, string[]> | null
+  label: string
+}
+
 export type DashboardGrid = {
   x: number
   y: number
@@ -855,6 +861,7 @@ export type DashboardWidget = {
   title: string
   viz: string
   query: QueryMetricsParams
+  chart: DashboardChart | null
   grid: DashboardGrid
   fixed_range: boolean
 }
