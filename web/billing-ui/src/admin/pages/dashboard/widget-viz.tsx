@@ -67,6 +67,8 @@ import {
   filteredCurrency,
   groupSeries,
   moved,
+  undatedText,
+  type Undated,
   rowCurrency,
   statChange,
   type StatChange,
@@ -96,6 +98,7 @@ export function WidgetVizView({
   spark,
   collected,
   words,
+  undated,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -105,6 +108,8 @@ export function WidgetVizView({
   spark?: MetricsResult
   // words say the page's range and its comparison.
   words?: RangeWords
+  // undated is a forecast's renewals no one has dated.
+  undated?: Undated | null
   // collected is a forecast's comparison: what the same renewals brought
   // over the page's range.
   collected?: MetricsResult
@@ -120,6 +125,7 @@ export function WidgetVizView({
         spark={spark}
         collected={collected}
         words={words}
+        undated={undated}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -133,6 +139,7 @@ function WidgetVizBody({
   spark,
   collected,
   words,
+  undated,
   registry,
 }: {
   viz: VizType
@@ -141,6 +148,7 @@ function WidgetVizBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words?: RangeWords
+  undated?: Undated | null
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -162,6 +170,7 @@ function WidgetVizBody({
           collected={collected}
           currency={currency}
           words={words}
+          undated={undated}
           registry={registry}
         />
       )
@@ -503,12 +512,14 @@ function ForecastViz({
   collected,
   currency: fallback,
   words,
+  undated,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
   words?: RangeWords
+  undated?: Undated | null
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -522,15 +533,19 @@ function ForecastViz({
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
-  const value = cell(figure.name)
+  // Only dated renewals count: with none dated, the figure is unknown.
+  const dated = Number(cell("renewals_due") ?? 0) > 0 || !undated
+  const value = dated ? cell(figure.name) : null
   const has = (name: string) => idx.measures.some((m) => m.name === name)
-  const needs = !row
-    ? "Nothing due"
-    : value !== null
-      ? null
-      : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
-        ? "Needs subscriber history"
-        : "Needs renewal history"
+  const needs = !dated
+    ? null
+    : !row
+      ? "Nothing due"
+      : value !== null
+        ? null
+        : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
+          ? "Needs subscriber history"
+          : "Needs renewal history"
   const change =
     value !== null && collected
       ? changeOf(value, collectedRevenue(collected))
@@ -553,6 +568,15 @@ function ForecastViz({
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
           {adminText(needs)}
+        </span>
+      ) : null}
+      {undated ? (
+        <span className="text-xs text-muted-foreground" data-undated>
+          {undatedText(
+            undated,
+            formatMeasure(undated.mrr, "money", currency, units),
+            adminText
+          )}
         </span>
       ) : null}
     </div>

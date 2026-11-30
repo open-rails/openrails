@@ -58,6 +58,8 @@ import {
   churnSplitQuery,
   deepLinkFor,
   filteredCurrency,
+  undatedOf,
+  type Undated,
   formatMeasure,
   otherChurn,
   pspNarrowable,
@@ -69,6 +71,7 @@ import {
   rangeWords,
   resolvedDates,
   sparkQuery,
+  undatedQuery,
   widgetQuery,
   type DashboardView,
   type RangeWords,
@@ -76,7 +79,7 @@ import {
 import { tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
-import { WidgetVizView } from "./widget-viz"
+import { usePSPKeys, WidgetVizView } from "./widget-viz"
 
 // PSPChoice is a PSP a widget's picker narrows to.
 export interface PSPChoice {
@@ -230,6 +233,13 @@ function QueryTile({
     ),
     enabled: !empty && ready && forecast,
   })
+  // A forecast names the renewals no one has dated, by the PSP to read.
+  const undatedRead = useQuery({
+    ...adminQueries.widgetMetrics(undatedQuery(view, filteredCurrency(query))),
+    enabled: !empty && ready && forecast,
+  })
+  const keyOf = usePSPKeys(forecast)
+  const undated = forecast ? undatedOf(undatedRead.data, keyOf) : null
   // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, query)
   const others = useQuery({
@@ -282,6 +292,7 @@ function QueryTile({
                 widget={widget}
                 data={data}
                 collected={forecast ? collected.data : undefined}
+                undated={undated}
                 registry={registry}
                 currency={filteredCurrency(query)}
                 extra={churn}
@@ -333,6 +344,7 @@ function QueryTile({
               spark={spark.data}
               collected={forecast ? collected.data : undefined}
               words={words}
+              undated={undated}
               registry={registry}
               query={query}
               onExpand={
@@ -430,6 +442,7 @@ function InfoButton({
   widget,
   data,
   collected,
+  undated,
   registry,
   currency,
   extra = [],
@@ -438,6 +451,7 @@ function InfoButton({
   widget: Widget
   data?: MetricsResult
   collected?: MetricsResult
+  undated?: Undated | null
   registry: Registry
   currency?: string
   // extra are figures the tile reads beside its query (a churn tile's other
@@ -446,7 +460,15 @@ function InfoButton({
   asOf: string | null
 }) {
   const { text: adminText } = useAdminUI()
-  const info = tileInfo(widget, data, registry, adminText, currency, collected)
+  const info = tileInfo(
+    widget,
+    data,
+    registry,
+    adminText,
+    currency,
+    collected,
+    undated
+  )
   const figures = [...info.figures, ...extra]
   return (
     <Popover>
@@ -571,6 +593,7 @@ function TileBody({
   spark,
   collected,
   words,
+  undated,
   registry,
   query,
   onExpand,
@@ -582,6 +605,7 @@ function TileBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words: RangeWords
+  undated?: Undated | null
   registry: Registry
   query: QueryMetricsParams
   // onExpand opens the tile large; a tile without it draws in place.
@@ -620,6 +644,7 @@ function TileBody({
       spark={spark}
       collected={collected}
       words={words}
+      undated={undated}
       registry={registry}
     />
   )

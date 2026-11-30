@@ -4,6 +4,8 @@ import type { MetricsResult, Widget } from "#orck/admin/lib/api/metrics"
 
 import {
   collectedRevenue,
+  undatedText,
+  type Undated,
   dimValue,
   dimValueLabel,
   formatMeasure,
@@ -97,7 +99,8 @@ export function tileInfo(
   registry: Registry,
   text: (s: string) => string,
   currency?: string,
-  collected?: MetricsResult
+  collected?: MetricsResult,
+  undated?: Undated | null
 ): TileInfo {
   const measures = widget.query.measures
   const first = measures[0] ?? ""
@@ -216,6 +219,13 @@ export function tileInfo(
         value: `${formatMeasure(lost, "ratio")} ${text("a month")}`,
         tip: `${text("Involuntary churn,")} ${months}: ${text("no renewal outcome is known yet")}`,
       })
+    if (undated)
+      info.figures.push({
+        key: "undated_renewals",
+        label: text("Renewal date unknown"),
+        value: `${money(undated.mrr)} ${text("MRR")}`,
+        tip: undatedText(undated, money(undated.mrr), text),
+      })
     if (collected) {
       const brought = collectedRevenue(collected)
       info.figures.push({
@@ -233,7 +243,14 @@ export function tileInfo(
         "Expected = due − scheduled − expected: each renewal kept at the cancel rate for the months until it, and paid at the renewals-paid rate (else one less the failed-payment rate)."
       )
     )
-    if (!row) info.notes.push(text("Nothing is due in this window."))
+    if (undated)
+      info.notes.push(
+        text(
+          "Only renewals with a date count: a provider-run subscription's date is its provider's schedule, known once its provider is read."
+        )
+      )
+    if (!row && !undated)
+      info.notes.push(text("Nothing is due in this window."))
     else if (cancels === null)
       info.notes.push(
         `${text("Unknown until there is subscriber history: nobody was subscribed as")} ${months} ${text("began.")}`
