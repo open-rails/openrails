@@ -191,6 +191,10 @@ const (
 	MRRRiskNeedsPaymentMethod MRRRiskReason = "needs_payment_method"
 	// MRRRiskUnverified is a subscription whose provider state is unknown.
 	MRRRiskUnverified MRRRiskReason = "unverified"
+	// MRRRiskRenewalDeclined is a renewal a host's legacy records report
+	// declined, nothing approving it since, until a provider read settles it
+	// (evidence host_reported). Display only.
+	MRRRiskRenewalDeclined MRRRiskReason = "renewal_declined"
 	// MRRRiskCardExpiring is a card OpenRails charges that expires before the
 	// renewal it pays for.
 	MRRRiskCardExpiring MRRRiskReason = "card_expiring"
@@ -202,7 +206,7 @@ const (
 // MRRRiskReasons is every MRRRiskReason, in the order a subscription lists
 // them.
 func MRRRiskReasons() []MRRRiskReason {
-	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskCardExpiring, MRRRiskDelinquent}
+	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskRenewalDeclined, MRRRiskCardExpiring, MRRRiskDelinquent}
 }
 
 // MRRRisk is a subscription's MRR at risk: its reasons now, and the case

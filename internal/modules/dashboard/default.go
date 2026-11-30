@@ -210,9 +210,10 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	return l.widgets
 }
 
-// AtRiskReasons are the reasons the overview counts MRR at risk: dunning and
-// a card expiring before its renewal. Unverified is unconfirmed, not risk.
-var AtRiskReasons = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
+// AtRiskReasons are the reasons the overview counts MRR at risk: dunning, a
+// renewal legacy records report declined, and a card expiring before its
+// renewal. Unverified is unconfirmed, not risk.
+var AtRiskReasons = []string{"past_due", "needs_payment_method", "renewal_declined", "delinquent", "card_expiring"}
 
 // ExpectedRenewals is the forecast tile: the renewals expected over as long
 // ahead as the page's range (30 days by default), what they are due, what

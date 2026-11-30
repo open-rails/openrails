@@ -1654,8 +1654,8 @@ export type LowBalanceLine = {
 }
 
 export type MRRRisk = {
-  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified")[]
-  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified"
+  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified")[]
+  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified"
   since: string
 }
 

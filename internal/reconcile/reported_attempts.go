@@ -62,7 +62,7 @@ const reportedWindow = 15 * 24 * time.Hour
 // Nothing reaches the ledger and nothing is decided from them. An id the
 // provider already answered is compared, never reported. An unknown end whose
 // last cycle its reported declines lost is a failed payment.
-func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms) (ReportedResult, error) {
+func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms, now time.Time) (ReportedResult, error) {
 	var res ReportedResult
 	if len(charges) == 0 {
 		return res, nil
@@ -237,6 +237,15 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		return res, fmt.Errorf("reported charges: record attempts: %w", err)
 	}
 	res.Placed = len(placed)
+	// A live subscription whose current renewal they report declined is at
+	// risk; one an approval now follows is no longer.
+	touched := make([]uuid.UUID, 0, len(subs))
+	for _, sub := range subs {
+		touched = append(touched, sub.ID)
+	}
+	if err := q.RecordRenewalDeclines(ctx, gen.RecordRenewalDeclinesParams{MerchantID: merchant, SubscriptionIds: touched, Now: now}); err != nil {
+		return res, fmt.Errorf("reported charges: renewal declines: %w", err)
+	}
 	for _, sub := range subs {
 		if err := reportedFailedEnd(ctx, d, sub, lost[sub.ID], terms[sub.ID]); err != nil {
 			return res, err

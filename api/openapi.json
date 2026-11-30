@@ -3027,6 +3027,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -23088,6 +23089,7 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
+                "renewal_declined",
                 "unverified"
               ]
             }
@@ -23099,6 +23101,7 @@
               "delinquent",
               "needs_payment_method",
               "past_due",
+              "renewal_declined",
               "unverified"
             ]
           },
