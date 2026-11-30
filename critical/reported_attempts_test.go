@@ -106,8 +106,9 @@ func TestReportedAttempts(t *testing.T) {
 		forecast := c.metricCells(t, &billing.MetricsRange{Next: "30d"}, "expected_rebill_rate", "expected_renewal_revenue", "renewals_due")
 		require.InDelta(t, 0.75, fraction(t, forecast["expected_rebill_rate"]), 1e-12, "the expected rate rests on legacy's outcomes")
 		require.NotNil(t, forecast["expected_renewal_revenue"], "so the forecast is known")
-		require.EqualValues(t, 10_000_000, whole(t, forecast["renewals_due"]))
-		require.EqualValues(t, 7_500_000, whole(t, forecast["expected_renewal_revenue"]), "$10 × 1 × 3/4")
+		require.EqualValues(t, 40_000_000, whole(t, forecast["renewals_due"]), "four weekly renewals in the 30-day horizon")
+		require.InDelta(t, 20_507_812.5, whole(t, forecast["expected_renewal_revenue"]), 1,
+			"$10 × (3/4 + (3/4)² + (3/4)³ + (3/4)⁴): each later renewal needs the earlier ones paid")
 		// The forecast says what it rests on: the console's "from legacy records".
 		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "expected_rebill_rate", "renewals_due"},
 			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})
@@ -236,15 +237,8 @@ func TestReportedAttempts(t *testing.T) {
 
 	t.Run("OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr", func(t *testing.T) {
 		c := newClaimWorld(t)
-		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
-		require.NoError(t, err)
-		start := c.now.Add(-200 * claimDay)
-		end := start.Add(95 * claimDay)
-		m := claimed{customer: billing.CustomerID(uuid.New()), schedule: "legacy-earlier-" + uuid.NewString()[:8], start: start}
-		// Legacy holds no amount for this earlier schedule: product only.
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Product: price.ProductID, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUnknown}}}}
+		book, m := c.unpricedReportedBook(t)
+		start := m.start
 		at := func(key string, approved bool, when time.Time) billing.DeclaredReportedAttempt {
 			r := renewal(m, key, "", approved, when)
 			r.Currency = "USD"
@@ -270,4 +264,41 @@ func TestReportedAttempts(t *testing.T) {
 		require.Zero(t, c.count(t, "payments", "true"))
 		require.Zero(t, c.count(t, "ledger_transfers", "true"))
 	})
+
+	t.Run("OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged", func(t *testing.T) {
+		c := newClaimWorld(t)
+		book, m := c.unpricedReportedBook(t)
+		approvedAt := m.start.Add(30 * claimDay)
+		const id = "90012302"
+		// The book declares the approval as a charge and as a logged attempt.
+		book.Transactions = []billing.DeclaredTransaction{{RailSubscriptionID: m.schedule, TransactionID: id, Type: "sale",
+			Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: approvedAt}}
+		decline := renewal(m, "decline", "", false, approvedAt.Add(-claimDay))
+		decline.Currency = "USD"
+		approval := renewal(m, "approval", id, true, approvedAt)
+		approval.Currency = "USD"
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{decline, approval}
+
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 2}, res.ReportedAttempts, "the charge counts once, in its currency")
+		require.Equal(t, map[[2]string]int64{{"host_reported", "recovered"}: 1}, c.rebillsBy(t, m.start, c.now))
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
+	})
+}
+
+// unpricedReportedBook declares an earlier NMI schedule legacy holds no
+// amount or terms for, product only, ended for an unknown reason.
+func (c *claimWorld) unpricedReportedBook(t *testing.T) (billing.DeclaredBilling, claimed) {
+	t.Helper()
+	price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+	require.NoError(t, err)
+	start := c.now.Add(-200 * claimDay)
+	end := start.Add(95 * claimDay)
+	m := claimed{customer: billing.CustomerID(uuid.New()), schedule: "legacy-earlier-" + uuid.NewString()[:8], start: start}
+	book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Product: price.ProductID, Rail: "nmi",
+			RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUnknown}}}}
+	return book, m
 }

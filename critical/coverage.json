@@ -5276,6 +5276,11 @@
       "id": "OR-J57-S06",
       "journey": "J57",
       "name": "An earlier subscription legacy declared with no price or terms makes a cycle of each run of its reported attempts (closed by an approval or its end; the signup is none), with no amount: they move rebill_rate and add nothing to revenue, MRR or the ledger"
+    },
+    {
+      "id": "OR-J57-S07",
+      "journey": "J57",
+      "name": "A charge a book declares on a subscription with no price or terms names its currency: beside the attempts legacy logged, the same charge reported again counts once and the renewal is recovered, with no payment or ledger entry"
     }
   ]
 }

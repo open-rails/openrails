@@ -3401,6 +3401,9 @@
     ],
     "OR-J57-S06": [
       "TestReportedAttempts/OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr"
+    ],
+    "OR-J57-S07": [
+      "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
     ]
   }
 }
