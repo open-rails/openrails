@@ -75,6 +75,25 @@ func (q *Queries) ListSubscriptionTermsAgainstPrice(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const refreshSubscriptionsMRR = `-- name: RefreshSubscriptionsMRR :exec
+SELECT billing.refresh_subscription_mrr(s, $1::timestamptz, 'renewed')
+FROM billing.subscriptions s
+WHERE s.merchant_id = $2::uuid AND s.id = ANY($3::uuid[])
+`
+
+type RefreshSubscriptionsMRRParams struct {
+	At         time.Time
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The named subscriptions' MRR recomputed at at from what is now recorded of
+// them, as their own writer would.
+func (q *Queries) RefreshSubscriptionsMRR(ctx context.Context, arg RefreshSubscriptionsMRRParams) error {
+	_, err := q.db.Exec(ctx, refreshSubscriptionsMRR, arg.At, arg.MerchantID, arg.Ids)
+	return err
+}
+
 const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :execrows
 UPDATE billing.subscriptions
 SET provider_amount = $1::bigint, provider_currency = $2::text,

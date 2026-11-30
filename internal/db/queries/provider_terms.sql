@@ -9,6 +9,13 @@ JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL
 ORDER BY s.id;
 
+-- name: RefreshSubscriptionsMRR :exec
+-- The named subscriptions' MRR recomputed at at from what is now recorded of
+-- them, as their own writer would.
+SELECT billing.refresh_subscription_mrr(s, sqlc.arg(at)::timestamptz, 'renewed')
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]);
+
 -- name: SetSubscriptionProviderTerms :execrows
 -- The terms a read of the provider states for a subscription; the same terms
 -- write nothing.
