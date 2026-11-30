@@ -47,6 +47,7 @@ import {
 import { ApiError } from "#orck/admin/lib/api/client"
 import { errorText } from "#orck/admin/lib/error-text"
 import {
+  type MetricsPage,
   type MetricsResult,
   type QueryMetricsParams,
   type Widget,
@@ -95,9 +96,9 @@ interface TileProps {
   psps?: PSPChoice[]
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
-  // currencyKnown: the page's currency is settled. A widget whose measures
-  // take one reads only then, so it reads once, with the currency shown.
-  currencyKnown?: boolean
+  // page is what the dashboard's reads are batched under: the server applies
+  // its currency, so a widget reads once, before the page settles it.
+  page?: MetricsPage
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
   onEdit: () => void
@@ -179,7 +180,7 @@ function QueryTile({
   registry,
   psps = [],
   empty = false,
-  currencyKnown = true,
+  page,
   editable = true,
   onEdit,
   onDelete,
@@ -190,15 +191,18 @@ function QueryTile({
   // A widget whose measures all take psp narrows to one PSP from its tile.
   const narrowable = pspNarrowable(widget.query, registry.dims)
   const [psp, setPSP] = useWidgetPSP(widget.id)
-  const viewed = widgetQuery(widget, view, registry.takesCurrency)
-  // Its query is final once the schema says what it takes and, if it takes a
-  // currency, the page has settled on one.
-  const ready =
-    registry.loaded && (currencyKnown || !registry.takesCurrency(widget.query))
-  const query =
-    narrowable && psp
-      ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
-      : viewed
+  const narrowed = (q: QueryMetricsParams) =>
+    narrowable && psp ? { ...q, filters: { ...q.filters, psp: [psp] } } : q
+  // What it reads: on a page, the page applies the currency; and what it
+  // shows: in the page's currency, once settled.
+  const read = narrowed(
+    page
+      ? widgetQuery(widget, view)
+      : widgetQuery(widget, view, registry.takesCurrency)
+  )
+  const query = narrowed(widgetQuery(widget, view, registry.takesCurrency))
+  // Its query is final once the schema says what it takes.
+  const ready = registry.loaded
   // A measure read from a rollup kept per UTC date says so on its title.
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
@@ -211,7 +215,7 @@ function QueryTile({
     isPending: loading,
     error,
   } = useQuery({
-    ...adminQueries.widgetMetrics(query),
+    ...adminQueries.widgetMetrics(read, page),
     enabled: !empty && ready,
   })
   // A rate draws each week's; a level and a flow each day's.
@@ -220,7 +224,7 @@ function QueryTile({
   )
   const sparkQ = sparkQuery(query, rate)
   const spark = useQuery({
-    ...adminQueries.widgetMetrics(sparkQ),
+    ...adminQueries.widgetMetrics(sparkQuery(read, rate), page),
     enabled: !empty && ready && widget.viz === "kpi",
   })
   const words = rangeWords(view.range, view.compare)
@@ -229,21 +233,25 @@ function QueryTile({
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
-      collectedQuery(view, filteredCurrency(query))
+      collectedQuery(view, filteredCurrency(read)),
+      page
     ),
     enabled: !empty && ready && forecast,
   })
   // A forecast names the renewals no one has dated, by the PSP to read.
   const undatedRead = useQuery({
-    ...adminQueries.widgetMetrics(undatedQuery(view, filteredCurrency(query))),
+    ...adminQueries.widgetMetrics(
+      undatedQuery(view, filteredCurrency(read)),
+      page
+    ),
     enabled: !empty && ready && forecast,
   })
   const keyOf = usePSPKeys(forecast)
   const undated = forecast ? undatedOf(undatedRead.data, keyOf) : null
   // A churn tile counts the churn of the types it and its twin leave out.
-  const split = churnSplitQuery(widget.viz, query)
+  const split = churnSplitQuery(widget.viz, read)
   const others = useQuery({
-    ...adminQueries.widgetMetrics(split ?? query),
+    ...adminQueries.widgetMetrics(split ?? read, page),
     enabled: !empty && ready && split !== null,
   })
   const churn = otherChurn(split ? others.data : undefined).map((c) => {
