@@ -1810,6 +1810,17 @@ func (m *Measure) prior() bool {
 	return false
 }
 
+// forecast reports a measure any of whose components is a forecast, read at
+// the rates of the three months before the range.
+func (m *Measure) forecast() bool {
+	for _, leaf := range m.components() {
+		if leaf.Family == FamForecast {
+			return true
+		}
+	}
+	return false
+}
+
 // components returns the leaf measures a measure needs computed (itself for
 // a leaf; its components' leaves for a ratio or a difference).
 // utcDays reports a measure any of whose components reads a rollup kept per

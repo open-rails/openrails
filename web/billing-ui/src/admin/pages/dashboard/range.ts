@@ -145,13 +145,49 @@ export function widgetQuery(
 ): QueryMetricsParams {
   const query: QueryMetricsParams = widget.fixed_range
     ? { ...widget.query }
-    : { ...widget.query, range: metricsRange(view.range) }
+    : {
+        ...widget.query,
+        range:
+          widget.viz === "forecast"
+            ? aheadOf(view.range)
+            : metricsRange(view.range),
+      }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
   if (view.currency && takesCurrency(query))
     query.filters = { ...query.filters, currency: [view.currency] }
   if (view.compare && query.compare) query.compare = view.compare
   return query
+}
+
+// aheadOf is a forecast's range for a page showing range: as long again
+// from today.
+export function aheadOf(range: DashboardRange): MetricsRange {
+  if (!("from" in range)) return { next: range.preset }
+  return { next: `${rangeDays(range)}d` }
+}
+
+// rangeDays is how many days range spans, today included.
+export function rangeDays(range: DashboardRange, now = new Date()): number {
+  const { from, to } = rangeDates(range, now)
+  return Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1
+}
+
+// collectedQuery is what renewals brought over the page's range: a
+// forecast's comparison.
+export function collectedQuery(
+  view: DashboardView,
+  currency?: string
+): QueryMetricsParams {
+  return {
+    measures: ["cash"],
+    range: metricsRange(view.range),
+    filters: {
+      kind: ["renewal"],
+      cash_kind: ["payment"],
+      ...(currency ? { currency: [currency] } : {}),
+    },
+  }
 }
 
 // sparkQuery is a kpi's query by time, at the grain that fits its range; a

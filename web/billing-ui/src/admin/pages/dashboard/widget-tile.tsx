@@ -56,6 +56,7 @@ import {
 } from "./lib"
 import { ProgramsView } from "./programs"
 import {
+  collectedQuery,
   rangeDates,
   sparkQuery,
   widgetQuery,
@@ -200,6 +201,14 @@ function QueryTile({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
     enabled: !empty && ready && widget.viz === "kpi",
   })
+  // A forecast compares with what renewals brought over the page's range.
+  const forecast = widget.viz === "forecast" && !widget.fixed_range
+  const collected = useQuery({
+    ...adminQueries.widgetMetrics(
+      collectedQuery(view, filteredCurrency(query))
+    ),
+    enabled: !empty && ready && forecast,
+  })
   // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, query)
   const others = useQuery({
@@ -251,6 +260,7 @@ function QueryTile({
               <InfoButton
                 widget={widget}
                 data={data}
+                collected={forecast ? collected.data : undefined}
                 registry={registry}
                 currency={filteredCurrency(query)}
                 extra={churn}
@@ -300,6 +310,7 @@ function QueryTile({
               widget={widget}
               data={data ?? null}
               spark={spark.data}
+              collected={forecast ? collected.data : undefined}
               registry={registry}
               query={query}
             />
@@ -315,6 +326,7 @@ function QueryTile({
 function InfoButton({
   widget,
   data,
+  collected,
   registry,
   currency,
   extra = [],
@@ -322,6 +334,7 @@ function InfoButton({
 }: {
   widget: Widget
   data?: MetricsResult
+  collected?: MetricsResult
   registry: Registry
   currency?: string
   // extra are figures the tile reads beside its query (a churn tile's other
@@ -330,7 +343,7 @@ function InfoButton({
   asOf: string | null
 }) {
   const { text: adminText } = useAdminUI()
-  const info = tileInfo(widget, data, registry, adminText, currency)
+  const info = tileInfo(widget, data, registry, adminText, currency, collected)
   const figures = [...info.figures, ...extra]
   return (
     <Popover>
@@ -453,6 +466,7 @@ function TileBody({
   widget,
   data,
   spark,
+  collected,
   registry,
   query,
 }: {
@@ -461,6 +475,7 @@ function TileBody({
   widget: Widget
   data: MetricsResult | null
   spark?: MetricsResult
+  collected?: MetricsResult
   registry: Registry
   query: QueryMetricsParams
 }) {
@@ -494,6 +509,7 @@ function TileBody({
       result={data}
       query={query}
       spark={spark}
+      collected={collected}
       registry={registry}
     />
   )

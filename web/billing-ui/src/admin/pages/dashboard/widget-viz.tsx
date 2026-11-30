@@ -57,7 +57,9 @@ import { useAdminServices } from "#orck/admin/context"
 import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
 import {
+  changeOf,
   changeText,
+  collectedRevenue,
   comparedWith,
   donutSlices,
   type DonutSlice,
@@ -65,8 +67,10 @@ import {
   exactKey,
   filteredCurrency,
   groupSeries,
+  moved,
   rowCurrency,
-  statDelta,
+  statChange,
+  type StatChange,
   undatedPSPs,
   type Drawn,
   type PivotSeries,
@@ -90,6 +94,7 @@ export function WidgetVizView({
   result,
   query,
   spark,
+  collected,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -97,6 +102,9 @@ export function WidgetVizView({
   query?: QueryMetricsParams
   // spark is a kpi's query by time.
   spark?: MetricsResult
+  // collected is a forecast's comparison: what the same renewals brought
+  // over the page's range.
+  collected?: MetricsResult
   registry?: Registry
 }) {
   const units = useDeclaredUnits()
@@ -107,6 +115,7 @@ export function WidgetVizView({
         result={result}
         query={query}
         spark={spark}
+        collected={collected}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -118,12 +127,14 @@ function WidgetVizBody({
   result,
   query,
   spark,
+  collected,
   registry,
 }: {
   viz: VizType
   result: MetricsResult
   query?: QueryMetricsParams
   spark?: MetricsResult
+  collected?: MetricsResult
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -138,7 +149,14 @@ function WidgetVizBody({
         />
       )
     case "forecast":
-      return <ForecastViz result={result} currency={currency} />
+      return (
+        <ForecastViz
+          result={result}
+          collected={collected}
+          currency={currency}
+          registry={registry}
+        />
+      )
     case "breakdown":
       return <BreakdownViz result={result} />
     case "stat":
@@ -246,38 +264,46 @@ function better(
   }
 }
 
+// Change is a figure's change from its comparison: its direction, its
+// amount and, when the comparison is not zero, its share, coloured by the
+// measure's direction.
 function Change({
-  delta,
+  change,
   unit,
+  currency,
   good,
   against,
 }: {
-  delta: number
+  change: StatChange
   unit?: string
+  currency?: string
   good: boolean | null
   against: string
 }) {
-  // Shown to one decimal: what rounds to 0.0 is no change.
-  const moved = Math.round(delta * 1000) !== 0
+  const units = useUnits()
+  const shown = moved(change, unit)
   const none = unit === "ratio" ? "0.0 pp" : "0.0%"
   return (
     <span
       className={cn(
         "flex items-center gap-1 text-xs font-medium",
-        !moved || good === null
+        !shown || good === null
           ? "text-muted-foreground"
           : good
             ? "text-settled"
             : "text-failed"
       )}
+      data-change
     >
-      {moved && (
+      {shown && (
         <HugeiconsIcon
-          icon={delta > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
-          className="size-3"
+          icon={change.amount > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
+          className="size-3 shrink-0"
         />
       )}
-      {`${moved ? changeText(delta, unit) : none} vs ${against}`}
+      <span className="truncate">
+        {`${shown ? changeText(change, unit, currency, units) : none} vs ${against}`}
+      </span>
     </span>
   )
 }
@@ -331,7 +357,7 @@ function KpiViz({
           currency,
           units
         )
-  const delta = row ? statDelta(result, row, primary.index) : null
+  const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
   const passed = reached(levels, reading, direction)
@@ -368,11 +394,12 @@ function KpiViz({
           </span>
         ) : null}
       </div>
-      {delta !== null ? (
+      {change !== null ? (
         <Change
-          delta={delta}
+          change={change}
           unit={primary.unit}
-          good={better(registry, primary.name, delta)}
+          currency={currency}
+          good={better(registry, primary.name, change.amount)}
           against={comparedWith(result)}
         />
       ) : null}
@@ -436,15 +463,20 @@ function Headline({ value, more = 0 }: { value: string; more?: number }) {
   )
 }
 
-// ForecastViz is the first measure's figure over the result's range, alone:
+// ForecastViz is the first measure's figure over the result's range ahead,
+// against what the same renewals brought over the page's range (collected);
 // the money that reaches it and the rates it assumes are in the tile's
 // info. A figure without its rates is unknown ("—"), with what it needs.
 function ForecastViz({
   result,
+  collected,
   currency: fallback,
+  registry,
 }: {
   result: MetricsResult
+  collected?: MetricsResult
   currency?: string
+  registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
   const units = useUnits()
@@ -458,22 +490,33 @@ function ForecastViz({
     return m && row ? row[m.index] : null
   }
   const value = cell(figure.name)
-  const needs =
-    value !== null
+  const has = (name: string) => idx.measures.some((m) => m.name === name)
+  const needs = !row
+    ? "Nothing due"
+    : value !== null
       ? null
-      : idx.measures.some((m) => m.name === "expected_rebill_rate") &&
-          cell("expected_rebill_rate") === null
-        ? "Needs renewal history"
-        : idx.measures.some((m) => m.name === "expected_cancel_rate") &&
-            cell("expected_cancel_rate") === null
-          ? "Needs subscriber history"
-          : null
+      : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
+        ? "Needs subscriber history"
+        : "Needs renewal history"
+  const change =
+    value !== null && collected
+      ? changeOf(value, collectedRevenue(collected))
+      : null
   return (
     <div className="flex h-full flex-col gap-1">
       <Headline
         value={formatMeasure(value, figure.unit, currency, units)}
         more={result.rows.length - 1}
       />
+      {change ? (
+        <Change
+          change={change}
+          unit={figure.unit}
+          currency={currency}
+          good={better(registry, figure.name, change.amount)}
+          against={adminText("collected")}
+        />
+      ) : null}
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
           {adminText(needs)}
@@ -602,7 +645,7 @@ function StatViz({
     <div className="flex h-full flex-col justify-center gap-1">
       {rows.map((row, i) => {
         const currency = rowCurrency(row, idx, fallback)
-        const delta = statDelta(result, row, primary.index)
+        const change = statChange(result, row, primary.index)
         const dimLabel =
           rows.length > 1
             ? idx.dims
@@ -630,12 +673,13 @@ function StatViz({
             {dimLabel ? (
               <span className="text-xs text-muted-foreground">{dimLabel}</span>
             ) : null}
-            {delta !== null ? (
+            {change !== null ? (
               <span className="basis-full">
                 <Change
-                  delta={delta}
+                  change={change}
                   unit={primary.unit}
-                  good={better(registry, primary.name, delta)}
+                  currency={currency}
+                  good={better(registry, primary.name, change.amount)}
                   against={against}
                 />
               </span>

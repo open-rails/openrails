@@ -16,10 +16,10 @@ func (s *Service) markReported(ctx context.Context, plan *Plan, cols []Column) e
 	rebills := measureByName["rebills"]
 	counted := map[bool]*billing.MetricsReported{}
 	for i, m := range plan.Measures {
-		if !readsCycles(m) {
+		if !readsCycles(m) && !m.forecast() {
 			continue
 		}
-		prior := m.prior()
+		prior := m.prior() || m.forecast()
 		mark, ok := counted[prior]
 		if !ok {
 			sub := Plan{Measures: []*Measure{rebills}, Dims: []string{"evidence"}, From: plan.From, To: plan.To, Zone: plan.Zone, AsOf: plan.AsOf,

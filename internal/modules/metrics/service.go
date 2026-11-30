@@ -306,7 +306,7 @@ func columns(plan *Plan) []Column {
 	}
 	for _, m := range plan.Measures {
 		col := Column{Name: m.Name, Kind: "measure", Unit: m.Unit}
-		if m.prior() {
+		if m.prior() || m.forecast() {
 			from, to := priorWindow(plan)
 			col.Period = &RangeOut{From: from.UTC(), To: to.UTC()}
 		}

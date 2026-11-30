@@ -210,14 +210,23 @@ export function rowCurrency(
     : fallback
 }
 
-// Absolute bucket dates differ between periods; stat deltas are defined only
-// for a single value per dimension tuple. Never sum ratios or unlike monies.
-// A ratio's change is its difference in points; anything else's is relative.
-export function statDelta(
+// StatChange is how far a figure moved from its comparison: amount in the
+// figure's unit (points for a ratio), share relative to the comparison, null
+// when that is zero.
+export interface StatChange {
+  amount: number
+  share: number | null
+}
+
+// statChange is a figure's change from its comparison row: defined only for
+// a single value per dimension tuple, and only when the comparison is known
+// (a level's comparison is the level less its change, so the amount is its
+// net movement). Never sum ratios or unlike monies.
+export function statChange(
   result: MetricsResult,
   row: MetricsCell[],
   measureIndex: number
-): number | null {
+): StatChange | null {
   if (!result.compare_rows || row[measureIndex] === null) return null
   const idx = indexColumns(result.columns)
   const key = (r: MetricsCell[]) =>
@@ -225,24 +234,57 @@ export function statDelta(
   const currentKey = key(row)
   if (result.rows.filter((r) => key(r) === currentKey).length !== 1) return null
   const previous = result.compare_rows.filter((r) => key(r) === currentKey)
-  if (previous.length !== 1 || previous[0][measureIndex] === null) return null
-  const prev = Number(previous[0][measureIndex])
-  const cur = Number(row[measureIndex])
-  if (!Number.isFinite(prev) || !Number.isFinite(cur)) return null
-  if (idx.measures.find((m) => m.index === measureIndex)?.unit === "ratio")
-    return cur - prev
-  return prev !== 0 ? (cur - prev) / Math.abs(prev) : null
+  if (previous.length > 1) return null
+  // A flow the window before holds nothing of was none; a rate unknown.
+  const unit = idx.measures.find((m) => m.index === measureIndex)?.unit
+  if (previous.length === 0)
+    return unit === "ratio" ? null : changeOf(row[measureIndex], 0)
+  return changeOf(row[measureIndex], previous[0][measureIndex])
 }
 
-// changeText says a change: points for a ratio, a percentage otherwise.
-export function changeText(delta: number, unit?: string): string {
-  const sign = delta > 0 ? "+" : ""
+// changeOf is cur's change from prev, null when either is unknown.
+export function changeOf(
+  cur: MetricsCell,
+  prev: MetricsCell
+): StatChange | null {
+  if (cur === null || cur === undefined || prev === null || prev === undefined)
+    return null
+  const now = Number(cur)
+  const before = Number(prev)
+  if (!Number.isFinite(now) || !Number.isFinite(before)) return null
+  return {
+    amount: now - before,
+    share: before !== 0 ? (now - before) / Math.abs(before) : null,
+  }
+}
+
+// changeText says a change: its amount in the figure's unit (points for a
+// ratio) and, when known, its share; what rounds to nothing is no change.
+export function changeText(
+  change: StatChange,
+  unit?: string,
+  currency?: string,
+  units?: MerchantUnits
+): string {
+  const sign = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "")
+  const amount =
+    unit === "ratio"
+      ? `${sign(change.amount)}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
+      : `${sign(change.amount)}${formatMeasure(String(Math.abs(Math.round(change.amount))), unit, currency, units)}`
+  if (change.share === null) return amount
+  return `${amount} · ${sign(change.share)}${(Math.abs(change.share) * 100).toFixed(1)}%`
+}
+
+// moved reports a change that shows: its share or, without one, its amount
+// rounds to something.
+export function moved(change: StatChange, unit?: string): boolean {
+  if (change.share !== null) return Math.round(change.share * 1000) !== 0
   return unit === "ratio"
-    ? `${sign}${(delta * 100).toFixed(1)} pp`
-    : `${sign}${(delta * 100).toFixed(1)}%`
+    ? Math.round(change.amount * 1000) !== 0
+    : Math.round(change.amount) !== 0
 }
 
-// comparedWith names the period a stat's delta compares with: a one-day
+// comparedWith names the period a stat's change compares with: a one-day
 // range compares with yesterday, a window a year before with last year.
 export function comparedWith(result: MetricsResult): string {
   if (!result.compare_range) return "previous period"
@@ -250,6 +292,18 @@ export function comparedWith(result: MetricsResult): string {
     Date.parse(result.compare_range.to) - Date.parse(result.compare_range.from)
   if (result.compare_range.to !== result.range.from) return "last year"
   return span === 86_400_000 ? "yesterday" : "previous period"
+}
+
+// collectedRevenue is the renewal revenue a read collected over its range,
+// null unless its providers' records reach the range's end: a figure
+// known only part way is no comparison.
+export function collectedRevenue(collected: MetricsResult): string | null {
+  if (collected.known_through) return null
+  const idx = indexColumns(collected.columns)
+  const measure = idx.measures[0]
+  if (!measure) return null
+  const row = collected.rows[0]
+  return row ? String(row[measure.index] ?? 0) : "0"
 }
 
 // One axis (or donut total) may only combine the same measurement unit and
