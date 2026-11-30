@@ -181,14 +181,17 @@ func TestCCBillRecovery(t *testing.T) {
 		product, prices := ccbillOptions(t, a.alpha, ccbillOption{key: "option-1495", option: "0000000101", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000102", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000103", amount: 19_000_000, days: 90})
 		alice := customerOf(a.alice)
+		// The import, and CCBill's first renewal after it, a cycle ago: a
+		// payment is never dated ahead of the database's clock.
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		paid := now.Add(time.Hour)
+		first := now.Add(-30 * ccbillDay)
+		paid := first.Add(time.Hour)
 		// Legacy stored the product and the rebill date, never the price.
-		importCCBillBook(t, a.alpha, now, billing.DeclaredSubscription{SourceID: "legacy-ccbill", Customer: alice, Product: product, Rail: "ccbill",
-			RailSubscriptionID: "223344556600000101", StartedAt: now.Add(-20 * ccbillDay), PaidThrough: &paid})
+		importCCBillBook(t, a.alpha, first.Add(-time.Hour), billing.DeclaredSubscription{SourceID: "legacy-ccbill", Customer: alice, Product: product, Rail: "ccbill",
+			RailSubscriptionID: "223344556600000101", StartedAt: first.Add(-20 * ccbillDay), PaidThrough: &paid})
 		require.Nil(t, onlySubscription(t, a.alpha, alice).PriceID)
 
-		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000101", "19.00", now, 30)
+		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000101", "19.00", first, 30)
 		sub := onlySubscription(t, a.alpha, alice)
 		require.NotNil(t, sub.PriceID, "CCBill's renewal names the price")
 		require.Equal(t, prices["option-19"], *sub.PriceID, "19.00 USD every 30 days is one option; the quarterly one bills the amount every 90")
@@ -203,8 +206,7 @@ func TestCCBillRecovery(t *testing.T) {
 			"the renewal states the schedule")
 
 		// CCBill's next renewal bills the schedule the first one stated.
-		next := now.Add(30 * ccbillDay)
-		a.clock.Advance(30 * ccbillDay)
+		next := now
 		ccbillRenewal(t, a, "0223344556600000101", "0912233445500000102", "19.00", next, 30)
 		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["0912233445500000102"])
 		require.Equal(t, 2, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price))
@@ -279,9 +281,11 @@ func TestCCBillRecovery(t *testing.T) {
 		importCCBillBook(t, w.alpha, now, subs...)
 		accessBefore := entitledTo(t, w.alpha, runway.Customer, "ccbill:member")
 
-		recoveryFleet(t, w)
+		fleet := recoveryFleet(t, w)
 		require.Eventually(t, func() bool {
-			return ccbillSubscription(t, w, "0223344556600000303").cancelType == "user" && ccbillSubscription(t, w, "0223344556600000307").startKnown
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery").States(rivertype.JobStateCompleted))
+			require.NoError(t, err)
+			return len(jobs.Jobs) == 1
 		}, 30*time.Second, 20*time.Millisecond, "the import's recovery reads CCBill's status")
 
 		chargeback := ccbillSubscription(t, w, "0223344556600000301")
