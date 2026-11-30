@@ -4688,7 +4688,7 @@
       "name": "The console's overview of a merchant none of whose PSPs is armed shows the setup step Connect a payment provider to take payments, which leads to its PSPs page where Vault holds configuration; once a PSP is armed (its list answers armed) the step is gone and the PSP reads active"
     },
     {
-      "id": "OR-J38-S140",
+      "id": "OR-J38-S61",
       "journey": "J38",
       "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, her first upgrade 35 days after she first paid and entry ARPA unknown with nobody new, each tile saying what it counts, and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
     },

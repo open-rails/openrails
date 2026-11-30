@@ -22,7 +22,7 @@ import (
 func TestPlans(t *testing.T) {
 	t.Run("OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none", netExpansion)
 	t.Run("OR-J53-S41/an-opening-beside-a-customers-known-subscription-is-no-expansion", openingIsNoExpansion)
-	t.Run("OR-J38-S140/console-plans-section-reads-net-expansion-with-its-change-and-info", consolePlans)
+	t.Run("OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info", consolePlans)
 }
 
 // tierPlans is a tier group of two products, Basic ($10 MRR, rank 1) and
