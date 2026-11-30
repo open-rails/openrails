@@ -35,8 +35,8 @@ const (
 // imported records, not the business. Then sections, each its tiles then its
 // charts: Members (who holds access, in which state, today and each day of
 // the range, and who joined or came back each day), Revenue (led by MRR over
-// the range), Retention, Payment health and what else the profile shows it
-// sells. Sections without data are left out; an empty merchant gets the
+// the range), Retention, Plans (more than one recurring plan), Payment health
+// and what else the profile shows it sells. Sections without data are left out; an empty merchant gets the
 // tiles of a subscription business and no charts. A widget follows the range
 // the viewer picks (its saved range, the last 30 days, is the default) at a
 // grain that fits it, but those that say now or a window of their own. basis
@@ -111,6 +111,10 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 				fixed("rebill-rate", "Rebill rate by month", "line", monthly([]string{"rebill_rate"})),
 			)
 		}
+	}
+
+	if p.Plans {
+		l.section("plans", "Plans", PlanTiles(), PlanCharts()...)
 	}
 
 	var tiles []Widget
@@ -211,6 +215,24 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	}
 	l.section("credits-usage", "Credits and usage", tiles, charts...)
 	return l.widgets
+}
+
+// PlanTiles are the Plans section's tiles, for a merchant with more than one
+// recurring plan: what customers already paying as the range began added or
+// gave up by changing plans, seats or products, without leaving.
+func PlanTiles() []Widget {
+	return []Widget{
+		kpi("kpi-net-expansion", "Net expansion MRR", "net_expansion_mrr", nil),
+		kpi("kpi-net-expansion-rate", "Net expansion rate", "net_expansion_rate", nil),
+	}
+}
+
+// PlanCharts are the Plans section's charts: each month's expansion and
+// contraction of the customers paying as it began, their net drawn across.
+func PlanCharts() []Widget {
+	return []Widget{
+		fixed("net-expansion", "Net expansion by month", "bar", monthly([]string{"net_expansion_mrr"}, "movement")),
+	}
 }
 
 // AtRiskReasons are the reasons the overview counts MRR at risk: dunning, a

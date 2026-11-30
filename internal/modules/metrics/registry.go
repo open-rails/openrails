@@ -88,6 +88,7 @@ const (
 	FamMRRFlows       Family = "mrr_movements"    // flow over mrr_movements by kind (occurred_at)
 	FamMRRBase        Family = "mrr_base"         // flow over the movements of the customers with MRR at each period's start: its opening base
 	FamMRRTrailing    Family = "mrr_trailing"     // the opening base and its churn over the three months ending at each bucket's end
+	FamExpansion      Family = "expansion"        // the opening base's expansion and contraction movements; by product their lines
 	FamScheduled      Family = "scheduled_mrr"    // scheduled movements still ahead and scheduled changes priced now, by when they take effect
 	FamCommitted      Family = "committed"        // the MRR at t of cancel decisions and downgrades pending at t
 	FamUnconfirmed    Family = "unconfirmed"      // the MRR at t of subscriptions unverified at t (their status history)
@@ -488,6 +489,13 @@ var families = map[Family]familySpec{
 		From:     `billing.mrr_movements m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`, "psp": `mv.psp`},
+	},
+	// The opening base's expansion and contraction (compileExpansion).
+	FamExpansion: {
+		Kind:      "expansion",
+		TimeExpr:  `m.occurred_at`,
+		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product_id`},
+		DimValues: map[string][]string{"movement": {"expansion", "contraction"}},
 	},
 	// Each window is the three months ending at a bucket's end, labelled by
 	// the bucket.
@@ -1465,6 +1473,15 @@ var declared = []Measure{
 	{Name: "grr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "grr_retained", Den: "retention_base",
 		Description: "gross revenue retention: nrr without expansion, at most 100%",
 		Formula:     "(base MRR - contraction - churn of the opening base, each customer's loss at most its MRR at start) / base MRR",
+		Dims:        []string{"currency"}},
+	{Name: "net_expansion_mrr", Class: ClassAdditive, Family: FamExpansion, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "the MRR existing customers added or gave up without leaving: of the customers with MRR at the period's start, their expansion less their contraction in it (upgrades and downgrades between prices and products, seat changes, a price change to their subscriptions, a product added or dropped while others stay); negative when downgrades outweigh upgrades. New customers, reactivations, churn and openings are none of it: a downgrade and then a cancel is contraction, then churn. By movement, expansion and contraction (negative) apart; by product_id, each product's lines of those movements, summing to the whole",
+		Formula:     "SUM(expansion + contraction movements of the customers with MRR at the period's start); by product, SUM(their lines)",
+		Expr:        `COALESCE(SUM(x.delta), 0)::bigint`,
+		Dims:        []string{"currency", "movement", "product_id"}},
+	{Name: "net_expansion_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "net_expansion_mrr", Den: "retention_base",
+		Description: "net_expansion_mrr over the opening base's MRR at the period's start (less its corrections, nrr's base): the part of nrr that is not churn, so nrr = 1 + net_expansion_rate - the base's churned MRR / base MRR while no customer loses more than it had; negative when downgrades outweigh upgrades",
+		Formula:     "(expansion - contraction of the opening base) / base MRR, base MRR = MRR at start less the base's corrections",
 		Dims:        []string{"currency"}},
 	{Name: "arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "mrr", Den: "subscribers",
 		Description: "average MRR per customer with MRR at t",
