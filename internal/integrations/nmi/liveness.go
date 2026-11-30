@@ -54,7 +54,7 @@ type SaleProbeResult struct {
 // ProbeSalesByOrderID queries NMI for transactions carrying the given order
 // reference and classifies the sale actions found. since (optional, zero =
 // unbounded) restricts the probe to actions on/after that instant — the
-// unknown-cohort prober uses it to ask "was THIS period charged?" without
+// Verifier's prober uses it to ask "was THIS period charged?" without
 // matching the signup-time sale that shares the subscription's order reference.
 func (c *NMIClient) ProbeSalesByOrderID(ctx context.Context, orderID string, since time.Time) (SaleProbeResult, error) {
 	if strings.TrimSpace(orderID) == "" {
