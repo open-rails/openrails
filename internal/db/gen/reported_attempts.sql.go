@@ -30,8 +30,33 @@ func (q *Queries) DeleteUnattemptedRebillCycle(ctx context.Context, arg DeleteUn
 	return err
 }
 
+const deleteReportedCheckoutsBefore = `-- name: DeleteReportedCheckoutsBefore :execrows
+DELETE FROM billing.reported_attempts
+WHERE id IN (
+    SELECT r.id FROM billing.reported_attempts r
+    WHERE r.merchant_id = $1::uuid AND r.kind = 'checkout'
+      AND r.reported_at < $2::timestamptz
+    LIMIT $3::int
+)
+`
+
+type DeleteReportedCheckoutsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Checkout attempts a host reported, past retention, batched.
+func (q *Queries) DeleteReportedCheckoutsBefore(ctx context.Context, arg DeleteReportedCheckoutsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteReportedCheckoutsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getReportedAttemptCycle = `-- name: GetReportedAttemptCycle :one
-SELECT r.subscription_id, r.outcome, r.reported_at, c.due_at, c.quantity,
+SELECT c.subscription_id, r.outcome, r.reported_at, c.due_at, c.quantity,
        (EXISTS (SELECT 1 FROM billing.payment_attempts a
                  WHERE a.merchant_id = r.merchant_id AND a.cycle_id = r.cycle_id AND a.attempted_at < r.reported_at)
         OR EXISTS (SELECT 1 FROM billing.reported_attempts o
@@ -72,18 +97,22 @@ func (q *Queries) GetReportedAttemptCycle(ctx context.Context, arg GetReportedAt
 }
 
 const insertReportedAttempts = `-- name: InsertReportedAttempts :execrows
-INSERT INTO billing.reported_attempts (merchant_id, psp_id, rail, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
-SELECT $1::uuid, k.psp_id, k.rail, k.transaction_id, k.customer_id, k.subscription_id, k.cycle_id, k.outcome, k.reported_at
-FROM unnest($2::uuid[], $3::text[], $4::text[], $5::uuid[],
-            $6::uuid[], $7::uuid[], $8::text[], $9::timestamptz[])
-     AS k(psp_id, rail, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
-ON CONFLICT (merchant_id, psp_id, transaction_id) DO NOTHING
+INSERT INTO billing.reported_attempts (merchant_id, psp_id, rail, source_id, kind, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
+SELECT $1::uuid, k.psp_id, k.rail, k.source_id, k.kind, NULLIF(k.transaction_id, ''), k.customer_id,
+       NULLIF(k.subscription_id, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF(k.cycle_id, '00000000-0000-0000-0000-000000000000'::uuid), k.outcome, k.reported_at
+FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[],
+            $7::uuid[], $8::uuid[], $9::uuid[], $10::text[],
+            $11::timestamptz[])
+     AS k(psp_id, rail, source_id, kind, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
+ON CONFLICT DO NOTHING
 `
 
 type InsertReportedAttemptsParams struct {
 	MerchantID      uuid.UUID
 	PspIds          []uuid.UUID
 	Rails           []string
+	SourceIds       []string
+	Kinds           []string
 	TransactionIds  []string
 	CustomerIds     []uuid.UUID
 	SubscriptionIds []uuid.UUID
@@ -92,12 +121,15 @@ type InsertReportedAttemptsParams struct {
 	ReportedAts     []time.Time
 }
 
-// A book's reported attempts, each on its cycle; one already reported is kept.
+// A book's reported attempts: a renewal on its cycle, a checkout on none (a
+// nil id, an empty transaction id, is none). One already reported is kept.
 func (q *Queries) InsertReportedAttempts(ctx context.Context, arg InsertReportedAttemptsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertReportedAttempts,
 		arg.MerchantID,
 		arg.PspIds,
 		arg.Rails,
+		arg.SourceIds,
+		arg.Kinds,
 		arg.TransactionIds,
 		arg.CustomerIds,
 		arg.SubscriptionIds,
@@ -112,7 +144,7 @@ func (q *Queries) InsertReportedAttempts(ctx context.Context, arg InsertReported
 }
 
 const listCustomersPSPSubscriptions = `-- name: ListCustomersPSPSubscriptions :many
-SELECT s.id, s.customer_id
+SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.start_known, s.ended_at, s.end_known
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.rail = $3::text
   AND s.customer_id = ANY($4::uuid[]) AND s.deleted_at IS NULL
@@ -126,11 +158,16 @@ type ListCustomersPSPSubscriptionsParams struct {
 }
 
 type ListCustomersPSPSubscriptionsRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
+	ID                 uuid.UUID
+	CustomerID         uuid.UUID
+	RailSubscriptionID *string
+	StartedAt          time.Time
+	StartKnown         bool
+	EndedAt            *time.Time
+	EndKnown           bool
 }
 
-// The named customers' subscriptions on one PSP's rail.
+// The named customers' subscriptions on one PSP's rail, with their lives.
 func (q *Queries) ListCustomersPSPSubscriptions(ctx context.Context, arg ListCustomersPSPSubscriptionsParams) ([]ListCustomersPSPSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersPSPSubscriptions,
 		arg.MerchantID,
@@ -145,7 +182,15 @@ func (q *Queries) ListCustomersPSPSubscriptions(ctx context.Context, arg ListCus
 	var items []ListCustomersPSPSubscriptionsRow
 	for rows.Next() {
 		var i ListCustomersPSPSubscriptionsRow
-		if err := rows.Scan(&i.ID, &i.CustomerID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.RailSubscriptionID,
+			&i.StartedAt,
+			&i.StartKnown,
+			&i.EndedAt,
+			&i.EndKnown,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -205,6 +250,30 @@ func (q *Queries) ListProviderAttemptsByTransaction(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const supersedeReportedOnCycles = `-- name: SupersedeReportedOnCycles :execrows
+DELETE FROM billing.reported_attempts r
+USING billing.rebill_cycles c
+WHERE r.merchant_id = $1::uuid AND c.merchant_id = r.merchant_id AND c.id = r.cycle_id
+  AND c.subscription_id = $2::uuid AND c.due_at = ANY($3::timestamptz[])
+  AND r.transaction_id IS NULL
+`
+
+type SupersedeReportedOnCyclesParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	DueAts         []time.Time
+}
+
+// A provider read of a subscription's cycles replaces what a host reported
+// without NMI's id on them.
+func (q *Queries) SupersedeReportedOnCycles(ctx context.Context, arg SupersedeReportedOnCyclesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeReportedOnCycles, arg.MerchantID, arg.SubscriptionID, arg.DueAts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const takeReportedAttempt = `-- name: TakeReportedAttempt :one
 DELETE FROM billing.reported_attempts
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND transaction_id = $3::text
@@ -218,8 +287,8 @@ type TakeReportedAttemptParams struct {
 }
 
 type TakeReportedAttemptRow struct {
-	SubscriptionID uuid.UUID
-	CycleID        uuid.UUID
+	SubscriptionID *uuid.UUID
+	CycleID        *uuid.UUID
 	Outcome        string
 	ReportedAt     time.Time
 }

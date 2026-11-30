@@ -1800,6 +1800,7 @@ export type MetricsColumn = {
   kind: string
   unit?: string
   period?: MetricsResultRange
+  reported?: MetricsReported
 }
 
 export type MetricsDimension = {
@@ -1846,6 +1847,11 @@ export type MetricsRange = {
   to?: string
   last?: string
   next?: string
+}
+
+export type MetricsReported = {
+  renewals: number
+  all: number
 }
 
 export type MetricsResult = {

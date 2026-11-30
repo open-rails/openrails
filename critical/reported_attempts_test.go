@@ -13,26 +13,32 @@ import (
 )
 
 // reportedBook declares a weekly NMI member from m.start, paid through paid
-// (and ended at end, of unknown reason, when end is set), whose charges legacy
-// knew only by id, with the outcome and time it logged.
-func (c *claimWorld) reportedBook(m claimed, paid time.Time, end *time.Time, refs ...billing.DeclaredTransactionRef) billing.DeclaredBilling {
+// (and ended at end, of unknown reason, when end is set), with the attempts
+// legacy logged and the charges it knew by NMI id.
+func (c *claimWorld) reportedBook(m claimed, paid time.Time, end *time.Time, logged []billing.DeclaredReportedAttempt, refs ...billing.DeclaredTransactionRef) billing.DeclaredBilling {
 	sub := billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: m.schedule,
 		StartedAt: m.start, PaidThrough: &paid, AcceptedSchedule: c.weekly(m)}
 	if end != nil {
 		sub.End, sub.AcceptedSchedule = &billing.DeclaredEnd{At: *end, Reason: billing.EndUnknown}, nil
 	}
-	return billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-		Customers: []billing.DeclaredCustomer{{Customer: m.customer}}, Subscriptions: []billing.DeclaredSubscription{sub}, TransactionRefs: refs}
+	return billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+		Subscriptions: []billing.DeclaredSubscription{sub}, ReportedAttempts: logged, TransactionRefs: refs}
 }
 
-// legacyLog is a charge legacy logged: the NMI id, its outcome and when.
-func legacyLog(m claimed, id string, approved bool, at time.Time) billing.DeclaredTransactionRef {
+// renewal is a renewal attempt legacy logged against m's schedule, with NMI's
+// id when it kept one.
+func renewal(m claimed, key, id string, approved bool, at time.Time) billing.DeclaredReportedAttempt {
 	outcome := billing.AttemptDeclined
 	if approved {
 		outcome = billing.AttemptApproved
 	}
-	return billing.DeclaredTransactionRef{SourceID: "log-" + id, Customer: m.customer, TransactionID: id, RailSubscriptionID: m.schedule,
-		Reported: &billing.ReportedAttempt{Outcome: outcome, At: at}}
+	return billing.DeclaredReportedAttempt{SourceID: "log-" + key, Customer: m.customer, Kind: billing.ReportedRenewal, RailSubscriptionID: m.schedule,
+		TransactionID: id, Outcome: outcome, At: at}
+}
+
+// knownByID is a charge legacy knew by NMI id, read from NMI for its money.
+func knownByID(m claimed, id string) billing.DeclaredTransactionRef {
+	return billing.DeclaredTransactionRef{SourceID: "ref-" + id, Customer: m.customer, TransactionID: id, RailSubscriptionID: m.schedule}
 }
 
 // rebillsBy is each (evidence, outcome) pair's rebill count over [from, to).
@@ -78,11 +84,11 @@ func TestReportedAttempts(t *testing.T) {
 		m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
 		h := time.Hour
 		// Approved; recovered after a decline; lost after two; approved.
-		book := c.reportedBook(m, c.now.Add(3*claimDay), nil,
-			legacyLog(m, "7100001", true, due(m, 5).Add(h)),
-			legacyLog(m, "7100002", false, due(m, 6).Add(h)), legacyLog(m, "7100003", true, due(m, 6).Add(2*claimDay)),
-			legacyLog(m, "7100004", false, due(m, 7).Add(h)), legacyLog(m, "7100005", false, due(m, 7).Add(3*claimDay)),
-			legacyLog(m, "7100006", true, due(m, 8).Add(h)))
+		book := c.reportedBook(m, c.now.Add(3*claimDay), nil, []billing.DeclaredReportedAttempt{
+			renewal(m, "1", "7100001", true, due(m, 5).Add(h)),
+			renewal(m, "2", "7100002", false, due(m, 6).Add(h)), renewal(m, "3", "7100003", true, due(m, 6).Add(2*claimDay)),
+			renewal(m, "4", "7100004", false, due(m, 7).Add(h)), renewal(m, "5", "7100005", false, due(m, 7).Add(3*claimDay)),
+			renewal(m, "6", "7100006", true, due(m, 8).Add(h))})
 		res := c.importBook(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, billing.ReportedAttemptCounts{Placed: 6}, res.ReportedAttempts)
@@ -100,6 +106,18 @@ func TestReportedAttempts(t *testing.T) {
 		require.NotNil(t, forecast["expected_renewal_revenue"], "so the forecast is known")
 		require.EqualValues(t, 10_000_000, whole(t, forecast["renewals_due"]))
 		require.EqualValues(t, 7_500_000, whole(t, forecast["expected_renewal_revenue"]), "$10 × 1 × 3/4")
+		// The forecast says what it rests on: the console's "from legacy records".
+		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "expected_rebill_rate", "renewals_due"},
+			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})
+		require.NoError(t, err)
+		for _, col := range res2.Columns {
+			switch col.Name {
+			case "expected_renewal_revenue", "expected_rebill_rate":
+				require.Equal(t, &billing.MetricsReported{Renewals: 4, All: 4}, col.Reported, "%s rests on legacy's renewals", col.Name)
+			default:
+				require.Nil(t, col.Reported, col.Name)
+			}
+		}
 
 		// Outcomes only: no payment, attempt a PSP answered or ledger entry.
 		require.Zero(t, c.count(t, "payments", "true"))
@@ -121,8 +139,9 @@ func TestReportedAttempts(t *testing.T) {
 		// Legacy logged this one approved; NMI declined it.
 		declined := c.p.core.AddSale(nmimock.Sale{Vault: m.vault, OrderID: "legacy-" + m.vault, ScheduleID: m.schedule, Amount: "10.00",
 			Declined: "200", At: due(m, 6).Add(h)})
-		res := c.importBook(t, c.reportedBook(m, c.now.Add(3*claimDay), nil,
-			legacyLog(m, confirmed.TransactionID, true, due(m, 5).Add(h)), legacyLog(m, declined.TransactionID, true, due(m, 6).Add(h))))
+		res := c.importBook(t, c.reportedBook(m, c.now.Add(3*claimDay), nil, []billing.DeclaredReportedAttempt{
+			renewal(m, "1", confirmed.TransactionID, true, due(m, 5).Add(h)), renewal(m, "2", declined.TransactionID, true, due(m, 6).Add(h))},
+			knownByID(m, confirmed.TransactionID), knownByID(m, declined.TransactionID)))
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		from, to := c.now.Add(-90*claimDay), c.now
 		require.Equal(t, map[[2]string]int64{{"host_reported", "approved"}: 2}, c.rebillsBy(t, from, to))
@@ -138,6 +157,10 @@ func TestReportedAttempts(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.reported_attempt_corrected' AND subject_key = $2", "transaction:"+declined.TransactionID),
 			"a contradicted one is kept beside NMI's answer")
 		require.Equal(t, map[[2]string]int64{{"provider", "approved"}: 1, {"provider", "lost"}: 1}, c.rebillsBy(t, from, to), "NMI's record wins")
+		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_rebill_rate"},
+			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})
+		require.NoError(t, err)
+		require.Nil(t, res2.Columns[0].Reported, "once confirmed, nothing rests on legacy's word")
 	})
 
 	t.Run("OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records", func(t *testing.T) {
@@ -145,14 +168,67 @@ func TestReportedAttempts(t *testing.T) {
 		m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
 		h := time.Hour
 		end := due(m, 7)
-		res := c.importBook(t, c.reportedBook(m, end, &end,
-			legacyLog(m, "7200001", true, due(m, 5).Add(h)), legacyLog(m, "7200002", true, due(m, 6).Add(h)),
-			legacyLog(m, "7200003", false, end.Add(h)), legacyLog(m, "7200004", false, end.Add(3*claimDay))))
+		// Legacy kept no id for its own vault rebills.
+		res := c.importBook(t, c.reportedBook(m, end, &end, []billing.DeclaredReportedAttempt{
+			renewal(m, "1", "7200001", true, due(m, 5).Add(h)), renewal(m, "2", "7200002", true, due(m, 6).Add(h)),
+			renewal(m, "3", "", false, end.Add(h)), renewal(m, "4", "", false, end.Add(3*claimDay))}))
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, 4, res.ReportedAttempts.Placed)
 		require.Equal(t, 1, c.count(t, "subscriptions", "cancel_type = 'expired' AND cancel_feedback LIKE '%legacy records%'"),
 			"its last renewal failed twice and nothing collected it")
 		require.Equal(t, "expired", c.churnCause(t, m.customer), "its churn is involuntary")
 		require.Zero(t, c.count(t, "payments", "true"))
+	})
+
+	t.Run("OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
+		h := time.Hour
+		// Legacy kept NMI's id for approvals only; its vault rebill declines
+		// name the schedule or nothing, and a declined checkout came first.
+		unnamed := renewal(m, "6", "", false, due(m, 7).Add(3*claimDay))
+		unnamed.RailSubscriptionID = ""
+		checkout := billing.DeclaredReportedAttempt{SourceID: "log-checkout", Customer: m.customer, Kind: billing.ReportedCheckout,
+			Outcome: billing.AttemptDeclined, At: m.start.Add(-claimDay)}
+		res := c.importBook(t, c.reportedBook(m, c.now.Add(3*claimDay), nil, []billing.DeclaredReportedAttempt{
+			checkout,
+			renewal(m, "1", "7300001", true, due(m, 5).Add(h)),
+			renewal(m, "2", "", false, due(m, 6).Add(h)), renewal(m, "3", "7300003", true, due(m, 6).Add(2*claimDay)),
+			renewal(m, "4", "", false, due(m, 7).Add(h)), unnamed,
+			renewal(m, "7", "7300007", true, due(m, 8).Add(h))}))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 6, Checkouts: 1}, res.ReportedAttempts)
+		from, to := c.now.Add(-90*claimDay), c.now
+		require.Equal(t, map[[2]string]int64{{"host_reported", "approved"}: 2, {"host_reported", "recovered"}: 1, {"host_reported", "lost"}: 1},
+			c.rebillsBy(t, from, to), "the declines legacy kept no id for decide their renewals")
+		rates := c.metricCells(t, &billing.MetricsRange{From: from.Format(time.RFC3339), To: to.Format(time.RFC3339)}, "rebill_rate", "dunning_recovery_rate")
+		require.InDelta(t, 0.75, fraction(t, rates["rebill_rate"]), 1e-12, "not the 100% the approvals alone would give")
+		require.InDelta(t, 0.5, fraction(t, rates["dunning_recovery_rate"]), 1e-12)
+		require.Equal(t, 1, c.count(t, "reported_attempts", "kind = 'checkout' AND cycle_id IS NULL"), "the declined checkout is kept, on no renewal")
+		require.Zero(t, c.count(t, "payments", "true"))
+	})
+
+	t.Run("OR-J57-S05/a-provider-read-of-a-renewal-replaces-the-id-less-attempts-legacy-logged-on-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		paid := c.now.Add(-2 * claimDay)
+		m := c.schedule(t, paid.Add(-63*claimDay), paid.Add(7*claimDay))
+		// NMI collected the renewal due at paid; legacy logged its own retry
+		// as declined, keeping no id.
+		c.p.core.AddScheduleSale(m.schedule, paid.Add(-7*claimDay))
+		renewed := c.p.core.AddScheduleSale(m.schedule, paid.Add(time.Hour))
+		res := c.importBook(t, c.reportedBook(m, paid, nil, []billing.DeclaredReportedAttempt{
+			renewal(m, "1", "", false, paid.Add(30*time.Minute)), renewal(m, "2", "", false, paid.Add(claimDay))}))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, 2, res.ReportedAttempts.Placed)
+		from, to := paid.Add(-claimDay), c.now.Add(claimDay)
+		require.Equal(t, map[[2]string]int64{{"host_reported", "open"}: 1}, c.rebillsBy(t, from, to), "legacy's declines, still in dunning")
+
+		fleet := quietFleet(t, c.a.world)
+		catchUpsSettled(t, fleet)
+		require.Eventually(t, func() bool {
+			return c.count(t, "payment_attempts", "transaction_id = $2 AND cycle_id IS NOT NULL", renewed.TransactionID) == 1
+		}, 30*time.Second, 50*time.Millisecond, "NMI's read records its charge on the renewal")
+		require.Zero(t, c.count(t, "reported_attempts", "true"), "and replaces what legacy logged of it without an id")
+		require.Equal(t, map[[2]string]int64{{"provider", "approved"}: 1}, c.rebillsBy(t, from, to), "the provider's record of the cycle wins")
 	})
 }

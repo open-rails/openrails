@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"context"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -16,7 +18,8 @@ import (
 // attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
 // provider-owned one. The first charge at or after the paid period's end is
 // that cycle's rebill, later ones its retries. OpenRails' own retries share
-// these transaction ids and are recorded when they complete.
+// these transaction ids and are recorded when they complete. The cycles it
+// records on drop what a host reported of them without NMI's id.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := attempts.OwnerOf(sub.CollectionPolicy)
 	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(*sub.CurrentPeriodStartsAt) {
@@ -33,6 +36,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	}
 	sort.SliceStable(charges, func(i, j int) bool { return charges[i].OccurredAt.Before(charges[j].OccurredAt) })
 	via := attempts.ObservedFrom(ctx, "pull")
+	var read []time.Time
 	for _, t := range charges {
 		currency := money.NormalizeCurrency(t.Currency)
 		if currency == "" && sub.Price != nil {
@@ -63,9 +67,18 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if err := attempts.Record(ctx, q, a); err != nil {
 			return err
 		}
+		if !slices.Contains(read, due) {
+			read = append(read, due)
+		}
 		if t.Success {
 			due = due.Add(period)
 		}
 	}
-	return nil
+	if len(read) == 0 {
+		return nil
+	}
+	// The provider's record of these cycles replaces what a host reported of
+	// them without NMI's id.
+	_, err := q.SupersedeReportedOnCycles(ctx, gen.SupersedeReportedOnCyclesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAts: read})
+	return err
 }

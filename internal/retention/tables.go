@@ -90,7 +90,7 @@ var Tables = map[string]Table{
 	"host_outbox":                       {Rows, "rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers."},
 	"payment_attempts":                  {Rows, "rows are deleted 25 months (761 days) after attempted_at."},
 	"rebill_cycles":                     {Rows, "rows are deleted 25 months (761 days) after due_at, once their attempts are gone."},
-	"reported_attempts":                 {Rows, "rows are deleted with their rebill cycle, 25 months (761 days) after its due_at."},
+	"reported_attempts":                 {Rows, "renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at."},
 	"idempotency_keys":                  {Rows, "rows are deleted at expires_at."},
 	"customer_destructive_reservations": {Rows, "rows are deleted 24 hours after reserved_at."},
 	"network_activity_daily":            {Class: State},

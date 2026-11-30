@@ -2144,16 +2144,19 @@ type BillingReconciliationState struct {
 	UpdatedAt       time.Time
 }
 
-// A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, placed on the rebill cycle it tried to collect. The rebill measures count it (evidence host_reported); it never records a payment, a ledger entry or revenue, and decides no dunning, retry or cancel. The provider's record of the transaction id confirms or corrects it: its attempt is recorded and this row is deleted. Retention: rows are deleted with their rebill cycle, 25 months (761 days) after its due_at.
+// A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.
 type BillingReportedAttempt struct {
-	ID             uuid.UUID
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	Rail           string
-	TransactionID  string
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Rail       string
+	// The source's own record of the attempt (a declared transaction's is transaction:<id>).
+	SourceID       string
+	Kind           string
+	TransactionID  *string
 	CustomerID     uuid.UUID
-	SubscriptionID uuid.UUID
-	CycleID        uuid.UUID
+	SubscriptionID *uuid.UUID
+	CycleID        *uuid.UUID
 	Outcome        string
 	// When the source recorded the attempt.
 	ReportedAt time.Time

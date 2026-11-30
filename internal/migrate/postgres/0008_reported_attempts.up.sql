@@ -1,30 +1,36 @@
--- A charge attempt a host book reported, outcome and time only: it counts in
--- the renewal outcome measures until its provider's record confirms or
--- corrects it, and never records money.
+-- A charge attempt a host book reported, outcome and time only: a renewal's
+-- counts in the renewal outcome measures until its provider's record replaces
+-- it, a checkout's is kept; neither records money.
 CREATE TABLE billing.reported_attempts (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     psp_id uuid NOT NULL,
     rail text NOT NULL,
-    transaction_id text NOT NULL CHECK (transaction_id <> ''),
+    source_id text NOT NULL CHECK (source_id <> ''),
+    kind text NOT NULL CHECK (kind IN ('renewal', 'checkout')),
+    transaction_id text CHECK (transaction_id <> ''),
     customer_id uuid NOT NULL,
-    subscription_id uuid NOT NULL,
-    cycle_id uuid NOT NULL,
+    subscription_id uuid,
+    cycle_id uuid,
     outcome text NOT NULL CHECK (outcome IN ('approved', 'declined')),
     reported_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
+    CONSTRAINT reported_attempts_placed_check CHECK ((kind = 'renewal') = (subscription_id IS NOT NULL AND cycle_id IS NOT NULL)),
     CONSTRAINT reported_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT reported_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT reported_attempts_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT reported_attempts_cycle_id_fkey FOREIGN KEY (merchant_id, cycle_id) REFERENCES billing.rebill_cycles (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.reported_attempts IS 'A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, placed on the rebill cycle it tried to collect. The rebill measures count it (evidence host_reported); it never records a payment, a ledger entry or revenue, and decides no dunning, retry or cancel. The provider''s record of the transaction id confirms or corrects it: its attempt is recorded and this row is deleted. Retention: rows are deleted with their rebill cycle, 25 months (761 days) after its due_at.';
+COMMENT ON TABLE billing.reported_attempts IS 'A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI''s id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider''s record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.';
+COMMENT ON COLUMN billing.reported_attempts.source_id IS 'The source''s own record of the attempt (a declared transaction''s is transaction:<id>).';
 COMMENT ON COLUMN billing.reported_attempts.reported_at IS 'When the source recorded the attempt.';
 
+CREATE UNIQUE INDEX reported_attempts_psp_id_source_id_key ON billing.reported_attempts (merchant_id, psp_id, source_id);
 CREATE UNIQUE INDEX reported_attempts_psp_id_transaction_id_key ON billing.reported_attempts (merchant_id, psp_id, transaction_id);
-CREATE INDEX reported_attempts_cycle_id_idx ON billing.reported_attempts (merchant_id, cycle_id);
+CREATE INDEX reported_attempts_cycle_id_idx ON billing.reported_attempts (merchant_id, cycle_id) WHERE cycle_id IS NOT NULL;
 CREATE INDEX reported_attempts_subscription_id_idx ON billing.reported_attempts (merchant_id, subscription_id);
+CREATE INDEX reported_attempts_checkout_reported_at_idx ON billing.reported_attempts (merchant_id, reported_at) WHERE kind = 'checkout';
 
 COMMENT ON TABLE billing.rebill_cycles IS 'One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.';
 

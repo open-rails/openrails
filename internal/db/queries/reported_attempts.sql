@@ -11,13 +11,16 @@ ON CONFLICT (merchant_id, subscription_id, due_at) DO UPDATE SET due_at = EXCLUD
 RETURNING subscription_id, due_at, id;
 
 -- name: InsertReportedAttempts :execrows
--- A book's reported attempts, each on its cycle; one already reported is kept.
-INSERT INTO billing.reported_attempts (merchant_id, psp_id, rail, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
-SELECT sqlc.arg(merchant_id)::uuid, k.psp_id, k.rail, k.transaction_id, k.customer_id, k.subscription_id, k.cycle_id, k.outcome, k.reported_at
-FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(transaction_ids)::text[], sqlc.arg(customer_ids)::uuid[],
-            sqlc.arg(subscription_ids)::uuid[], sqlc.arg(cycle_ids)::uuid[], sqlc.arg(outcomes)::text[], sqlc.arg(reported_ats)::timestamptz[])
-     AS k(psp_id, rail, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
-ON CONFLICT (merchant_id, psp_id, transaction_id) DO NOTHING;
+-- A book's reported attempts: a renewal on its cycle, a checkout on none (a
+-- nil id, an empty transaction id, is none). One already reported is kept.
+INSERT INTO billing.reported_attempts (merchant_id, psp_id, rail, source_id, kind, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
+SELECT sqlc.arg(merchant_id)::uuid, k.psp_id, k.rail, k.source_id, k.kind, NULLIF(k.transaction_id, ''), k.customer_id,
+       NULLIF(k.subscription_id, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF(k.cycle_id, '00000000-0000-0000-0000-000000000000'::uuid), k.outcome, k.reported_at
+FROM unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[], sqlc.arg(source_ids)::text[], sqlc.arg(kinds)::text[], sqlc.arg(transaction_ids)::text[],
+            sqlc.arg(customer_ids)::uuid[], sqlc.arg(subscription_ids)::uuid[], sqlc.arg(cycle_ids)::uuid[], sqlc.arg(outcomes)::text[],
+            sqlc.arg(reported_ats)::timestamptz[])
+     AS k(psp_id, rail, source_id, kind, transaction_id, customer_id, subscription_id, cycle_id, outcome, reported_at)
+ON CONFLICT DO NOTHING;
 
 -- name: ListProviderAttemptsByTransaction :many
 -- The attempts a PSP answered under the named transaction ids.
@@ -28,8 +31,8 @@ JOIN unnest(sqlc.arg(psp_ids)::uuid[], sqlc.arg(transaction_ids)::text[]) AS k(p
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: ListCustomersPSPSubscriptions :many
--- The named customers' subscriptions on one PSP's rail.
-SELECT s.id, s.customer_id
+-- The named customers' subscriptions on one PSP's rail, with their lives.
+SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.start_known, s.ended_at, s.end_known
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.rail = sqlc.arg(rail)::text
   AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND s.deleted_at IS NULL;
@@ -42,7 +45,7 @@ RETURNING subscription_id, cycle_id, outcome, reported_at;
 
 -- name: GetReportedAttemptCycle :one
 -- A reported attempt's cycle, and whether an earlier attempt on it makes it a retry.
-SELECT r.subscription_id, r.outcome, r.reported_at, c.due_at, c.quantity,
+SELECT c.subscription_id, r.outcome, r.reported_at, c.due_at, c.quantity,
        (EXISTS (SELECT 1 FROM billing.payment_attempts a
                  WHERE a.merchant_id = r.merchant_id AND a.cycle_id = r.cycle_id AND a.attempted_at < r.reported_at)
         OR EXISTS (SELECT 1 FROM billing.reported_attempts o
@@ -50,6 +53,25 @@ SELECT r.subscription_id, r.outcome, r.reported_at, c.due_at, c.quantity,
 FROM billing.reported_attempts r
 JOIN billing.rebill_cycles c ON c.merchant_id = r.merchant_id AND c.id = r.cycle_id
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.transaction_id = sqlc.arg(transaction_id)::text;
+
+-- name: SupersedeReportedOnCycles :execrows
+-- A provider read of a subscription's cycles replaces what a host reported
+-- without NMI's id on them.
+DELETE FROM billing.reported_attempts r
+USING billing.rebill_cycles c
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND c.merchant_id = r.merchant_id AND c.id = r.cycle_id
+  AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.due_at = ANY(sqlc.arg(due_ats)::timestamptz[])
+  AND r.transaction_id IS NULL;
+
+-- name: DeleteReportedCheckoutsBefore :execrows
+-- Checkout attempts a host reported, past retention, batched.
+DELETE FROM billing.reported_attempts
+WHERE id IN (
+    SELECT r.id FROM billing.reported_attempts r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'checkout'
+      AND r.reported_at < sqlc.arg(cutoff)::timestamptz
+    LIMIT sqlc.arg(row_limit)::int
+);
 
 -- name: DeleteUnattemptedRebillCycle :exec
 -- A cycle only a reported attempt held, once its provider placed it elsewhere.

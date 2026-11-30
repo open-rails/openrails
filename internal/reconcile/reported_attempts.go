@@ -65,30 +65,34 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	if len(charges) == 0 {
 		return res, nil
 	}
-	// A charge the book reports twice (a declared charge and its ref) counts once.
+	// A charge the book reports twice (a declared charge and a reported
+	// attempt) counts once.
 	seen := map[string]bool{}
 	charges = slices.DeleteFunc(slices.Clone(charges), func(c ReportedCharge) bool {
-		key := c.PSPID.String() + "\x1f" + c.TransactionID
-		dup := seen[key]
-		seen[key] = true
+		keys := []string{c.PSPID.String() + "\x1fs" + c.SourceID}
+		if c.TransactionID != "" {
+			keys = append(keys, c.PSPID.String()+"\x1ft"+c.TransactionID)
+		}
+		dup := false
+		for _, k := range keys {
+			dup = dup || seen[k]
+			seen[k] = true
+		}
 		return dup
 	})
 	q := d.Gen(ctx)
-	if err := attachToOnlySubscription(ctx, q, merchant, charges); err != nil {
+	if err := attachReported(ctx, q, merchant, charges); err != nil {
 		return res, err
 	}
 	answered, err := providerAnswers(ctx, q, merchant, charges)
 	if err != nil {
 		return res, err
 	}
+	in := gen.InsertReportedAttemptsParams{MerchantID: merchant}
 	bySub := map[uuid.UUID][]ReportedCharge{}
 	for _, c := range charges {
-		if c.SubscriptionID == nil {
-			res.Unplaced++
-			continue
-		}
-		if a, ok := answered[c.PSPID.String()+"\x1f"+c.TransactionID]; ok {
-			r := attempts.Reported{Approved: c.Approved, At: c.At, SubscriptionID: *c.SubscriptionID}
+		if a, ok := answered[c.PSPID.String()+"\x1f"+c.TransactionID]; ok && c.TransactionID != "" {
+			r := attempts.Reported{Approved: c.Approved, At: c.At, SubscriptionID: c.SubscriptionID}
 			if why := attempts.Contradiction(r, a); why != "" {
 				if err := attempts.RecordContradiction(ctx, q, merchant, c.PSPID, c.TransactionID, r, a, why); err != nil {
 					return res, err
@@ -99,7 +103,15 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 			}
 			continue
 		}
-		bySub[*c.SubscriptionID] = append(bySub[*c.SubscriptionID], c)
+		switch {
+		case c.Checkout:
+			appendReported(&in, c, string(models.RailNMI), "checkout", uuid.Nil, uuid.Nil)
+			res.Checkouts++
+		case c.SubscriptionID == nil:
+			res.Unplaced++
+		default:
+			bySub[*c.SubscriptionID] = append(bySub[*c.SubscriptionID], c)
+		}
 	}
 	ids := make([]uuid.UUID, 0, len(bySub))
 	for id := range bySub {
@@ -184,31 +196,21 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	for _, list := range bySub {
 		res.Unplaced += len(list)
 	}
-	if len(placed) == 0 {
-		return res, nil
-	}
-	rows, err := q.UpsertReportedCycles(ctx, cycles)
-	if err != nil {
-		return res, fmt.Errorf("reported charges: record cycles: %w", err)
-	}
-	cycleIDs := make(map[string]uuid.UUID, len(rows))
-	for _, r := range rows {
-		cycleIDs[r.SubscriptionID.String()+"\x1f"+r.DueAt.UTC().Format(time.RFC3339Nano)] = r.ID
-	}
-	in := gen.InsertReportedAttemptsParams{MerchantID: merchant}
-	for _, p := range placed {
-		outcome := string(billing.AttemptDeclined)
-		if p.charge.Approved {
-			outcome = string(billing.AttemptApproved)
+	cycleIDs := map[string]uuid.UUID{}
+	if len(placed) > 0 {
+		rows, err := q.UpsertReportedCycles(ctx, cycles)
+		if err != nil {
+			return res, fmt.Errorf("reported charges: record cycles: %w", err)
 		}
-		in.PspIds = append(in.PspIds, p.sub.PspID)
-		in.Rails = append(in.Rails, string(p.sub.Rail))
-		in.TransactionIds = append(in.TransactionIds, p.charge.TransactionID)
-		in.CustomerIds = append(in.CustomerIds, p.sub.CustomerID)
-		in.SubscriptionIds = append(in.SubscriptionIds, p.sub.ID)
-		in.CycleIds = append(in.CycleIds, cycleIDs[p.sub.ID.String()+"\x1f"+p.due.UTC().Format(time.RFC3339Nano)])
-		in.Outcomes = append(in.Outcomes, outcome)
-		in.ReportedAts = append(in.ReportedAts, p.charge.At.UTC())
+		for _, r := range rows {
+			cycleIDs[r.SubscriptionID.String()+"\x1f"+r.DueAt.UTC().Format(time.RFC3339Nano)] = r.ID
+		}
+	}
+	for _, p := range placed {
+		appendReported(&in, p.charge, string(p.sub.Rail), "renewal", p.sub.ID, cycleIDs[p.sub.ID.String()+"\x1f"+p.due.UTC().Format(time.RFC3339Nano)])
+	}
+	if len(in.SourceIds) == 0 {
+		return res, nil
 	}
 	if _, err := q.InsertReportedAttempts(ctx, in); err != nil {
 		return res, fmt.Errorf("reported charges: record attempts: %w", err)
@@ -257,13 +259,33 @@ func reportedFailedEnd(ctx context.Context, d *db.DB, sub *models.Subscription, 
 	return err
 }
 
-// attachToOnlySubscription attaches each charge its book left unattached to
-// its customer's one subscription on the PSP's rail; a customer with none or
-// several keeps it unplaced.
-func attachToOnlySubscription(ctx context.Context, q *gen.Queries, merchant uuid.UUID, charges []ReportedCharge) error {
+// appendReported adds one attempt to the insert: a renewal on its cycle, a
+// checkout on none.
+func appendReported(in *gen.InsertReportedAttemptsParams, c ReportedCharge, rail, kind string, sub, cycle uuid.UUID) {
+	outcome := string(billing.AttemptDeclined)
+	if c.Approved {
+		outcome = string(billing.AttemptApproved)
+	}
+	in.PspIds = append(in.PspIds, c.PSPID)
+	in.Rails = append(in.Rails, rail)
+	in.SourceIds = append(in.SourceIds, c.SourceID)
+	in.Kinds = append(in.Kinds, kind)
+	in.TransactionIds = append(in.TransactionIds, c.TransactionID)
+	in.CustomerIds = append(in.CustomerIds, c.CustomerID)
+	in.SubscriptionIds = append(in.SubscriptionIds, sub)
+	in.CycleIds = append(in.CycleIds, cycle)
+	in.Outcomes = append(in.Outcomes, outcome)
+	in.ReportedAts = append(in.ReportedAts, c.At.UTC())
+}
+
+// attachReported attaches each renewal its book did not attach: to the
+// customer's subscription on the PSP with the schedule it names, else to the
+// customer's one subscription there whose life spans it. Anything else stays
+// unplaced.
+func attachReported(ctx context.Context, q *gen.Queries, merchant uuid.UUID, charges []ReportedCharge) error {
 	customers := map[uuid.UUID][]uuid.UUID{}
 	for _, c := range charges {
-		if c.SubscriptionID == nil && !slices.Contains(customers[c.PSPID], c.CustomerID) {
+		if c.SubscriptionID == nil && !c.Checkout && !slices.Contains(customers[c.PSPID], c.CustomerID) {
 			customers[c.PSPID] = append(customers[c.PSPID], c.CustomerID)
 		}
 	}
@@ -272,16 +294,27 @@ func attachToOnlySubscription(ctx context.Context, q *gen.Queries, merchant uuid
 		if err != nil {
 			return fmt.Errorf("reported charges: the customers' subscriptions: %w", err)
 		}
-		only := map[uuid.UUID]*uuid.UUID{}
-		seen := map[uuid.UUID]int{}
-		for _, r := range rows {
-			seen[r.CustomerID]++
-			only[r.CustomerID] = &r.ID
-		}
 		for i := range charges {
 			c := &charges[i]
-			if c.SubscriptionID == nil && c.PSPID == psp && seen[c.CustomerID] == 1 {
-				c.SubscriptionID = only[c.CustomerID]
+			if c.SubscriptionID != nil || c.Checkout || c.PSPID != psp {
+				continue
+			}
+			var match *uuid.UUID
+			n := 0
+			for _, r := range rows {
+				if r.CustomerID != c.CustomerID {
+					continue
+				}
+				named := c.RailSubscriptionID != "" && r.RailSubscriptionID != nil && *r.RailSubscriptionID == c.RailSubscriptionID
+				spans := c.RailSubscriptionID == "" && (!r.StartKnown || !c.At.Before(r.StartedAt.Add(-renewalAlignmentSlack))) &&
+					(r.EndedAt == nil || !r.EndKnown || !c.At.After(r.EndedAt.Add(reportedWindow+renewalAlignmentSlack)))
+				if named || spans {
+					id := r.ID
+					match, n = &id, n+1
+				}
+			}
+			if n == 1 {
+				c.SubscriptionID = match
 			}
 		}
 	}
@@ -293,6 +326,9 @@ func attachToOnlySubscription(ctx context.Context, q *gen.Queries, merchant uuid
 func providerAnswers(ctx context.Context, q *gen.Queries, merchant uuid.UUID, charges []ReportedCharge) (map[string]attempts.Answered, error) {
 	in := gen.ListProviderAttemptsByTransactionParams{MerchantID: merchant}
 	for _, c := range charges {
+		if c.TransactionID == "" {
+			continue
+		}
 		in.PspIds = append(in.PspIds, c.PSPID)
 		in.TransactionIds = append(in.TransactionIds, c.TransactionID)
 	}
@@ -334,15 +370,17 @@ func confirmReported(ctx context.Context, database *db.DB, r gen.BillingProvider
 		if err != nil {
 			return err
 		}
-		if err := q.DeleteUnattemptedRebillCycle(ctx, gen.DeleteUnattemptedRebillCycleParams{MerchantID: r.MerchantID, ID: taken.CycleID}); err != nil {
-			return err
+		if taken.CycleID != nil {
+			if err := q.DeleteUnattemptedRebillCycle(ctx, gen.DeleteUnattemptedRebillCycleParams{MerchantID: r.MerchantID, ID: *taken.CycleID}); err != nil {
+				return err
+			}
 		}
 		outcome := string(billing.AttemptDeclined)
 		if approved {
 			outcome = string(billing.AttemptApproved)
 		}
 		return attempts.RecordContradiction(ctx, q, r.MerchantID, r.PspID, r.TransactionID,
-			attempts.Reported{Approved: rep.Outcome == string(billing.AttemptApproved), At: rep.ReportedAt, SubscriptionID: rep.SubscriptionID},
+			attempts.Reported{Approved: rep.Outcome == string(billing.AttemptApproved), At: rep.ReportedAt, SubscriptionID: &rep.SubscriptionID},
 			attempts.Answered{Outcome: outcome, At: sale.OccurredAt}, "the provider's record ties it to schedule "+schedule)
 	}
 	owner := attempts.OwnerOf(sub.CollectionPolicy)

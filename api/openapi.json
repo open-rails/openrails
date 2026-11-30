@@ -23743,6 +23743,9 @@
           },
           "period": {
             "$ref": "#/components/schemas/MetricsResultRange"
+          },
+          "reported": {
+            "$ref": "#/components/schemas/MetricsReported"
           }
         },
         "required": [
@@ -23908,6 +23911,21 @@
             "type": "string"
           }
         }
+      },
+      "MetricsReported": {
+        "type": "object",
+        "properties": {
+          "renewals": {
+            "type": "integer"
+          },
+          "all": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "renewals",
+          "all"
+        ]
       },
       "MetricsResult": {
         "type": "object",
