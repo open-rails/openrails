@@ -3329,6 +3329,12 @@
     ],
     "OR-J56-S06": [
       "TestCCBillRecovery/OR-J56-S06/a-ccbill-refreshs-rebill-names-the-price-of-a-subscription-waiting-for-it"
+    ],
+    "OR-J56-S07": [
+      "TestCCBillRecovery/OR-J56-S07/a-ccbill-cancel-callback-is-the-members-only-where-ccbill-dates-it-inside-the-paid-period"
+    ],
+    "OR-J56-S08": [
+      "TestCCBillRecovery/OR-J56-S08/a-ccbill-refresh-reads-a-cancel-as-the-members-only-where-ccbill-dates-it-before-the-expiry"
     ]
   }
 }

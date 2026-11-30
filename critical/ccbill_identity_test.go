@@ -419,7 +419,7 @@ func TestCCBillIdentity(t *testing.T) {
 		ended := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "the pull lands the cancel")
 		require.NotNil(t, ended.CancelType)
-		require.Equal(t, "user", *ended.CancelType, "a CCBill cancellation is its member's")
+		require.Equal(t, "unknown", *ended.CancelType, "a cancel CCBill dates after the paid time ran out may be its failed rebill's: no member's")
 		decided, err := ccbill.ParseDate(canceled.UTC().Format(time.DateOnly))
 		require.NoError(t, err)
 		require.NotNil(t, ended.CanceledAt)
@@ -448,13 +448,13 @@ func TestCCBillIdentity(t *testing.T) {
 		land := importLegacyCCBill(t, a.alpha, now)
 		land(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
 		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))
-		cancel := func(sub string) {
+		cancel := func(sub string, at time.Time) {
 			t.Helper()
-			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": sub, "reason": "user", "source": "webAdmin"})
+			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": sub, "reason": "user", "source": "webAdmin", "timestamp": at.Format(time.DateTime)})
 			require.Equal(t, http.StatusOK, status, body)
 		}
 		// Inside its paid period, a reactivation resumes it.
-		cancel("0223344556677889900")
+		cancel("0223344556677889900", now)
 		canceled := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
 		require.Equal(t, "user", *canceled.CancelType, "a CCBill cancellation is its member's")
@@ -462,9 +462,11 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "the reactivation resumes it")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
-		// Past it, the member's cancel stands: CCBill's late rebill is
-		// recorded, its refund proposed, and nothing restored.
-		cancel("0334455667788990011")
+		// CCBill dates the member's cancel a day before the paid time ran
+		// out, its callback arriving after: past it, the member's cancel
+		// stands, CCBill's late rebill recorded, its refund proposed, and
+		// nothing restored.
+		cancel("0334455667788990011", due.Add(-24*time.Hour))
 		lapsed := onlySubscription(t, a.alpha, carol)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), lapsed.Status)
 		require.Equal(t, "user", *lapsed.CancelType)

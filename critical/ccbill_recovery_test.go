@@ -491,4 +491,95 @@ func TestCCBillRecovery(t *testing.T) {
 			" AND evidence->'record'->>'source' = 'ccbill_datalink_rebill' AND evidence->'record'->>'transaction_id' = $3", "subscription:"+sub.id.String(), rebill))
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
+
+	t.Run("OR-J56-S07/a-ccbill-cancel-callback-is-the-members-only-where-ccbill-dates-it-inside-the-paid-period", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid, lapsed := now.Add(5*ccbillDay), now.Add(-time.Hour)
+		inside, after, failed, expired := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		land := importLegacyCCBill(t, a.alpha, now)
+		land(legacyCCBillMember(inside, price, "223344556600000701", "0812233445500000701", paid))
+		land(legacyCCBillMember(after, price, "223344556600000702", "0812233445500000702", lapsed))
+		land(legacyCCBillMember(failed, price, "223344556600000703", "0812233445500000703", paid))
+		land(legacyCCBillMember(expired, price, "223344556600000704", "0812233445500000704", lapsed))
+		notice := func(event, ref string, fields map[string]any) {
+			t.Helper()
+			fields["subscriptionId"] = ref
+			status, body := ccbillNotice(t, a, event, fields)
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		kind := func(customer billing.CustomerID) string {
+			t.Helper()
+			sub := onlySubscription(t, a.alpha, customer)
+			require.Equal(t, billing.SubscriptionCanceled, sub.Status)
+			require.NotNil(t, sub.CancelType)
+			return *sub.CancelType
+		}
+		// CCBill names no member's reason: only its dates say whose a cancel was.
+		notice("Cancellation", "0223344556600000701", map[string]any{"reason": "user", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
+		notice("Cancellation", "0223344556600000702", map[string]any{"reason": "user", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
+		notice("Cancellation", "0223344556600000703", map[string]any{"reason": "Failed Rebill", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
+		notice("Expiration", "0223344556600000704", map[string]any{"timestamp": now.Format(time.DateTime)})
+		require.Equal(t, "user", kind(inside), "CCBill dates it before the paid time ran out: no rebill was due")
+		require.True(t, entitledTo(t, a.alpha, inside, "ccbill:member"), "the member keeps the paid period")
+		require.Equal(t, "unknown", kind(after), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
+		require.Equal(t, "expired", kind(failed), "CCBill states a failed rebill")
+		require.False(t, entitledTo(t, a.alpha, failed, "ccbill:member"))
+		require.Equal(t, "unknown", kind(expired), "an expiry names no cause")
+
+		// An end of unknown reason is no member's: CCBill's rebill restores it.
+		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0223344556600000702", "transactionId": "0912233445500000702",
+			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": lapsed.Add(720 * time.Hour).Format(time.DateOnly),
+			"cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, after).Status)
+		require.True(t, entitledTo(t, a.alpha, after, "ccbill:member"))
+	})
+
+	t.Run("OR-J56-S08/a-ccbill-refresh-reads-a-cancel-as-the-members-only-where-ccbill-dates-it-before-the-expiry", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		w := newWorld(t, func(w *world) {
+			declareCCBillAccount(w, account, dataLink.URL())
+			w.posture = "full"
+		})
+		armWorldDestructive(t, w, true)
+		dataLink.SetClock(w.clock.Now)
+		price := ccbillMemberPrice(t, w.alpha)
+		now := w.clock.Now().UTC().Truncate(time.Second)
+		lapsed, paid := now.Add(-3*time.Hour), now.Add(10*ccbillDay)
+		late, gone, member := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		land := importLegacyCCBill(t, w.alpha, now)
+		land(legacyCCBillMember(late, price, "0223344556600000801", "0812233445500000801", lapsed))
+		land(legacyCCBillMember(gone, price, "0223344556600000802", "0812233445500000802", lapsed))
+		land(legacyCCBillMember(member, price, "0223344556600000803", "0812233445500000803", paid))
+		// None of their webhooks came. CCBill's rows: a cancel after the paid
+		// time ran out, an expiry with no cancel, and a cancel inside it.
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-time.Hour), Expires: lapsed})
+		dataLink.AddExpiry(ccbillmock.Expiry{SubscriptionID: "0223344556600000802", Expires: lapsed})
+		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
+		dataLink.AddMember(ccbillmock.Member{SubscriptionID: "0223344556600000803", Username: "member803", Email: "member803@critical.invalid", Signup: paid.Add(-720 * time.Hour), Expiry: &paid})
+		psp, _, run := liveCCBillRefresh(t, w)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+			return database.Gen(ctx).UpsertPSPRefreshWatermark(ctx, gen.UpsertPSPRefreshWatermarkParams{MerchantID: w.alpha.MerchantID().UUID(), PspID: psp, WatermarkAt: now.Add(-30 * time.Hour)})
+		}))
+
+		require.Positive(t, drainPaced(t, w, run))
+		kind := func(customer billing.CustomerID) string {
+			t.Helper()
+			sub := onlySubscription(t, w.alpha, customer)
+			require.Equal(t, billing.SubscriptionCanceled, sub.Status, "the pull lands the end")
+			require.NotNil(t, sub.CancelType)
+			return *sub.CancelType
+		}
+		require.Equal(t, "unknown", kind(late), "a cancel CCBill dates after the paid time ran out names no member")
+		require.Equal(t, "unknown", kind(gone), "an expiry with no cancel names no failed payment")
+		require.Equal(t, "user", kind(member), "a cancel CCBill dates before the expiry is the member's")
+		require.True(t, entitledTo(t, w.alpha, member, "ccbill:member"), "the member keeps the time paid for")
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+	})
 }
