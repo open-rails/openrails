@@ -417,6 +417,45 @@ func TestImportBook(t *testing.T) {
 		require.Equal(t, paid, c.count(t, "payments", "true"), "the book records no money")
 		require.Zero(t, c.count(t, "provider_intents", "true"))
 	})
+
+	t.Run("OR-J61-S07/a-customer-is-created-when-the-book-says-never-after-its-first-record", func(t *testing.T) {
+		c := newClaimWorld(t)
+		created := func(customer billing.CustomerID) time.Time {
+			var at time.Time
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT created_at FROM "+pgx.Identifier{c.a.schema, "customers"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				c.a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&at))
+			return at.UTC()
+		}
+		signup := c.now.Add(-400 * claimDay).Truncate(time.Second)
+		ann := billing.CustomerID(uuid.New())
+		dated := func(customer billing.CustomerID, at time.Time) billing.DeclaredBilling {
+			return billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: customer, CreatedAt: &at}}}
+		}
+		c.post(t, dated(ann, signup))
+		require.True(t, signup.Equal(created(ann)), "the customer is created when the source says, not at the import")
+		customer, err := c.a.alpha.GetCustomer(t.Context(), ann)
+		require.NoError(t, err)
+		require.True(t, signup.Equal(customer.CreatedAt.UTC()), "and shows so")
+		c.post(t, dated(ann, signup.Add(10*claimDay)))
+		require.True(t, signup.Equal(created(ann)), "a later date never moves it later")
+		c.post(t, dated(ann, signup.Add(-5*claimDay)))
+		require.True(t, signup.Add(-5*claimDay).Equal(created(ann)), "an earlier one moves it earlier")
+
+		// A member whose provider recorded a payment before the date the
+		// source gives is created no later than that payment.
+		m := c.schedule(t, c.now.Add(-50*claimDay), c.now.Add(2*claimDay))
+		sale := c.p.core.AddScheduleSale(m.schedule, m.start)
+		c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-bob", nil)}})
+		c.readAll(t, m)
+		var paid time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT purchased_at FROM "+pgx.Identifier{c.a.schema, "payments"}.Sanitize()+" WHERE merchant_id = $1 AND transaction_id = $2",
+			c.a.alpha.MerchantID().UUID(), sale.TransactionID).Scan(&paid))
+		c.post(t, dated(m.customer, c.now.Add(-10*claimDay)))
+		require.False(t, created(m.customer).After(paid.UTC()), "never after its first payment")
+		s := c.stored(t, m)
+		require.NotNil(t, s.Started)
+		require.False(t, created(m.customer).After(s.Started.UTC()), "nor after its subscription began")
+	})
 }
 
 // movementKinds is the customer's MRR movements as kind@instant.

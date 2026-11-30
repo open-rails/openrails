@@ -3257,6 +3257,9 @@
     ],
     "OR-J61-S06": [
       "TestImportBook/OR-J61-S06/a-subscription-named-by-a-charge-waits-for-its-schedule"
+    ],
+    "OR-J61-S07": [
+      "TestImportBook/OR-J61-S07/a-customer-is-created-when-the-book-says-never-after-its-first-record"
     ]
   }
 }

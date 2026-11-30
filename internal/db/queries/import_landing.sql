@@ -120,3 +120,22 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: SetImportScheduleResolved :exec
 UPDATE billing.import_records SET state = 'awaiting_read', provider_ref = sqlc.arg(provider_ref)::text, reason = NULL, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(object_id)::uuid AND kind = 'subscription' AND state IN ('awaiting_schedule', 'unresolved');
+
+-- name: DateCustomers :exec
+-- A customer is created no later than the host's book says (created_at, when
+-- given) nor than its first record here: a subscription's start, a payment,
+-- a grant or access. It only ever moves earlier.
+WITH d AS (
+    SELECT id, created_at FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS d(id uuid, created_at timestamptz)
+), e AS (
+    SELECT d.id, LEAST(d.created_at,
+        (SELECT min(COALESCE(s.started_at, s.first_seen_at)) FROM billing.subscriptions s
+          WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
+        (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = d.id),
+        (SELECT min(g.starts_at) FROM billing.grants g WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = d.id),
+        (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = d.id)) AS at
+    FROM d
+)
+UPDATE billing.customers c SET created_at = e.at, updated_at = now()
+FROM e
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = e.id AND e.at < c.created_at;

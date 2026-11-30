@@ -41,6 +41,11 @@ type DeclaredBilling struct {
 // customer is comes from the host's directory, never the import.
 type DeclaredCustomer struct {
 	Customer CustomerID `json:"customer"`
+	// CreatedAt is when the customer signed up in the source, never after
+	// AsOf. It dates the customer: a later book may move it earlier, never
+	// later, and it is never after the customer's first record in OpenRails
+	// (a subscription's start, a payment, a grant or access).
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // PSPRef names the PSP a declared row belongs to: the psps row id, or the

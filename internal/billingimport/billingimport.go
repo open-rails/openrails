@@ -2,6 +2,7 @@ package billingimport
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -87,6 +88,11 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	}
 	if opts.Book.AsOf.IsZero() {
 		return res, apperr.Invalidf("import billing: as_of is required")
+	}
+	for i, c := range opts.Book.Customers {
+		if c.CreatedAt != nil && c.CreatedAt.After(opts.Book.AsOf) {
+			return res, apperr.Invalidf("import billing: customers[%d].created_at is after as_of", i)
+		}
 	}
 	if err := rejectDeclaredPANs(opts.Book); err != nil {
 		return res, err
@@ -196,7 +202,36 @@ func (l *landing) land(ctx context.Context) error {
 	if err := l.purchases(ctx); err != nil {
 		return err
 	}
+	if err := l.dateCustomers(ctx); err != nil {
+		return err
+	}
 	return l.writeRecords(ctx)
+}
+
+// dateCustomers dates each customer the book dates, once what the book
+// landed of them is recorded: its creation never follows its first record.
+func (l *landing) dateCustomers(ctx context.Context) error {
+	type dated struct {
+		ID        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	var rows []dated
+	for _, c := range l.book.Customers {
+		if c.CreatedAt != nil && !c.Customer.IsZero() {
+			rows = append(rows, dated{ID: c.Customer.UUID(), CreatedAt: c.CreatedAt.UTC()})
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	if err := l.q.DateCustomers(ctx, gen.DateCustomersParams{MerchantID: l.merchant, Rows: body}); err != nil {
+		return fmt.Errorf("date the book's customers: %w", err)
+	}
+	return nil
 }
 
 // result files source under its outcome and its record.

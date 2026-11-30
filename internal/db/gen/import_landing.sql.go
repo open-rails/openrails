@@ -97,6 +97,36 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 	return items, nil
 }
 
+const dateCustomers = `-- name: DateCustomers :exec
+WITH d AS (
+    SELECT id, created_at FROM jsonb_to_recordset($1::jsonb) AS d(id uuid, created_at timestamptz)
+), e AS (
+    SELECT d.id, LEAST(d.created_at,
+        (SELECT min(COALESCE(s.started_at, s.first_seen_at)) FROM billing.subscriptions s
+          WHERE s.merchant_id = $2::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
+        (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = $2::uuid AND p.customer_id = d.id),
+        (SELECT min(g.starts_at) FROM billing.grants g WHERE g.merchant_id = $2::uuid AND g.customer_id = d.id),
+        (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $2::uuid AND a.customer_id = d.id)) AS at
+    FROM d
+)
+UPDATE billing.customers c SET created_at = e.at, updated_at = now()
+FROM e
+WHERE c.merchant_id = $2::uuid AND c.id = e.id AND e.at < c.created_at
+`
+
+type DateCustomersParams struct {
+	Rows       []byte
+	MerchantID uuid.UUID
+}
+
+// A customer is created no later than the host's book says (created_at, when
+// given) nor than its first record here: a subscription's start, a payment,
+// a grant or access. It only ever moves earlier.
+func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) error {
+	_, err := q.db.Exec(ctx, dateCustomers, arg.Rows, arg.MerchantID)
+	return err
+}
+
 const dateImportedCancellations = `-- name: DateImportedCancellations :exec
 -- The cancel decisions those ends recorded are dated as their source dated
 -- them, else undated since the end was recorded.

@@ -5036,6 +5036,11 @@
       "id": "OR-J61-S06",
       "journey": "J61",
       "name": "A subscription a book names only by one of its charges lands as any imported one (live unverified, ended canceled) with no provider id and a read queued to find its schedule; the same book again duplicates nothing; once found it takes the schedule, its read writes its MRR history from the schedule's start with no movement on the day it was found, and later books update it by source id"
+    },
+    {
+      "id": "OR-J61-S07",
+      "journey": "J61",
+      "name": "A customer a book dates is created when the source says, not at the import; a later book never moves the date later but may move it earlier, and a customer is never created after its first record (a payment or subscription start a provider read recorded)"
     }
   ]
 }
