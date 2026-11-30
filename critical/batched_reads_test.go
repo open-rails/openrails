@@ -252,15 +252,9 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))
 		c.p.core.AddScheduleSale(m.schedule, start)
-		paid := c.now.Add(2 * claimDay)
-		require.NoError(t, c.p.persist(t.Context()))
 		// The book names the member's schedule and nothing of its card or terms.
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, PaidThrough: &paid}},
-		})
-		require.NoError(t, err)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NULL", id))
@@ -287,9 +281,8 @@ func TestDailyTransactionsRead(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))
-		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), c.liveBook(m, c.now.Add(2*claimDay)))
-		require.NoError(t, err)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 
