@@ -304,7 +304,10 @@ func TestReportedAttempts(t *testing.T) {
 
 		now := &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}
 		atRisk := func() (int64, *billing.MetricsReported) {
-			res, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: now,
+			// Read at the clock's instant: state, and a key of its own.
+			at := c.a.clock.Now()
+			rng := &billing.MetricsRange{From: at.Add(-claimDay).Format(time.RFC3339), To: at.Format(time.RFC3339)}
+			res, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: rng,
 				Filters: map[string][]string{"currency": {"USD"}, "risk_reason": {"renewal_declined"}}})
 			require.NoError(t, err)
 			require.Len(t, res.Rows, 1)
