@@ -37,6 +37,63 @@ func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles", mrrLeaves)
 	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
 	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
+	t.Run("OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first", metricsBatch)
+}
+
+// A page's queries in one batch: the page's settlement comes first (its
+// range's currencies, the most cash first, and the one applied); each
+// query is answered on its own line as the same query alone answers, the
+// page's currency applied where its measures take one; a query asked twice
+// is answered twice; an invalid one is refused on its own line.
+func metricsBatch(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	month := &billing.MetricsRange{Last: "30d"}
+	mrr := billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: month}
+	byTime := billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day", Range: month}
+	var lines []billing.MetricsBatchAnswer
+	require.NoError(t, a.alpha.QueryMetricsBatch(t.Context(), billing.QueryMetricsBatchParams{
+		Page: &billing.MetricsPage{Range: *month},
+		Queries: []billing.MetricsBatchQuery{
+			{ID: "tile", Query: mrr}, {ID: "chart", Query: byTime}, {ID: "again", Query: mrr},
+			{ID: "bad", Query: billing.QueryMetricsParams{Measures: []string{"mrrr"}, Range: month}},
+		},
+	}, func(line billing.MetricsBatchAnswer) error {
+		lines = append(lines, line)
+		return nil
+	}))
+	require.Len(t, lines, 5)
+	page := lines[0].Page
+	require.NotNil(t, page, "the page's settlement comes first")
+	require.Nil(t, lines[0].ID)
+	require.Equal(t, []catalog.Currency{"USD"}, page.Currencies)
+	require.NotNil(t, page.Currency)
+	require.Equal(t, catalog.Currency("USD"), *page.Currency)
+	answers := map[string]billing.MetricsBatchAnswer{}
+	for _, line := range lines[1:] {
+		require.Nil(t, line.Page)
+		require.NotNil(t, line.ID)
+		answers[*line.ID] = line
+	}
+	require.Len(t, answers, 4)
+	alone := func(q billing.QueryMetricsParams) *billing.MetricsResult {
+		q.Filters = map[string][]string{"currency": {"USD"}}
+		res, err := a.alpha.QueryMetrics(t.Context(), q)
+		require.NoError(t, err)
+		return res
+	}
+	for id, q := range map[string]billing.QueryMetricsParams{"tile": mrr, "chart": byTime, "again": mrr} {
+		answer := answers[id]
+		require.Nil(t, answer.Error, id)
+		require.NotNil(t, answer.Currency, id)
+		require.Equal(t, catalog.Currency("USD"), *answer.Currency, id)
+		want := alone(q)
+		require.Equal(t, want.Columns, answer.Result.Columns, id)
+		require.Equal(t, fmt.Sprint(want.Rows), fmt.Sprint(answer.Result.Rows), id)
+	}
+	bad := answers["bad"]
+	require.Nil(t, bad.Result)
+	require.NotNil(t, bad.Error)
+	require.Equal(t, billing.CodeMetricsQueryInvalid, bad.Error.Code)
 }
 
 // A metrics read compiles nothing: on connections where PostgreSQL JIT-

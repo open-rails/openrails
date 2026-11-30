@@ -120,6 +120,7 @@
       "func (c *Client) PreviewPriceMigration(ctx context.Context, params billing.CreatePriceMigrationParams) (*billing.PriceMigrationPreview, error)",
       "func (c *Client) PreviewSubscriptionChange(ctx context.Context, id billing.SubscriptionID, params billing.ChangeSubscriptionParams) (*billing.SubscriptionChangePreview, error)",
       "func (c *Client) QueryMetrics(ctx context.Context, params billing.QueryMetricsParams) (*billing.MetricsResult, error)",
+      "func (c *Client) QueryMetricsBatch(ctx context.Context, params billing.QueryMetricsBatchParams, answer func(billing.MetricsBatchAnswer) error) error",
       "func (c *Client) RecordExternalPayment(ctx context.Context, params billing.RecordExternalPaymentParams) (*billing.Payment, error)",
       "func (c *Client) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, params billing.RefundPaymentParams) (*billing.Payment, error)",
       "func (c *Client) ReinstateCreditGrant(ctx context.Context, idempotencyKey string, id billing.CreditGrantID, params billing.ReinstateCreditGrantParams) (*billing.CreditGrant, error)",
@@ -1020,6 +1021,8 @@
       "type Meter struct {\n\tKey           string              `json:\"key\"`\n\tEventType     string              `json:\"event_type\"`\n\tValueProperty string              `json:\"value_property\"`\n\tAggregation   catalog.Aggregation `json:\"aggregation\"`\n\tUnit          string              `json:\"unit\"`\n\tGroupBy       map[string]string   `json:\"group_by\"`\n\n\tBillingSupported bool           `json:\"billing_supported\"`\n\tRateCard         *MeterRateCard `json:\"rate_card\"`\n\n\tRevision    int64      `json:\"revision\"`\n\tHasActivity bool       `json:\"has_activity\"`\n\tLastEventAt *time.Time `json:\"last_event_at\"`\n\tCreatedAt   time.Time  `json:\"created_at\"`\n\tUpdatedAt   time.Time  `json:\"updated_at\"`\n}",
       "type MeterRateCard struct {\n\tProductID  ProductID           `json:\"product_id\"`\n\tProductKey string              `json:\"product_key\"`\n\tFilter     map[string][]string `json:\"filter\"`\n\tPrice      catalog.RatePrice   `json:\"price\"`\n\tAllowance  *catalog.Allowance  `json:\"allowance\"`\n\tCreatedAt  time.Time           `json:\"created_at\"`\n\tUpdatedAt  time.Time           `json:\"updated_at\"`\n}",
       "type MeterRateCardParams struct {\n\tProductID ProductID           `json:\"product_id\"`\n\tFilter    map[string][]string `json:\"filter,omitempty\"`\n\tPrice     catalog.RatePrice   `json:\"price\"`\n\tAllowance *catalog.Allowance  `json:\"allowance,omitempty\"`\n}",
+      "type MetricsBatchAnswer struct {\n\tPage *MetricsPageAnswer `json:\"page\"`\n\tID   *string            `json:\"id\"`\n\n\tCurrency *catalog.Currency `json:\"currency\"`\n\tResult   *MetricsResult    `json:\"result\"`\n\tError    *ErrorDetails     `json:\"error\"`\n}",
+      "type MetricsBatchQuery struct {\n\tID    string             `json:\"id\"`\n\tQuery QueryMetricsParams `json:\"query\"`\n}",
       "type MetricsClass string",
       "type MetricsColumn struct {\n\tName   string              `json:\"name\"`\n\tKind   string              `json:\"kind\"`\n\tUnit   string              `json:\"unit,omitempty\"`\n\tPeriod *MetricsResultRange `json:\"period,omitempty\"`\n\n\tReported *MetricsReported `json:\"reported,omitempty\"`\n}",
       "type MetricsDimension struct {\n\tName        string   `json:\"name\"`\n\tDescription string   `json:\"description\"`\n\tValues      []string `json:\"values,omitempty\"`\n}",
@@ -1029,6 +1032,8 @@
       "type MetricsLimits struct {\n\tMaxBuckets int `json:\"max_buckets\"`\n\tMaxLimit   int `json:\"max_limit\"`\n}",
       "type MetricsMeasure struct {\n\tName        string              `json:\"name\"`\n\tClass       MetricsClass        `json:\"class\"`\n\tUnit        string              `json:\"unit\"`\n\tGroup       MetricsGroup        `json:\"group\"`\n\tDirection   MetricsDirection    `json:\"direction\"`\n\tThresholds  []MetricsThreshold  `json:\"thresholds\"`\n\tDescription string              `json:\"description\"`\n\tFormula     string              `json:\"formula\"`\n\tDims        []string            `json:\"dims\"`\n\tDimValues   map[string][]string `json:\"dim_values,omitempty\"`\n\tMoney       bool                `json:\"money,omitempty\"`\n\n\tUTCDays bool `json:\"utc_days,omitempty\"`\n\n\tProgram DisputeProgram `json:\"program,omitempty\"`\n\n\tPer string `json:\"per,omitempty\"`\n}",
       "type MetricsOrder struct {\n\tMeasure   string `json:\"measure,omitempty\"`\n\tDimension string `json:\"dimension,omitempty\"`\n\tDir       string `json:\"dir,omitempty\"`\n}",
+      "type MetricsPage struct {\n\tRange    MetricsRange     `json:\"range\"`\n\tCurrency catalog.Currency `json:\"currency\"`\n}",
+      "type MetricsPageAnswer struct {\n\tCurrencies []catalog.Currency `json:\"currencies\"`\n\tCurrency   *catalog.Currency  `json:\"currency\"`\n\tFreshness  []PSPKnownThrough  `json:\"freshness\"`\n}",
       "type MetricsRange struct {\n\tFrom string `json:\"from,omitempty\"`\n\tTo   string `json:\"to,omitempty\"`\n\tLast string `json:\"last,omitempty\"`\n\tNext string `json:\"next,omitempty\"`\n}",
       "type MetricsReported struct {\n\tRenewals int64 `json:\"renewals\"`\n\tAll      int64 `json:\"all\"`\n}",
       "type MetricsResult struct {\n\tGrain        string              `json:\"grain,omitempty\"`\n\tTimezone     string              `json:\"timezone\"`\n\tRange        MetricsResultRange  `json:\"range\"`\n\tColumns      []MetricsColumn     `json:\"columns\"`\n\tRows         [][]any             `json:\"rows\"`\n\tCompareRange *MetricsResultRange `json:\"compare_range,omitempty\"`\n\tCompareRows  [][]any             `json:\"compare_rows,omitempty\"`\n\n\tFreshness []PSPKnownThrough `json:\"freshness\"`\n\n\tKnownThrough *time.Time `json:\"known_through\"`\n}",
@@ -1176,6 +1181,7 @@
       "type PublicConfig struct {\n\tCapabilities Capabilities `json:\"capabilities\"`\n\n\tCurrencies []catalog.CurrencyUnits `json:\"currencies\"`\n\n\tRails []RailDefinition `json:\"rails\"`\n\n\tCaptcha *CaptchaConfig `json:\"captcha\"`\n\n\tUsage bool `json:\"usage\"`\n}",
       "type PublicMerchant struct {\n\tDisplayName string  `json:\"display_name\"`\n\tLogoURL     *string `json:\"logo_url\"`\n\tSupportURL  *string `json:\"support_url\"`\n\tTermsURL    *string `json:\"terms_url\"`\n\tPrivacyURL  *string `json:\"privacy_url\"`\n\n\tStatementDescriptor *string `json:\"statement_descriptor\"`\n\n\tEmbedOrigins []string `json:\"embed_origins\"`\n}",
       "type PurgeMerchantParams struct {\n\tInventoryID   RunID\n\tExpectRows    int\n\tConfirmPhrase string\n\n\tActor string\n}",
+      "type QueryMetricsBatchParams struct {\n\tPage *MetricsPage `json:\"page\"`\n\n\tQueries []MetricsBatchQuery `json:\"queries\"`\n}",
       "type QueryMetricsParams struct {\n\tMeasures []string            `json:\"measures\"`\n\tBy       []string            `json:\"by\"`\n\tGrain    string              `json:\"grain\"`\n\tRange    *MetricsRange       `json:\"range\"`\n\tFilters  map[string][]string `json:\"filters\"`\n\tOrder    []MetricsOrder      `json:\"order\"`\n\tLimit    *int                `json:\"limit\"`\n\n\tCompare string `json:\"compare\"`\n}",
       "type Rail string",
       "type RailDefinition struct {\n\tRail        Rail   `json:\"rail\"`\n\tDisplayName string `json:\"display_name\"`\n\n\tAccountFields []string `json:\"account_fields\"`\n\n\tFields         []string `json:\"fields\"`\n\tCredentialKeys []string `json:\"credential_keys\"`\n\n\tEnvironments []Environment `json:\"environments\"`\n}",
@@ -2425,6 +2431,7 @@
       "time": "time"
     },
     "billing/metrics.go": {
+      "catalog": "github.com/open-rails/openrails/catalog",
       "time": "time"
     },
     "billing/migrations.go": {

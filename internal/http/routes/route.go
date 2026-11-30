@@ -166,8 +166,12 @@ type Reply struct {
 	Body   any
 }
 
-// Stream is a body that is not JSON: an archive, a script.
-type Stream struct{ ContentType string }
+// Stream is a body that is not one JSON value: an archive, a script, or
+// lines (application/x-ndjson) each a JSON value of Item's type.
+type Stream struct {
+	ContentType string
+	Item        any
+}
 
 // codes lists a route's error codes; each must be in billing's registry.
 func codes(list ...billing.ErrorCode) []billing.ErrorCode {
@@ -405,6 +409,7 @@ var queryRoutes = map[string]bool{
 	"POST /v1/merchant/psps/routing-preview":           true,
 	"POST /v1/merchant/messages/preview":               true,
 	"POST /v1/metrics/query":                           true,
+	"POST /v1/metrics/batch":                           true,
 	"POST /v1/app/entitlements/check":                  true,
 }
 
