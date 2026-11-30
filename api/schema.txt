@@ -15,6 +15,7 @@ migration 0012_customer_signed_in.up.sql sha256:2ed86a0979471da24d08245fb8d6c375
 migration 0013_restate_passed_end.up.sql sha256:ccf9321674955f7f8f20602044d56e8e83e398e0106cdf00bda13738db9f897e
 migration 0014_renewal_declined_risk.up.sql sha256:370b5515c344ca3c94bdf87665154bb2f04ab7fa887b0c52d37fd06129daa9eb
 migration 0015_import_invents_nothing.up.sql sha256:c7c8d6395c0032730564e5eada5072f94beff3a91972b3e2c2934ee1ec908c06
+migration 0017_dispute_customer_without_charge.up.sql sha256:1749b8e57b52fdec9ec35cbf94f38368bf75d7d6cda45e0fde910391c2520d8e
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -768,7 +769,7 @@ table billing.disputes
   constraint disputes_network_check CHECK ((network = ANY (ARRAY['visa'::text, 'mastercard'::text, 'amex'::text, 'discover'::text, 'jcb'::text, 'diners'::text, 'unionpay'::text, 'other'::text, 'unknown'::text])))
   constraint disputes_observed_via_check CHECK ((observed_via = ANY (ARRAY['notice'::text, 'pull'::text])))
   constraint disputes_outcome_check CHECK (((status = ANY (ARRAY['open'::text, 'closed'::text])) OR (kind = 'chargeback'::text)))
-  constraint disputes_payment_check CHECK (((payment_id IS NULL) = (customer_id IS NULL)))
+  constraint disputes_payment_check CHECK (((payment_id IS NULL) OR (customer_id IS NOT NULL)))
   constraint disputes_pkey PRIMARY KEY (merchant_id, id)
   constraint disputes_provider_reason_check CHECK ((provider_reason <> ''::text))
   constraint disputes_provider_ref_check CHECK ((provider_ref <> ''::text))
