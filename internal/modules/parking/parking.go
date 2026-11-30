@@ -189,7 +189,7 @@ func Wake(ctx context.Context, d *db.DB, pspID uuid.UUID, reason billing.ParkRea
 	}
 	if !d.RiverProducerBound() {
 		// A host tool without a job queue: the next provider event wakes it.
-		d.Log.WarnContext(ctx, "park wake skipped: no River producer is bound", "psp_id", pspID, "reason", reason, "ref", ref)
+		d.Log.DebugContext(ctx, "park wake skipped: no River producer is bound", "psp_id", pspID, "reason", reason, "ref", ref)
 		return 0, nil
 	}
 	q := d.Gen(ctx)

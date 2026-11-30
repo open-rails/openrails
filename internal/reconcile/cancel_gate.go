@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -92,7 +94,25 @@ func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, 
 		}
 	}
 	if pass.held {
-		database.Log.WarnContext(ctx, "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "convergence", pass.reason), "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+	} else {
+		heldNoted.Clear(heldNote{sub.MerchantID, "convergence"})
 	}
 	return pass.held, nil
+}
+
+// heldNoted is the hold each merchant's cancels last warned of: cancels held
+// alike warn once, then are debug until one is not held.
+var heldNoted logx.States
+
+type heldNote struct {
+	merchant uuid.UUID
+	gate     string
+}
+
+func heldLevel(merchant uuid.UUID, gate, by string) slog.Level {
+	if heldNoted.Changed(heldNote{merchant, gate}, by) {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -73,7 +74,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 	repo := subscriptions.NewSubscriptionRepo(w.DB)
 	prices := map[uuid.UUID]gen.BillingPrice{}
 	now := w.now()
-	var errs error
+	failed := failures.New("schedules")
 	for after := ""; ; {
 		page, err := q.ListUnresolvedScheduleSubscriptions(ctx, gen.ListUnresolvedScheduleSubscriptionsParams{MerchantID: mid.UUID(), After: after, PspID: psp, RowLimit: unresolvedSchedulePage})
 		if err != nil {
@@ -92,7 +93,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 			entry := roster[sub.RailSubscriptionID]
 			source, err := w.acceptProviderSchedule(ctx, sub, entry, exhaustive, prices, now)
 			if err != nil {
-				errs = errors.Join(errs, fmt.Errorf("%s: %w", billing.SubscriptionID(sub.ID), err))
+				failed.Add(billing.SubscriptionID(sub.ID).String(), err)
 				continue
 			}
 			if source == "" {
@@ -103,13 +104,17 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 		}
 		for len(accepted) > 0 {
 			n := min(len(accepted), receiptReplayChunk)
-			replayed, err := w.replayUnresolvedReceipts(ctx, psp, accepted[:n], reader, now)
+			replayed, err := w.replayUnresolvedReceipts(ctx, psp, accepted[:n], reader, now, failed)
 			res.Accepted, res.Replayed = res.Accepted+replayed.Accepted, res.Replayed+replayed.Replayed
-			errs = errors.Join(errs, err)
+			if err != nil {
+				for _, a := range accepted[:n] {
+					failed.Add(billing.SubscriptionID(a.sub.ID).String(), err)
+				}
+			}
 			accepted = accepted[n:]
 		}
 		if len(page) < unresolvedSchedulePage {
-			return res, errs
+			return res, failed.Err()
 		}
 	}
 }
@@ -237,8 +242,9 @@ func providerRecordEvidence(rail models.Rail, entry *RemoteSubscription) *provid
 // replayUnresolvedReceipts reads the accepted subscriptions' unresolved
 // receipts from the provider by id and records each as its schedule places
 // it, then resolves each subscription's finding. A receipt the provider does
-// not report as a sale or decline stays unresolved, with why.
-func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader *NMIFetcher, now time.Time) (ProviderScheduleResult, error) {
+// not report as a sale or decline stays unresolved, with why. A subscription
+// that fails is added to failed; the error is the whole chunk's.
+func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader *NMIFetcher, now time.Time, failed *failures.Tally) (ProviderScheduleResult, error) {
 	var res ProviderScheduleResult
 	q := w.DB.Gen(ctx)
 	ids := make([]string, len(accepted))
@@ -267,20 +273,19 @@ func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.U
 			return res, fmt.Errorf("read unresolved receipts: %w", err)
 		}
 	}
-	var errs error
 	for _, a := range accepted {
 		n, err := w.replaySubscriptionReceipts(ctx, a, receipts[billing.SubscriptionID(a.sub.ID).String()], read, now)
 		if err == nil {
 			err = resolveScheduleFinding(ctx, q, a, n)
 		}
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("%s: %w", billing.SubscriptionID(a.sub.ID), err))
+			failed.Add(billing.SubscriptionID(a.sub.ID).String(), err)
 			continue
 		}
 		res.Accepted++
 		res.Replayed += n
 	}
-	return res, errs
+	return res, nil
 }
 
 // replaySubscriptionReceipts places one subscription's receipts oldest first;
