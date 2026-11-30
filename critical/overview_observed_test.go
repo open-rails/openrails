@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
@@ -204,6 +205,26 @@ func atRiskOnce(t *testing.T) {
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
 			require.ElementsMatch(t, overviewRisk, w.Query.Filters["risk_reason"], "dunning, legacy renewal declines and card expiry; unverified is unconfirmed MRR's")
+			// Opened large it draws its MRR apart by reason, each day.
+			require.NotNil(t, w.Chart, "the at-risk tile charts its reasons")
+			require.Equal(t, []string{"risk_reason"}, w.Chart.By)
+			filters := maps.Clone(w.Chart.Filters)
+			filters["currency"] = []string{"USD"}
+			days := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: w.Chart.Measures, By: append([]string{"time"}, w.Chart.By...), Grain: "day",
+				Filters: filters, Range: window})
+			last := map[string]int64{}
+			latest := ""
+			for _, row := range days {
+				if day := fmt.Sprint(row["time"]); day > latest {
+					latest, last = day, map[string]int64{}
+				}
+				if fmt.Sprint(row["time"]) == latest {
+					if n := whole(t, row["mrr_at_risk"]); n != 0 {
+						last[fmt.Sprint(row["risk_reason"])] = n
+					}
+				}
+			}
+			require.Equal(t, map[string]int64{"past_due": weeklyTenMRR, "card_expiring": weeklyTenMRR}, last, "her MRR under each reason on the last day")
 			return
 		}
 	}
@@ -341,7 +362,15 @@ func membersByState(t *testing.T) {
 	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers", "kpi-reactivated-customers",
 		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk"}, ids[:10])
 	require.NotContains(t, ids, "kpi-unconfirmed-mrr", "unconfirmed MRR is added, not a default")
-	require.Equal(t, []string{"Members", "Revenue"}, sections[:2])
+	require.Equal(t, []string{"Members", "Revenue", "Retention"}, sections[:3])
+	// Revenue is the churn already scheduled; Retention the cohorts and NRR.
+	require.Equal(t, []string{"scheduled-mrr"}, sectionWidgets(board, "Revenue"))
+	require.Equal(t, []string{"cohort-retention", "revenue-retention"}, sectionWidgets(board, "Retention"))
+	for _, w := range board.Widgets {
+		if w.ID == "revenue-retention" {
+			require.Equal(t, []string{"nrr"}, w.Query.Measures, "net revenue retention alone")
+		}
+	}
 	require.NotContains(t, ids, "kpi-subscribers", "Members replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 6, whole(t, only(t, answers["kpi-members"])["members"]), "the states' sum")
@@ -350,9 +379,26 @@ func membersByState(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members-at-risk"])["members"]), "Dave")
 	require.EqualValues(t, 5, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Alice, Bob, Carol, Dave and Frank")
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-reactivated-customers"])["subscriber_movements"]), "Carol")
-	for _, id := range []string{"kpi-at-risk", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "customers-gained-by-day", "mrr"} {
+	for _, id := range []string{"kpi-at-risk", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "customers-gained-by-day", "scheduled-mrr"} {
 		require.Contains(t, answers, id)
 	}
+}
+
+// sectionWidgets are the ids of the widgets under the board's section titled
+// title, in order.
+func sectionWidgets(board *billing.Dashboard, title string) []string {
+	var ids []string
+	in := false
+	for _, w := range board.Widgets {
+		if w.Viz == dashboard.Heading {
+			in = w.Title == title
+			continue
+		}
+		if in {
+			ids = append(ids, w.ID)
+		}
+	}
+	return ids
 }
 
 // Quinn's legacy membership records no start: its earliest evidence is the

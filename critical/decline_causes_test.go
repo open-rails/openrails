@@ -745,7 +745,20 @@ func TestDeclineCauses(t *testing.T) {
 			require.Equal(t, "kpi", shown[id].Viz, id)
 			require.Equal(t, []string{measure}, shown[id].Query.Measures, id)
 		}
+		// The first-try tile opens on the renewals paid at the first try and
+		// after retries, which Payment health charts by month; Retention has
+		// no rebill rate of its own.
+		require.NotNil(t, shown["kpi-first-try-rebill"].Chart)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["kpi-first-try-rebill"].Chart.Measures)
+		require.Equal(t, []string{"first_try_rebill_approval_rate", "rebill_rate"}, shown["renewals-paid"].Query.Measures)
+		require.NotContains(t, shown, "rebill-rate")
+		require.NotContains(t, shown, "first-try-rebill")
 		answers := overviewAnswers(t, a.alpha, widgets, "")
+		paid := false
+		for _, row := range answers["renewals-paid"] {
+			paid = paid || row["first_try_rebill_approval_rate"] != nil && row["rebill_rate"] != nil
+		}
+		require.True(t, paid, "both rates answer by month")
 		require.Equal(t, map[string]int64{"customer": 2, "issuer": 2, "fraud": 1},
 			split(t, answers["declines-by-cause"], "decline_cause", "attempts"), "the stacked mix is the declines by cause")
 		for _, id := range []string{"authorization-by-psp", "authorization-by-brand", "authorization-by-bin", "authorization-by-token"} {
