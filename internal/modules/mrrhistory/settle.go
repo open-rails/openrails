@@ -6,8 +6,6 @@ package mrrhistory
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -76,10 +74,8 @@ func syncTermsFinding(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(evidence)
-	digest := hex.EncodeToString(sum[:])
 	action := termsAction
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: subject,
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &psp, EvidenceDigest: &digest})
+		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &psp})
 	return err
 }
