@@ -1723,10 +1723,12 @@ func (s *CCBillWebhookService) recordCCBillAttempt(ctx context.Context, d *db.DB
 	})
 }
 
-// handleCancel mirrors CCBill ending its schedule: the member's cancel, its
-// paid period kept, except for a failed-rebill cancel: CCBill could not
-// collect, so access ends now. CCBill already stopped billing, so no remote
-// cancel is queued.
+// handleCancel mirrors CCBill ending its schedule. A cancel CCBill states was
+// a failed rebill ends access now: CCBill could not collect. One CCBill dates
+// before the paid time ran out is the member's, its paid period kept: no
+// rebill was due. Any other is of unknown reason, never voluntary: CCBill
+// documents no member reason, so none is read as one. CCBill already stopped
+// billing, so no remote cancel is queued.
 func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	var data CCBillCancellationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1736,12 +1738,15 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		return fmt.Errorf("missing required field: subscriptionId")
 	}
 	now := s.now().UTC()
+	canceled := now
+	if at := ccbillEventPurchasedAt(data.Timestamp); at != nil && !at.After(now) {
+		canceled = at.UTC()
+	}
 	// Not a confirmed death: CCBill can reactivate it (UserReactivation) or
 	// bill it again (RenewalSuccess).
-	var ev lifecycle.Event = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
 	notice := ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail, providerStopped: true}
-	if data.Source == "failedRB" {
-		ev = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
+	failed := ccbillFailedRebill(data.Source, data.Reason)
+	if failed {
 		notice.ended = subscriptions.PremiumEndReasonExpired
 	}
 	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
@@ -1749,14 +1754,31 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			reason := data.Reason
 			sub.CancelFeedback = &reason
 		}
-		return ev
+		switch {
+		case failed:
+			return lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
+		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
+			return lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+		}
+		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
 	}, notice)
 }
 
+// ccbillFailedRebill reports a cancellation CCBill states was a failed rebill:
+// its failedRB source, or the Failed Rebill reason CCBill's cancellation
+// report names.
+func ccbillFailedRebill(source, reason string) bool {
+	return strings.TrimSpace(source) == "failedRB" || strings.EqualFold(strings.TrimSpace(reason), "Failed Rebill")
+}
+
+// ccbillDay is t's day in CCBill's dates.
+func ccbillDay(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
+
 // handleExpiration mirrors CCBill expiring a membership. Under the row lock, a
 // period a renewal already extended cannot expire; a renewal that lands after
-// the expiry restores it through RenewalSuccess. An expiry names no cause, so
-// its notice is access_ended: a failed rebill is the earlier failedRB cancel.
+// the expiry restores it through RenewalSuccess. An expiry names no cause: its
+// reason is unknown unless an earlier cancel decided it, and its notice is
+// access_ended.
 func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 	var data CCBillExpirationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1768,6 +1790,6 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)
 			return nil
 		}
-		return lifecycle.Cancel{Kind: lifecycle.CancelExpired, At: now}
+		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
 	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonAccessEnded, providerStopped: true})
 }

@@ -118,8 +118,10 @@ func ccbillSignup(row ccbill.DataLinkExportRow) staged {
 }
 
 // ccbillEnd fills a member's record from a cancellation or an expiry: its
-// paid time ends on the expire date, and a cancel date says the member
-// canceled. False for a row that dates neither.
+// paid time ends on the expire date, and a cancel date dates the decision.
+// The cancel is the member's only when CCBill dates it before the expire
+// date (a failed rebill's cancel falls on it); otherwise the reason stays
+// unknown. False for a row that dates no expiry.
 func ccbillEnd(row ccbill.DataLinkExportRow) (staged, bool) {
 	expires, ok := ccbillDate(row.ExpireDate())
 	if !ok {
@@ -128,7 +130,10 @@ func ccbillEnd(row ccbill.DataLinkExportRow) (staged, bool) {
 	end := ccbill.DayEnd(expires)
 	data := map[string]any{"ended": true, "ended_at": end}
 	if canceled, ok := ccbillDate(row.CancelDate()); ok {
-		data["canceled_at"], data["end_kind"] = canceled, string(billing.EndUserCanceled)
+		data["canceled_at"] = canceled
+		if canceled.UTC().Truncate(24 * time.Hour).Before(expires.UTC().Truncate(24 * time.Hour)) {
+			data["end_kind"] = string(billing.EndUserCanceled)
+		}
 	}
 	f := facts{}
 	f.add(FactSubscriptionRef, row.SubscriptionID())

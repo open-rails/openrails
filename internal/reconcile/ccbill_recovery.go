@@ -330,38 +330,22 @@ func applyCCBillStatus(ctx context.Context, d *db.DB, r gen.ListCCBillUnknownsRo
 	return recoverCCBillEndReason(ctx, d.Gen(ctx), r.ID, kind, canceledOn, note)
 }
 
-// ccbillStatusReason is the end reason a status read states. CCBill's API
-// guide documents status 1 as active with its customer's cancel, and 0 as
-// inactive: then a chargeback it issued ended the membership, and since
-// CCBill records a failed rebill's cancel at the rebill, when the paid time
-// runs out, a cancel it dates before that day is the member's. A cancel on
-// or after it, one beside a refund or void (which may be the merchant's), no
-// cancel, or status 2 (active, never canceled) states no reason.
+// ccbillStatusReason is the end reason a status read states: on an inactive
+// subscription a chargeback CCBill issued, else the member's cancel as
+// ccbillStatusMemberCancel reads it. Anything else states no reason.
 func ccbillStatusReason(status ccbill.SubscriptionStatusResult) (models.CancelType, *time.Time, string, bool) {
-	canceled, dated := status.CanceledOn()
-	note := "CCBill's status read records the member's cancel"
-	if dated {
-		note += " on " + canceled.Format(time.DateOnly)
-	}
-	switch status.RawStatus {
-	case "1":
-		if !dated {
-			return models.CancelTypeUser, nil, note, true
-		}
-		return models.CancelTypeUser, &canceled, note, true
-	case "0":
-	default:
-		return "", nil, "", false
-	}
-	if n, ok := status.Count(ccbill.StatusChargebacks); ok && n > 0 {
+	if n, ok := status.Count(ccbill.StatusChargebacks); ok && n > 0 && status.RawStatus == "0" {
 		return models.CancelTypeChargeback, nil, "CCBill's status read records a chargeback", true
 	}
-	refunds, _ := status.Count(ccbill.StatusRefunds)
-	voids, _ := status.Count(ccbill.StatusVoids)
-	if expires, ok := status.ExpiresOn(); ok && dated && canceled.Before(expires) && refunds == 0 && voids == 0 {
-		return models.CancelTypeUser, &canceled, note, true
+	on, member := ccbillStatusMemberCancel(status)
+	if !member {
+		return "", nil, "", false
 	}
-	return "", nil, "", false
+	note := "CCBill's status read records the member's cancel"
+	if on != nil {
+		note += " on " + on.Format(time.DateOnly)
+	}
+	return models.CancelTypeUser, on, note, true
 }
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's
@@ -474,9 +458,8 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 				return err
 			}
 		case ccbill.DataLinkTxnCancellation, ccbill.DataLinkTxnExpire:
-			canceled, err1 := ccbill.ParseDate(row.CancelDate())
-			expires, err2 := ccbill.ParseDate(row.ExpireDate())
-			if !endedUnknown(sub) || err1 != nil || err2 != nil || !canceled.Before(expires) {
+			canceled, member := ccbillRowMemberCancel(row)
+			if !endedUnknown(sub) || !member {
 				continue
 			}
 			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)

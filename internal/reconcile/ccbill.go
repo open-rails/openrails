@@ -196,7 +196,7 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 // the member 48 hours after it.
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
 	if provider != ProviderCCBill || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
-		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) {
+		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
 		return false
 	}
 	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
@@ -227,24 +227,27 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 }
 
 // normalizeCCBillTermination is a CANCELLATION or EXPIRE export row. A
-// cancellation is the member's, dated by its cancel date, and only stops
-// rebilling: the member keeps the time paid for, through its expire date
-// (NextBillingAt, as a status read names it), so it never ends access now.
-// An expiry does.
+// cancellation only stops rebilling: the member keeps the time paid for,
+// through its expire date (NextBillingAt, as a status read names it), so it
+// never ends access now. An expiry does. Either is the member's cancel only
+// as ccbillRowMemberCancel reads it; otherwise its reason is unknown.
 func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription {
 	sub := RemoteSubscription{
 		RailSubscriptionID: row.SubscriptionID(),
 		Status:             SubscriptionStatusCanceled,
 		RawStatus:          string(row.TransactionType),
 		Raw:                ccbillRowRaw(row),
+		CancelKind:         string(models.CancelTypeUnknown),
+	}
+	if _, member := ccbillRowMemberCancel(row); member {
+		sub.CancelKind = string(models.CancelTypeUser)
+	}
+	if canceled, err := ccbill.ParseTime(row.CancelDate()); err == nil {
+		sub.CanceledAt = &canceled
 	}
 	if row.TransactionType == ccbill.DataLinkTxnExpire {
 		sub.Status = SubscriptionStatusExpired
 		return sub
-	}
-	sub.CancelKind = string(models.CancelTypeUser)
-	if canceled, err := ccbill.ParseTime(row.CancelDate()); err == nil {
-		sub.CanceledAt = &canceled
 	}
 	if expires, err := ccbill.ParseDate(row.ExpireDate()); err == nil {
 		paid := ccbill.DayEnd(expires)
@@ -253,6 +256,39 @@ func normalizeCCBillTermination(row ccbill.DataLinkExportRow) RemoteSubscription
 		sub.NextBillingAt = &expires
 	}
 	return sub
+}
+
+// ccbillRowMemberCancel is the day a CANCELLATION or EXPIRE row's member
+// canceled: CCBill records a failed rebill's cancel at the rebill, when the
+// paid time runs out, so only a cancel it dates before its expire date is
+// the member's. False otherwise: such a cancel names no reason.
+func ccbillRowMemberCancel(row ccbill.DataLinkExportRow) (time.Time, bool) {
+	canceled, err1 := ccbill.ParseDate(row.CancelDate())
+	expires, err2 := ccbill.ParseDate(row.ExpireDate())
+	return canceled, err1 == nil && err2 == nil && canceled.Before(expires)
+}
+
+// ccbillStatusMemberCancel is the member's cancel a status read states:
+// status 1, which CCBill's API guide documents as the customer's cancel, or
+// on an inactive (0) subscription a cancelDate before its expirationDate with
+// no refund or void (which may be the merchant's). The date is cancelDate's,
+// nil when it states none.
+func ccbillStatusMemberCancel(status ccbill.SubscriptionStatusResult) (*time.Time, bool) {
+	canceled, dated := status.CanceledOn()
+	var on *time.Time
+	if dated {
+		on = &canceled
+	}
+	switch status.RawStatus {
+	case ccbillStatusNotRebilling:
+		return on, true
+	case "0":
+		refunds, _ := status.Count(ccbill.StatusRefunds)
+		voids, _ := status.Count(ccbill.StatusVoids)
+		expires, ok := status.ExpiresOn()
+		return on, ok && dated && canceled.Before(expires) && refunds == 0 && voids == 0
+	}
+	return nil, false
 }
 
 // ccbillStatusNotRebilling is a status read's subscriptionStatus for an
