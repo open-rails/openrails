@@ -166,7 +166,7 @@ func TestReportedAttempts(t *testing.T) {
 		require.Nil(t, res2.Columns[0].Reported, "once confirmed, nothing rests on legacy's word")
 	})
 
-	t.Run("OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records", func(t *testing.T) {
+	t.Run("OR-J57-S03/an-unknown-ends-reason-stays-unknown-whatever-declines-legacy-reported", func(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
 		h := time.Hour
@@ -177,9 +177,11 @@ func TestReportedAttempts(t *testing.T) {
 			renewal(m, "3", "", false, end.Add(h)), renewal(m, "4", "", false, end.Add(3*claimDay))}))
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, 4, res.ReportedAttempts.Placed)
-		require.Equal(t, 1, c.count(t, "subscriptions", "cancel_type = 'expired' AND cancel_feedback LIKE '%legacy records%'"),
-			"its last renewal failed twice and nothing collected it")
-		require.Equal(t, "expired", c.churnCause(t, m.customer), "its churn is involuntary")
+		ended := onlySubscription(t, c.a.alpha, m.customer)
+		require.NotNil(t, ended.CancelType)
+		require.Equal(t, "unknown", *ended.CancelType, "declines legacy reported, unconfirmed by NMI, give no reason: it stays unknown")
+		require.Zero(t, c.count(t, "subscriptions", "cancel_feedback LIKE '%legacy records%'"), "nothing is recovered from legacy's word")
+		require.Equal(t, "unknown", c.churnCause(t, m.customer), "its churn is not involuntary on legacy's word")
 		require.Zero(t, c.count(t, "payments", "true"))
 	})
 
