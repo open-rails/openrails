@@ -35,6 +35,7 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 	if sub.CancelType != nil {
 		s.CancelKind = cancelKindOf(*sub.CancelType)
 	}
+	s.ProviderEnded = sub.ProviderEndedAt != nil
 	return s
 }
 
@@ -102,7 +103,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		}
 	case before.Status == lifecycle.Canceled:
 		// A pending provider stop is superseded: the schedule bills a live row.
-		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.CancelFeedback, sub.DeletionScheduledAt = nil, nil, nil, nil, nil
+		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.CancelFeedback, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil, nil
 	}
 }
 
@@ -120,6 +121,8 @@ func cancelKindOf(t models.CancelType) lifecycle.CancelKind {
 		return lifecycle.CancelProvider
 	case models.CancelTypeAbandoned:
 		return lifecycle.CancelAbandoned
+	case models.CancelTypeUnknown:
+		return lifecycle.CancelUnknown
 	default:
 		return lifecycle.CancelKind(t)
 	}

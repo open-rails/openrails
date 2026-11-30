@@ -6,25 +6,30 @@ import {
   type GroupAdminAccess,
   type AdminNavigation,
 } from "@openrails/auth-ui/admin"
-import { useStepUpGuard } from "@openrails/auth-ui"
+import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
 import { billingPermissionHelp } from "@openrails/billing-ui/admin"
 import { Link, Route, Routes } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { Redirect } from "@/lib/redirect"
 
-export function AccessPage({
-  auth,
-  baseUrl,
-  navigation,
-  group,
-  access,
-}: {
+interface AccessPageProps {
   auth: AuthClient
   baseUrl: string
   navigation: AdminNavigation
   group: string
   access: GroupAdminAccess
-}) {
+}
+
+// AuthKit's group administration, loaded with this page.
+export function AccessPage(props: AccessPageProps) {
+  return (
+    <StepUpProvider>
+      <Access {...props} />
+    </StepUpProvider>
+  )
+}
+
+function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   const guard = useStepUpGuard()
   if (access.status === "loading")
     return <p role="status">Loading access permissions…</p>

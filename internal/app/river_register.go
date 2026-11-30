@@ -167,12 +167,25 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PSPImportWorker{Importer: r.PSPImporter}); err != nil {
 		return fmt.Errorf("add psp import worker: %w", err)
 	}
+	// Access reports: a person's read of every subscription holding access.
+	if err := addWorker(workers, &riverjobs.AccessReportWorker{Reports: r.AccessReports}); err != nil {
+		return fmt.Errorf("add access report worker: %w", err)
+	}
 	// Declared charges without an amount, read from their provider by the
 	// job their import queued.
 	if err := addWorker(workers, &riverjobs.ChargeAttributionWorker{
 		DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver, Rails: r.RailConfigs,
 	}); err != nil {
 		return fmt.Errorf("add charge attribution worker: %w", err)
+	}
+	// What an import's subscriptions did not know, read from their providers
+	// by the job the import queued.
+	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver}
+	if r.SolanaRPCResolver != nil {
+		recovery.Solana = r.SolanaRPCResolver
+	}
+	if err := addWorker(workers, recovery); err != nil {
+		return fmt.Errorf("add import recovery worker: %w", err)
 	}
 	// Each Stripe PSP's webhook endpoint, queued when the PSP or the boot's
 	// configuration changes, at a superseded endpoint's retirement, and daily.
@@ -214,8 +227,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Every due scan, in turn, at the top of each hour. Renewals, retries,
 	// delinquency and lapses are critical: a day overdue fails job progress.
-	dunning := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
-		Readers: &r.Verifier.Builder, DeferDelete: r.DeferredDeletes, Log: r.Log}
+	dunning := r.DunningWorker(clock)
 	balances := &riverjobs.BalanceWatchWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
 	expiry := &riverjobs.InvoiceExpiryWorker{DB: r.DB, Invoices: r.Invoices, Clock: clock}
@@ -381,6 +393,16 @@ func (r *Runtime) StripeEngines() intents.StripeEngineServiceResolver {
 // Posture reads merchants' provider write postures.
 func (r *Runtime) Posture() controls.View {
 	return controls.View{DB: r.DB}
+}
+
+// DunningWorker is the billing pass's due scan, as the fleet runs it.
+func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+		DeferDelete: r.DeferredDeletes, Log: r.Log}
+	if r.Verifier != nil {
+		w.Readers = &r.Verifier.Builder
+	}
+	return w
 }
 
 // IntentRunner returns a Runner for synchronous enqueue+execute from request

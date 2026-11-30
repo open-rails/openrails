@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
@@ -124,76 +125,15 @@ func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscrip
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// An unresolved upgrade of this customer's tier group owns the
-		// membership: it either replaces it or releases it untouched.
-		if _, err := q.GetConflictingInitialEnrollmentOperation(ctx, gen.GetConflictingInitialEnrollmentOperationParams{MerchantID: mid.UUID(), CustomerID: sub.CustomerID, ProductID: sub.ProductID}); err == nil {
-			return subscriptions.ErrRenewalHeldByUpgrade
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		// A renewal or retry OpenRails initiates waits while the merchant's
-		// rebills are held; one its customer pays now never does.
-		if customer == uuid.Nil {
-			c, err := controls.Load(ctx, q, mid.UUID())
-			if err != nil {
-				return err
-			}
-			if c.RebillsHeld {
-				return fmt.Errorf("%w: %w", intents.ErrRebillNotRetryable, controls.ErrRebillsHeld)
-			}
-		}
-		if !subscriptions.EngineCollectionDue(sub, admittedAt, customer != uuid.Nil) {
-			return ErrEngineCollectionNotDue
-		}
-		attempt := 0
-		previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC()})
-		if err == nil {
-			if previous.Status != intents.StatusFailedTerminal {
-				return errors.New("previous engine obligation has not been released")
-			}
-			if err := intents.ValidateSubscriptionCollectionTerminal(previous); err != nil {
-				return err
-			}
-			old, err := subscriptions.DecodeSubscriptionCollectionPayload(previous)
-			if err != nil {
-				return err
-			}
-			if old.Attempt >= math.MaxInt32 {
-				return errors.New("engine attempt ordinal exceeds ledger integer range")
-			}
-			attempt = old.Attempt + 1
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if requestedMethod != nil {
-			charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-			if err != nil {
-				return err
-			}
-			if charged == nil || *requestedMethod != *charged {
-				return intents.ErrRebillUnsupported
-			}
-		}
-		method, instrument, binding, err := s.engineCollectionMethod(ctx, d, sub)
+		quote, err := s.quoteCollection(ctx, d, sub, admittedAt, customer, requestedMethod)
 		if err != nil {
 			return err
 		}
+		method, instrument, binding, terms, minor, attempt := quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt
 		if customer != uuid.Nil {
 			if err := intents.AdmitCustomerRetry(ctx, d, sub, method.ID); err != nil {
 				return err
 			}
-		}
-		terms, err := intents.PrepareEngineRenewalTerms(ctx, d, sub, admittedAt)
-		if err != nil {
-			return err
-		}
-		terms, err = subscriptions.SelectEngineRenewalPeriod(terms, admittedAt)
-		if err != nil {
-			return err
-		}
-		minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount)
-		if err != nil {
-			return err
 		}
 		key := subscriptions.SubscriptionCollectionKey(sub.ID, *sub.CurrentPeriodEndsAt, attempt)
 		failures := 0
@@ -280,4 +220,107 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 		Description: terms.ProductName, Quantity: terms.Quantity, Amount: terms.Amount, Currency: terms.Currency,
 		PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, BillingIntervalHours: hours, BillingIntervalMonths: terms.RecurringIntervalMonths, AccessDurationHours: terms.AccessDurationHours,
 		CreditGrant: terms.CreditGrant}
+}
+
+// QuoteDueSubscriptionCollection is the collection the due pass would admit
+// for sub, locked in d's transaction, at at: what it would charge, on which
+// card, through which PSP. It writes nothing.
+func (s *MoneyService) QuoteDueSubscriptionCollection(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (subscriptions.RenewalQuote, error) {
+	quote, err := s.quoteCollection(ctx, d, sub, at.UTC().Truncate(time.Microsecond), uuid.Nil, nil)
+	if err != nil {
+		return subscriptions.RenewalQuote{}, err
+	}
+	return subscriptions.RenewalQuote{Terms: quote.terms, PaymentMethodID: quote.method.ID, PSPID: quote.instrument.PSPID, Rail: quote.method.Rail, Attempt: quote.attempt}, nil
+}
+
+// collectionQuote is one collection of a due engine obligation, frozen: the
+// card it charges, through which PSP, for what.
+type collectionQuote struct {
+	method     gen.BillingPaymentMethod
+	instrument charge.FrozenInstrument
+	binding    charge.HyperSwitchBinding
+	terms      subscriptions.RenewalTerms
+	minor      moneyutil.Cents
+	attempt    int
+}
+
+// quoteCollection freezes one collection of sub, locked in d's transaction,
+// admitted at admittedAt, and writes nothing: the upgrade that owns it, the
+// merchant's held rebills (a renewal its customer pays now never waits), its
+// due period, its attempt ordinal, the card and the terms. A due pass's
+// admission and a forecast both quote through it.
+func (s *MoneyService) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
+	var quote collectionQuote
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return quote, err
+	}
+	q := d.Gen(ctx)
+	// An unresolved upgrade of this customer's tier group owns the
+	// membership: it either replaces it or releases it untouched.
+	if _, err := q.GetConflictingInitialEnrollmentOperation(ctx, gen.GetConflictingInitialEnrollmentOperationParams{MerchantID: mid.UUID(), CustomerID: sub.CustomerID, ProductID: sub.ProductID}); err == nil {
+		return quote, subscriptions.ErrRenewalHeldByUpgrade
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return quote, err
+	}
+	// A renewal or retry OpenRails initiates waits while the merchant's
+	// rebills are held; one its customer pays now never does.
+	if customer == uuid.Nil {
+		c, err := controls.Load(ctx, q, mid.UUID())
+		if err != nil {
+			return quote, err
+		}
+		if c.RebillsHeld {
+			return quote, fmt.Errorf("%w: %w", intents.ErrRebillNotRetryable, controls.ErrRebillsHeld)
+		}
+	}
+	if !subscriptions.EngineCollectionDue(sub, admittedAt, customer != uuid.Nil) {
+		return quote, ErrEngineCollectionNotDue
+	}
+	attempt := 0
+	previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC()})
+	if err == nil {
+		if previous.Status != intents.StatusFailedTerminal {
+			return quote, errors.New("previous engine obligation has not been released")
+		}
+		if err := intents.ValidateSubscriptionCollectionTerminal(previous); err != nil {
+			return quote, err
+		}
+		old, err := subscriptions.DecodeSubscriptionCollectionPayload(previous)
+		if err != nil {
+			return quote, err
+		}
+		if old.Attempt >= math.MaxInt32 {
+			return quote, errors.New("engine attempt ordinal exceeds ledger integer range")
+		}
+		attempt = old.Attempt + 1
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return quote, err
+	}
+	if requestedMethod != nil {
+		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+		if err != nil {
+			return quote, err
+		}
+		if charged == nil || *requestedMethod != *charged {
+			return quote, intents.ErrRebillUnsupported
+		}
+	}
+	method, instrument, binding, err := s.engineCollectionMethod(ctx, d, sub)
+	if err != nil {
+		return quote, err
+	}
+	terms, err := intents.PrepareEngineRenewalTerms(ctx, d, sub, admittedAt)
+	if err != nil {
+		return quote, err
+	}
+	terms, err = subscriptions.SelectEngineRenewalPeriod(terms, admittedAt)
+	if err != nil {
+		return quote, err
+	}
+	minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount)
+	if err != nil {
+		return quote, err
+	}
+	return collectionQuote{method: method, instrument: instrument, binding: binding, terms: terms, minor: minor, attempt: attempt}, nil
 }

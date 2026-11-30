@@ -49,6 +49,9 @@
     "OR-J03-S06": [
       "TestHostedCheckout/OR-J03-S06/return-urls-name-only-the-merchants-own-sites"
     ],
+    "OR-J03-S07": [
+      "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
+    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
@@ -414,6 +417,12 @@
       "TestCanceledUnknownRenewal/OR-J17-S21/replacement-membership-refunds-a-late-paid-renewal/same-tier-group",
       "TestCanceledUnknownRenewal/OR-J17-S21/replacement-membership-refunds-a-late-paid-renewal/canceled-replacement",
       "TestCanceledUnknownRenewal/OR-J17-S21/replacement-membership-refunds-a-late-paid-renewal/unpaid-replacement-invoice"
+    ],
+    "OR-J17-S22": [
+      "TestCancellationRecoveryContracts/OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable"
+    ],
+    "OR-J17-S23": [
+      "TestCancellationRecoveryContracts/OR-J17-S23/a-stripe-cancel-that-finds-the-subscription-delinquent-makes-it-final-before-ending-it"
     ],
     "OR-J18-S01": [
       "TestSubscriptionChangeContracts/OR-J18-S01/staff-preview-and-scheduled-change-agree-at-renewal"
@@ -1090,7 +1099,7 @@
       "TestProviderTrailing/OR-J15-S18/held-stripe-subscription-ends-only-on-resource-missing"
     ],
     "OR-J15-S19": [
-      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-e-not-found"
+      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone"
     ],
     "OR-J15-S20": [
       "TestProviderTrailing/OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing"
@@ -1436,7 +1445,7 @@
       "TestCCBillIdentity/OR-J38-S79/a-ccbill-cancel-the-pull-lands-is-restored-by-its-rebill"
     ],
     "OR-J38-S80": [
-      "TestCCBillIdentity/OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-or-a-late-rebill"
+      "TestCCBillIdentity/OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-not-by-a-late-rebill"
     ],
     "OR-J38-S81": [
       "TestCCBillIdentity/OR-J38-S81/a-failed-rebill-cancel-on-a-decided-end-keeps-it-decided"
@@ -1461,6 +1470,9 @@
     ],
     "OR-J27-S17": [
       "TestPublicEntitlements/OR-J27-S17/a-window-wider-than-its-grant-is-cut-back-to-the-grant"
+    ],
+    "OR-J27-S18": [
+      "TestImportedAdminGrants/OR-J27-S18/a-grant-of-unknown-start-runs-from-its-record-and-reads-unknown"
     ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"
@@ -1679,7 +1691,7 @@
       "TestMRRRisk/OR-J42-S15/usage-delinquency-puts-the-customers-mrr-at-risk-now-from-state-and-paying-clears-it"
     ],
     "OR-J42-S17": [
-      "TestMRRRisk/OR-J42-S17/a-cancel-at-period-end-while-at-risk-closes-the-case-churned-at-its-end-when-written-a-resume-reopens-it"
+      "TestMRRRisk/OR-J42-S17/a-cancel-while-past-due-ends-stripe-now-keeps-its-mrr-at-risk-to-the-end-and-closes-the-case-churned-there"
     ],
     "OR-J42-S18": [
       "TestMRRRisk/OR-J42-S18/a-new-default-card-expiring-before-renewal-puts-a-subscription-following-it-at-risk-at-once-never-an-nmi-schedule"
@@ -1702,9 +1714,6 @@
     "OR-J42-S33": [
       "TestReportingMRR/OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once"
     ],
-    "OR-J42-S37": [
-      "TestMRRUpgrade/OR-J42-S37/an-upgrade-keeps-every-mrr-measure-of-a-populated-database"
-    ],
     "OR-J42-S38": [
       "TestMRRHistory/OR-J42-S38/an-imported-subscription-is-new-at-its-start-and-churns-at-its-end"
     ],
@@ -1713,12 +1722,6 @@
     ],
     "OR-J42-S40": [
       "TestMRRHistory/OR-J42-S40/churn-nrr-and-cohort-retention-over-imported-months-equal-the-same-history-booked-live"
-    ],
-    "OR-J42-S41": [
-      "TestMRRHistoryUpgrade/OR-J42-S41/an-upgrade-turns-openings-into-history-and-keeps-live-movements"
-    ],
-    "OR-J42-S42": [
-      "TestMRRHistoryUpgrade/OR-J42-S42/an-upgrade-turns-thousands-of-openings-into-history-without-a-lock-per-customer"
     ],
     "OR-J42-S43": [
       "TestMRRHistory/OR-J42-S43/an-ended-subscription-stops-adding-mrr-at-its-paid-through-end"
@@ -1940,6 +1943,36 @@
     "OR-J53-S12": [
       "TestRevenueBases/OR-J53-S12/the-accounting-basis-leads-the-overview-and-a-balance-names-its-account"
     ],
+    "OR-J53-S13": [
+      "TestForwardRevenue/OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant"
+    ],
+    "OR-J53-S14": [
+      "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before"
+    ],
+    "OR-J53-S16": [
+      "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
+    ],
+    "OR-J53-S17": [
+      "TestOverviewObserved/OR-J53-S17/a-provider-renewal-nothing-recorded-is-unobserved-never-lost-and-in-no-rate"
+    ],
+    "OR-J53-S18": [
+      "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-is-unknown"
+    ],
+    "OR-J53-S19": [
+      "TestOverviewObserved/OR-J53-S19/imported-cancels-at-period-end-are-committed-until-their-end"
+    ],
+    "OR-J53-S20": [
+      "TestOverviewObserved/OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once"
+    ],
+    "OR-J53-S21": [
+      "TestOverviewObserved/OR-J53-S21/unconfirmed-mrr-is-what-no-provider-has-confirmed-and-no-risk"
+    ],
+    "OR-J53-S22": [
+      "TestOverviewObserved/OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day"
+    ],
+    "OR-J53-S23": [
+      "TestOverviewObserved/OR-J53-S23/a-start-an-import-did-not-record-is-no-new-customer-and-no-first-month"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],
@@ -2024,6 +2057,12 @@
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it",
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/already-refunded",
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/not-refunded"
+    ],
+    "OR-J46-S19": [
+      "TestDisputes/OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final"
+    ],
+    "OR-J46-S20": [
+      "TestDisputes/OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable"
     ],
     "OR-J46-S12": [
       "TestDisputes/OR-J46-S12/the-dispute-metrics-equal-the-records"
@@ -2849,6 +2888,18 @@
     "OR-J09-S76": [
       "TestCheckoutBoundaries/OR-J09-S76/vault-read-failure-keeps-paid-access-and-retries-storage"
     ],
+    "OR-J09-S77": [
+      "TestCheckoutBoundaries/OR-J09-S77/sub-cent-card-total-is-refused-before-any-charge"
+    ],
+    "OR-J09-S78": [
+      "TestCheckoutBoundaries/OR-J09-S78/sub-cent-hosted-checkout-is-refused-before-any-session"
+    ],
+    "OR-J09-S79": [
+      "TestCheckoutBoundaries/OR-J09-S79/a-vanished-vault-parks-the-saved-card"
+    ],
+    "OR-J09-S80": [
+      "TestCheckoutBoundaries/OR-J09-S80/an-unconfirmed-vault-refusal-keeps-the-card"
+    ],
     "OR-J28-S17": [
       "TestCCBillWebhookToken/OR-J28-S17/a-declared-webhook-token-is-required-and-the-source-address-still-is"
     ],
@@ -3022,9 +3073,6 @@
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-usd",
       "TestDailyPosting/OR-J24-S90/a-fall-is-credited-before-a-later-rise-is-spent-in-a-unit"
     ],
-    "OR-J24-S91": [
-      "TestReceiptMigration/OR-J24-S91/an-old-receipts-forgiveness-is-shared-over-its-lines-by-their-amounts"
-    ],
     "OR-J25-S47": [
       "TestLowBalanceAmounts/OR-J25-S47/usage-that-leaves-the-amount-is-low"
     ],
@@ -3040,6 +3088,15 @@
     "OR-J06-S87": [
       "TestStripeWebhookDueWork/OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open"
     ],
+    "OR-J06-S97": [
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/full",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/limited",
+      "TestMerchantControls/OR-J06-S97/an-operation-the-writes-hold-waits-for-them-and-raising-them-runs-it/as-created"
+    ],
+    "OR-J06-S98": [
+      "TestMerchantControls/OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held"
+    ],
     "OR-J08-S72": [
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
     ],
@@ -3049,9 +3106,6 @@
     "OR-J08-S74": [
       "TestMerchantInvoicesStayOpen/OR-J08-S74/the-customer-list-omits-an-expired-purchase-the-merchant-list-keeps-it"
     ],
-    "OR-J08-S75": [
-      "TestInvoiceExpiryMigration/OR-J08-S75/an-upgrade-clears-every-merchant-invoices-expiry-and-keeps-a-purchases"
-    ],
     "OR-J15-S77": [
       "TestKnownThrough/OR-J15-S77/an-imported-book-without-credentials-read-24-days-on-keeps-its-subscriptions-and-reports-its-known-through"
     ],
@@ -3060,9 +3114,6 @@
     ],
     "OR-J15-S79": [
       "TestKnownThrough/OR-J15-S79/a-live-psp-whose-reads-fail-for-a-day-is-stale-then-caught-up"
-    ],
-    "OR-J15-S80": [
-      "TestKnownThroughUpgrade/OR-J15-S80/an-upgrade-dates-each-psp-an-earlier-import-brought-from-what-it-stored"
     ],
     "OR-J42-S44": [
       "TestKnownThroughMetrics/OR-J42-S44/a-stale-psps-metrics-are-the-best-data-known-marked-never-read-as-churn"
@@ -3080,13 +3131,40 @@
       "TestEndClaims/OR-J15-S83/a-claimed-end-nmi-no-longer-holds-needs-nothing"
     ],
     "OR-J15-S84": [
-      "TestEndClaims/OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim"
+      "TestEndClaims/OR-J15-S84/a-host-books-end-of-no-recorded-reason-lands-unknown-with-its-claim"
     ],
     "OR-J15-S85": [
       "TestNMIScheduleEnds/OR-J15-S85/an-end-on-a-stale-record-waits-for-a-read-of-the-provider"
     ],
-    "OR-J15-S86": [
-      "TestEndClaimsUpgrade/OR-J15-S86/an-upgrade-supersedes-the-deletes-an-import-queued-and-claims-their-ends"
+    "OR-J15-S89": [
+      "TestImportUnknowns/OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it"
+    ],
+    "OR-J15-S90": [
+      "TestImportUnknowns/OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-nmi-ties-it-to"
+    ],
+    "OR-J15-S91": [
+      "TestImportUnknowns/OR-J15-S91/a-mandate-cites-the-agreement-a-book-names-only-once-nmi-confirms-it-stored-the-card"
+    ],
+    "OR-J15-S92": [
+      "TestImportUnknowns/OR-J15-S92/an-end-the-source-gave-no-reason-for-lands-unknown-undated-and-churns-unknown"
+    ],
+    "OR-J15-S93": [
+      "TestImportUnknowns/OR-J15-S93/nmi-declines-before-an-end-of-unknown-reason-make-it-a-failed-payment"
+    ],
+    "OR-J15-S94": [
+      "TestImportUnknownAmounts/OR-J15-S94/a-subscription-whose-price-the-source-did-not-record-lands-unverified-without-mrr-until-nmi-states-it"
+    ],
+    "OR-J15-S95": [
+      "TestImportUnknownAmounts/OR-J15-S95/a-start-the-source-did-not-record-counts-from-the-earliest-evidence-until-nmi-states-it"
+    ],
+    "OR-J15-S96": [
+      "TestImportUnknownAmounts/OR-J15-S96/a-sale-the-source-recorded-no-amount-for-grants-its-access-and-no-money-until-a-later-book-states-it"
+    ],
+    "OR-J15-S97": [
+      "TestImportUnknownAmounts/OR-J15-S97/a-member-the-source-canceled-with-a-paid-runway-ahead-is-entitled-to-its-end-and-not-after"
+    ],
+    "OR-J15-S98": [
+      "TestImportUnknownAmounts/OR-J15-S98/an-imported-solana-sale-of-unknown-amount-takes-its-usdc-quantity-from-the-chain-and-a-sol-sale-stays-unknown"
     ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"
@@ -3102,6 +3180,140 @@
     ],
     "OR-J42-S48": [
       "TestKnownThroughMetrics/OR-J42-S48/console-notes-what-is-out-of-date-beside-the-range-and-draws-it-missing"
+    ],
+    "OR-J06-S88": [
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers",
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/nmi",
+      "TestReadonlyDefault/OR-J06-S88/a-new-merchant-is-readonly-rebills-held-and-sends-nothing-to-its-providers/stripe"
+    ],
+    "OR-J06-S90": [
+      "TestReadonlyDefault/OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history"
+    ],
+    "OR-J06-S91": [
+      "TestReadonlyDefault/OR-J06-S91/a-merchant-a-standalone-boot-creates-from-its-manifest-is-readonly"
+    ],
+    "OR-J06-S92": [
+      "TestReadonlyDefault/OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire"
+    ],
+    "OR-J12-S74": [
+      "TestReadonlyGates/OR-J12-S74/a-readonly-merchants-basis-theory-client-refuses-every-write-at-its-transport"
+    ],
+    "OR-J37-S76": [
+      "TestReadonlyGates/OR-J37-S76/a-readonly-merchants-tier-change-is-refused-and-no-cranker-signs-for-it"
+    ],
+    "OR-J18-S11": [
+      "TestReadonlyGates/OR-J18-S11/a-readonly-merchant-signs-no-ccbill-upgrade-link"
+    ],
+    "OR-J39-S28": [
+      "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
+    ],
+    "OR-J06-S93": [
+      "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
+    ],
+    "OR-J06-S94": [
+      "TestPendingActions/OR-J06-S94/approve-runs-a-waiting-system-charge-as-a-persons-request-and-deny-cancels-one-that-never-ran"
+    ],
+    "OR-J06-S95": [
+      "TestPendingActions/OR-J06-S95/approving-or-denying-pending-actions-needs-the-permission-and-a-person"
+    ],
+    "OR-J06-S96": [
+      "TestPendingActions/OR-J06-S96/under-readonly-nothing-executes-an-approved-action-waits-for-writes-above-readonly"
+    ],
+    "OR-J15-S87": [
+      "TestNMIPacing/OR-J15-S87/a-burst-of-attribution-and-catch-up-reads-stays-paced"
+    ],
+    "OR-J15-S88": [
+      "TestNMIPacing/OR-J15-S88/a-query-api-429-backs-off-and-the-read-resumes"
+    ],
+    "OR-J26-S66": [
+      "TestNMIPacing/OR-J26-S66/a-renewal-sale-nmi-rate-limits-is-not-a-decline-and-waits-out-the-backoff"
+    ],
+    "OR-J42-S49": [
+      "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
+    ],
+    "OR-J42-S50": [
+      "TestConsoleRefresh/OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows"
+    ],
+    "OR-J38-S50": [
+      "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
+    ],
+    "OR-J38-S49": [
+      "TestConsoleRefresh/OR-J38-S49/console-import-polls-a-running-pull-and-one-failed-read-stops-it-until-the-page-is-back"
+    ],
+    "OR-J04-S97": [
+      "TestInvoicePaymentBrowser/OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait"
+    ],
+    "OR-J04-S98": [
+      "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
+    ],
+    "OR-J04-S99": [
+      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
+    ],
+    "OR-J54-S01": [
+      "TestAccessReport/OR-J54-S01/an-access-report-sorts-nmi-subscriptions-by-nmis-record-changes-nothing-and-its-proposals-apply-through-pending-actions"
+    ],
+    "OR-J54-S02": [
+      "TestAccessReport/OR-J54-S02/a-psp-without-credentials-is-unread-until-they-are-armed"
+    ],
+    "OR-J54-S03": [
+      "TestAccessReport/OR-J54-S03/an-access-report-reads-each-ccbill-member-by-its-status"
+    ],
+    "OR-J55-S01": [
+      "TestImportEvidence/OR-J55-S01/a-historical-sale-of-no-recorded-price-names-its-product-and-takes-its-usdc-amount-and-sender-from-the-chain"
+    ],
+    "OR-J55-S02": [
+      "TestImportEvidence/OR-J55-S02/a-schedule-nmi-says-it-never-held-decides-nothing-its-claim-and-access-stand"
+    ],
+    "OR-J55-S03": [
+      "TestImportEvidence/OR-J55-S03/a-refuted-claim-ends-access-only-through-the-cancel-gate"
+    ],
+    "OR-J55-S04": [
+      "TestImportEvidence/OR-J55-S04/a-canceled-members-runway-is-a-claim-the-provider-read-settles"
+    ],
+    "OR-J55-S05": [
+      "TestImportEvidence/OR-J55-S05/a-ccbill-renewal-of-a-subscription-of-unknown-price-is-recorded-and-extends-access"
+    ],
+    "OR-J55-S06": [
+      "TestImportEvidence/OR-J55-S06/an-nmi-renewal-of-a-schedule-whose-plan-maps-to-no-price-is-recorded-and-extends-access"
+    ],
+    "OR-J55-S07": [
+      "TestImportEvidence/OR-J55-S07/on-nmi-a-members-cancel-stands-against-a-later-charge-and-any-other-end-yields-to-it"
+    ],
+    "OR-J55-S08": [
+      "TestImportEvidence/OR-J55-S08/on-ccbill-a-members-cancel-stands-against-a-rebill-and-a-lapse-yields-to-it"
+    ],
+    "OR-J55-S09": [
+      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it"
+    ],
+    "OR-J55-S10": [
+      "TestImportEvidence/OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates"
+    ],
+    "OR-J55-S11": [
+      "TestImportEvidence/OR-J55-S11/one-decline-before-an-end-of-unknown-reason-is-no-failed-payment-and-dates-no-cancel"
+    ],
+    "OR-J55-S12": [
+      "TestImportEvidence/OR-J55-S12/a-book-transaction-of-a-subscription-it-does-not-declare-is-refused-not-dropped"
+    ],
+    "OR-J55-S20": [
+      "TestImportTransactionRefs/OR-J55-S20/a-charge-known-by-id-lands-on-the-schedule-nmi-ties-it-to-not-the-newest-schedule-sharing-its-order-id"
+    ],
+    "OR-J55-S21": [
+      "TestImportTransactionRefs/OR-J55-S21/a-ref-lands-on-the-schedule-its-book-names-unless-nmi-ties-it-to-another-and-another-customers-schedule-is-refused"
+    ],
+    "OR-J55-S22": [
+      "TestImportTransactionRefs/OR-J55-S22/a-charge-on-a-card-the-customer-does-not-hold-records-no-payment"
+    ],
+    "OR-J55-S23": [
+      "TestImportTransactionRefs/OR-J55-S23/nmi-answering-nothing-proves-nothing-and-a-later-book-reopens-the-ref"
+    ],
+    "OR-J55-S24": [
+      "TestImportTransactionRefs/OR-J55-S24/a-charge-of-a-live-schedule-with-no-accepted-terms-is-the-customers-payment-of-no-period"
+    ],
+    "OR-J55-S13": [
+      "TestImportEvidence/OR-J55-S13/on-stripe-a-members-cancel-stands-against-a-later-paid-invoice-whose-refund-is-a-proposal"
+    ],
+    "OR-J55-S14": [
+      "TestNMIRoster/OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found"
     ]
   }
 }

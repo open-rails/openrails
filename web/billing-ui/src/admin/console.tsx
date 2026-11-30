@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react"
+import { useEffect, useMemo, type ReactNode } from "react"
 import {
   SignInPanel,
   StepUpProvider,
@@ -137,6 +137,15 @@ function Console({
     merchant,
   })
   const base = `/${trimSlashes(basePath)}`
+  // Stable, so a render of this console changes nothing BillingAdmin reads.
+  const readsUsers = users.users.read
+  const userHref = useMemo(
+    () =>
+      readsUsers
+        ? (id: string) => `${base}/users/${encodeURIComponent(id)}`
+        : undefined,
+    [readsUsers, base]
+  )
   const inside = navigation.pathname.startsWith(`${base}/`)
     ? trimSlashes(navigation.pathname.slice(base.length))
     : ""
@@ -228,13 +237,10 @@ function Console({
         billable && (
           <BillingAdmin
             {...connection}
+            access={grant}
             basePath={`${base}/billing`}
             navigation={navigation}
-            userHref={
-              users.users.read
-                ? (id) => `${base}/users/${encodeURIComponent(id)}`
-                : undefined
-            }
+            userHref={userHref}
             appearance={appearance}
           />
         )

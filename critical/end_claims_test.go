@@ -59,6 +59,13 @@ func (c *claimWorld) schedule(t *testing.T, start, next time.Time) claimed {
 // paid-through end, the schedule not confirmed dead.
 func (c *claimWorld) land(t *testing.T, kind string, members ...claimed) {
 	t.Helper()
+	c.landEnded(t, kind, true, members...)
+}
+
+// landEnded imports the members ended (kind) at their paid-through end, the
+// schedule live or confirmed dead as the source says.
+func (c *claimWorld) landEnded(t *testing.T, kind string, live bool, members ...claimed) {
+	t.Helper()
 	book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	for _, m := range members {
 		initial := c.p.core.AddScheduleSale(m.schedule, m.start)
@@ -70,7 +77,7 @@ func (c *claimWorld) land(t *testing.T, kind string, members ...claimed) {
 		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
 			RailSubscriptionID: m.schedule, StartedAt: m.start, PaidThrough: &end,
 			PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID},
-			Cancel:        billing.CancelEvidence{Kind: kind, At: end, ScheduleLive: true}})
+			End:           declaredEnd(kind, nil, end, live)})
 		book.Transactions = append(book.Transactions, billing.DeclaredTransaction{SourceID: "legacy-" + m.schedule + "-initial", RailSubscriptionID: m.schedule,
 			TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: m.start, NextBillingAt: &end})
 	}
@@ -96,7 +103,7 @@ func (c *claimWorld) imported(t *testing.T, m claimed) billing.Subscription {
 	sub := onlySubscription(t, c.a.alpha, m.customer)
 	require.Equal(t, billing.SubscriptionCanceled, sub.Status)
 	require.NotNil(t, sub.CancelType)
-	require.Equal(t, "expired", *sub.CancelType, "the source's terminated end is no provider's word")
+	require.Equal(t, "unknown", *sub.CancelType, "the source recorded the end, not why: no provider's word")
 	require.Equal(t, 1, c.count(t, "subscription_end_claims", "subscription_id = $2", sub.ID.UUID()), "the source's end is a claim")
 	require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND deletion_scheduled_at IS NOT NULL", sub.ID.UUID()), "its product is held while NMI may bill it")
 	require.Zero(t, c.count(t, "provider_intents", "subscription_id = $2", sub.ID.UUID()), "an import queues no provider write")
@@ -110,7 +117,7 @@ func TestEndClaims(t *testing.T) {
 		// NMI went on charging the schedule the source called void.
 		c.p.core.AddScheduleSale(m.schedule, m.start.Add(14*claimDay))
 		c.p.core.AddScheduleSale(m.schedule, c.now)
-		c.land(t, "provider_terminated", m)
+		c.land(t, "unknown", m)
 		sub := c.imported(t, m)
 
 		fleet := quietFleet(t, c.a.world)
@@ -137,7 +144,7 @@ func TestEndClaims(t *testing.T) {
 		for range 4 {
 			c.p.core.RenewSchedule(m.schedule, false)
 		}
-		c.land(t, "provider_terminated", m)
+		c.land(t, "unknown", m)
 		sub := c.imported(t, m)
 
 		fleet := quietFleet(t, c.a.world)
@@ -175,7 +182,7 @@ func TestEndClaims(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
 		c.p.core.DeleteSchedule(m.schedule)
-		c.land(t, "provider_terminated", m)
+		c.land(t, "unknown", m)
 		sub := c.imported(t, m)
 
 		fleet := quietFleet(t, c.a.world)
@@ -187,11 +194,11 @@ func TestEndClaims(t *testing.T) {
 		require.Zero(t, c.count(t, "reconciliation_findings", "subject_key IN ($2, $3)", sub.ID.UUID().String(), "subscription:"+sub.ID.UUID().String()), "no proposal, no finding")
 	})
 
-	t.Run("OR-J15-S84/a-host-books-terminated-end-lands-expired-with-its-claim", func(t *testing.T) {
+	t.Run("OR-J15-S84/a-host-books-end-of-no-recorded-reason-lands-unknown-with-its-claim", func(t *testing.T) {
 		c := newClaimWorld(t)
 		voided := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
 		canceled := c.schedule(t, c.now.Add(-35*claimDay), c.now.Add(-28*claimDay))
-		c.land(t, "provider_terminated", voided)
+		c.land(t, "unknown", voided)
 		c.land(t, "user_canceled", canceled)
 		c.imported(t, voided)
 		user := onlySubscription(t, c.a.alpha, canceled.customer)
@@ -201,7 +208,21 @@ func TestEndClaims(t *testing.T) {
 		require.NoError(t, err)
 		kinds, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
-		require.Equal(t, []string{"provider_terminated", "user_canceled"}, kinds, "each claim keeps what the source said")
+		require.Equal(t, []string{"unknown", "user_canceled"}, kinds, "each claim keeps what the source said")
 		require.Zero(t, c.count(t, "provider_intents", "true"), "an import queues no provider write")
 	})
+}
+
+// declaredEnd is a book's end: a member's or a dispute's cancel at canceled
+// of a subscription paid through paid (a member's runs to the later of the
+// two), or an end of unknown reason at canceled.
+func declaredEnd(reason string, paid *time.Time, canceled time.Time, live bool) *billing.DeclaredEnd {
+	if reason == "provider_terminated" || reason == string(billing.EndUnknown) {
+		return &billing.DeclaredEnd{At: canceled, Reason: billing.EndUnknown, ScheduleLive: live}
+	}
+	end := canceled
+	if reason == string(billing.EndUserCanceled) && paid != nil && paid.After(end) {
+		end = *paid
+	}
+	return &billing.DeclaredEnd{At: end, Reason: billing.EndReason(reason), CanceledAt: &canceled, ScheduleLive: live}
 }

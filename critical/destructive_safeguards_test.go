@@ -73,10 +73,11 @@ func TestDestructiveSafeguards(t *testing.T) {
 				for i, customer := range members {
 					sub := b.live(customer, schedule(i))
 					if i < canceled {
-						sub.AcceptedSchedule, sub.Cancel = nil, billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Minute)}
+						sub.AcceptedSchedule, sub.End = nil, declaredEnd("user_canceled", sub.PaidThrough, asOf.Add(-time.Minute), false)
 					}
 					out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 					out.Subscriptions = append(out.Subscriptions, sub)
+					out.Transactions = append(out.Transactions, b.paid(schedule(i)))
 				}
 				return out
 			}
@@ -394,7 +395,8 @@ func TestDestructiveSafeguards(t *testing.T) {
 		b := newNMIBook(t)
 		member := billing.CustomerID(uuid.New())
 		b.land(b.a.alpha, billing.DeclaredBilling{AsOf: b.started, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: member}}, Subscriptions: []billing.DeclaredSubscription{b.live(member, "pending")}})
+			Customers: []billing.DeclaredCustomer{{Customer: member}}, Subscriptions: []billing.DeclaredSubscription{b.live(member, "pending")},
+			Transactions: []billing.DeclaredTransaction{b.paid("pending")}})
 		armDestructive(t, b.a, true)
 		sub := onlySubscription(t, b.a.alpha, member)
 		status, raw := b.a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", b.a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
@@ -451,14 +453,15 @@ func TestDestructiveSafeguards(t *testing.T) {
 		// The customer holds the product on a live schedule.
 		holder := billing.CustomerID(uuid.New())
 		b.land(b.a.alpha, billing.DeclaredBilling{AsOf: b.started, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: holder}}, Subscriptions: []billing.DeclaredSubscription{b.live(holder, "holder-live")}})
+			Customers: []billing.DeclaredCustomer{{Customer: holder}}, Subscriptions: []billing.DeclaredSubscription{b.live(holder, "holder-live")},
+			Transactions: []billing.DeclaredTransaction{b.paid("holder-live")}})
 
 		// A later book declares the customer's earlier schedule canceled and
 		// still live at NMI, beside another customer's.
 		book := b.owed(asOf, 1, "owed")
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: holder})
 		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "holder-earlier", Customer: holder, Price: b.price, Rail: "nmi",
-			RailSubscriptionID: "holder-earlier", StartedAt: b.started, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Hour), ScheduleLive: true}})
+			RailSubscriptionID: "holder-earlier", StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
 		res, err := b.a.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err, "one held product fails no book")
 		require.Equal(t, []string{"owed-00"}, res.Imported)
@@ -534,7 +537,7 @@ func (b *nmiBook) owed(asOf time.Time, n int, prefix string) billing.DeclaredBil
 		ref := fmt.Sprintf("%s-%02d", prefix, i)
 		out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 		out.Subscriptions = append(out.Subscriptions, billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: b.price, Rail: "nmi",
-			RailSubscriptionID: ref, StartedAt: b.started, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Hour), ScheduleLive: true}})
+			RailSubscriptionID: ref, StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
 	}
 	return out
 }
@@ -565,6 +568,13 @@ func (b *nmiBook) waitingOn(marker string) bool {
 func (b *nmiBook) live(customer billing.CustomerID, ref string) billing.DeclaredSubscription {
 	return billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: b.price, Rail: "nmi", RailSubscriptionID: ref, StartedAt: b.started, PaidThrough: &b.due,
 		AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: ref, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: b.due}}
+}
+
+// paid is the book's record of the signup charge that paid a live
+// schedule's first week: its paid-through is a fact, not a claim.
+func (b *nmiBook) paid(ref string) billing.DeclaredTransaction {
+	return billing.DeclaredTransaction{RailSubscriptionID: ref, TransactionID: fmt.Sprintf("8%09d", crc32.ChecksumIEEE([]byte(ref))%1_000_000_000), Type: "sale", Success: true,
+		Amount: 10_000_000, Currency: "USD", OccurredAt: b.started}
 }
 
 // dunnedBook declares a schedule two declines into its three, whose renewal

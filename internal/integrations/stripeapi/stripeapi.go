@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -37,8 +39,8 @@ const APIVersion = "2026-06-24.dahlia"
 
 // guardTransport is the one transport every Stripe call flows through: it
 // rejects mutating methods before the network when readOnly, when the
-// request's merchant's write posture is readonly or when their key's posture
-// is not proven, and pins the API version on every request.
+// request names no merchant, when its merchant's write posture is readonly or
+// when their key's posture is not proven, and pins the API version on every request.
 type guardTransport struct {
 	base     http.RoundTripper
 	readOnly bool
@@ -53,7 +55,12 @@ func (t *guardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, ErrProviderReadOnly
 	}
 	if mutating {
-		if p := t.postures.Posture(req.Context(), requestMerchant(req)); p.ReadOnly() {
+		mid := requestMerchant(req)
+		if mid == uuid.Nil {
+			// No merchant, no posture: fail closed.
+			return nil, fmt.Errorf("%w: the request names no merchant", ErrProviderReadOnly)
+		}
+		if p := t.postures.Posture(req.Context(), mid); p.ReadOnly() {
 			return nil, fmt.Errorf("%w: %s", ErrProviderReadOnly, p.Reason)
 		}
 		if err := t.requirePosture(req); err != nil {

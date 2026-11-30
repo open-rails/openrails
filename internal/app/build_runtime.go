@@ -41,6 +41,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/fx"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -540,6 +541,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	runtime.Contacts, runtime.HostUserInfo = directory, hostUserInfo
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Renderer: renderer, Abuse: abuseState, Clock: clock, Log: logger}
+
+	// Every instance paces each NMI account on one schedule, in Redis.
+	if abuseState.UsesRedis() {
+		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
+	}
 
 	return runtime, nil
 }

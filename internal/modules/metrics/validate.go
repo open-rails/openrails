@@ -166,7 +166,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	var from, to time.Time
 	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
 		add(FieldError{Code: "missing_range", Param: "range",
-			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nd|Nw|Nm|Ny, ending today) or {"next":"12w"} (starting today)`})
+			Message: `range is required: {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"} (dates are inclusive days in the accounting timezone), RFC3339 timestamps [from,to), or a relative window {"last":"7d"} (Nh ending now; Nd|Nw|Nm|Ny ending today) or {"next":"12w"} (starting today)`})
 	} else if q.Range.Last != "" || q.Range.Next != "" {
 		param, window := "range.last", q.Range.Last
 		if q.Range.Next != "" {
@@ -385,12 +385,13 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	return plan, nil
 }
 
-var lastRangeRe = regexp.MustCompile(`^([0-9]+)([dwmy])$`)
+var lastRangeRe = regexp.MustCompile(`^([0-9]+)([hdwmy])$`)
 
-// resolveLast turns a relative window ("7d", "12w", "6m", "1y") into an
-// inclusive day range in zone ending today: "7d" = the past 7 calendar days
-// including today. Returned bounds match date-form from/to semantics
-// (from = day start, to = day end exclusive), as UTC instants.
+// resolveLast turns a relative window ("24h", "7d", "12w", "6m", "1y") into
+// a range ending now: hours the instants before now, any other an inclusive
+// day range in zone ending today: "7d" = the past 7 calendar days including
+// today. Day bounds match date-form from/to semantics (from = day start, to =
+// day end exclusive), as UTC instants.
 func resolveLast(last string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
 	m := lastRangeRe.FindStringSubmatch(last)
 	if m == nil {
@@ -399,6 +400,9 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	n, err := strconv.Atoi(m[1])
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
+	}
+	if m[2] == "h" {
+		return now.Add(-time.Duration(n) * time.Hour).UTC(), now.UTC(), true
 	}
 	// Dates, not wall clocks: a day that starts at a transition stays whole.
 	y, mo, d := now.In(zone).Date()
@@ -417,8 +421,8 @@ func resolveLast(last string, now time.Time, zone *time.Location) (from, to time
 	return from.UTC(), to.UTC(), true
 }
 
-// resolveNext is resolveLast forward: N days, weeks, months or years from
-// the start of today in zone.
+// resolveNext is resolveLast forward: N hours from now, or N days, weeks,
+// months or years from the start of today in zone.
 func resolveNext(next string, now time.Time, zone *time.Location) (from, to time.Time, ok bool) {
 	m := lastRangeRe.FindStringSubmatch(next)
 	if m == nil {
@@ -427,6 +431,9 @@ func resolveNext(next string, now time.Time, zone *time.Location) (from, to time
 	n, err := strconv.Atoi(m[1])
 	if err != nil || n < 1 {
 		return time.Time{}, time.Time{}, false
+	}
+	if m[2] == "h" {
+		return now.UTC(), now.Add(time.Duration(n) * time.Hour).UTC(), true
 	}
 	y, mo, d := now.In(zone).Date()
 	from = calendarutil.DayStart(y, mo, d, zone)

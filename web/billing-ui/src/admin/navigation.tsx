@@ -14,6 +14,8 @@ import {
   useMerchantConfig,
   useMeteringArea,
   useMetrics,
+  useOpsArea,
+  usePendingActions,
 } from "./lib/capabilities"
 export interface AdminNavItem {
   title: string
@@ -90,14 +92,36 @@ export const coreNav: AdminNavItem[] = [
     path: "/ops",
     icon: Wrench01Icon,
     invoice: 60,
-    useVisible: useMerchantConfig,
+    useVisible: useOpsArea,
     items: [
-      { title: "Findings", path: "/ops" },
+      { title: "Findings", path: "/ops", useVisible: useMerchantConfig },
+      {
+        title: "Pending actions",
+        path: "/ops/pending-actions",
+        useVisible: usePendingActions,
+      },
+      {
+        title: "Access report",
+        path: "/ops/access-report",
+        useVisible: usePendingActions,
+      },
       { title: "Signals", path: "/ops/signals", useVisible: useMetrics },
-      { title: "Proposals", path: "/ops/proposals" },
-      { title: "PSP imports", path: "/ops/imports" },
-      { title: "Provider prices", path: "/ops/provider-prices" },
-      { title: "Parked", path: "/ops/parked" },
+      {
+        title: "Proposals",
+        path: "/ops/proposals",
+        useVisible: useMerchantConfig,
+      },
+      {
+        title: "PSP imports",
+        path: "/ops/imports",
+        useVisible: useMerchantConfig,
+      },
+      {
+        title: "Provider prices",
+        path: "/ops/provider-prices",
+        useVisible: useMerchantConfig,
+      },
+      { title: "Parked", path: "/ops/parked", useVisible: useMerchantConfig },
     ],
   },
   { title: "Settings", path: "/settings", icon: Settings01Icon, invoice: 70 },

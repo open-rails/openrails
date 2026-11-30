@@ -262,7 +262,9 @@ export function formatDate(iso?: string | null): string {
 }
 
 // formatCard names a card by brand and last four digits.
-export function formatCard(card?: CardDetails | null): string {
+export function formatCard(
+  card?: Pick<CardDetails, "brand" | "last4"> | null
+): string {
   return card?.last4
     ? `${cardBrandLabel(card.brand) ?? "Card"} ••••${card.last4}`
     : "—"

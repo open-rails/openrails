@@ -124,6 +124,7 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',
     deletion_scheduled_at    = (b.before->>'deletion_scheduled_at')::timestamptz,
+    provider_ended_at        = (b.before->>'provider_ended_at')::timestamptz,
     -- A correction's price and start.
     price_id                 = (b.before->>'price_id')::uuid,
     product_id               = (b.before->>'product_id')::uuid,

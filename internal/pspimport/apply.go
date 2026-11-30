@@ -661,7 +661,7 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 		if l.scope.Rail == "stripe" && served.IsZero() && l.row.HistorySince != nil && !l.row.HistorySince.After(data.StartedAt) {
 			end = data.StartedAt
 		}
-		sub.PaidThrough, sub.Cancel = &end, data.endEvidence(end, l.asOf)
+		sub.PaidThrough, sub.End = &end, data.endEvidence(end, l.asOf)
 	case scheduled && data.NextBillingAt != nil && (data.IntervalHours > 0) != (data.IntervalMonths > 0):
 		sub.AcceptedSchedule = &billing.DeclaredProviderSchedule{SourceReference: l.scope.Rail + "_subscription:" + r.Ref, Amount: data.Amount, Currency: catalog.Currency(data.Currency),
 			IntervalHours: data.IntervalHours, IntervalMonths: data.IntervalMonths, FirstDueAt: *data.NextBillingAt}
@@ -682,24 +682,18 @@ func (d subscriptionData) ended(served time.Time) time.Time {
 	return d.StartedAt
 }
 
-// endEvidence is the end's kind and when the cancel was made: as the
-// provider states it, else no later than the end or the read.
-func (d subscriptionData) endEvidence(end, read time.Time) billing.CancelEvidence {
-	kind := d.EndKind
-	if kind == "" {
-		kind = string(reconcile.DeclaredCancelProviderTerminated)
-		if d.CanceledAt != nil {
-			kind = string(reconcile.DeclaredCancelUser)
-		}
+// endEvidence is the end as the provider states it: its reason (unknown
+// when it states none) and its cancel's decision when it dates one.
+func (d subscriptionData) endEvidence(end, read time.Time) *billing.DeclaredEnd {
+	e := &billing.DeclaredEnd{At: end, Reason: billing.EndReason(d.EndKind)}
+	if e.Reason == "" {
+		e.Reason = billing.EndUnknown
 	}
-	at := end
-	if read.Before(at) {
-		at = read
+	if d.CanceledAt != nil && !d.CanceledAt.After(end) && !d.CanceledAt.After(read) {
+		at := *d.CanceledAt
+		e.CanceledAt = &at
 	}
-	if d.CanceledAt != nil && d.CanceledAt.Before(at) {
-		at = *d.CanceledAt
-	}
-	return billing.CancelEvidence{Kind: kind, At: at}
+	return e
 }
 
 // servedThrough is when each subscription's latest paid service ended, by

@@ -338,10 +338,11 @@ var intentsStatusFilters = map[string]string{
 	intents.StatusExpired:            intents.StatusExpired,
 }
 
-// executesUnder reports the weakest write posture that lets an intent of this
-// origin attempt its provider write (the GateExecution matrix).
-func executesUnder(origin string) string {
-	if intents.Origin(origin) == intents.OriginSystem {
+// executesUnder reports the weakest write posture that lets an intent attempt
+// its provider write (the GateExecution matrix, for its acting origin: a
+// person's approval makes a system intent theirs).
+func executesUnder(row gen.BillingProviderIntent) string {
+	if intents.ActingOrigin(row) == intents.OriginSystem {
 		return "full"
 	}
 	return "limited"
@@ -427,7 +428,7 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 					"id":              row.ID,
 					"type":            row.IntentType,
 					"origin":          row.Origin,
-					"executes_under":  executesUnder(row.Origin),
+					"executes_under":  executesUnder(row),
 					"rail":            row.Rail,
 					"subscription_id": row.SubscriptionID,
 					"payment_id":      row.PaymentID,
@@ -470,11 +471,11 @@ func runIntentsList(cmd *cobra.Command, status, provider, intentType, format, me
 			// or#893/or#795: an intent is addressed to a PSP or to a custodian.
 			account := intentAddress(row.PspID, row.CustodianID)
 			if row.Status == intents.StatusPending {
-				byMode[executesUnder(row.Origin)]++
+				byMode[executesUnder(row)]++
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
 				row.CreatedAt.Format("2006-01-02 15:04"),
-				row.IntentType, row.Origin, executesUnder(row.Origin),
+				row.IntentType, row.Origin, executesUnder(row),
 				row.Rail, account, row.Status, row.Attempts, sub, reason)
 		}
 		if err := w.Flush(); err != nil {

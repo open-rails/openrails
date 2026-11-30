@@ -13,7 +13,7 @@ import {
 import { collectCardDisplay, useCollectJS } from "./lib/collect"
 import { useBillingFields } from "./react/config"
 import { cn } from "cn"
-import { useScopeProps } from "./scope-context"
+import { useScopeProps } from "./scope-props"
 
 // Only tokenized billing details cross the iframe boundary. PAN/CVC are never
 // accepted by this component or handed to the host callback.

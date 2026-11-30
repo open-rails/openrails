@@ -93,7 +93,7 @@ func (s *InvoiceAttemptService) payInvoiceHosted(ctx context.Context, in Invoice
 	}
 	minor, err := moneyutil.NativeToRailMinorExact(invoice.Currency, invoice.Total)
 	if err != nil {
-		return InvoiceCharge{}, err
+		return InvoiceCharge{}, invoices.ErrOptionMissing
 	}
 	raw, err := json.Marshal(map[string]any{"flow": hostedFlow, "return_url": returnURL})
 	if err != nil {

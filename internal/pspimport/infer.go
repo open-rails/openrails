@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // inferredPrefix names a schedule an import read from its sales: no NMI id
@@ -134,7 +133,7 @@ func inferredRun(run []inferredSale, cadence int) []staged {
 	f.add(FactOrderID, first.facts[FactOrderID]...)
 	paid := last.data.OccurredAt
 	data := subscriptionData{Amount: first.data.Amount, Currency: first.data.Currency, IntervalHours: cadence * 24, StartedAt: first.data.OccurredAt,
-		Ended: true, EndKind: string(reconcile.DeclaredCancelProviderTerminated), Inferred: true, LastPaidAt: &paid}
+		Ended: true, Inferred: true, LastPaidAt: &paid}
 	data.Evidence, _ = json.Marshal(map[string]any{"source": "nmi_psp_import", "inferred_from": ids})
 	out := []staged{{kind: billing.PSPImportSubscription, ref: ref, customerRef: vault, occurredAt: first.data.OccurredAt, facts: f, data: data}}
 	for _, s := range run {

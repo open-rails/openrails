@@ -129,14 +129,14 @@ func ListRenewals(r *httprequest.Request) {
 			return
 		}
 		r.SuccessJSON(pagination.Map(billing.ListPage[gen.ListRebillCyclesByIDsRow]{Items: rows}, func(c gen.ListRebillCyclesByIDsRow) billing.Renewal {
-			return rebillCycleToAPI(gen.ListRebillCyclesRow(c), now)
+			return rebillCycleToAPI(gen.ListRebillCyclesRow(c))
 		}))
 		return
 	}
 	outcomes := filled(query.Outcome)
 	for _, o := range outcomes {
-		if o != "collected" && o != "lost" && o != "open" {
-			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "lost" or "open"`).WithParam("outcome"))
+		if o != "collected" && o != "unobserved" && o != "lost" && o != "open" {
+			r.APIError(api.Coded(billing.CodeInvalidQuery, `outcome must be "collected", "unobserved", "lost" or "open"`).WithParam("outcome"))
 			return
 		}
 	}
@@ -156,7 +156,7 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	page := pagination.Cut(rows, limit, func(c gen.ListRebillCyclesRow) any { return pagination.TimeID{At: c.DueAt, ID: c.ID} })
-	r.SuccessJSON(pagination.Map(page, func(c gen.ListRebillCyclesRow) billing.Renewal { return rebillCycleToAPI(c, now) }))
+	r.SuccessJSON(pagination.Map(page, func(c gen.ListRebillCyclesRow) billing.Renewal { return rebillCycleToAPI(c) }))
 }
 
 // GetRenewal reads one renewal with its attempts, oldest first.
@@ -191,7 +191,7 @@ func GetRenewal(r *httprequest.Request) {
 		r.InternalError("renewal attempts could not be read", err)
 		return
 	}
-	out := rebillCycleToAPI(gen.ListRebillCyclesRow(rows[0]), now)
+	out := rebillCycleToAPI(gen.ListRebillCyclesRow(rows[0]))
 	out.Attempts = make([]billing.PaymentAttempt, 0, len(attempts))
 	for _, a := range attempts {
 		out.Attempts = append(out.Attempts, paymentAttemptToAPI(a))
@@ -251,20 +251,12 @@ func paymentAttemptToAPI(a gen.BillingPaymentAttempt) billing.PaymentAttempt {
 	return out
 }
 
-func rebillCycleToAPI(c gen.ListRebillCyclesRow, now time.Time) billing.Renewal {
+func rebillCycleToAPI(c gen.ListRebillCyclesRow) billing.Renewal {
 	out := billing.Renewal{
 		ID: billing.RenewalID(c.ID), SubscriptionID: billing.SubscriptionID(c.SubscriptionID),
 		CustomerID: billing.CustomerID(c.CustomerID), PSPID: billing.PSPID(c.PspID), Rail: billing.Rail(c.Rail), Owner: c.Owner, DueAt: c.DueAt, Amount: c.Amount,
 		Currency: catalog.Currency(c.Currency), FirstOutcome: c.FirstOutcome, MissedAt: c.MissedAt, MissReason: normalize.FromPtr(c.MissReason),
-		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt,
-	}
-	switch {
-	case c.WonAt != nil:
-		out.Outcome = "collected"
-	case !c.ClosedAt.After(now):
-		out.Outcome = "lost"
-	default:
-		out.Outcome = "open"
+		CollectedAt: c.WonAt, RecoveredBy: c.RecoveredBy, ClosesAt: c.ClosedAt, Outcome: c.Outcome,
 	}
 	return out
 }

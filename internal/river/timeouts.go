@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/open-rails/openrails/internal/accessreport"
 	"github.com/open-rails/openrails/internal/disputejob"
 
 	"github.com/riverqueue/river"
@@ -59,10 +60,12 @@ var kinds = map[string]time.Duration{
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
 	reconcile.KindChargeAttributions:     time.Hour,
+	reconcile.KindImportRecovery:         time.Hour,
 	reconcile.KindPSPCatchUp:             time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),
 	KindPSPImport:                        2 * time.Hour,
+	accessreport.JobKind:                 time.Hour,
 }
 
 // Timeout is kind's budget; zero for a kind that is not OpenRails'.

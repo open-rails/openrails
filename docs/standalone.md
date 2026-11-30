@@ -15,7 +15,7 @@ process instead, see [the embedded guide](embedded.md).
 |---|---|---|---|
 | PostgreSQL 18+ | yes | everything: the ledger, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
 | ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, meters, limits and usage history ([event store](#event-store)) | a ClickHouse without the store's identity is refused at boot: restore its backup |
-| Redis 6.2+ (or a Redis-compatible server) | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
+| Redis 6.2+ (or a Redis-compatible server) | for more than one instance | rate limits, admin lockouts, captcha challenges, card-testing declines, NMI request pacing, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
 | SMTP | optional | billing and operator mail, the server's own sign-in codes | no email; operator alerts still reach webhooks |
 
@@ -566,7 +566,7 @@ refused on `/v1/app` (`403 application_required`).
 
 The console exchanges the session's token for one bound to the chosen merchant (RFC 8693 through the server's `openrails-console` client), refused where the person holds no role there and no root role. The session keeps the access token in memory and a rotating HttpOnly refresh cookie (`__Host-authkit_rt` on HTTPS) that ends 30 days after sign-in; a revoked session answers `401 credential_revoked` at once.
 
-A root operator holding `billing.RootMerchantsCreate` (the owner and the `merchant-directory-admin` role) creates a merchant with **New merchant** (`/admin/merchants/new`) and owns its team. A merchant's overview asks to connect a payment provider while none of its PSPs is armed (`armed` in `GET /v1/merchant/psps`).
+A root operator holding `billing.RootMerchantsCreate` (the owner and the `merchant-directory-admin` role) creates a merchant with **New merchant** (`/admin/merchants/new`) and owns its team. A merchant's overview asks to connect a payment provider while none of its PSPs is armed (`armed` in `GET /v1/merchant/psps`), and to turn on provider writes while it is read-only, as every new merchant is ([merchant controls](#merchant-controls)). Settings, PSPs shows the merchant's controls; root or the merchant's owner changes them there, with a reason.
 
 Operators invite operators on **Team** (`/admin/team`): root's people, an invitation by email with a root role. The invitee opens its link at `/admin/invite` and registers, or accepts it into the account they hold. With `email_smtp` the link is emailed, and registering the invited address with it proves the address. Without it nothing is sent and Team shows the link: it is the credential, so hand it over privately (whoever uses it first gets the role); the invitee registers at once and the address stays unverified. The console shows `/admin/setup`, `/admin/invite` and Team only where the server's AuthKit serves its people and groups (`GET /auth/v1/capabilities` `route_groups` names `groups`).
 
@@ -700,7 +700,7 @@ instances NTP-synchronized. Two fences stop a copy from billing:
   `openrails book status` says so; `openrails book arm --by NAME` arms it once
   every other copy is stopped. A promoted physical replica or a physical clone
   keeps the identity: rotate the PSP credentials before running a clone.
-- **Merchant controls.** `billing.merchant_controls` holds one merchant's writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT`.
+- **Merchant controls.** `billing.merchant_controls` holds one merchant's writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT` and `openrails merchant rebills release`.
 
 Move a merchant only by a billing archive ([backup and restore](#backup-and-restore)),
 and never restart a stale source as a rollback.
@@ -751,7 +751,9 @@ lists each provider call and local change behind them.
 
 ## Merchant controls
 
-Each merchant has three operator controls, one row of `billing.merchant_controls`; a merchant without one writes `full`, rebills released and destructive actions disarmed. One merchant's controls never hold another's. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
+Each merchant has three operator controls, one row of `billing.merchant_controls`. A merchant without one, as every new merchant is (created by the manifest, `openrails merchants create`, the console or a host's declaration), is `readonly`, its rebills held and its destructive actions disarmed: OpenRails sends nothing to its providers, armed credentials or not, until an operator turns writes on. The upgrade that made this the default wrote each existing merchant what it had (writes `full`, rebills released), so none changed. One merchant's controls never hold another's.
+
+Change them with the CLI, the console (Settings, PSPs: root or the merchant's owner, with a warning before `full`) or `PATCH /v1/merchant/controls` (`merchant:config:manage`, a person signed in or the in-process host, never an API key: `403 person_required`); `GET /v1/merchant/controls` reads them. Every command names one merchant (`--merchant NAME`) or every merchant in the directory (`--all-merchants`), and requires `--by NAME` and `--reason TEXT`; each change is a `controls` entry of the merchant's configuration history (`GET /v1/merchant/changes`), and a control already at its value records nothing.
 
 | Command | Control |
 |---|---|
@@ -760,18 +762,19 @@ Each merchant has three operator controls, one row of `billing.merchant_controls
 | `openrails merchant rebills hold\|release` | whether the charges OpenRails initiates wait |
 | `openrails merchant destructive arm\|disarm` | whether destructive convergence runs |
 
-**Writes.** In a copy of the billing book every merchant is readonly whatever its writes say ([one billing database](#one-billing-database)). A billing export leaves its source readonly and an import lands readonly and disarmed.
+**Writes.** In a copy of the billing book every merchant is readonly whatever its writes say ([one billing database](#one-billing-database)). A billing export leaves its source readonly and an import lands readonly, rebills held and disarmed.
 
 | Operation | `full` | `limited` | `readonly` |
 |---|---|---|---|
 | customer purchase, card save, tier change, resume, refund | yes | yes | refused |
-| customer or staff cancel, and its provider delete | yes | yes | intent parks |
+| customer or staff cancel, and its provider delete | yes | yes | NMI and Stripe: refused (`503`), never canceled locally while the provider keeps charging; CCBill: its cancel intent parks |
 | dunning charges and window-expiry cancellations | yes | intents park | no |
 | usage-invoice collection, Solana pulls | yes | no | no |
 | `catalog apply` publishing a recurring Solana plan | yes | binds an existing plan, else refuses the price | as `limited` |
 | `catalog apply` local changes, provider reads, webhooks | yes | yes | yes |
+| customer emails | sent | sent | end `readonly`: never sent, then or once writes change |
 
-`limited` stops what the system initiates; `readonly` stops the wire, enforced in each rail's transport. Verified receipt recovery runs under every setting. Every subscription has one collector, fixed when it is created or imported: `engine` (OpenRails charges a saved card or pulls on chain, and retries declines), `nmi_schedule` (NMI charges, OpenRails retries) or `provider` (Stripe or CCBill charge and retry). Configuration never moves a subscription to another collector.
+`limited` stops what the system initiates; `readonly` stops the wire, enforced in each rail's transport and custodian client: no NMI, Stripe, Basis Theory or HyperSwitch write is sent, no Solana cranker signs and no CCBill FlexForm link is made. A parked intent is not retried: raising the writes (`openrails merchant writes`, or `openrails book arm` for a copy) wakes it in the same commit, and otherwise the gate looks again a day later. The log says once per merchant how many wait. Verified receipt recovery and operator alerts run under every setting. Every subscription has one collector, fixed when it is created or imported: `engine` (OpenRails charges a saved card or pulls on chain, and retries declines), `nmi_schedule` (NMI charges, OpenRails retries) or `provider` (Stripe or CCBill charge and retry). Configuration never moves a subscription to another collector.
 
 Each PSP's environment decides whether money is real, and the provider must agree before it arms; no setting redirects a provider, and a non-live PSP relaxes no other protection.
 
@@ -779,11 +782,12 @@ Each PSP's environment decides whether money is real, and the provider must agre
 
 **Importing a merchant with production credentials.** Hold it before its subscriptions arrive: imported `past_due` subscriptions are due at once.
 
-1. Provision the merchant, then set its writes `limited` (the site works; system writes park) or `readonly` before importing.
+1. Provision the merchant: it starts readonly, rebills held. Set its writes `limited` if the site should work while system writes park.
 2. Let provider reads catch up. Dunning materializes in-window charges as parked `manual_rebill` intents and parks window-expired cases `unverified`; it cancels nothing.
-3. `openrails intents --merchant <name>` prints the drain forecast ("N execute under limited, M require full"). Resolve what should not fire.
-4. Review `GET /v1/merchant/findings` and `openrails proposals list`.
-5. `openrails merchant writes full`. Missed whole periods are never back-billed.
+3. `openrails merchant forecast --merchant <name>` lists everything the controls hold ([forecast and pending actions](#forecast-and-pending-actions)). Deny what should not fire.
+4. `openrails merchant access-report --merchant <name>` reads every subscription holding access from its provider ([access report](#access-report)). Approve or deny its proposals.
+5. Review `GET /v1/merchant/findings` and `openrails proposals list`.
+6. `openrails merchant writes full`, then `openrails merchant rebills release`. Missed whole periods are never back-billed.
 
 **Destructive actions.** Disarmed (the default for every new merchant), the merchant's provider pulls run advisory: findings are stored, nothing changes, and the first completed pull stamps `first_pull_completed_at`. No cancellation, revocation, provider delete or pull overwrite runs except a customer's own cancel; detection, findings, additive repairs and notices run either way. A held retraction stays `reconcile_required` with `held_by: kill_switch`; a provider-confirmed cancel it holds parks the subscription `unverified` with access kept, until a targeted verification or an operator refresh applies it once armed. A rollback of a destructive run disarms its merchant. Review the first pull, then arm:
 
@@ -797,6 +801,49 @@ openrails merchant destructive disarm --all-merchants --by you --reason "inciden
 A held cancel logs `convergence cancel held; the subscription keeps its access`. Every destructive act reads the control first, so a change reaches every instance at its next check. Until the merchant is armed a staff cancel of an NMI- or CCBill-owned membership is `409 provider_cancel_held`: OpenRails will not cancel locally while the provider would keep charging. A customer's own cancel is never held or refused by the [customer budget](#abuse-limits): the provider stops billing and the subscription ends at period end.
 
 **Cancellation caps.** A provider read, or a billing import's cancels of subscriptions it did not create, may cancel at most `min(25, max(3, 5% of the PSP's live linked book))` subscriptions per PSP, or the whole book when it has at most 5. Over that it cancels none, halts the merchant's pass and raises `pull.cancellation.capped`; a held import cancel keeps the subscription `unverified` with access. The usual causes are a misdeclared `account_id`, a credential rotated onto a sibling sub-account, or a provider returning a short page.
+
+### Forecast and pending actions
+
+Before opening a merchant's controls, see what they hold:
+
+```sh
+openrails merchant forecast --merchant shop [--format table|json] [--at 2026-12-01T00:00:00Z]
+```
+
+The forecast runs the billing pass's own selection and decisions, and the intent runner's gates for every queued provider operation, as if writes were `full`, rebills released and destructive actions armed, and writes nothing: no intent, job, row, provider call or message. It lists every charge (customer, subscription, amount, card, PSP, why, when), end, provider write (queued, or one the pass would queue), customer message and change (a subscription moved to `unverified` while its provider is read), with totals per category and currency. HELD is what would still stop an item with the controls open: a record its provider must be read for first, a PSP whose credentials do not arm, a message the merchant turned off. BLOCKERS are the controls that hold it now. What a charge's outcome sends, a receipt or a decline notice, depends on the provider's answer and is not listed. `GET /v1/merchant/forecast` and the console's **Pending actions** page show the same.
+
+A provider operation that has not run is a pending action (`GET /v1/merchant/pending-actions`), with its blockers: `writes_readonly`, `writes_limited`, `rebills_held`, `destructive_disarmed`. A person approves or denies it, alone or as a filtered set with the number they expect (a dry run gives it):
+
+| Decision | What it does |
+|---|---|
+| Approve | A waiting system operation becomes the approver's request, recorded with its reason in the operations history (`approved`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
+| Deny | Cancels an operation that never reached its provider, as `openrails intents cancel` does (`canceled`). A renewal's collection is an obligation and is not denied. |
+
+A decision may also name `proposals`: approving applies each as `openrails proposals approve` does (needing what that route and the change's own route need), denying dismisses it with the reason. The **Pending actions** page lists the open proposals a by-id read raised, the [access report](#access-report)'s among them.
+
+Reading needs `merchant:pending-actions:read`, deciding `merchant:pending-actions:manage` and a person (or their `root:` twins); the merchant's owner holds both.
+
+### Access report
+
+After an import, and again once a PSP's credentials are armed, see who holds access and on what evidence:
+
+```sh
+openrails merchant access-report --merchant shop [--format table|json] [--verdict conflict] [--last]
+```
+
+The report reads every subscription that holds access (live, `unverified`, or canceled with its end ahead) from its provider with the verifier's own read-only, paced reads: an NMI schedule and its payments (the recurring report and the transaction query, 50 schedules a read), a CCBill `viewSubscriptionStatus`, a Stripe subscription. A Solana subscription is read from its pulls and transfers on chain, one OpenRails charges from the charges it recorded. It sends no provider write and changes no subscription. Each line names what OpenRails records (for an imported one, what its source said, its paid-through claim included), what the provider says (the object, its status, next charge and what its payments cover, and when it was read) and a verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `current` | The provider confirms the access: an NMI schedule live with its next charge ahead, a CCBill status of 2, or 1 with its date ahead, a live Stripe subscription, a payment on chain or recorded covering now. |
+| `ended` | The provider ended it (or OpenRails ended it there). A live one is proposed to end, keeping the time paid for. |
+| `conflict` | The provider records less than OpenRails does, such as a next charge before the recorded paid-through, and wins; or it still bills a subscription canceled here. |
+| `legacy_claim` | Only OpenRails' record holds the access: no provider object, or nothing the provider records covers now. |
+| `unread` | The PSP was not read (`unknown: no provider read`: its credentials are not armed, or the read failed). Nothing is concluded. |
+
+Access the provider's record does not cover is proposed shortened to what it covers (`correct_subscription`, `pull.subscription.paid_through`); a live subscription its provider ended is proposed to end (`cancel_subscription`, `pull.subscription.dead`). Each proposal names its evidence and is approved or denied on the **Pending actions** page (or with `openrails proposals approve|dismiss --source verification`); like every end of access it waits for destructive actions to be armed, and evidence older than seven days is superseded. An `unverified` subscription keeps its access until then. TOTALS give the MRR the providers confirm (`current`) and the MRR they do not (`legacy_claim`, `unread`), and how many subscriptions the proposals would end, shorten and leave without access at once.
+
+A report replaces the merchant's last one. `POST /v1/merchant/access-report` starts one in the background (the console's **Ops > Access report**), `GET /v1/merchant/access-report` and `/lines` read it; they need the pending actions' permissions. `--last` prints the last report without reading again.
 
 ## Destructive holds
 
@@ -1014,7 +1061,7 @@ integrity-protected snapshot of one merchant's billing to a private file, with
 every writer stopped (`--source-stopped` attests it), and leaves the source
 readonly. `openrails billing prepare-target` provisions the exact merchant
 identity at the destination; `openrails billing import --target-stopped` restores
-into it and lands readonly and disarmed until `openrails merchant writes full`. Over HTTP the same
+into it and lands readonly, rebills held and disarmed until `openrails merchant writes full` and `merchant rebills release`. Over HTTP the same
 archive is `GET` and `POST /v1/merchant/billing-archive`. With an event store the
 archive carries the merchant's usage from it, each table as stored: raw events
 within their 90 days and every rollup. Restoring one
@@ -1061,6 +1108,8 @@ the merchant the token is bound to.
 | `openrails billing export`, `openrails billing import`, `openrails billing prepare-target` | move one merchant's billing ([backup and restore](#backup-and-restore)) |
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a rename forwards the former name for 90 days |
 | `openrails merchant controls`, `merchant writes`, `merchant rebills`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |
+| `openrails merchant forecast` | what a merchant's controls hold ([forecast and pending actions](#forecast-and-pending-actions)) |
+| `openrails merchant access-report` | who holds access, on what provider evidence ([access report](#access-report)) |
 | `openrails merchant purge` | record a purge inventory, or with it typed back delete the merchant permanently |
 | `openrails book status`, `openrails book arm --by NAME` | the book identity |
 | `openrails usage attach` | record the configured ClickHouse as the event store in place of a lost one; usage not yet posted stays |

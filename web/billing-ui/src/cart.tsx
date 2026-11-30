@@ -24,6 +24,7 @@ import { InvoicePayment } from "./invoice-payment"
 import { useCurrencyScales } from "./react/config"
 import { useBillingContext } from "./react/context"
 import { cn } from "cn"
+import { useBillingStyles } from "./styles"
 
 export interface CartProps {
   /** The client to read and buy through; default: the provider's. */
@@ -52,6 +53,7 @@ export function Cart({
   appearance,
   className,
 }: CartProps) {
+  useBillingStyles()
   const m = useMessages()
   const context = useBillingContext()
   const client = given ?? context.client
@@ -88,6 +90,7 @@ export function Cart({
     return (
       <InvoicePayment
         invoiceId={invoice.id}
+        invoice={invoice}
         client={client}
         onSettled={onSettled}
         fallbacks={fallbacks}

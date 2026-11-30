@@ -82,6 +82,7 @@ import {
 } from "./setting-fields"
 import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
+import { ControlsCard } from "./controls"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.
@@ -94,7 +95,7 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams()
   const config = useMerchantConfig()
   const admin = useAdminArea()
-  const hosted = useAdminContext().props.settingsTabs ?? []
+  const hosted = useAdminContext().host.settingsTabs ?? []
   const values = hosted.map((h) => h.value)
   const first = settingsTab(null, config, admin, values)
   const tab = settingsTab(params.get("tab"), config, admin, values)
@@ -541,6 +542,7 @@ export function PSPsTab() {
   return (
     <div className="grid gap-6">
       <ReadOnlyNotice />
+      <ControlsCard />
       <section className="grid gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="grid gap-1">

@@ -154,12 +154,16 @@ export function widgetQuery(
   return query
 }
 
-// sparkQuery is a kpi's query by time, at the grain that fits its range.
+// sparkQuery is a kpi's query by time, at the grain that fits its range; a
+// tile of a day or less draws its last 30 days by day.
 export function sparkQuery(query: QueryMetricsParams): QueryMetricsParams {
+  const last = query.range?.last ?? ""
+  const short = /^\d+h$/.test(last) || last === "1d"
   return {
     ...query,
     by: ["time", ...(query.by ?? [])],
-    grain: "auto",
+    grain: short ? "day" : "auto",
+    range: short ? { last: "30d" } : query.range,
     compare: undefined,
   }
 }

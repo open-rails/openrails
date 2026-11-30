@@ -392,23 +392,27 @@ func TestBillingArchive(t *testing.T) {
 		advanceTo(target, pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		retryAt := pullAt.Add(5 * time.Minute)
-		intents := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
+		recheckAt := pullAt.Add(24 * time.Hour)
+		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
 		require.Eventually(t, func() bool {
 			var reason string
-			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+intents+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", retryAt).Scan(&reason)
-			return err == nil && strings.Contains(reason, "readonly (billing restore)")
-		}, 20*time.Second, 20*time.Millisecond, "the due pull is parked while the restored merchant is read-only")
+			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", recheckAt).Scan(&reason)
+			return err == nil && strings.Contains(reason, "writes are readonly")
+		}, 20*time.Second, 20*time.Millisecond, "the due pull waits for the restored merchant's writes, not a retry")
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
+		armedAt := pullAt.Add(5 * time.Minute)
+		advanceTo(target, armedAt)
+		// Raising the writes wakes the pull, held with no timer but its recheck:
+		// the workers stopped, it runs once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		advanceTo(target, retryAt)
-		wakeOperations(t, fleet)
+		// A restored merchant's rebills are held as a new one's: they wait for their own release.
+		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
 			current, err := client.GetSubscription(t.Context(), sub.ID)
-			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(retryAt.Add(168*time.Hour))
-		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period at its due time")
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(armedAt.Add(168*time.Hour))
+		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period once the writes are raised")
 		require.Equal(t, sends+1, s.wire.sends())
 		payments, err := client.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)

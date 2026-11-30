@@ -934,6 +934,31 @@ func (c *Client) UpdateMerchantConfiguration(ctx context.Context, params billing
 	return &out, nil
 }
 
+// GetMerchantControls reads the merchant's operator controls: its provider
+// writes, whether the charges OpenRails initiates are held, whether its
+// destructive actions are armed, and the last change. A new merchant is
+// readonly, rebills held and disarmed.
+func (c *Client) GetMerchantControls(ctx context.Context) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/controls"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateMerchantControls changes the merchant's operator controls and
+// records the change, with its reason, in the configuration history; a
+// control already at its value records nothing. Writes full lets OpenRails
+// charge, refund and cancel at the merchant's providers. Only a person
+// signed in, or the in-process host, changes them.
+func (c *Client) UpdateMerchantControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodPatch, path: "/v1/merchant/controls", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListChanges lists the merchant's configuration history, newest first: each
 // change to a product, price, meter or limit, to the merchant, messages, PSP
 // and custodian documents and to its operator controls, with who made it and
@@ -1332,6 +1357,104 @@ func (c *Client) DismissProposals(ctx context.Context, params billing.DismissPro
 func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error) {
 	var out billing.FindingResolution
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/{id}/resolve", args: []string{id.String()}, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetForecast is everything OpenRails would do for the merchant at params.At
+// (now when none) were its writes full, its rebills released and its
+// destructive actions armed, computed from its current data without writing
+// anything: the charges, ends, provider writes, messages and changes the
+// billing pass would decide and the provider operations already queued, each
+// with what would still hold it and the controls that hold it now, and
+// totals per category and currency.
+func (c *Client) GetForecast(ctx context.Context, params billing.ForecastParams) (*billing.Forecast, error) {
+	var out billing.Forecast
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/forecast", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPendingActions pages the merchant's provider operations that have not
+// run, oldest first, each with the merchant's controls that hold it (its
+// blockers) and whether a person may approve or deny it; params filter them.
+func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingActionListParams) (*billing.ListPage[billing.PendingAction], error) {
+	var out billing.ListPage[billing.PendingAction]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApprovePendingActions makes each waiting system operation the params name
+// the approver's request, recorded with its reason in the operations
+// history: it runs under limited writes at once, is no longer held by held
+// rebills, and under readonly runs only once writes are above readonly;
+// destructive arming still holds a destructive one. A filtered approval
+// names the number it approves (Expect); DryRun reports it and changes
+// nothing. Only a person signed in, or the in-process host, approves.
+// Proposals it names are approved as ApproveProposals approves them, needing
+// what that route and each change's own route need.
+func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DenyPendingActions cancels each operation the params name that never
+// reached its provider, recorded with its reason in the operations history,
+// as CancelProviderIntents does; one in flight, unknown, past its submission
+// or a collection is left and reported as skipped. A filtered denial names
+// the number it denies (Expect); DryRun reports it and changes nothing.
+// Proposals it names are dismissed with the reason, as DismissProposals
+// does. Only a person signed in, or the in-process host, denies.
+func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StartAccessReport replaces the merchant's access report with a new one,
+// read in the background: every subscription live, unverified or canceled
+// with access ahead, its provider read by id with the verifier's paced reads
+// (an NMI schedule and its payments, a CCBill status read, a Stripe
+// subscription; a Solana or OpenRails-charged one from the payments on chain
+// or recorded). It writes nothing to a provider and changes no subscription:
+// each end, and each access its provider's record does not cover, becomes a
+// proposal the pending actions approve or deny.
+func (c *Client) StartAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetAccessReport is the merchant's access report as far as it has read: its
+// status, each PSP's subscriptions and why a PSP went unread, and totals per
+// verdict, the MRR its providers confirm and the MRR they do not, and the
+// ends and access changes its proposals would make.
+func (c *Client) GetAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListAccessReportLines pages the report's subscriptions in id order, each
+// with what OpenRails records, what its provider says, the verdict and why,
+// and the change its proposal would make; params narrow them to a verdict or
+// a PSP.
+func (c *Client) ListAccessReportLines(ctx context.Context, params billing.AccessReportLineListParams) (*billing.ListPage[billing.AccessReportLine], error) {
+	var out billing.ListPage[billing.AccessReportLine]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report/lines", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

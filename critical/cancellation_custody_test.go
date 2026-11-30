@@ -247,7 +247,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 		for _, slot := range []string{"same-product", "same-tier-group", "canceled-replacement"} {
 			t.Run(slot, func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
-				priceID := sub.PriceID
+				priceID := *sub.PriceID
 				entitlement := "nmi:engine"
 				if slot == "same-tier-group" {
 					_, err := a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(1)})
@@ -337,7 +337,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(raw))
 			canceled := subscriptionState(t, a, sub.ID, "canceled")
 			// An unpaid invoice for the same product claims the slot.
-			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
+			input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(int64(10_000_000))}
 			status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "unpaid-replacement"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			var invoice billing.Invoice

@@ -73,10 +73,13 @@ type MetricsResultRange struct {
 }
 
 // MetricsColumn names a result column: Kind is time, dimension or measure.
+// Period is what a measure's rates read when not the result's range: the
+// expected rates read the three months before it.
 type MetricsColumn struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Unit string `json:"unit,omitempty"`
+	Name   string              `json:"name"`
+	Kind   string              `json:"kind"`
+	Unit   string              `json:"unit,omitempty"`
+	Period *MetricsResultRange `json:"period,omitempty"`
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,

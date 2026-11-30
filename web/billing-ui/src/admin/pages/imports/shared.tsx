@@ -226,11 +226,13 @@ export function PullDialog({
 }
 
 // useSuccessor is the newer import of imp's PSP that supersedes it, if any.
+// It does not poll: the page polls the import itself.
 export function useSuccessor(imp?: PSPImport) {
   const { importQueries } = useAdminServices()
   const { data } = useQuery({
     ...importQueries.list({ psp: imp?.psp }, 100),
     enabled: Boolean(imp),
+    refetchInterval: false,
   })
   return imp && data ? successor(imp, data.data) : undefined
 }

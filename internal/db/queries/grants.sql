@@ -54,11 +54,11 @@ LIMIT 1;
 -- name: InsertImportedGrant :one
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, kind, source_type, source_id, event,
-    starts_at, ends_at, actor, grant_reason, import_as_of, import_root_id
+    starts_at, start_known, ends_at, actor, grant_reason, import_as_of, import_root_id
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     'access', 'grant', sqlc.arg(source_id)::text, 'grant',
-    sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, 'import', 'import',
+    sqlc.arg(starts_at)::timestamptz, sqlc.arg(start_known)::boolean, sqlc.narg(ends_at)::timestamptz, 'import', 'import',
     sqlc.arg(import_as_of)::timestamptz, sqlc.narg(import_root_id)::uuid
 )
 ON CONFLICT DO NOTHING

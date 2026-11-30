@@ -214,7 +214,7 @@ func TestCardGuard(t *testing.T) {
 		book := billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}}
 		references := []string{"510000000000000008", "520000000000000007"}
 		for i, ref := range references {
-			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: started, PaidThrough: &ended, Cancel: billing.CancelEvidence{Kind: "provider_terminated", At: ended}, Evidence: json.RawMessage(fmt.Sprintf(`{"ccbill_sub_id":%s,"provider_reference":"%s"}`, ref, ref))})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: started, PaidThrough: &ended, End: declaredEnd("provider_terminated", &ended, ended, false), Evidence: json.RawMessage(fmt.Sprintf(`{"ccbill_sub_id":%s,"provider_reference":"%s"}`, ref, ref))})
 		}
 		result, err := iw.alphaRemote.ImportBilling(t.Context(), book)
 		require.NoError(t, err)

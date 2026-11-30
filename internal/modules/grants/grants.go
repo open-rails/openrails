@@ -476,14 +476,26 @@ func (l *Ledger) GrantProduct(ctx context.Context, customer, product uuid.UUID, 
 
 // ReconcileImportedProduct applies one source's declared comp inside an open
 // transaction. The original root permanently owns the key; corrections append
-// a termination and a replacement, preserving every declared window. A refusal
-// returns a reason without changing the source; errors abort the transaction.
-func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product uuid.UUID, source string, start time.Time, end *time.Time, removed bool, asOf time.Time) (changed bool, blockedReason string, err error) {
+// a termination and a replacement, preserving every declared window. A nil
+// start is one the source did not record: the grant starts when OpenRails
+// first recorded the source, marked unknown. A refusal returns a reason
+// without changing the source; errors abort the transaction.
+func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product uuid.UUID, source string, start *time.Time, end *time.Time, removed bool, asOf time.Time) (changed bool, blockedReason string, err error) {
 	if err := l.q.LockImportedGrantSource(ctx, gen.LockImportedGrantSourceParams{MerchantID: l.merchant, SourceID: source}); err != nil {
 		return false, "", err
 	}
 	root, err := l.q.GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: l.merchant, IdempotencyKey: source})
 	var rootID *uuid.UUID
+	recorded := asOf
+	if err == nil && root.ImportAsOf != nil {
+		recorded = *root.ImportAsOf
+	}
+	starts, startKnown := recorded, start != nil
+	if startKnown {
+		starts = *start
+	}
+	const endsUnrecorded = "admin grant without starts_at must end after it was first recorded"
+	unrecordedEnd := !removed && !startKnown && end != nil && !end.After(starts)
 	if err == nil {
 		if root.Actor == nil || *root.Actor != "import" || root.GrantReason == nil || *root.GrantReason != string(ReasonImport) {
 			return false, "admin grant source_id is already owned by a non-import grant", nil
@@ -500,7 +512,8 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, "", err
 		}
-		sameWindow := current.StartsAt.Equal(start) && ((current.EndsAt == nil && end == nil) || (current.EndsAt != nil && end != nil && current.EndsAt.Equal(*end)))
+		sameStart := current.StartKnown == startKnown && (!startKnown || current.StartsAt.Equal(starts))
+		sameWindow := sameStart && ((current.EndsAt == nil && end == nil) || (current.EndsAt != nil && end != nil && current.EndsAt.Equal(*end)))
 		if (removed && terminated) || (!removed && !terminated && sameWindow) {
 			return false, "", nil
 		}
@@ -510,6 +523,9 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 		}
 		if horizon != nil && !asOf.After(*horizon) {
 			return false, "changed admin grant requires as_of later than its last change", nil
+		}
+		if unrecordedEnd {
+			return false, endsUnrecorded, nil
 		}
 		if !terminated {
 			event, reason := "supersede", "import window changed"
@@ -531,10 +547,12 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 		return false, "", err
 	} else if removed {
 		return false, "", nil
+	} else if unrecordedEnd {
+		return false, endsUnrecorded, nil
 	}
 	g, err := l.q.InsertImportedGrant(ctx, gen.InsertImportedGrantParams{
 		MerchantID: l.merchant, CustomerID: customer, ProductID: product, SourceID: source,
-		StartsAt: start, EndsAt: end, ImportAsOf: asOf, ImportRootID: rootID,
+		StartsAt: starts, StartKnown: startKnown, EndsAt: end, ImportAsOf: asOf, ImportRootID: rootID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) && rootID == nil {
 		return false, "admin grant source_id is already in use", nil

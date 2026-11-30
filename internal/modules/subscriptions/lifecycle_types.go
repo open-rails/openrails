@@ -279,7 +279,10 @@ func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
 	if subscription.Status != models.StatusCanceled {
 		return "", false
 	}
-	if subscription.CancelType != nil && subscription.CancelType.Terminal() {
+	if subscription.ProviderEndedAt != nil {
+		return "provider_ended", true // OpenRails ended it at its provider
+	}
+	if subscription.CancelType != nil && subscription.CancelType.TerminalUnder(subscription.CollectionPolicy) {
 		return fmt.Sprintf("cancel_type=%s", *subscription.CancelType), true
 	}
 	return "", false

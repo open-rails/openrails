@@ -47,14 +47,28 @@ const statusTabs = [
   { value: "unverified", label: "Unverified" },
 ]
 
-const canceledColumn: ColumnDef<AdminSubscription, unknown> = {
-  header: "Canceled",
-  cell: ({ row }) => (
-    <span className="text-muted-foreground tabular-nums">
-      {formatDate(row.original.canceled_at)}
-    </span>
-  ),
-}
+// A canceled subscription shows when the cancel was decided and, apart from
+// it, when access ends (or ended).
+const canceledColumns: ColumnDef<AdminSubscription, unknown>[] = [
+  {
+    header: "Canceled",
+    cell: ({ row }) => (
+      <span className="text-muted-foreground tabular-nums">
+        {formatDate(row.original.canceled_at)}
+      </span>
+    ),
+  },
+  {
+    header: "Access ends",
+    cell: ({ row }) => (
+      <span className="text-muted-foreground tabular-nums">
+        {formatDate(
+          row.original.ended_at ?? row.original.current_period_ends_at
+        )}
+      </span>
+    ),
+  },
+]
 
 const columns: ColumnDef<AdminSubscription, unknown>[] = [
   {
@@ -79,7 +93,11 @@ const columns: ColumnDef<AdminSubscription, unknown>[] = [
     header: "Started",
     cell: ({ row }) => (
       <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.started_at)}
+        {row.original.started_at ? (
+          formatDate(row.original.started_at)
+        ) : (
+          <AdminMessage id={"Unknown"} />
+        )}
       </span>
     ),
   },
@@ -134,7 +152,7 @@ export function SubscriptionsPage() {
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
   const shownColumns =
     view === "recently_canceled" || status === "canceled"
-      ? [...columns.slice(0, -2), canceledColumn, columns.at(-1)!]
+      ? [...columns.slice(0, -2), ...canceledColumns, columns.at(-1)!]
       : columns
 
   const setParam = (key: string, value: string) => {

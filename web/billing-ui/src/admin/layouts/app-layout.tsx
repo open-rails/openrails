@@ -84,11 +84,11 @@ function areaOf(
 export function AppLayout({ children }: { children: ReactNode }) {
   const { activeMerchant } = useAuth()
   const { pathname } = useLocation()
-  const { props, services } = useAdminContext()
+  const { host, services } = useAdminContext()
   const permission = useQuery(services.adminQueries.access())
   const access = permission.data
   const hostSettings =
-    (props.settingsTabs?.length ?? 0) > 0 &&
+    (host.settingsTabs?.length ?? 0) > 0 &&
     (pathname === "/settings" || pathname === "/")
   const trail =
     trails.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? []

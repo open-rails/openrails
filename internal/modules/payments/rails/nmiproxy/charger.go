@@ -162,8 +162,13 @@ func (c *Charger) proxySale(ctx context.Context, req charge.Request, src Source,
 	if err := c.Gateway.Posture.RequireArmedFor(ctx, c.Gateway.directPostURL(), c.Gateway.SecurityKey); err != nil {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 	}
+	done, err := c.Gateway.Posture.PaceForward(ctx)
+	if err != nil {
+		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
+	}
 	proxyRes, err := c.BT.ProxyForm(ctx, c.Gateway.directPostURL(), form)
 	if err != nil {
+		done(err)
 		// Ambiguous (may have forwarded), BT pre-forward failure (clean,
 		// NOT a decline), or readonly — all the caller's to classify.
 		return charge.Result{}, nil, err
@@ -176,6 +181,10 @@ func (c *Charger) proxySale(ctx context.Context, req charge.Request, src Source,
 
 	// Destination answered: same parser + decline taxonomy as the direct rail.
 	sale, err := nmi.ParseSaleResponse(string(proxyRes.Body), req.AmountMinor, req.Currency)
+	done(err)
+	if errors.Is(err, nmi.ErrNotDispatched) {
+		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
+	}
 	if err != nil {
 		var vaultErr *nmi.CustomerVaultError
 		if !nmi.RequiresVerification(err) && errors.As(err, &vaultErr) && nmidirect.IsHardDecline(vaultErr.ResponseCode) {
