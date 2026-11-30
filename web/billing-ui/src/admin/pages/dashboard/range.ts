@@ -8,6 +8,7 @@ import type {
   MetricsRange,
   MetricsResult,
   Widget,
+  WidgetChart,
 } from "#orck/admin/lib/api/metrics"
 
 export const RANGE_PRESETS = [
@@ -307,6 +308,20 @@ export function sparkQuery(
     range: short ? { last: "30d" } : query.range,
     compare: undefined,
   }
+}
+
+// chartQuery is a kpi's chart by day over the tile's range: the chart's
+// measures and filters, with the tile's own filters the chart's measures
+// take (the page's currency, a PSP).
+export function chartQuery(
+  chart: WidgetChart,
+  query: QueryMetricsParams,
+  takes: string[]
+): QueryMetricsParams {
+  const filters: Record<string, string[]> = { ...chart.filters }
+  for (const [dim, values] of Object.entries(query.filters ?? {}))
+    if (takes.includes(dim) && !(dim in filters)) filters[dim] = values
+  return sparkQuery({ measures: chart.measures, filters, range: query.range })
 }
 
 // queryDays is how many days a query's range spans, near enough to pick a

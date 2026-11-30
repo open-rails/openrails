@@ -253,14 +253,26 @@ type DashboardProfile struct {
 // DashboardWidget is one tile: a metrics query, how to draw it, and where.
 // A dashboard shows every widget over the range its viewer picks; a
 // FixedRange widget keeps its query's own range. A heading widget is a
-// section title with an empty query.
+// section title with an empty query. A kpi draws its query by day unless
+// Chart names what it draws instead.
 type DashboardWidget struct {
 	ID         string             `json:"id"`
 	Title      string             `json:"title"`
 	Viz        string             `json:"viz"`
 	Query      QueryMetricsParams `json:"query"`
+	Chart      *DashboardChart    `json:"chart"`
 	Grid       DashboardGrid      `json:"grid"`
 	FixedRange bool               `json:"fixed_range"`
+}
+
+// DashboardChart is what a kpi tile draws each day of its range, in its
+// sparkline and opened large, when that is not its own figure by day: a
+// count beside a rate (cancellations each day beside voluntary churn).
+type DashboardChart struct {
+	Measures []string            `json:"measures"`
+	Filters  map[string][]string `json:"filters"`
+	// Label says what each day counts.
+	Label string `json:"label"`
 }
 
 // DashboardGrid places a widget on the dashboard's grid.

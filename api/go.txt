@@ -2061,6 +2061,10 @@ pkg openrails/billing, type Dashboard struct, Profile *DashboardProfile `json:"p
 pkg openrails/billing, type Dashboard struct, UpdatedAt *time.Time `json:"updated_at"`
 pkg openrails/billing, type Dashboard struct, UpdatedBy *string `json:"updated_by"`
 pkg openrails/billing, type Dashboard struct, Widgets []DashboardWidget `json:"widgets"`
+pkg openrails/billing, type DashboardChart struct
+pkg openrails/billing, type DashboardChart struct, Filters map[string][]string `json:"filters"`
+pkg openrails/billing, type DashboardChart struct, Label string `json:"label"`
+pkg openrails/billing, type DashboardChart struct, Measures []string `json:"measures"`
 pkg openrails/billing, type DashboardGrid struct
 pkg openrails/billing, type DashboardGrid struct, H int `json:"h"`
 pkg openrails/billing, type DashboardGrid struct, W int `json:"w"`
@@ -2073,6 +2077,7 @@ pkg openrails/billing, type DashboardProfile struct, Credits bool `json:"credits
 pkg openrails/billing, type DashboardProfile struct, Subscriptions bool `json:"subscriptions"`
 pkg openrails/billing, type DashboardProfile struct, Usage bool `json:"usage"`
 pkg openrails/billing, type DashboardWidget struct
+pkg openrails/billing, type DashboardWidget struct, Chart *DashboardChart `json:"chart"`
 pkg openrails/billing, type DashboardWidget struct, FixedRange bool `json:"fixed_range"`
 pkg openrails/billing, type DashboardWidget struct, Grid DashboardGrid `json:"grid"`
 pkg openrails/billing, type DashboardWidget struct, ID string `json:"id"`
