@@ -18862,6 +18862,12 @@
               "type": "string"
             }
           },
+          "by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "filters": {
             "oneOf": [
               {
@@ -18884,6 +18890,7 @@
         },
         "required": [
           "measures",
+          "by",
           "filters",
           "label"
         ]

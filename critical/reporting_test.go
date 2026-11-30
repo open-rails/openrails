@@ -388,6 +388,21 @@ func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.D
 			spark.By, spark.Grain, spark.Compare = append([]string{"time"}, q.By...), "auto", ""
 			metricTable(t, client, spark)
 		}
+		if w.Chart != nil {
+			chart := billing.QueryMetricsParams{Measures: w.Chart.Measures, By: append([]string{"time"}, w.Chart.By...), Grain: "auto",
+				Filters: maps.Clone(w.Chart.Filters), Range: q.Range}
+			takes := currency != ""
+			for _, measure := range chart.Measures {
+				takes = takes && slices.Contains(dims[measure], "currency")
+			}
+			if takes {
+				if chart.Filters == nil {
+					chart.Filters = map[string][]string{}
+				}
+				chart.Filters["currency"] = []string{currency}
+			}
+			out[w.ID+":chart"] = metricTable(t, client, chart)
+		}
 	}
 	return out
 }
