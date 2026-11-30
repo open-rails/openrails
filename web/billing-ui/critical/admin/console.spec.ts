@@ -758,6 +758,16 @@ test("console-dashboard-reads-each-figure-once", async ({ page }) => {
     const read = reads.get(response.request())
     if (read && response.status() >= 500) read.failed = true
   })
+  // The currencies with activity answer a second late, as over a slow
+  // network: the tiles are on the page before the page knows its currency.
+  await page.route("**/v1/metrics/query", async (route) => {
+    const by = (
+      JSON.parse(route.request().postData() ?? "{}") as { by?: string[] }
+    ).by
+    if (by?.length === 1 && by[0] === "currency")
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await route.continue()
+  })
   await open(page, "/")
   await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
   await watch.settled()
