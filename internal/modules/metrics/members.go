@@ -9,9 +9,28 @@ import (
 	"github.com/google/uuid"
 )
 
-// MemberStates are the member_state values in precedence order: a member is
-// in the first that holds.
-var MemberStates = []string{"at_risk", "cancel_scheduled", "unconfirmed", "first_month_new", "first_month_returning", "tenure_unknown", "established", "no_subscription"}
+// MemberStates are the member_state values, in the order a breakdown shows
+// them.
+var MemberStates = []string{"new", "stable", "leaving", "at_risk", "unknown", "no_subscription"}
+
+// memberRanks is the state of each rank memberSegments assigns, in precedence
+// order: a member is in the first that holds. at_risk: dunning, a card
+// expiring before the renewal, or delinquent. leaving: a decided cancel.
+// unknown: an unverified subscription. new: a subscription's first period,
+// first ever or returning. unknown: a first period that cannot be told. stable:
+// a later period. no_subscription: grants, comps and one-off purchases.
+var memberRanks = []string{"at_risk", "leaving", "unknown", "new", "new", "unknown", "stable", "no_subscription"}
+
+// memberStateRanks are the ranks of the states in f, every rank when f is nil.
+func memberStateRanks(f []string) []int {
+	var ranks []int
+	for i, s := range memberRanks {
+		if f == nil || slices.Contains(f, s) {
+			ranks = append(ranks, i+1)
+		}
+	}
+	return ranks
+}
 
 // subscriptionHistory is each named subscription's status over time from its
 // recorded transitions. Before its first record it reads its own dates: the
@@ -46,23 +65,14 @@ func compileMembers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	b := &binder{}
 	m := b.arg(merchantID)
 	edges, asOf := b.arg(snapshotEdges(plan, leaves)), b.arg(plan.AsOf)
-	states := MemberStates
-	if f := plan.Filters["member_state"]; f != nil {
-		states = nil
-		for _, s := range MemberStates {
-			if slices.Contains(f, s) {
-				states = append(states, s)
-			}
-		}
-	}
-	ranks := make([]string, len(states))
-	for i, s := range states {
-		ranks[i] = fmt.Sprint(slices.Index(MemberStates, s) + 1)
+	var ranks []string
+	for _, r := range memberStateRanks(plan.Filters["member_state"]) {
+		ranks = append(ranks, fmt.Sprint(r))
 	}
 	sel, group := "u.edge AS bucket", "u.edge"
 	if slices.Contains(plan.Dims, "member_state") {
-		sel += ", (" + b.arg(MemberStates) + "::text[])[grid.rank] AS dim_member_state"
-		group += ", grid.rank"
+		sel += ", (" + b.arg(memberRanks) + "::text[])[grid.rank] AS dim_member_state"
+		group += ", 2"
 	}
 	sql := memberSegments(edges, asOf) + `, dl AS (
   SELECT width_bucket(st.p - interval '1 microsecond', g.edges) + 1 AS i, st.rank, 1 AS d FROM st, g
@@ -84,7 +94,7 @@ GROUP BY ` + group
 
 // memberSegments is the CTEs through st: each customer's stretches between
 // the edges' first and last instant (an edge after the query's instant reads
-// it) over which its member_state holds, its rank (MemberStates' order, from
+// it) over which its member_state holds, its rank (memberRanks' order, from
 // 1), and opening: the windows beginning at its start all have no recorded
 // start.
 func memberSegments(edges, asOf string) string {
@@ -198,16 +208,10 @@ func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure
 		sel, group = append(sel, "date_trunc("+b.arg(plan.Grain)+", x.at, "+b.arg(plan.zone().String())+") AS bucket"), append(group, "1")
 	}
 	if slices.Contains(plan.Dims, "member_state") {
-		sel, group = append(sel, "("+b.arg(MemberStates)+"::text[])[x.rank] AS dim_member_state"), append(group, fmt.Sprint(len(sel)+1))
+		sel, group = append(sel, "("+b.arg(memberRanks)+"::text[])[x.rank] AS dim_member_state"), append(group, fmt.Sprint(len(sel)+1))
 	}
 	if f := plan.Filters["member_state"]; f != nil {
-		var ranks []int
-		for i, s := range MemberStates {
-			if slices.Contains(f, s) {
-				ranks = append(ranks, i+1)
-			}
-		}
-		where = append(where, "x.rank = ANY("+b.arg(ranks)+"::int[])")
+		where = append(where, "x.rank = ANY("+b.arg(memberStateRanks(f))+"::int[])")
 	}
 	sel = append(sel, "COALESCE(sum(x.d), 0)::bigint AS m_net_new_members")
 	where = append(where, "x.at >= "+from, "x.at < "+to, "x.at <= "+asOf)

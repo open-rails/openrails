@@ -273,7 +273,7 @@ func levelAcrossImport(t *testing.T) {
 	require.EqualValues(t, 3, whole(t, now["members"]))
 	require.EqualValues(t, 2, whole(t, before["members"]), "one join: access opening at the import's evidence is none")
 	now, before = compared(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week, Compare: "previous_period",
-		Filters: map[string][]string{"member_state": {"unconfirmed", "tenure_unknown"}}})
+		Filters: map[string][]string{"member_state": {"unknown"}}})
 	require.Equal(t, whole(t, now["members"])-1, whole(t, before["members"]), "by state the one start entered, the openings entered none")
 	// By a dimension its change does not take, a level has no comparison.
 	result, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"product_id"}, Range: week, Filters: usdOnly, Compare: "previous_period"})

@@ -116,9 +116,27 @@ export interface DimValue {
 }
 
 // DIM_VALUES are the dimensions whose values read in their own words, in
-// their order: member_state in its precedence.
+// their order.
 export const DIM_VALUES: Record<string, DimValue[]> = {
   member_state: [
+    {
+      value: "new",
+      label: "New",
+      tip: "First month of a subscription, their first or after earlier access.",
+      color: "var(--chart-1)",
+    },
+    {
+      value: "stable",
+      label: "Stable",
+      tip: "Second month or later, no billing issue.",
+      color: "var(--settled)",
+    },
+    {
+      value: "leaving",
+      label: "Leaving",
+      tip: "Canceled: access runs to the end of the period they paid for.",
+      color: "var(--held)",
+    },
     {
       value: "at_risk",
       label: "At risk",
@@ -126,40 +144,10 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       color: "var(--failed)",
     },
     {
-      value: "cancel_scheduled",
-      label: "Canceling",
-      tip: "Access runs to its end; the cancel is decided.",
-      color: "var(--held)",
-    },
-    {
-      value: "unconfirmed",
-      label: "Unconfirmed",
-      tip: "Their provider has not confirmed the subscription yet. Not at risk.",
+      value: "unknown",
+      label: "Unknown",
+      tip: "Their provider has not confirmed the subscription, or the import did not record when it started.",
       color: "var(--inactive)",
-    },
-    {
-      value: "first_month_new",
-      label: "New",
-      tip: "First month of their first subscription.",
-      color: "var(--chart-1)",
-    },
-    {
-      value: "first_month_returning",
-      label: "Returning",
-      tip: "First month of a subscription; they held access before.",
-      color: "var(--chart-2)",
-    },
-    {
-      value: "tenure_unknown",
-      label: "Tenure unknown",
-      tip: "A first month whose start, or an earlier one's, was not recorded.",
-      color: "var(--chart-5)",
-    },
-    {
-      value: "established",
-      label: "Established",
-      tip: "Second month or later, no billing issue.",
-      color: "var(--settled)",
     },
     {
       value: "no_subscription",
