@@ -89,6 +89,20 @@ func (q *Queries) GetBillingRestoreReceipt(ctx context.Context, arg GetBillingRe
 	return i, err
 }
 
+const hasCompletedBillingRestore = `-- name: HasCompletedBillingRestore :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.maintenance_runs
+    WHERE merchant_id = $1::uuid AND kind = 'billing_restore' AND status = 'completed'
+)
+`
+
+func (q *Queries) HasCompletedBillingRestore(ctx context.Context, merchantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCompletedBillingRestore, merchantID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const highestRestoredInvoiceNumber = `-- name: HighestRestoredInvoiceNumber :one
 SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
 WHERE merchant_id = $1::uuid AND number IS NOT NULL
@@ -116,6 +130,21 @@ func (q *Queries) LiveMerchantExists(ctx context.Context, id uuid.UUID) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const lockBillingRestoreTarget = `-- name: LockBillingRestoreTarget :one
+SELECT id FROM billing.merchants
+WHERE id = $1::uuid AND status = 'active' AND deleted_at IS NULL
+FOR UPDATE
+`
+
+// The same row lock as begin_billing_restore. Check for a committed receipt
+// in a separate statement after this lock, so the read sees the latest commit.
+func (q *Queries) LockBillingRestoreTarget(ctx context.Context, merchantID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockBillingRestoreTarget, merchantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const setCatalogRevision = `-- name: SetCatalogRevision :exec

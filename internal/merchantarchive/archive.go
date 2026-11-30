@@ -163,13 +163,16 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 	return classify(err)
 }
 
-// Restore validates and inserts in one transaction. Footer failure, disconnect,
-// mismatched identity, unsupported state or integrity errors roll back all rows.
+// Restore validates and inserts billing rows in one PostgreSQL transaction.
+// It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
 func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
+	}
+	if database.DataPool() == nil {
+		return result, db.ErrCallerTransaction
 	}
 	if clock == nil {
 		return result, errors.New("merchantarchive: a restore needs the deployment's clock")
@@ -317,7 +320,9 @@ VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, i
 		return restartInvoiceNumbers(ctx, tx, q, id)
 	})
 	if err != nil {
-		usage.discard(ctx)
+		if cleanupErr := usage.discard(ctx, database, id); cleanupErr != nil {
+			return Result{}, &Error{Code: "database", Err: errors.Join(err, fmt.Errorf("discard failed restore usage: %w", cleanupErr))}
+		}
 		return Result{}, classify(err)
 	}
 	return result, nil
