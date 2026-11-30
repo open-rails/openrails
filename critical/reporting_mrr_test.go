@@ -212,6 +212,24 @@ func recurringMeasures(t *testing.T) {
 		bucket(2) + " churn": -alice, bucket(3) + " churn": -30_000_000, bucket(3) + " reactivation": 20_000_000}, amounts)
 	require.Equal(t, map[string]int64{bucket(0) + " new": 2, bucket(2) + " churn": -1, bucket(3) + " churn": -2, bucket(3) + " reactivation": 2}, logos)
 
+	// The daily report must include the complete range even when new, churn
+	// and reactivation all occur. A time-by-movement query would hit 1,000
+	// rows before returning the last day in this range.
+	lastDay := ended.Add(72 * time.Hour)
+	daily := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"subscribers_gained", "subscribers_lost", "subscriber_net_change"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Range:    &billing.MetricsRange{From: lastDay.AddDate(0, 0, -364).Format(time.DateOnly), To: lastDay.Format(time.DateOnly)},
+		Filters:  usd,
+	})
+	require.Len(t, daily, 365)
+	last := daily[len(daily)-1]
+	require.Equal(t, lastDay.Truncate(24*time.Hour).Format(time.RFC3339), last["time"])
+	require.EqualValues(t, 1, whole(t, last["subscribers_gained"]))
+	require.EqualValues(t, 0, whole(t, last["subscribers_lost"]))
+	require.EqualValues(t, 1, whole(t, last["subscriber_net_change"]))
+
 	// Each month's MRR, customers and ratios as it began. A month's churn
 	// counts only its opening base: Bob's second loss in M3 is not churn of
 	// the base he began it in. LTV divides ARPA by the monthly churn of the
@@ -363,9 +381,10 @@ func recurringMeasures(t *testing.T) {
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
-	chain := only(t, answers["kpi-expected-renewals"])
-	require.EqualValues(t, 10_000_000, whole(t, chain["mrr"]))
-	require.EqualValues(t, 10_000_000, whole(t, chain["cmrr"]), "Bob's resume took back his cancel")
+	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-mrr"])["mrr"]))
+	committed := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cmrr"},
+		Range: &billing.MetricsRange{Last: "30d"}, Filters: usd}))
+	require.EqualValues(t, 10_000_000, whole(t, committed["cmrr"]), "Bob's resume took back his cancel")
 	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
 		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
 	require.NotContains(t, answers, "kpi-subscribers")

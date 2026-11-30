@@ -5,6 +5,7 @@ import type {
   Compare,
   QueryMetricsParams,
   MetricsRange,
+  MetricsResult,
   Widget,
 } from "#orck/admin/lib/api/metrics"
 
@@ -18,7 +19,12 @@ export const RANGE_PRESETS = [
 
 export const DEFAULT_PRESET = "30d"
 
-export type DashboardRange = { preset: string } | { from: string; to: string }
+export interface CalendarRange {
+  from: string
+  to: string
+}
+
+export type DashboardRange = { preset: string } | CalendarRange
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -72,7 +78,7 @@ const utcDate = (d: Date) => d.toISOString().slice(0, 10)
 export function rangeDates(
   range: DashboardRange,
   now = new Date()
-): { from: string; to: string } {
+): CalendarRange {
   if ("from" in range) return range
   const [, n, unit] = /^(\d+)([dwmy])$/.exec(range.preset) ?? ["", "30", "d"]
   const count = Number(n)
@@ -86,8 +92,34 @@ export function rangeDates(
   return { from: utcDate(start), to: utcDate(now) }
 }
 
-export function rangeLabel(range: DashboardRange, now = new Date()): string {
-  const { from, to } = rangeDates(range, now)
+export function calendarDate(iso: string, timeZone = "UTC"): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date)
+}
+
+// The server's result carries an exclusive end and the accounting timezone.
+export function resolvedDates(
+  result: Pick<MetricsResult, "range" | "timezone">
+): CalendarRange | undefined {
+  const from = Date.parse(result.range?.from)
+  const to = Date.parse(result.range?.to)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return
+  return {
+    from: calendarDate(result.range.from, result.timezone),
+    to: calendarDate(new Date(to - 1).toISOString(), result.timezone),
+  }
+}
+
+export function rangeLabel(
+  { from, to }: CalendarRange,
+  now = new Date()
+): string {
   const fmt = (s: string) =>
     new Date(`${s}T00:00:00Z`).toLocaleDateString(undefined, {
       month: "short",
@@ -132,6 +164,7 @@ export function fitGrain(
 // a change is measured against.
 export interface DashboardView {
   range: DashboardRange
+  dates?: CalendarRange
   currency?: string
   compare?: Compare
 }
