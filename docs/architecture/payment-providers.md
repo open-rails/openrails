@@ -171,7 +171,7 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   when the subscription lands by any path. While the PSP's import is pulling or
   staging the subscription, the park raises no finding.
 - **Late landings**: a subscription converge or a pull's `create_subscription` lands after it began keeps its provider's start (Stripe's `start_date`; none stated leaves it unknown, bounded by its earliest evidence) and is announced to no one; its access runs over the provider's period, held from when it is granted when that period's start is unknown.
-- **Provider attempts**: a provider schedule's charges are recorded as its cycles' attempts in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither is recorded with neither. Each cycle bills the subscription's price and falls one cycle of that price after the last; without a price only the first is placed.
+- **Provider attempts**: a provider schedule's charges are recorded as its cycles' attempts in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither, such as CCBill's `RenewalFailure`, is recorded with neither, its cycle billing the price, and dated when the provider says. Each cycle falls one cycle of the price after the last; without a price only the first is placed. A paused Stripe subscription is not ended: nothing is decided from it until Stripe resumes or ends it.
 - **Customer convergence**: `openrails.customer_converge` commits with the
   mutation that changed the customer (`internal/convergejob`).
 
