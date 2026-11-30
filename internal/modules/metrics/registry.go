@@ -459,6 +459,12 @@ func paymentDimExprs() map[string]string {
 	return out
 }
 
+// riskProductJoins join an at-risk row's subscription for its product.
+func riskProductJoins(alias string) map[string]string {
+	join := `JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + alias + `.merchant_id AND sm.subscription_id = ` + alias + `.subscription_id`
+	return map[string]string{"product_id": join, "product_group": join}
+}
+
 // families declares each family's SQL skeleton inputs.
 var families = map[Family]familySpec{
 	// At-risk MRR's moves: each risk episode's MRR as it entered, less it as it
@@ -466,12 +472,13 @@ var families = map[Family]familySpec{
 	// subscription counts once; by it, each status reason's (compileRiskMoves).
 	FamRiskMoves: {
 		Kind: "risk_moves",
-		From: `(SELECT e.merchant_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
+		From: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
 		UNION ALL
-		SELECT e.merchant_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e WHERE e.left_at IS NOT NULL) x`,
+		SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e WHERE e.left_at IS NOT NULL) x`,
 		TimeExpr: `x.at`,
 		AsOf:     true,
-		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`},
+		DimJoins: riskProductJoins("x"),
+		DimExprs: map[string]string{"currency": `x.currency`, "risk_reason": `x.reason`, "product_id": `'prod_' || sm.product_id::text`, "product_group": productGroupKey("sm")},
 	},
 	// MRR at t is the movements dated before it: a scheduled movement (a
 	// cancellation at period end) counts once its date passes. By product it
@@ -533,7 +540,7 @@ var families = map[Family]familySpec{
 	FamScheduled: {
 		Kind:      "scheduled",
 		From:      `billing.mrr_movements m`,
-		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`},
+		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product`, "product_group": `x.product`},
 		DimValues: map[string][]string{"movement": {"churn", "contraction", "expansion"}},
 	},
 	// What was scheduled by t to leave after it: each subscription with an
@@ -645,9 +652,12 @@ var families = map[Family]familySpec{
 		From:      `billing.mrr_risk_cases c`,
 		TimeExpr:  `c.closed_at`,
 		BaseWhere: `c.outcome IN ('recovered', 'churned')`,
+		DimJoins:  riskProductJoins("c"),
 		DimExprs: map[string]string{
-			"currency":    `c.currency`,
-			"risk_reason": `c.entry_reason`,
+			"currency":      `c.currency`,
+			"risk_reason":   `c.entry_reason`,
+			"product_id":    `'prod_' || sm.product_id::text`,
+			"product_group": productGroupKey("sm"),
 		},
 		AsOf: true,
 	},
@@ -1390,7 +1400,7 @@ var declared = []Measure{
 		Description: "MRR still scheduled to change, by when it takes effect and movement: churn (a cancel at period end, whatever MRR the customer keeps) and contraction (negative) or expansion (a scheduled change at a renewal, priced now)",
 		Formula:     "SUM(scheduled movements still ahead + scheduled changes priced now, effective in the bucket)",
 		Expr:        `COALESCE(SUM(x.amount), 0)::bigint`,
-		Dims:        []string{"currency", "movement"}},
+		Dims:        []string{"currency", "movement", "product_id", "product_group"}},
 	{Name: "committed_loss", Class: ClassSnapshot, Family: FamCommitted, Money: true, Unit: UnitMoney, Internal: true, Dims: []string{"currency"}},
 	{Name: "cmrr", Class: ClassDifference, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "mrr", Den: "committed_loss",
 		Description: "committed MRR at t: mrr less what was scheduled by t to leave after it: each subscription with a cancel decision made before t and not reversed by then, at its MRR at t, and each downgrade scheduled by then and neither applied nor canceled, by how far it lowers its subscription's MRR (the target priced at the read, at the change's seats). Facts only, no expected churn; a series reads what was committed as known at each point",
@@ -1566,20 +1576,20 @@ var declared = []Measure{
 		Description: "MRR of subscriptions at risk at t, by risk_reason; without it, or filtered to several reasons, each subscription counts once whatever its reasons (the overview's tile is dunning and card_expiring: unverified is unconfirmed_mrr's). Now (t at or after the query's instant) it reads state: past_due, needs_payment_method, unverified (a read could not confirm it), renewal_declined (legacy records; the column's reported counts them), card_expiring and delinquent; a past t reads the at-risk cases, which keep the subscription's own status reasons. What awaits a stale PSP is no risk: the result's freshness counts it as awaiting",
 		Formula:     "SUM(MRR of the at-risk episodes open at t); now, SUM(MRR of the subscriptions state puts at risk)",
 		Expr:        `x.amount`,
-		Dims:        []string{"currency", "risk_reason"}},
+		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
 	{Name: "net_new_mrr_at_risk", Class: ClassAdditive, Family: FamRiskMoves, Money: true, Unit: UnitMoney, Direction: DownIsGood,
 		Description: "at-risk MRR's change in the bucket: the MRR of subscriptions entering risk less that of those leaving it (recovered, churned or superseded), from the at-risk cases' episodes; by or filtered to risk_reason, each status reason's. card_expiring and delinquent are read now only and move nothing here, and a subscription an import brought at risk entered no case: no change. mrr_at_risk's change over a period is this",
 		Formula:     "SUM(MRR at entry of the episodes entering in the bucket) - SUM(MRR at entry of those leaving in it)",
 		Expr:        `COALESCE(SUM(x.amount), 0)::bigint`,
-		Dims:        []string{"currency", "risk_reason"}},
+		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
 	{Name: "at_risk_recovered_mrr", Class: ClassAdditive, Family: FamRiskFlows, Money: true, Unit: UnitMoney, Internal: true,
-		Expr: `COALESCE(SUM(c.mrr_at_exit) FILTER (WHERE c.outcome = 'recovered'), 0)::bigint`, Dims: []string{"currency", "risk_reason"}},
+		Expr: `COALESCE(SUM(c.mrr_at_exit) FILTER (WHERE c.outcome = 'recovered'), 0)::bigint`, Dims: []string{"currency", "risk_reason", "product_id", "product_group"}},
 	{Name: "at_risk_closed_mrr", Class: ClassAdditive, Family: FamRiskFlows, Money: true, Unit: UnitMoney, Internal: true,
-		Expr: `COALESCE(SUM(c.mrr_at_exit), 0)::bigint`, Dims: []string{"currency", "risk_reason"}},
+		Expr: `COALESCE(SUM(c.mrr_at_exit), 0)::bigint`, Dims: []string{"currency", "risk_reason", "product_id", "product_group"}},
 	{Name: "at_risk_recovery_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "at_risk_recovered_mrr", Den: "at_risk_closed_mrr",
 		Description: "recovered MRR over recovered and churned MRR of the at-risk cases closed in the bucket, by risk_reason the case entered with; cases follow the subscription's own status (past_due, needs_payment_method, unverified)",
 		Formula:     "SUM(recovered MRR) / SUM(recovered + churned MRR) of closed cases",
-		Dims:        []string{"currency", "risk_reason"}},
+		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
 	// --- payment health: one measure per funnel, its rates slice it ---------------
 	{Name: "attempts", Class: ClassAdditive, Family: FamAttempts, Unit: "count", Direction: Neutral,
 		Description: "authorizations a PSP answered (card verifications, sales, rebills and retries), by outcome (approved, declined, refused, error) and decline_cause; the decline mix is attempts by decline_cause with outcome declined",
