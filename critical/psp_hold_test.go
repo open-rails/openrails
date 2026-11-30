@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -124,6 +125,24 @@ func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
 	return json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes == snoozes
 }
 
+// waitParked waits for the recovery's snoozes-th park, showing the job and
+// what the world logged when it does not come.
+func waitParked(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], snoozes int64, msg string) {
+	t.Helper()
+	if assert.Eventually(t, func() bool { return parked(t, fleet, snoozes) }, 20*time.Second, 50*time.Millisecond, msg) {
+		return
+	}
+	for _, job := range recoveryJobs(t, fleet) {
+		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Second), job.Errors, job.Metadata)
+	}
+	logs := h.logs.text()
+	if len(logs) > 6000 {
+		logs = logs[len(logs)-6000:]
+	}
+	t.Logf("logs: %s", logs)
+	t.FailNow()
+}
+
 func TestPSPHolds(t *testing.T) {
 	t.Run("OR-J15-S99/a-recovery-read-of-a-psp-without-credentials-waits-for-them-and-runs-once-they-are-added", func(t *testing.T) {
 		h := newHeldWorld(t)
@@ -159,10 +178,10 @@ func TestPSPHolds(t *testing.T) {
 		// The read waits a day for the key: no error, no retry, no attempt.
 		require.Eventually(t, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, 20*time.Second, 50*time.Millisecond, "the recovery parks or fails")
 		require.Empty(t, recoveryJobs(t, fleet)[0].Errors, "a held PSP is no error")
-		require.True(t, parked(t, fleet, 1), "the recovery parks a day: %+v", recoveryJobs(t, fleet)[0])
+		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.
 		wakeJobs(t, fleet, "openrails.import_recovery")
-		require.Eventually(t, func() bool { return parked(t, fleet, 2) }, 20*time.Second, 50*time.Millisecond, "woken early, it parks again")
+		waitParked(t, h, fleet, 2, "woken early, it parks again")
 		require.Equal(t, 0, recoveryJobs(t, fleet)[0].Attempt, "parking spends no attempt")
 		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id), "no price is read without the key")
 		held := logged(t, h.logs, heldMessage)
