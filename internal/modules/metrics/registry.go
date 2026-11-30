@@ -1367,7 +1367,7 @@ var declared = []Measure{
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "the cash existing subscribers' renewals in the range are expected to bring, new sales left out: renewals_due less scheduled_renewal_loss, each renewal kept at (1 - expected_cancel_rate) to the power of the months until it and paid at expected_rebill_rate (else 1 - expected_involuntary_rate) to the power of its number (the first 1); null without a rate's history. Not a standard measure: its assumptions are those, so show them beside it",
 		Formula:     "SUM over renewals of (amount after scheduled changes) × (1 - expected_cancel_rate)^(months until it) × paid^(its number), paid = expected_rebill_rate, else 1 - expected_involuntary_rate",
-		Expr:        `round(SUM(` + renewalNet + ` * power(1 - rt.cancel, EXTRACT(EPOCH FROM d.due_at - @as_of) / 2629746.0) * power(rt.paid, d.k + 1)))::bigint`,
+		Expr:        `round(SUM(` + renewalNet + ` * power(1 - rt.cancel, EXTRACT(EPOCH FROM d.due_at - @as_of) / 2629746.0) * power(rt.paid, d.k + 1))::numeric)::bigint`,
 		Dims:        []string{"currency"}},
 	{Name: "renewals_expected_due", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true, Num: "renewals_due", Den: "scheduled_renewal_loss",
 		Dims: []string{"currency"}},

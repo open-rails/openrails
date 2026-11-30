@@ -4,6 +4,7 @@ import { useAdminServices } from "#orck/admin/context"
 // the page's view, renders the viz, and offers edit / delete. A kpi
 // also runs its sparkline; a heading is a section title. Count widgets
 // deep-link to the matching admin list.
+import * as React from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   ArrowUpRight01Icon,
@@ -29,6 +30,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "#orck/admin/components/ui/popover"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "#orck/admin/components/ui/dialog"
 import {
   Select,
   SelectContent,
@@ -57,9 +65,13 @@ import {
 import { ProgramsView } from "./programs"
 import {
   collectedQuery,
+  rangeLabel,
+  rangeWords,
+  resolvedDates,
   sparkQuery,
   widgetQuery,
   type DashboardView,
+  type RangeWords,
 } from "./range"
 import { tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
@@ -199,10 +211,17 @@ function QueryTile({
     ...adminQueries.widgetMetrics(query),
     enabled: !empty && ready,
   })
+  // A rate draws each week's; a level and a flow each day's.
+  const rate = widget.query.measures.some(
+    (m) => registry.measure(m)?.unit === "ratio"
+  )
+  const sparkQ = sparkQuery(query, rate)
   const spark = useQuery({
-    ...adminQueries.widgetMetrics(sparkQuery(query)),
+    ...adminQueries.widgetMetrics(sparkQ),
     enabled: !empty && ready && widget.viz === "kpi",
   })
+  const words = rangeWords(view.range, view.compare)
+  const [expanded, setExpanded] = React.useState(false)
   // A forecast compares with what renewals brought over the page's range.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
@@ -313,13 +332,95 @@ function QueryTile({
               data={data ?? null}
               spark={spark.data}
               collected={forecast ? collected.data : undefined}
+              words={words}
               registry={registry}
               query={query}
+              onExpand={
+                widget.viz === "kpi" && data
+                  ? () => setExpanded(true)
+                  : undefined
+              }
             />
           )}
         </div>
       </CardContent>
+      {expanded && data ? (
+        <ExpandedTile
+          widget={widget}
+          data={data}
+          spark={spark.data}
+          sparkQuery={sparkQ}
+          query={query}
+          words={words}
+          registry={registry}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
     </Card>
+  )
+}
+
+// ExpandedTile is a tile opened large: its figure and change, then its
+// measure each day (each week for a rate) over the range with axes, and a
+// tooltip giving each point's date and value. A flow draws bars, a level
+// or a rate a line.
+function ExpandedTile({
+  widget,
+  data,
+  spark,
+  sparkQuery: sq,
+  query,
+  words,
+  registry,
+  onClose,
+}: {
+  widget: Widget
+  data: MetricsResult
+  spark?: MetricsResult
+  sparkQuery: QueryMetricsParams
+  query: QueryMetricsParams
+  words: RangeWords
+  registry: Registry
+  onClose: () => void
+}) {
+  const { text: adminText } = useAdminUI()
+  const measure = registry.measure(widget.query.measures[0] ?? "")
+  const flow = measure?.class === "additive" || measure?.class === "distinct"
+  const dates = resolvedDates(data)
+  const per = sq.grain === "day" ? "each day" : `each ${sq.grain}`
+  return (
+    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
+      <DialogContent className="sm:max-w-3xl" data-expanded-widget={widget.id}>
+        <DialogHeader>
+          <DialogTitle>{widget.title}</DialogTitle>
+          <DialogDescription>
+            {dates ? `${rangeLabel(dates)}, ` : ""}
+            {adminText(per)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="h-20">
+          <WidgetVizView
+            viz="kpi"
+            result={data}
+            query={query}
+            words={words}
+            registry={registry}
+          />
+        </div>
+        <div className="h-72" data-expanded-chart>
+          {spark ? (
+            <WidgetVizView
+              viz={flow ? "bar" : "line"}
+              result={spark}
+              query={sq}
+              registry={registry}
+            />
+          ) : (
+            <Skeleton className="h-full w-full" />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -469,8 +570,10 @@ function TileBody({
   data,
   spark,
   collected,
+  words,
   registry,
   query,
+  onExpand,
 }: {
   loading: boolean
   error: unknown
@@ -478,9 +581,13 @@ function TileBody({
   data: MetricsResult | null
   spark?: MetricsResult
   collected?: MetricsResult
+  words: RangeWords
   registry: Registry
   query: QueryMetricsParams
+  // onExpand opens the tile large; a tile without it draws in place.
+  onExpand?: () => void
 }) {
+  const { text: adminText } = useAdminUI()
   if (loading) {
     return (
       <div className="flex h-full flex-col justify-center gap-2">
@@ -505,15 +612,30 @@ function TileBody({
   }
   if (!data) return null
   const asOf = staleAsOf(data)
-  const view = (
+  const drawn = (
     <WidgetVizView
       viz={widget.viz}
       result={data}
       query={query}
       spark={spark}
       collected={collected}
+      words={words}
       registry={registry}
     />
+  )
+  // A kpi opens large on a click, Enter or Space.
+  const view = onExpand ? (
+    <button
+      type="button"
+      onClick={onExpand}
+      className="block h-full w-full cursor-zoom-in rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      aria-label={`${adminText("Open")} ${widget.title} ${adminText("by day")}`}
+      data-expand
+    >
+      {drawn}
+    </button>
+  ) : (
+    drawn
   )
   if (!asOf) return view
   // A figure past its PSPs' known-through is their last known value.

@@ -91,7 +91,7 @@ func committedMRR(t *testing.T) {
 // three days into them: the one voluntary churn of a base of three, a monthly
 // rate of 1 - (2/3)^(1/3). Bob renews three times in those months; Carol's
 // card declines at her first renewal and its dunning closes it lost: a
-// rebill rate of 3/4, and as involuntary churn the same rate as Alice's.
+// rebill rate of 3/4; her subscription has not ended, so no churn.
 // Dave subscribes five days before the range and cancels at his period's
 // end, so his renewal is due but scheduled off. Bob's next renewal falls in
 // the 30 days from the range's start.
@@ -175,7 +175,7 @@ func expectedRenewals(t *testing.T) {
 	require.InDelta(t, 0.75, fraction(t, cells["expected_rebill_rate"]), 1e-12)
 	cancel1 := -math.Expm1(math.Log1p(-1.0/3) / 3)
 	require.InDelta(t, cancel1, fraction(t, cells["expected_cancel_rate"]), 1e-12, "Alice of Alice, Bob and Carol: Erin's cancel was scheduled before")
-	require.InDelta(t, cancel1, fraction(t, cells["expected_involuntary_rate"]), 1e-12, "Carol's failed payment")
+	require.InDelta(t, 0, fraction(t, cells["expected_involuntary_rate"]), 1e-12, "Carol's renewal was lost, her subscription not yet ended: no churn")
 	months := next.CurrentPeriodEndsAt.Sub(a.clock.Now()).Seconds() / 2629746
 	expected := 10_000_000 * math.Pow(1-cancel1, months) * 0.75
 	require.InDelta(t, expected, float64(whole(t, cells["expected_renewal_revenue"])), 2, "$10 × (2/3)^(months to Bob's renewal / 3) × 3/4: the rebill rate, known, is what fails")

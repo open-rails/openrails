@@ -27,6 +27,27 @@ func TestOverviewRange(t *testing.T) {
 	t.Run("OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before", forecastFromChurn)
 }
 
+// calendarMonths is how many UTC calendar months [from, to) covers, each
+// month counting the share of its days: a rate's months, as the engine
+// reads them.
+func calendarMonths(from, to time.Time) float64 {
+	n := 0.0
+	for cur := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); cur.Before(to); cur = cur.AddDate(0, 1, 0) {
+		next := cur.AddDate(0, 1, 0)
+		lo, hi := cur, next
+		if from.After(lo) {
+			lo = from
+		}
+		if to.Before(hi) {
+			hi = to
+		}
+		if hi.After(lo) {
+			n += hi.Sub(lo).Hours() / next.Sub(cur).Hours()
+		}
+	}
+	return n
+}
+
 // forecastMeasures are the overview forecast's: the figure, the amounts it
 // is reached from and the rates it assumes.
 var forecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "scheduled_renewal_loss", "expected_renewal_loss",
@@ -117,7 +138,7 @@ func rangeTiles(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, before["subscriber_movements"]), "Carol's first start, the 30 days before")
 	now, before = over("kpi-reactivated-customers", month)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Carol came back")
-	require.Empty(t, before, "nobody came back before: nothing to count")
+	require.Zero(t, whole(t, before["subscriber_movements"]), "nobody came back before")
 	now, _ = over("kpi-new-customers", week)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Bob alone in 7 days")
 	now, _ = over("kpi-reactivated-customers", week)
@@ -155,7 +176,7 @@ func rangeTiles(t *testing.T) {
 			byDay[bucket][row["movement"].(string)] = n
 		}
 	}
-	dayOf := func(s *billing.Subscription) string { return s.CreatedAt.UTC().Truncate(day).Format(time.RFC3339) }
+	dayOf := func(s *billing.Subscription) string { return s.StartedAt.UTC().Truncate(day).Format(time.RFC3339) }
 	require.Equal(t, map[string]map[string]int64{dayOf(alice): {"new": 1}, dayOf(back): {"reactivation": 1}, dayOf(bob): {"new": 1}}, byDay)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 2, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))
@@ -251,9 +272,22 @@ func forecastFromChurn(t *testing.T) {
 
 	usd := map[string][]string{"currency": {"USD"}}
 	query := billing.QueryMetricsParams{Measures: forecastMeasures, Range: &billing.MetricsRange{Next: "30d"}, Filters: usd}
-	row := only(t, metricTable(t, iw.alpha, query))
+	result, err := iw.alpha.QueryMetrics(t.Context(), query)
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+	row := map[string]any{}
+	var period *billing.MetricsResultRange
+	for i, c := range result.Columns {
+		row[c.Name] = result.Rows[0][i]
+		if c.Name == "expected_cancel_rate" {
+			period = c.Period
+		}
+	}
+	require.NotNil(t, period)
 	require.Nil(t, row["expected_rebill_rate"], "no renewal outcome is known")
-	rate := -math.Expm1(math.Log1p(-1.0/5) / 3)
+	// A share of the base over the three months before, read monthly over
+	// the calendar months they cover (a day's share of its own month).
+	rate := -math.Expm1(math.Log1p(-1.0/5) / calendarMonths(period.From, period.To))
 	require.InDelta(t, rate, fraction(t, row["expected_cancel_rate"]), 1e-12, "Cal of the five; Eve's cancel was scheduled as the months began")
 	require.InDelta(t, rate, fraction(t, row["expected_involuntary_rate"]), 1e-12, "Dee of the five")
 	require.EqualValues(t, 30_000_000, whole(t, row["renewals_due"]), "Ann's, Ben's and Fay's renewals at their price")

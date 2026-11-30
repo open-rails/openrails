@@ -216,6 +216,8 @@ export function rowCurrency(
 export interface StatChange {
   amount: number
   share: number | null
+  // before is the value compared with.
+  before: number
 }
 
 // statChange is a figure's change from its comparison row: defined only for
@@ -255,43 +257,34 @@ export function changeOf(
   return {
     amount: now - before,
     share: before !== 0 ? (now - before) / Math.abs(before) : null,
+    before,
   }
 }
 
-// changeText says a change: its amount in the figure's unit (points for a
-// ratio) and, when known, its share; what rounds to nothing is no change.
-export function changeText(
+// moved reports a change that shows: a ratio's points, anything else's
+// share or, against zero, its amount, rounding to something.
+export function moved(change: StatChange, unit?: string): boolean {
+  if (unit === "ratio") return Math.round(change.amount * 1000) !== 0
+  if (change.share !== null) return Math.round(change.share * 1000) !== 0
+  return Math.round(change.amount) !== 0
+}
+
+// changeLine says a change in one line: how far (a ratio's points, anything
+// else's percentage) from what, and when: "165.0% from 428 in the previous
+// 30 days". Against zero it says only from what; no bare amount.
+export function changeLine(
   change: StatChange,
+  when: string,
   unit?: string,
   currency?: string,
   units?: MerchantUnits
 ): string {
-  const sign = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "")
-  const amount =
-    unit === "ratio"
-      ? `${sign(change.amount)}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
-      : `${sign(change.amount)}${formatMeasure(String(Math.abs(Math.round(change.amount))), unit, currency, units)}`
-  if (change.share === null) return amount
-  return `${amount} · ${sign(change.share)}${(Math.abs(change.share) * 100).toFixed(1)}%`
-}
-
-// moved reports a change that shows: its share or, without one, its amount
-// rounds to something.
-export function moved(change: StatChange, unit?: string): boolean {
-  if (change.share !== null) return Math.round(change.share * 1000) !== 0
-  return unit === "ratio"
-    ? Math.round(change.amount * 1000) !== 0
-    : Math.round(change.amount) !== 0
-}
-
-// comparedWith names the period a stat's change compares with: a one-day
-// range compares with yesterday, a window a year before with last year.
-export function comparedWith(result: MetricsResult): string {
-  if (!result.compare_range) return "previous period"
-  const span =
-    Date.parse(result.compare_range.to) - Date.parse(result.compare_range.from)
-  if (result.compare_range.to !== result.range.from) return "last year"
-  return span === 86_400_000 ? "yesterday" : "previous period"
+  const from = `${formatMeasure(unit === "money" ? String(Math.round(change.before)) : change.before, unit, currency, units)} ${when}`
+  if (!moved(change, unit)) return `No change from ${from}`
+  if (unit === "ratio")
+    return `${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
+  if (change.share === null) return `From ${from}`
+  return `${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
 }
 
 // collectedRevenue is the renewal revenue a read collected over its range,
