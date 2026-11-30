@@ -186,7 +186,7 @@ type RemoteTransaction struct {
 	AccountingCurrency string    `json:"accounting_currency,omitempty"`
 	OccurredAt         time.Time `json:"occurred_at"`
 	// DeclineReason carries the rail's failure/decline text for declined
-	// attempts; it is the raw material for the dunning-forensics report.
+	// attempts.
 	DeclineReason string `json:"decline_reason,omitempty"`
 	// DeclineCode is the rail's decline code verbatim (NMI response_code,
 	// Stripe failure_code), stamped as payments.failure_code: a backfilled
