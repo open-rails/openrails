@@ -301,10 +301,10 @@ func TestBillingPass(t *testing.T) {
 		advanceTo(w, midnight.Add(-time.Second))
 		require.Zero(t, lotExpired(t, w.alpha, lots[0].ID))
 		require.EqualValues(t, 1000, remaining(), "the lot is spendable before it lapses")
-		// Until its expiry posts, the lapsed lot is in the balance: the 00:00
-		// pass books it.
+		// From its lapse no view offers the lot, though the 00:00 pass books
+		// its expiry.
 		advanceTo(w, midnight)
-		require.EqualValues(t, 1000, remaining())
+		require.Zero(t, remaining())
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
 		require.Zero(t, remaining())
