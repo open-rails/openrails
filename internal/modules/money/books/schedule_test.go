@@ -175,25 +175,25 @@ func TestMonthStartWhereMidnightIsSkipped(t *testing.T) {
 }
 
 func TestMonthStartWhereMidnightRepeats(t *testing.T) {
-	// Cuba falls back from 01:00 to midnight on 1 November 2026: that midnight
+	// Cuba fell back from 01:00 to midnight on 1 November 2015: that midnight
 	// happens at 04:00 and again at 05:00 UTC. November begins at the later,
 	// as PostgreSQL's date_trunc has it.
 	havana, err := time.LoadLocation("America/Havana")
 	require.NoError(t, err)
-	november := time.Date(2026, time.November, 1, 5, 0, 0, 0, time.UTC)
+	november := time.Date(2015, time.November, 1, 5, 0, 0, 0, time.UTC)
 	for _, from := range []time.Time{
-		time.Date(2026, time.October, 15, 12, 0, 0, 0, time.UTC),
-		time.Date(2026, time.November, 1, 3, 59, 0, 0, time.UTC),
+		time.Date(2015, time.October, 15, 12, 0, 0, 0, time.UTC),
+		time.Date(2015, time.November, 1, 3, 59, 0, 0, time.UTC),
 		// In the repeated hour, before November begins.
-		time.Date(2026, time.November, 1, 4, 30, 0, 0, time.UTC),
+		time.Date(2015, time.November, 1, 4, 30, 0, 0, time.UTC),
 	} {
 		require.Equal(t, november, MonthStart(from, havana).UTC(), from)
 	}
-	require.Equal(t, time.Date(2026, time.December, 1, 5, 0, 0, 0, time.UTC), MonthStart(november, havana).UTC())
+	require.Equal(t, time.Date(2015, time.December, 1, 5, 0, 0, 0, time.UTC), MonthStart(november, havana).UTC())
 
 	// A schedule starting in that hour recognises its half hour of October at
 	// November's start: the boundary is not skipped.
-	start := time.Date(2026, time.November, 1, 4, 30, 0, 0, time.UTC)
+	start := time.Date(2015, time.November, 1, 4, 30, 0, 0, time.UTC)
 	end := start.Add(30 * 24 * time.Hour)
 	s := schedule{service: Service{Starts: start, Ends: end}, funded: 30_000_000, through: start}
 	got, next, err := s.advance(context.Background(), havana, start.Add(2*time.Hour))
