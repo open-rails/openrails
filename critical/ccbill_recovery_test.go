@@ -560,7 +560,6 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000801", At: now.Add(-30 * time.Minute), Expires: lapsed})
 		dataLink.AddExpiry(ccbillmock.Expiry{SubscriptionID: "0223344556600000802", Expires: lapsed})
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000803", At: now.Add(-2 * time.Hour), Expires: paid})
-		dataLink.AddMember(ccbillmock.Member{SubscriptionID: "0223344556600000803", Username: "member803", Email: "member803@critical.invalid", Signup: paid.Add(-720 * time.Hour), Expiry: &paid})
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
