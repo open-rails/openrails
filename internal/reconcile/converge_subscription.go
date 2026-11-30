@@ -21,8 +21,8 @@ import (
 
 // A verified webhook is only a wake-up signal: the coalesced fetch job probes
 // provider truth for one subscription and converges it through the same
-// snapshot → Decide → side effects → ApplyDecision pipeline the unknown-cohort
-// resolution uses.
+// snapshot → Decide → side effects → ApplyDecision pipeline the Verifier
+// uses.
 
 // SubscriptionConvergence reports one converge pass.
 type SubscriptionConvergence struct {

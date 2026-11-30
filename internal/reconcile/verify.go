@@ -374,13 +374,30 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 		reader, _ := NMIReader(armed)
 		return resolveNMIBatch(ctx, database, lc, reader, psp, subs, now)
 	}
-	prober := armed.Probers[provider]
-	if prober == nil {
-		return fmt.Errorf("verify: PSP %s has no %s prober; its rows stay unverified", psp, provider)
+	prober, fetcher := armed.Probers[provider], armed.Fetchers[provider]
+	if prober == nil && fetcher == nil {
+		return fmt.Errorf("verify: PSP %s has no %s reader; its rows stay unverified", psp, provider)
 	}
+	window, err := readWindow(ctx, database, fetcher, provider, psp, subs, now)
+	if err != nil {
+		return err
+	}
+	floor := EvidenceFloorFor(ctx, database, subs[0].MerchantID)
 	failed := failures.New("subscriptions")
 	snaps := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
 	for _, sub := range subs {
+		if window != nil {
+			// The window decides a row it holds the evidence for; one it
+			// cannot is read alone.
+			cycle, err := dunningWindowOf(ctx, database, sub)
+			if err != nil {
+				return fmt.Errorf("verify %s: %w", sub.ID, err)
+			}
+			if prober == nil || Decide(SubscriptionStateOf(sub), EvidenceBundle{Snapshot: window, EvidenceFloor: floor}, now, cycle).Kind != TransitionNone {
+				snaps[sub.ID] = window
+				continue
+			}
+		}
 		snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
 			PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
 		if err != nil {
@@ -390,6 +407,50 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 		snaps[sub.ID] = snap
 	}
 	return errors.Join(failed.Err(), applyVerified(ctx, database, lc, provider, psp, subs, snaps, now, nil))
+}
+
+// readWindowSlack reaches back before the rows' oldest period end, and
+// readWindowCap bounds how far.
+const (
+	readWindowSlack = 48 * time.Hour
+	readWindowCap   = 3 * 365 * 24 * time.Hour
+)
+
+// readWindow is one read of the PSP from its rows' oldest period end: its
+// roster and its charges, which the rows' decisions backfill. A paced
+// provider (a live CCBill account, a request an hour) is not read whole: nil.
+// A roster too small to believe proves no absence.
+func readWindow(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, psp uuid.UUID, subs []*models.Subscription, now time.Time) (*RemoteSnapshot, error) {
+	if fetcher == nil || Paced(fetcher) {
+		return nil, nil
+	}
+	since := now
+	for _, sub := range subs {
+		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Before(since) {
+			since = *sub.CurrentPeriodEndsAt
+		}
+	}
+	since = since.Add(-readWindowSlack)
+	if floor := now.Add(-readWindowCap); since.Before(floor) {
+		since = floor
+	}
+	snap, err := fetcher.Fetch(ctx, FetchParams{Since: since, Until: now, ObservedAt: now, PspID: psp.String(), SkipSolanaPlanDiscovery: true})
+	if err != nil {
+		return nil, fmt.Errorf("verify: %s read of PSP %s: %w", provider, psp, err)
+	}
+	mid := billing.MerchantID(subs[0].MerchantID)
+	q := database.Gen(ctx)
+	localLive, err := q.CountLiveLinkedSubscriptionsForPSP(ctx, gen.CountLiveLinkedSubscriptionsForPSPParams{MerchantID: mid.UUID(), PspID: psp})
+	if err != nil {
+		return nil, fmt.Errorf("verify: count live book of PSP %s: %w", psp, err)
+	}
+	if tripped, reason := (RosterBreaker{}).Implausible(provider, len(snap.Subscriptions), int(localLive)); tripped {
+		snap.Coverage.SubscriptionsExhaustive = false
+		database.Log.ErrorContext(ctx, "verify: roster ratio breaker tripped; absence will not be read as cancellation", "merchant_id", mid.String(), "psp_id", psp.String(),
+			"remote_live", len(snap.Subscriptions), "local_live", localLive)
+		recordGuardFinding(ctx, database.Log, q, mid, provider, "roster_ratio", reason)
+	}
+	return snap, nil
 }
 
 // byPSP groups rows by the PSP that owns them, in first-seen order.
@@ -452,20 +513,20 @@ func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, s
 	}
 }
 
-// Pass verifies the merchant's unverified NMI rows as part of a manual
-// refresh. Large PSPs use the bulk read. The other PSPs use scoped batches
-// and return read failures to the operator's job, a count per cause; a PSP
-// that cannot arm is held, not a failure. Must run merchant-scoped.
+// Pass verifies the merchant's unverified rows, every rail's, as part of a
+// refresh. A large NMI PSP uses the bulk read. The other PSPs use scoped
+// batches and return read failures to the operator's job, a count per cause;
+// a PSP that cannot arm is held, not a failure. Must run merchant-scoped.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
-	counts, err := v.DB.Gen(ctx).CountUnverifiedNMISubscriptionsByPSP(ctx, mid.UUID())
+	counts, err := v.DB.Gen(ctx).CountUnverifiedSubscriptionsByPSP(ctx, mid.UUID())
 	if err != nil {
 		return fmt.Errorf("verify pass: count unverified: %w", err)
 	}
 	failed := failures.New("verify batches")
 	bulk := false
 	for _, c := range counts {
-		if c.Rows > int64(v.BulkThreshold) {
+		if c.Rail == string(ProviderNMI) && c.Rows > int64(v.BulkThreshold) {
 			bulk = true
 			continue
 		}

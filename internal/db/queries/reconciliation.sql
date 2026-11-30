@@ -665,21 +665,6 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
   );
 
--- The unverified cohort awaiting provider verification, oldest period first,
--- bounded per call so a provider pull windows it in batches. NULLS FIRST: rows
--- without a local period (legacy imports) resolve only here and must not starve
--- behind the dated cohort.
--- name: ListUnknownSubscriptions :many
-SELECT id, rail, psp_id, current_period_starts_at, current_period_ends_at, rail_subscription_id FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR customer_id = sqlc.narg(customer_id)::uuid)
-  AND deleted_at IS NULL
-  AND collection_policy <> 'engine'
-  AND status = 'unverified'
-  AND (sqlc.narg(rail)::text IS NULL OR rail = sqlc.narg(rail)::text)
-ORDER BY current_period_ends_at ASC NULLS FIRST
-LIMIT sqlc.arg(max_rows)::int;
-
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
 -- running period with a subscription grant but no subscription window (live or
 -- revoked) of its product overlapping the period; a recorded revoke is never
@@ -1030,6 +1015,14 @@ SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
   AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 GROUP BY psp_id
+ORDER BY psp_id;
+
+-- name: CountUnverifiedSubscriptionsByPSP :many
+-- Every rail's unverified rows a provider read verifies, per PSP.
+SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'unverified' AND deleted_at IS NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
+GROUP BY psp_id, rail
 ORDER BY psp_id;
 
 -- name: ListUnverifiedSubscriptionIDsForPSP :many

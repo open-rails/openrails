@@ -226,6 +226,35 @@ func TestDueWork(t *testing.T) {
 			require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
 		})
 	})
+	t.Run("OR-J16-S75/a-verified-stripe-row-records-every-charge-stripe-made-while-unanswered", func(t *testing.T) {
+		a, accounts, sub := stripeMembership(t)
+		stripe := accounts.accounts["sk_test_old"].core
+		remote := *sub.RailSubscriptionID
+		paid := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+			return n
+		}
+		before := paid()
+		// Stripe renews it twice and OpenRails hears neither.
+		end := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(end.Add(time.Hour).Sub(a.clock.Now()))
+		stripe.RenewSubscription(remote, true)
+		a.clock.Advance(720 * time.Hour)
+		stripe.RenewSubscription(remote, true)
+		a.clock.Advance(time.Hour)
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		// The verifier reads Stripe once over the row's window: both charges,
+		// not only the latest invoice its record names.
+		require.Eventually(t, func() bool { return paid() == before+2 }, 30*time.Second, 50*time.Millisecond,
+			"each renewal Stripe charged is recorded, the older one too")
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"))
+	})
 	t.Run("OR-J15-S72/a-complete-provider-refresh-queues-no-due-work", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		fleet := quietFleet(t, a.world)

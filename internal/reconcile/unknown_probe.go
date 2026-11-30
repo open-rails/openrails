@@ -215,7 +215,7 @@ func (p *StripeSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 }
 
 // StripeSnapshotFromLiveness maps one fetched Stripe subscription record onto a
-// narrow RemoteSnapshot for the decider. Shared by the unknown-cohort probe and
+// narrow RemoteSnapshot for the decider. Shared by the Verifier's probe and
 // the webhook fetch-and-converge path.
 func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivenessRecord, now time.Time) *RemoteSnapshot {
 	snap := &RemoteSnapshot{

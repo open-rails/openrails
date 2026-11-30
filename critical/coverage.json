@@ -2563,6 +2563,11 @@
       "name": "A Stripe or CCBill renewal unpaid a day past its period stays active; two days past, it is unverified with access kept"
     },
     {
+      "id": "OR-J16-S75",
+      "journey": "J16",
+      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing is verified with both renewals' charges recorded: the verifier reads the account once over the row's window, not only the latest invoice its record names, and the row is active with access"
+    },
+    {
       "id": "OR-J16-S54",
       "journey": "J16",
       "name": "A provider-declared failure inside the merchant's longer dunning schedule stays in dunning: converge reads the subscription's case policy, not the built-in window"

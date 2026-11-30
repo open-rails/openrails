@@ -488,6 +488,41 @@ func (q *Queries) CountUnverifiedNMISubscriptionsByPSP(ctx context.Context, merc
 	return items, nil
 }
 
+const countUnverifiedSubscriptionsByPSP = `-- name: CountUnverifiedSubscriptionsByPSP :many
+SELECT psp_id, rail, count(*)::bigint AS rows FROM billing.subscriptions
+WHERE merchant_id = $1::uuid AND status = 'unverified' AND deleted_at IS NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
+GROUP BY psp_id, rail
+ORDER BY psp_id
+`
+
+type CountUnverifiedSubscriptionsByPSPRow struct {
+	PspID uuid.UUID
+	Rail  string
+	Rows  int64
+}
+
+// Every rail's unverified rows a provider read verifies, per PSP.
+func (q *Queries) CountUnverifiedSubscriptionsByPSP(ctx context.Context, merchantID uuid.UUID) ([]CountUnverifiedSubscriptionsByPSPRow, error) {
+	rows, err := q.db.Query(ctx, countUnverifiedSubscriptionsByPSP, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountUnverifiedSubscriptionsByPSPRow
+	for rows.Next() {
+		var i CountUnverifiedSubscriptionsByPSPRow
+		if err := rows.Scan(&i.PspID, &i.Rail, &i.Rows); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteNMIBulkCheckpoint = `-- name: DeleteNMIBulkCheckpoint :exec
 DELETE FROM billing.nmi_bulk_checkpoints
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -1876,70 +1911,6 @@ func (q *Queries) ListUnjustifiedAccessWindows(ctx context.Context, arg ListUnju
 			&i.PaymentID,
 			&i.PaymentProductID,
 			&i.Cause,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnknownSubscriptions = `-- name: ListUnknownSubscriptions :many
-SELECT id, rail, psp_id, current_period_starts_at, current_period_ends_at, rail_subscription_id FROM billing.subscriptions
-WHERE merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR customer_id = $2::uuid)
-  AND deleted_at IS NULL
-  AND collection_policy <> 'engine'
-  AND status = 'unverified'
-  AND ($3::text IS NULL OR rail = $3::text)
-ORDER BY current_period_ends_at ASC NULLS FIRST
-LIMIT $4::int
-`
-
-type ListUnknownSubscriptionsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	Rail       *string
-	MaxRows    int32
-}
-
-type ListUnknownSubscriptionsRow struct {
-	ID                    uuid.UUID
-	Rail                  string
-	PspID                 uuid.UUID
-	CurrentPeriodStartsAt *time.Time
-	CurrentPeriodEndsAt   *time.Time
-	RailSubscriptionID    *string
-}
-
-// The unverified cohort awaiting provider verification, oldest period first,
-// bounded per call so a provider pull windows it in batches. NULLS FIRST: rows
-// without a local period (legacy imports) resolve only here and must not starve
-// behind the dated cohort.
-func (q *Queries) ListUnknownSubscriptions(ctx context.Context, arg ListUnknownSubscriptionsParams) ([]ListUnknownSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listUnknownSubscriptions,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Rail,
-		arg.MaxRows,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUnknownSubscriptionsRow
-	for rows.Next() {
-		var i ListUnknownSubscriptionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Rail,
-			&i.PspID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.RailSubscriptionID,
 		); err != nil {
 			return nil, err
 		}

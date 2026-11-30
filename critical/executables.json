@@ -1328,6 +1328,9 @@
       "TestDueWork/OR-J16-S72/stripe",
       "TestDueWork/OR-J16-S72/ccbill"
     ],
+    "OR-J16-S75": [
+      "TestDueWork/OR-J16-S75/a-verified-stripe-row-records-every-charge-stripe-made-while-unanswered"
+    ],
     "OR-J16-S54": [
       "TestDunningSchedule/OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning"
     ],

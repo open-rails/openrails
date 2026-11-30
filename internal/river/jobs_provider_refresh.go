@@ -111,8 +111,7 @@ type ProviderRefreshWorker struct {
 	// WireDataLink adjusts each DataLink client a pass arms (test seam).
 	DataLinkPacing ccbill.Pacing
 	WireDataLink   func(*ccbill.DataLinkClient)
-	// Verifier reads the unverified NMI rows; nil leaves them to the
-	// unknown-cohort reconcile.
+	// Verifier reads the unverified rows, every rail's; nil reads none.
 	Verifier *reconcile.Verifier
 	// Positive usage-invoice recovery does not authorize provider or lifecycle writes.
 	RecoverUsagePayment func(context.Context, uuid.UUID, string) error
@@ -331,14 +330,14 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			}
 		}
 		if psp != uuid.Nil {
-			// One paced PSP: the merchant's own refresh reads the unknown cohort.
+			// One paced PSP: the merchant's own refresh verifies its rows.
 			return nil
 		}
-		// Reconcile the `unknown` cohort against the provider, each row with
-		// its own PSP. A PSP that cannot arm leaves its rows `unknown`.
-		if err := w.runUnknownReconcile(tctx, mid, builder); err != nil {
+		// Verify the unverified rows against their providers, each with its
+		// own PSP. A PSP that cannot arm leaves its rows unverified.
+		if err := w.runUnknownReconcile(tctx, mid); err != nil {
 			stats.LaneErrors++
-			logger.WarnContext(ctx, "Provider Refresh: unknown-cohort reconcile failed", logx.Err(err), "merchant_id", mid)
+			logger.WarnContext(ctx, "Provider Refresh: verification failed", logx.Err(err), "merchant_id", mid)
 		}
 		return nil
 	}); err != nil {
@@ -349,42 +348,15 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 	return nil
 }
 
-// runUnknownReconcile resolves the merchant's `unknown` subscriptions against
-// the provider (one windowed bulk pull per PSP, probes as fallback),
-// backfilling missing charges; with a Verifier, NMI rows go to it instead. The
-// lifecycle service needs only local writes, so it is built with nil deps.
-// Best-effort: a PSP whose pull fails leaves its subscriptions `unknown` for
-// the next pass.
-func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uuid.UUID, builder reconcile.MerchantFetcherBuilder) error {
-	clock := w.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
+// runUnknownReconcile resolves the merchant's unverified subscriptions, every
+// rail's, through the Verifier: each PSP's rows read in its batches, with the
+// charges its read finds backfilled. Best-effort: a PSP whose read fails
+// leaves its rows unverified for the next pass.
+func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uuid.UUID) error {
+	if w.Verifier == nil {
+		return nil
 	}
-	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, nil, clock)
-	lc.SetConfig(w.Config)
-	if w.DeferDelete != nil {
-		// A stale-decline cancel must durably queue the deferred NMI delete;
-		// without this the lifecycle WARNs and the remote keeps retrying.
-		lc.SetProviderCancelScheduler(w.DeferDelete)
-	}
-	opts := reconcile.UnknownReconcileOptions{}
-	var verifyErr error
-	if w.Verifier != nil {
-		opts.SkipRails = []string{string(reconcile.ProviderNMI)}
-		verifyErr = w.Verifier.Pass(ctx, billing.MerchantID(mid))
-	}
-	res, err := reconcile.ReconcileUnknownCohort(ctx, w.DB, lc, builder, billing.MerchantID(mid), w.now(), opts)
-	err = errors.Join(verifyErr, err)
-	if len(res.RailErrors) > 0 {
-		err = errors.Join(err, fmt.Errorf("verification incomplete for %d provider rails", len(res.RailErrors)))
-	}
-	if res.Held > 0 {
-		w.Log.WarnContext(ctx, "Provider Refresh: unknown-cohort cancellations held by the cancel gate (kill switch, arming or budget); the rows stay unverified", "merchant_id", mid, "held", res.Held)
-	}
-	if res.Renewed+res.Adopted+res.PastDue+res.Canceled+res.Backfilled > 0 || len(res.RailErrors) > 0 {
-		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors), "unarmed", res.Unarmed)
-	}
-	return err
+	return w.Verifier.Pass(ctx, billing.MerchantID(mid))
 }
 
 func (w *ProviderRefreshWorker) runConvergence(ctx context.Context, mid uuid.UUID) error {
