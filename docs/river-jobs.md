@@ -18,6 +18,7 @@ leases coordinate them. [Periodic declarations](../internal/river/periodic.go) Â
 | --- | --- | --- | --- |
 | `openrails.billing_pass` | `billing` | At the top of each UTC hour | Runs the [hourly billing scans](#hourly-billing-scans) and records any critical work still overdue. [Worker](../internal/river/jobs_billing_pass.go) |
 | `openrails.cleanup_expired_data` | `billing` | Every hour, with continuation jobs for large passes | Deletes expired operational data. [Worker](../internal/river/jobs_cleanup.go) |
+| `openrails.ledger_integrity` | `billing` | Every 24 hours | Checks every merchant's ledger integrity and raises or closes `books.entry.missing` and `books.reversal.misbalanced` findings. [Worker](../internal/river/jobs_ledger_integrity.go) |
 | `openrails.merchant_health` | `billing` | Every hour | Evaluates payment and recovery health, held renewals, the unverified backlog, stuck or abandoned provider operations, and timed access lapses, for merchants with activity. [Worker](../internal/river/jobs_merchant_health.go) |
 | `openrails.stripe_webhook_reconcile` | `billing` | Every 24 hours. Per-PSP jobs also run on configuration changes, at boot when configuration differs, and at endpoint retirement. | Queues checks for active Stripe PSPs and registers, updates, or retires their managed webhook endpoints. [Worker](../internal/river/jobs_stripe_webhooks.go) Â· [Configuration trigger](../internal/app/stripe_webhook_follow.go) |
 

@@ -2545,6 +2545,9 @@
     "OR-J41-S21": [
       "TestRevenueReversals/OR-J41-S21/a-writer-that-skips-the-poster-commits-and-ledger-audit-raises-a-finding"
     ],
+    "OR-J41-S39": [
+      "TestRevenueReversals/OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster"
+    ],
     "OR-J41-S22": [
       "TestRevenueReversals/OR-J41-S22/a-duplicate-captures-refund-returns-it-from-unapplied-cash"
     ],

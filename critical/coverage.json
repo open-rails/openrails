@@ -3923,6 +3923,11 @@
       "name": "A refund row written past the poster commits; ledger-audit names it and raises a finding"
     },
     {
+      "id": "OR-J41-S39",
+      "journey": "J41",
+      "name": "The daily integrity job raises a finding for a payment stored past its poster"
+    },
+    {
       "id": "OR-J41-S22",
       "journey": "J41",
       "name": "A duplicate capture's refund returns it from unapplied cash"
