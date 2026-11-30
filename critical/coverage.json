@@ -5066,6 +5066,11 @@
       "id": "OR-J55-S13",
       "journey": "J55",
       "name": "On Stripe a member's own cancel stands against a later paid invoice: the charge is recorded, revives nothing, and its refund is a proposal, never an automatic refund"
+    },
+    {
+      "id": "OR-J55-S14",
+      "journey": "J55",
+      "name": "A schedule the whole NMI roster omits ends only on its deletion tombstone; one NMI holds no record of keeps its claim and access, and the merchant is told"
     }
   ]
 }

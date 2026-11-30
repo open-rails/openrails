@@ -206,14 +206,11 @@ func TestAccessReport(t *testing.T) {
 		require.Len(t, report.PSPs, 1)
 		require.Nil(t, report.PSPs[0].Unread)
 
-		// NMI's E_NOT_FOUND may park the unheld member unverified on another
-		// plane; the report itself moves nothing.
+		// Nor does any other plane act on NMI's E_NOT_FOUND for the unheld.
 		images, moved := rowImages(t, c.a.world, mid)
-		delete(before, subs["unheld"].ID.UUID())
-		delete(images, subs["unheld"].ID.UUID())
 		require.Equal(t, before, images, "the report changes no subscription")
 		for name, sub := range subs {
-			if name != "unheld" && moved[sub.ID.UUID()] != versions[sub.ID.UUID()] {
+			if moved[sub.ID.UUID()] != versions[sub.ID.UUID()] {
 				t.Logf("%s's row moved from version %d to %d during the report", name, versions[sub.ID.UUID()], moved[sub.ID.UUID()])
 			}
 		}

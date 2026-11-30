@@ -489,22 +489,18 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 	var fallback []*models.Subscription
 	for _, sub := range subs {
 		entry, listed := rosterByID[sub.RailSubscriptionID]
-		if listed && len(live[strings.TrimSpace(entry.CustomerVaultID)]) > 1 {
-			fallback = append(fallback, sub) // its charges could belong to a sibling schedule
-			continue
-		}
-		if !listed && !exhaustive {
+		// The per-id read settles a schedule the roster omits (a deleted one
+		// and one NMI never held look alike there) and one whose charges
+		// could be a sibling's on its vault.
+		if !listed || len(live[strings.TrimSpace(entry.CustomerVaultID)]) > 1 {
 			fallback = append(fallback, sub)
 			continue
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: charges[sub.ID],
-			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: exhaustive},
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true}}
-		if listed {
-			next, _ := parseNMIV5Date(entry.NextBillingDate)
-			snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, next, now)}
-		}
-		snaps[sub.ID] = snap
+		next, _ := parseNMIV5Date(entry.NextBillingDate)
+		snaps[sub.ID] = &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: charges[sub.ID],
+			Subscriptions: []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, next, now)},
+			Coverage:      SnapshotCoverage{SubscriptionsExhaustive: exhaustive},
+			Capabilities:  Capabilities{Subscriptions: true, Transactions: true}}
 	}
 	lc := v.lifecycle()
 	errs := applyVerified(ctx, v.DB, lc, ProviderNMI, psp, subs, snaps, now, client)

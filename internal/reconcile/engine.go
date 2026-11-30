@@ -588,6 +588,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	}
 	findings, deferredCharges := e.deferOperationCharges(ctx, provider, binding.ID, fetcher, snap, findings)
 	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
+	findings = confirmRosterAbsences(ctx, e.Log, provider, fetcher, findings)
 	newChangeBuilder(buildLocalIndex(local), local, now).attach(findings)
 	bindApplyActions(findings, binding.ID, runID)
 	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)

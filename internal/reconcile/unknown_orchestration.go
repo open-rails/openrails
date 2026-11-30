@@ -207,10 +207,16 @@ func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions
 		}
 		decision := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window)
 		// NMI's bulk transaction report names no schedule, so the bulk
-		// snapshot can adopt a boundary but never prove its renewal
-		// charge; any non-terminal NMI answer is confirmed by the
-		// per-subscription probe, which reads charges by schedule id.
-		needsProbe := decision.Kind == TransitionNone || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
+		// snapshot can adopt a boundary but never prove its renewal charge,
+		// and its roster omits a deleted schedule and one NMI never held
+		// alike: a non-terminal NMI answer, and an omission, are settled by
+		// the per-subscription probe, which reads the schedule by id.
+		absent := provider == ProviderNMI && decision.Reason == reasonAbsentFromRoster
+		if absent && (prober == nil || r.RailSubscriptionID == nil) {
+			res.StillUnknown++
+			continue
+		}
+		needsProbe := decision.Kind == TransitionNone || absent || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
 		if needsProbe && prober != nil && r.RailSubscriptionID != nil {
 			// The bulk window couldn't decide this row: one targeted probe,
 			// fed to the same decider. A probe failure keeps the row
