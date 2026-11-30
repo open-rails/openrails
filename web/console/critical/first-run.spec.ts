@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page, type TestInfo } from "@playwright/test"
 
 // A fresh server's first run, from the setup link it logged
 // (OPENRAILS_SETUP_LINK); the Go test asserts what landed.
@@ -29,9 +29,9 @@ function totp(secret: string, at = Date.now()) {
   ).padStart(6, "0")
 }
 
-test("first-run-owner-then-merchant-then-payment-provider", async ({
-  page,
-}, info) => {
+// The first run: the setup link's owner names the first merchant and lands
+// on its overview.
+async function firstRun(page: Page, info: TestInfo) {
   const link = process.env.OPENRAILS_SETUP_LINK
   expect(link, "the Go test passes the setup link").toBeTruthy()
 
@@ -83,9 +83,15 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
     slug: "first-shop",
     role: "owner",
   })
+  await expect(page).toHaveURL(/\/admin\/billing/)
+}
+
+test("first-run-owner-then-merchant-then-payment-provider", async ({
+  page,
+}, info) => {
+  await firstRun(page, info)
 
   // 3. Its overview asks for a payment provider: declared in the file.
-  await expect(page).toHaveURL(/\/admin\/billing/)
   const setup = page.locator('[data-setup="psp"]')
   await expect(setup).toContainText(
     "Connect a payment provider to take payments"
@@ -122,4 +128,57 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
   )
   await page.waitForLoadState("networkidle")
   expect(access, "billing access reads").toBe(1)
+})
+
+test("reload-shows-the-frame-while-the-session-restores", async ({
+  page,
+}, info) => {
+  await firstRun(page, info)
+  const setup = page.locator('[data-setup="psp"]')
+  await expect(setup).toBeVisible()
+
+  // 1. Reloaded with the session's token held, the console shows its frame
+  // and the overview's placeholders at once, not a restoring page.
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const token = "**/auth/v1/token"
+  await page.route(token, async (route) => {
+    await held
+    await route.continue()
+  })
+  const reads = new Map<string, number>()
+  page.on("response", (response) => {
+    if (!response.ok()) return
+    const read = `${response.request().method()} ${new URL(response.url()).pathname}`
+    reads.set(read, (reads.get(read) ?? 0) + 1)
+  })
+  await page.reload()
+  await expect(page.locator(".console-header")).toContainText("OpenRails")
+  await expect(page.locator('[data-skeleton="dashboard"]')).toBeVisible()
+  await expect(page.getByText("Restoring your session")).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("restoring.png") })
+
+  // 2. The session back, the frame fills in: the merchant, then its overview.
+  release()
+  await page.unroute(token)
+  await expect(setup).toContainText(
+    "Connect a payment provider to take payments"
+  )
+  await expect(page.locator(".console-header select")).toContainText(
+    "first-shop"
+  )
+  await expect(page.locator('[data-skeleton="dashboard"]')).toHaveCount(0)
+  await page.waitForLoadState("networkidle")
+  expect(reads.get("POST /auth/v1/token"), "one restore").toBe(1)
+  expect(reads.get("GET /admin/merchants"), "one directory read").toBe(1)
+  expect(
+    reads.get("GET /auth/v1/me/permissions"),
+    "the tabs read the operator's access once"
+  ).toBe(1)
+  expect(reads.get("GET /v1/admin/access"), "one billing access read").toBe(1)
+
+  // 3. Without a session the frame gives way to sign-in.
+  await page.context().clearCookies()
+  await page.reload()
+  await expect(page).toHaveURL(/\/admin\/login\?return_to=/)
 })
