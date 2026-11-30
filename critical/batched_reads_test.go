@@ -147,7 +147,7 @@ func TestBatchedProviderReads(t *testing.T) {
 // After an import's subscriptions are read, the PSP's history is read back
 // once in date windows and each charge placed by NMI's attachment rule.
 func TestPSPHistoryRead(t *testing.T) {
-	t.Run("OR-J60-S14/a-charge-no-subscription-holds-is-its-customers-payment-and-one-on-an-unknown-vault-is-recorded-nowhere", func(t *testing.T) {
+	t.Run("OR-J60-S18/a-charge-no-subscription-holds-is-its-customers-payment-and-one-on-an-unknown-vault-is-recorded-nowhere", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-60 * claimDay)
 		m := c.schedule(t, start, c.now.Add(claimDay))
