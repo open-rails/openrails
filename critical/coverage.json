@@ -5058,6 +5058,11 @@
       "name": "A page's metrics queries in one batch (POST /v1/metrics/batch): the page's settlement comes first, its range's currencies the most cash first and the one applied; each query is answered on its own line as the same query alone answers, the page's currency applied where its measures take one; a query asked twice is answered twice, an invalid one refused on its own line"
     },
     {
+      "id": "OR-J42-S53",
+      "journey": "J42",
+      "name": "An OpenRails renewal whose charge is unknown is at risk as unverified from state with no case, and becomes healthy once verification settles it charged"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"

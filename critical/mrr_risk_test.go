@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +18,10 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -560,6 +564,60 @@ func TestMRRRisk(t *testing.T) {
 		expire(12, 2035)
 		require.Nil(t, risk(), "card_expiring is read anew while canceled")
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "card_expiring keeps no case")
+	})
+
+	t.Run("OR-J42-S53/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		began := a.clock.Now()
+		due := *sub.CurrentPeriodEndsAt
+		// NMI charges the renewal, but its answer is lost and its Query API
+		// is down: the charge's outcome is unknown.
+		p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := serve()
+			response.StatusCode = http.StatusBadGateway
+			p.core.QueryUnavailable(true)
+			return response, nil
+		})
+		row := executeEngineRenewal(t, a, sub)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		a.clock.Advance(time.Hour)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.Equal(t, due, *current.CurrentPeriodEndsAt)
+		require.True(t, current.CurrentPeriodEndsAt.Before(a.clock.Now()))
+		risk := mrrRiskOf(t, a.alpha, sub.ID)
+		require.NotNil(t, risk)
+		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskUnverified}, risk.Reasons)
+		require.Equal(t, due, risk.Since, "at risk since the renewal was due")
+		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Len(t, listed.Items, 1)
+		require.Equal(t, sub.ID, listed.Items[0].ID)
+		window := riskWindow(began, a.clock.Now())
+		require.Equal(t, map[string]int64{"USD unverified": weeklyTenMRR}, atRiskMRR(t, a.alpha, window, "risk_reason"))
+		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID))
+
+		p.core.QueryUnavailable(false)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.Equal(t, due, *current.CurrentPeriodStartsAt)
+		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
+		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		require.NoError(t, err)
+		require.Empty(t, listed.Items)
+		a.clock.Advance(time.Second)
+		window = riskWindow(began, a.clock.Now())
+		require.Empty(t, atRiskMRR(t, a.alpha, window, "risk_reason"))
+		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID))
 	})
 }
 

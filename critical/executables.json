@@ -3267,6 +3267,9 @@
     "OR-J42-S52": [
       "TestReportingMRR/OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first"
     ],
+    "OR-J42-S53": [
+      "TestMRRRisk/OR-J42-S53/a-renewal-whose-charge-is-unknown-is-at-risk-as-unverified-and-healthy-once-it-settles-charged"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
