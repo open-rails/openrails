@@ -2059,11 +2059,11 @@ type BillingPspImportRecord struct {
 	ManualPriceID *uuid.UUID
 }
 
-// PSP refresh cursors: the exclusive lower bound of the next bounded event window, per (merchant, PSP, domain). A failed or partial provider read never advances watermark_at.
+// PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target. None is provider finality or a cross-database clone fence.
+	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read for what imported subscriptions did not record (CCBill DataLink), history_rows the start of the earliest window of it the provider answered any row in. None is provider finality or a cross-database clone fence.
 	EventDomain string
 	WatermarkAt time.Time
 	CreatedAt   time.Time

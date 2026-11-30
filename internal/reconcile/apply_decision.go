@@ -167,9 +167,14 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			}
 			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
-			// CCBill's own end is a lapse, as its cancel and expiration
-			// webhooks read it: its reactivation or next rebill restores it.
-			return lifecycle.Cancel{Kind: lifecycle.CancelExpired, At: at}
+			// CCBill's own end is its member's only where CCBill says so,
+			// else of unknown reason, never a failed payment: its
+			// reactivation or next rebill restores it.
+			kind := d.ProviderKind
+			if kind == "" {
+				kind = lifecycle.CancelUnknown
+			}
+			return lifecycle.Cancel{Kind: kind, At: at}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
 			// confirmed end is immediate.

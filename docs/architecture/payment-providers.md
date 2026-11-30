@@ -146,7 +146,7 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   (the fetcher reads no `NEW` export) and upgrades are not checked, the
   latter until DataLink's listing of them is confirmed.
 - When the ACTIVEMEMBERS roster lists a member OpenRails has as ended by CCBill
-  (`cancel_type` `expired` or `user`), `pull.subscription.mismatch` is critical if the
+  (`cancel_type` `expired`, `user` or `unknown`), `pull.subscription.mismatch` is critical if the
   lapse cut paid access short (ended before `current_period_ends_at`, as a
   `failedRB` cancel does) or the roster still lists the member 48 hours after
   access ended; an ordinary lapse keeps its severity. Nothing is restored.

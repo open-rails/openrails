@@ -636,7 +636,12 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
 				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
+		dead := Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"}
+		if snap.Provider == ProviderCCBill {
+			// CCBill's end carries whose it was only where CCBill says.
+			dead.ProviderKind, dead.ProviderCanceledAt = lifecycle.CancelKind(remoteSub.CancelKind), remoteSub.CanceledAt
+		}
+		return with(dead)
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).

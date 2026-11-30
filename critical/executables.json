@@ -3314,6 +3314,33 @@
     ],
     "OR-J40-S63": [
       "TestImportThroughput/OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg"
+    ],
+    "OR-J56-S01": [
+      "TestCCBillRecovery/OR-J56-S01/a-ccbill-renewal-names-the-one-price-billing-its-amount-currency-and-cycle"
+    ],
+    "OR-J56-S02": [
+      "TestCCBillRecovery/OR-J56-S02/a-ccbill-renewal-two-prices-bill-or-none-does-names-no-price"
+    ],
+    "OR-J56-S03": [
+      "TestCCBillRecovery/OR-J56-S03/a-ccbill-status-read-states-the-start-and-why-it-ended-only-where-ccbill-says"
+    ],
+    "OR-J56-S04": [
+      "TestCCBillRecovery/OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting"
+    ],
+    "OR-J56-S05": [
+      "TestCCBillRecovery/OR-J56-S05/a-live-ccbill-accounts-history-is-read-a-day-an-hour-after-current-state-and-resumes"
+    ],
+    "OR-J56-S06": [
+      "TestCCBillRecovery/OR-J56-S06/a-ccbill-refreshs-rebill-names-the-price-of-a-subscription-waiting-for-it"
+    ],
+    "OR-J56-S07": [
+      "TestCCBillRecovery/OR-J56-S07/a-ccbill-cancel-callback-is-the-members-only-where-ccbill-dates-it-inside-the-paid-period"
+    ],
+    "OR-J56-S08": [
+      "TestCCBillRecovery/OR-J56-S08/a-ccbill-refresh-reads-a-cancel-as-the-members-only-where-ccbill-dates-it-before-the-expiry"
+    ],
+    "OR-J56-S09": [
+      "TestCCBillRecovery/OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends"
     ]
   }
 }

@@ -6,6 +6,7 @@ migration 0002_access_report.up.sql sha256:6d2ceeaf487ae430b47ea26f53fa13a8e6a37
 migration 0003_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
 migration 0004_import_evidence.up.sql sha256:f2de813daf2190edb374af21e24717adb8ae523f6ec83151397cc1ead59a1f5c
 migration 0005_member_facts.up.sql sha256:4ea4375e15052258ce2c26ec3ba6891d3c6e6925ce3b20e7f338dc0d54c82c37
+migration 0006_ccbill_history.up.sql sha256:fb9fb07b2378c699440d780eef5c227a56411451bbf331797be2392c8f6acc05
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2864,7 +2865,7 @@ table billing.psp_refresh_watermarks
   column watermark_at timestamp with time zone NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text])))
+  constraint psp_refresh_watermarks_event_domain_check CHECK ((event_domain = ANY (ARRAY['events'::text, 'applied_events'::text, 'completed_events'::text, 'history'::text, 'history_rows'::text])))
   constraint psp_refresh_watermarks_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psp_refresh_watermarks_pkey PRIMARY KEY (merchant_id, psp_id, event_domain)
   constraint psp_refresh_watermarks_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
@@ -3530,6 +3531,7 @@ table billing.subscriptions
   index CREATE UNIQUE INDEX subscriptions_psp_id_rail_subscription_key_key ON billing.subscriptions USING btree (merchant_id, psp_id, rail_subscription_key) WHERE ((rail_subscription_key IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_started_at_idx ON billing.subscriptions USING btree (merchant_id, started_at)
   index CREATE INDEX subscriptions_status_idx ON billing.subscriptions USING btree (status)
+  index CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions USING btree (merchant_id, psp_id, started_at) WHERE ((deleted_at IS NULL) AND ((price_id IS NULL) OR (NOT start_known) OR (started_at IS NULL)))
   trigger CREATE TRIGGER subscriptions_close_landed_park AFTER INSERT ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.close_landed_park()
   trigger CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy()
   trigger CREATE TRIGGER subscriptions_end_revenue_schedules AFTER UPDATE OF ended_at, cancel_type ON billing.subscriptions FOR EACH ROW WHEN (((new.ended_at IS DISTINCT FROM old.ended_at) OR (new.cancel_type IS DISTINCT FROM old.cancel_type))) EXECUTE FUNCTION billing.end_revenue_schedules()

@@ -2025,12 +2025,12 @@
     {
       "id": "OR-J38-S79",
       "journey": "J38",
-      "name": "A CCBill cancel the pull lands is its member's, and the member's own reactivation lets the next rebill restore access"
+      "name": "A CCBill cancel the pull lands, dated after the paid time ran out, is of unknown reason (it may be the failed rebill's), dated by CCBill's cancel date, and CCBill's next rebill restores access"
     },
     {
       "id": "OR-J38-S80",
       "journey": "J38",
-      "name": "A CCBill Cancellation is its member's: a reactivation inside the paid period resumes it, and a late rebill past it is recorded without restoring it"
+      "name": "A CCBill Cancellation CCBill dates inside the paid period is its member's: a reactivation inside the paid period resumes it, and a late rebill past it is recorded without restoring it"
     },
     {
       "id": "OR-J38-S81",
@@ -5131,6 +5131,51 @@
       "id": "OR-J55-S25",
       "journey": "J55",
       "name": "A legacy NMI book of members with cards, current and earlier schedules and charges known by id lands at a bounded number of database statements per row, the same for a batch twice the size, with every row, ref, unknown, end claim and paid-through claim the per-row import keeps"
+    },
+    {
+      "id": "OR-J56-S01",
+      "journey": "J56",
+      "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR is written, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
+    },
+    {
+      "id": "OR-J56-S02",
+      "journey": "J56",
+      "name": "A CCBill renewal whose amount, currency and cycle two prices of the product bill, or none does, names no price: the price stays unknown, the renewal is the customer's payment at CCBill's amount and extends access, no schedule is inferred, and the price's finding names the prices it matched or the terms none bills"
+    },
+    {
+      "id": "OR-J56-S03",
+      "journey": "J56",
+      "name": "CCBill's status read fills in only what an imported CCBill subscription's source did not record: its signup dates an unknown start; a chargeback, or the member's cancel (status 1, or a cancel dated before the paid time ran out) is the end's reason, with its decision date and churn cause; a cancel on the expiry day, one beside a refund, or none leaves it unknown; a recorded reason and decision are kept, no access changes and nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J56-S04",
+      "journey": "J56",
+      "name": "A CCBill PSP's DataLink history is read back from now a day at a time to a day before the earliest start still waiting for its price: a rebill's amount one option bills, or a signup's terms, name the price, a rebill's amount two options bill names neither, a chargeback dates the end's reason and a cancel before the paid time ran out is the member's; nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J56-S05",
+      "journey": "J56",
+      "name": "A live CCBill account's DataLink history waits while the refresh is a day behind, then reads one day an hour, newest first, each day once across a restart, and ends once no subscription whose start it has not passed waits for its price"
+    },
+    {
+      "id": "OR-J56-S06",
+      "journey": "J56",
+      "name": "A CCBill refresh's DataLink rebill of a subscription an import left without its price names the one price billing its amount, the rebill its evidence, and writes nothing to CCBill"
+    },
+    {
+      "id": "OR-J56-S07",
+      "journey": "J56",
+      "name": "A CCBill Cancellation is its member's only when CCBill dates it before the paid time ran out, a failed payment only when CCBill states a failed rebill, and otherwise, an Expiration too, of unknown reason, which CCBill's rebill restores"
+    },
+    {
+      "id": "OR-J56-S08",
+      "journey": "J56",
+      "name": "A CCBill refresh's CANCELLATION or EXPIRE row is the member's cancel only when CCBill dates the cancel before the expire date; a cancel after it or an expiry with no cancel lands of unknown reason, never voluntary or a failed payment"
+    },
+    {
+      "id": "OR-J56-S09",
+      "journey": "J56",
+      "name": "An imported CCBill subscription's unknown start bounds no DataLink history read: the read goes back past the import's placeholder to the signup it finds, and, while a start stays unknown, until DataLink answers no row for 400 days before the earliest day it answered one"
     }
   ]
 }

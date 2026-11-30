@@ -18,10 +18,15 @@ import (
 // id; NEW 4 = timestamp, 7 = username, 14 = email, 17/18 = initial amount and
 // days, 19/20 = recurring amount and days; REBILL 5 = transaction id,
 // 6 = amount; REFUND/CHARGEBACK 5 = amount; CANCELLATION/EXPIRE 4 = expire
-// date, 5 = cancel date. An account can customize them. Unvalidated against a
-// live account: the typed accessors are best-effort, the verbatim Fields
-// authoritative.
+// date, 5 = cancel date; CHARGEBACK 4 = timestamp. Amounts are accounting
+// amounts, which the guide defines in USD whatever the member was billed in;
+// recurring and initial periods are days. An account can customize the
+// columns. Unvalidated against a live account: the typed accessors are
+// best-effort, the verbatim Fields authoritative.
 type DataLinkTxnType string
+
+// DataLinkAccountingCurrency is the currency of every DataLink amount.
+const DataLinkAccountingCurrency = "USD"
 
 const (
 	DataLinkTxnNew          DataLinkTxnType = "NEW"
