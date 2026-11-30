@@ -304,10 +304,10 @@ func openingIsNoExpansion(t *testing.T) {
 	require.InDelta(t, 0, row["net_expansion_rate"], 1e-9)
 	require.InDelta(t, 1, row["nrr"], 1e-9)
 
-	// Its plan holds two subscriptions now, the one of unknown start in no
+	// Both memberships add MRR now; the one of unknown start is in no
 	// plan's base.
 	since := &billing.MetricsRange{From: now.Add(-5 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	require.EqualValues(t, 2, whole(t, only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, By: []string{"product_id"}, Range: since}))["subscribers"]))
+	require.EqualValues(t, 2*ccbillMemberMRR, whole(t, only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: since, Filters: usdOnly}))["mrr"]))
 	held := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: since}))
 	require.Equal(t, "ccbill-member:ccbill-monthly", held["from_plan"])
 	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
