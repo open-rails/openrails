@@ -19,13 +19,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: ListPaymentBooksLegs :many
 -- The general-ledger legs a payment and its reversals posted, summed by
--- source, operation, type and schedule.
+-- source, operation, type and schedule. The payments are found first, each
+-- by its own index, then their legs by source: never a join the planner may
+-- turn into a scan of the merchant's legs per payment.
 SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, sum(t.amount)::bigint AS amount
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general' AND t.source = 'payment'
-  AND t.source_id IN (
-      SELECT p.id::text FROM billing.payments p
-      WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND (p.id = sqlc.arg(payment_id)::uuid OR p.refunded_payment_id = sqlc.arg(payment_id)::uuid))
+  AND t.source_id = ANY (ARRAY(
+      SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id)::uuid
+      UNION ALL
+      SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.refunded_payment_id = sqlc.arg(payment_id)::uuid))
 GROUP BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 ORDER BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id;
 

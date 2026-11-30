@@ -109,6 +109,25 @@ func (q *Queries) MarkSubscriptionPeriodStartDerived(ctx context.Context, arg Ma
 	return err
 }
 
+const markSubscriptionsPeriodStartDerived = `-- name: MarkSubscriptionsPeriodStartDerived :exec
+UPDATE billing.subscriptions s SET period_start_known = false
+FROM unnest($1::uuid[], $2::timestamptz[]) AS d(id, period_starts_at)
+WHERE s.merchant_id = $3::uuid AND s.id = d.id
+  AND s.current_period_starts_at = d.period_starts_at
+`
+
+type MarkSubscriptionsPeriodStartDerivedParams struct {
+	Ids             []uuid.UUID
+	PeriodStartsAts []time.Time
+	MerchantID      uuid.UUID
+}
+
+// MarkSubscriptionPeriodStartDerived for many.
+func (q *Queries) MarkSubscriptionsPeriodStartDerived(ctx context.Context, arg MarkSubscriptionsPeriodStartDerivedParams) error {
+	_, err := q.db.Exec(ctx, markSubscriptionsPeriodStartDerived, arg.Ids, arg.PeriodStartsAts, arg.MerchantID)
+	return err
+}
+
 const recordPaidThroughClaim = `-- name: RecordPaidThroughClaim :exec
 INSERT INTO billing.subscription_paid_through_claims (merchant_id, subscription_id, paid_through, claimed_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz)

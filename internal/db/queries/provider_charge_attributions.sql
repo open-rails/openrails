@@ -19,6 +19,24 @@ WHERE provider_charge_attributions.status = 'unresolvable'
    OR provider_charge_attributions.status = 'pending' AND (provider_charge_attributions.mandate_id IS NULL AND EXCLUDED.mandate_id IS NOT NULL
       OR provider_charge_attributions.subscription_id IS NULL AND EXCLUDED.subscription_id IS NOT NULL);
 
+-- name: DeclareChargeAttributions :exec
+-- InsertChargeAttribution for many of one PSP's transactions, each of its
+-- customer and of a subscription (uuid.Nil for none), in transaction order.
+INSERT INTO billing.provider_charge_attributions (merchant_id, psp_id, transaction_id, customer_id, subscription_id,
+    status, attempts, next_attempt_at, created_at, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, d.transaction_id, d.customer_id,
+    NULLIF(d.subscription_id, '00000000-0000-0000-0000-000000000000'::uuid), 'pending', 0,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(transaction_ids)::text[], sqlc.arg(customer_ids)::uuid[], sqlc.arg(subscription_ids)::uuid[]) AS d(transaction_id, customer_id, subscription_id)
+ORDER BY d.transaction_id
+ON CONFLICT (merchant_id, psp_id, transaction_id) DO UPDATE
+SET subscription_id = COALESCE(provider_charge_attributions.subscription_id, EXCLUDED.subscription_id),
+    status = 'pending', reason = NULL, resolved_at = NULL,
+    next_attempt_at = COALESCE(provider_charge_attributions.next_attempt_at, EXCLUDED.next_attempt_at),
+    updated_at = EXCLUDED.updated_at
+WHERE provider_charge_attributions.status = 'unresolvable'
+   OR provider_charge_attributions.status = 'pending' AND provider_charge_attributions.subscription_id IS NULL AND EXCLUDED.subscription_id IS NOT NULL;
+
 -- name: GetChargeAttribution :one
 SELECT * FROM billing.provider_charge_attributions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND transaction_id = sqlc.arg(transaction_id)::text;
