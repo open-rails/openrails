@@ -264,7 +264,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     "kpi-nrr",
     "kpi-at-risk",
     "kpi-members-at-risk",
-    "kpi-unconfirmed-mrr",
   ]) {
     const card = page.locator(`[data-widget="${tile}"]`)
     await expect(card).toBeVisible()

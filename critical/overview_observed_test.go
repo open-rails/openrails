@@ -336,7 +336,8 @@ func membersByState(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers", "kpi-reactivated-customers",
-		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk", "kpi-unconfirmed-mrr"}, ids[:11])
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk"}, ids[:10])
+	require.NotContains(t, ids, "kpi-unconfirmed-mrr", "unconfirmed MRR is added, not a default")
 	require.Equal(t, []string{"Members", "Revenue"}, sections[:2])
 	require.NotContains(t, ids, "kpi-subscribers", "Members now replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
@@ -346,7 +347,7 @@ func membersByState(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members-at-risk"])["members"]), "Dave")
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Frank")
 	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-reactivated-customers"])["subscriber_movements"]), "Carol")
-	for _, id := range []string{"kpi-at-risk", "kpi-unconfirmed-mrr", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "mrr"} {
+	for _, id := range []string{"kpi-at-risk", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "mrr"} {
 		require.Contains(t, answers, id)
 	}
 }

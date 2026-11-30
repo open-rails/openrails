@@ -27,7 +27,8 @@ const (
 // layout. A subscription business's leads with the tiles its owner reads
 // first: the renewals it expects in the next 30 days, MRR, who holds access
 // now, who joined and came back in the last 24 hours, churn by its two
-// causes, and what is at risk beside what no provider has confirmed. Then
+// causes, and what is at risk. Unconfirmed MRR is a widget to add, not a
+// default: it reads stale or imported records, not the business. Then
 // sections, each its tiles then its charts: Members (who holds access, in
 // which state, today and each day of the range), Revenue (led by MRR over the
 // range), Retention, Payment
@@ -57,8 +58,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			fixedKPI("kpi-involuntary-churn", "Involuntary churn, 30 days", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
 			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
-			now("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}),
-			kpi("kpi-unconfirmed-mrr", "Unconfirmed MRR", "unconfirmed_mrr", nil))
+			now("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
 		var members []Widget
 		if !empty {
 			members = []Widget{

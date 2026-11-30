@@ -218,7 +218,7 @@ export function tileInfo(
   )
     info.notes.push(
       text(
-        "Subscriptions their provider hasn't confirmed are in Unconfirmed MRR, not here."
+        "Subscriptions their provider hasn't confirmed are not counted here."
       )
     )
   if (first === "subscriber_churn_rate" && churn)
