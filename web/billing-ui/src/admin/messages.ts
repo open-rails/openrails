@@ -475,7 +475,6 @@ export const billingAdminMessages = {
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",
   Lines: "Lines",
-  "Loading billing permissions…": "Loading billing permissions…",
   "Loading billing…": "Loading billing…",
   "Loading grants…": "Loading grants…",
   "Loading invoice profile…": "Loading invoice profile…",

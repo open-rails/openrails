@@ -1,6 +1,6 @@
 import "./index.css"
 
-export { BillingAdmin } from "./billing-admin"
+export { BillingAdmin, BillingAdminSkeleton } from "./billing-admin"
 export { AdminConsole, type AdminConsoleProps } from "./console"
 export type {
   BillingAdminProps,

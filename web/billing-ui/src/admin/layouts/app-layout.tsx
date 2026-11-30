@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query"
 import { useAdminContext } from "../context"
 import { AdminMessage } from "../ui-context"
-import type { ReactNode } from "react"
+import { useEffect, type ReactNode } from "react"
 import { useLocation } from "#orck/admin/router"
+import { preloadAdminPage } from "#orck/admin/routes"
 
 import { AppSidebar } from "#orck/admin/components/app-sidebar"
 import { NoAccess } from "#orck/admin/components/no-access"
 import { NoMerchants } from "#orck/admin/components/no-merchants"
+import { FrameSkeleton } from "#orck/admin/components/page-skeleton"
 import { SiteHeader } from "#orck/admin/components/site-header"
 import {
   SidebarInset,
@@ -92,13 +94,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
     (pathname === "/settings" || pathname === "/")
   const trail =
     trails.find(([prefix]) => pathname.startsWith(prefix))?.[1] ?? []
+  // The page's code loads beside the access read.
+  useEffect(() => preloadAdminPage(pathname), [pathname])
   if (!activeMerchant) return <NoMerchants />
-  if (permission.isPending)
-    return (
-      <p role="status" className="p-6">
-        <AdminMessage id="Loading billing permissions…" />
-      </p>
-    )
+  if (permission.isPending) return <FrameSkeleton path={pathname} />
   if (permission.error)
     return (
       <div role="alert" className="p-6">
