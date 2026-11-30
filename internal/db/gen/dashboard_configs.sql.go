@@ -73,7 +73,7 @@ func (q *Queries) GetDashboardProfile(ctx context.Context, merchantID uuid.UUID)
 }
 
 const listDashboardProducts = `-- name: ListDashboardProducts :many
-SELECT p.id, p.display_name, p.archived
+SELECT p.id, p.display_name, p.archived, p.tier_group
 FROM billing.products p
 WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
   AND EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = p.merchant_id AND pr.product_id = p.id)
@@ -84,10 +84,11 @@ type ListDashboardProductsRow struct {
 	ID          uuid.UUID
 	DisplayName string
 	Archived    bool
+	TierGroup   *string
 }
 
 // The products a dashboard's product picker offers: each the merchant has
-// priced and not deleted, those on sale first, then the archived, by name.
+// priced and not deleted, with its tier group.
 func (q *Queries) ListDashboardProducts(ctx context.Context, merchantID uuid.UUID) ([]ListDashboardProductsRow, error) {
 	rows, err := q.db.Query(ctx, listDashboardProducts, merchantID)
 	if err != nil {
@@ -97,7 +98,12 @@ func (q *Queries) ListDashboardProducts(ctx context.Context, merchantID uuid.UUI
 	var items []ListDashboardProductsRow
 	for rows.Next() {
 		var i ListDashboardProductsRow
-		if err := rows.Scan(&i.ID, &i.DisplayName, &i.Archived); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.DisplayName,
+			&i.Archived,
+			&i.TierGroup,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

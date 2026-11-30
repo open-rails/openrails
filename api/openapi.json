@@ -23898,6 +23898,12 @@
               }
             ]
           },
+          "products": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "result": {
             "oneOf": [
               {
@@ -23923,6 +23929,7 @@
           "page",
           "id",
           "currency",
+          "products",
           "result",
           "error"
         ]
@@ -24115,6 +24122,12 @@
           },
           "currency": {
             "type": "string"
+          },
+          "products": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -24176,12 +24189,19 @@
           },
           "archived": {
             "type": "boolean"
+          },
+          "product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
           "id",
           "name",
-          "archived"
+          "archived",
+          "product_ids"
         ]
       },
       "MetricsRange": {

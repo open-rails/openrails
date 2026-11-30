@@ -87,6 +87,10 @@ type QueryMetricsBatchParams struct {
 type MetricsPage struct {
 	Range    MetricsRange     `json:"range"`
 	Currency catalog.Currency `json:"currency"`
+	// Products narrows the page to these of its products (their ids): each
+	// query whose measures all take product_id and whose filters name no
+	// product reads their products alone.
+	Products []string `json:"products"`
 }
 
 // MetricsBatchQuery is one query of a batch, answered by its id.
@@ -102,8 +106,10 @@ type MetricsBatchAnswer struct {
 	ID   *string            `json:"id"`
 	// Currency is the page's currency when it was applied to the query.
 	Currency *catalog.Currency `json:"currency"`
-	Result   *MetricsResult    `json:"result"`
-	Error    *ErrorDetails     `json:"error"`
+	// Products are the page's products applied to the query, null when none.
+	Products []string       `json:"products"`
+	Result   *MetricsResult `json:"result"`
+	Error    *ErrorDetails  `json:"error"`
 }
 
 // MetricsPageAnswer is a page as the server settled it: its range as
@@ -120,12 +126,16 @@ type MetricsPageAnswer struct {
 	Freshness  []PSPKnownThrough    `json:"freshness"`
 }
 
-// MetricsPageProduct is a product a page's figures may be narrowed to: each
-// the merchant has priced, those on sale first, then the archived, by name.
+// MetricsPageProduct is a product a page's figures may be narrowed to, as a
+// customer holds it: a tier group, whose tiers are one product, named by the
+// group, else a product the merchant priced. ID is its product_group value
+// (tier_group:<name> or prod_<uuid>), ProductIDs its products; it is archived
+// when they all are. Those on sale come first, then the archived, by name.
 type MetricsPageProduct struct {
-	ID       ProductID `json:"id"`
-	Name     string    `json:"name"`
-	Archived bool      `json:"archived"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Archived   bool        `json:"archived"`
+	ProductIDs []ProductID `json:"product_ids"`
 }
 
 // MetricsResultRange is the [From, To) a result covers.

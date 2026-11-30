@@ -3194,6 +3194,7 @@ pkg openrails/billing, type MetricsBatchAnswer struct, Currency *catalog.Currenc
 pkg openrails/billing, type MetricsBatchAnswer struct, Error *ErrorDetails `json:"error"`
 pkg openrails/billing, type MetricsBatchAnswer struct, ID *string `json:"id"`
 pkg openrails/billing, type MetricsBatchAnswer struct, Page *MetricsPageAnswer `json:"page"`
+pkg openrails/billing, type MetricsBatchAnswer struct, Products []string `json:"products"`
 pkg openrails/billing, type MetricsBatchAnswer struct, Result *MetricsResult `json:"result"`
 pkg openrails/billing, type MetricsBatchQuery struct
 pkg openrails/billing, type MetricsBatchQuery struct, ID string `json:"id"`
@@ -3239,6 +3240,7 @@ pkg openrails/billing, type MetricsOrder struct, Dir string `json:"dir,omitempty
 pkg openrails/billing, type MetricsOrder struct, Measure string `json:"measure,omitempty"`
 pkg openrails/billing, type MetricsPage struct
 pkg openrails/billing, type MetricsPage struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type MetricsPage struct, Products []string `json:"products"`
 pkg openrails/billing, type MetricsPage struct, Range MetricsRange `json:"range"`
 pkg openrails/billing, type MetricsPageAnswer struct
 pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
@@ -3249,8 +3251,9 @@ pkg openrails/billing, type MetricsPageAnswer struct, Range MetricsResultRange `
 pkg openrails/billing, type MetricsPageAnswer struct, Timezone string `json:"timezone"`
 pkg openrails/billing, type MetricsPageProduct struct
 pkg openrails/billing, type MetricsPageProduct struct, Archived bool `json:"archived"`
-pkg openrails/billing, type MetricsPageProduct struct, ID ProductID `json:"id"`
+pkg openrails/billing, type MetricsPageProduct struct, ID string `json:"id"`
 pkg openrails/billing, type MetricsPageProduct struct, Name string `json:"name"`
+pkg openrails/billing, type MetricsPageProduct struct, ProductIDs []ProductID `json:"product_ids"`
 pkg openrails/billing, type MetricsRange struct
 pkg openrails/billing, type MetricsRange struct, From string `json:"from,omitempty"`
 pkg openrails/billing, type MetricsRange struct, Last string `json:"last,omitempty"`

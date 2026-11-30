@@ -89,6 +89,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "flow":
 			if k.prior {
 				st, err = compilePriorFlow(plan, merchantID, fam, spec, leaves)
+			} else if fam == FamMRRFlows && byProducts(plan) {
+				st, err = compileLineFlow(plan, merchantID, fam, spec, leaves)
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}
@@ -361,12 +363,6 @@ func calendarBound(t time.Time, zone *time.Location, up bool) time.Time {
 		d++
 	}
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-}
-
-// byLines reports a query that groups or filters MRR by product or PSP: the
-// movement lines answer it, per subscription.
-func byLines(plan *Plan) bool {
-	return byDim(plan, "product_id") || byPSP(plan)
 }
 
 // byPSP reports a query that groups or filters by PSP.
