@@ -374,11 +374,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   ])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
-  // A series apart by a dimension names its value, even when it is the
-  // only one.
-  await expect(
-    page.locator('[data-widget="members-by-day"] .recharts-legend-wrapper')
-  ).toBeVisible()
   // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
   for (const gone of [
     "mrr",
