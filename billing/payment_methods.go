@@ -60,6 +60,8 @@ type PaymentMethod struct {
 	// Reusable: the customer keeps the card for one-click buys (an active
 	// card_on_file mandate).
 	Reusable bool `json:"reusable"`
+	// DefaultEligible: the card carries an agreement a new default can cite.
+	DefaultEligible bool `json:"default_eligible"`
 	// Mandates are the agreements the card carries, newest first: on the
 	// admin read every one, ended included (evidence for disputes); on the
 	// customer's own, those that can still authorize a charge. One that

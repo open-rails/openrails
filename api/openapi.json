@@ -26224,6 +26224,9 @@
           "reusable": {
             "type": "boolean"
           },
+          "default_eligible": {
+            "type": "boolean"
+          },
           "mandates": {
             "type": "array",
             "items": {
@@ -26260,6 +26263,7 @@
           "health",
           "contact_cardholder_at",
           "reusable",
+          "default_eligible",
           "mandates",
           "subscriptions",
           "default_currencies",

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -57,6 +59,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &methods))
 		require.Len(t, methods.Items, 1)
 		require.False(t, methods.Items[0].Reusable)
+		require.Contains(t, string(raw), `"default_eligible":false`)
 		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: methods.Items[0].ID})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		var refusal struct {
@@ -65,6 +68,49 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &refusal))
 		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
 		require.Equal(t, "Pay once with this card before making it your default.", refusal.Error.Message)
+
+		sub, _ := importNMISchedule(t, a, journal, catalog.Field[int]{}, nil)
+		require.NotNil(t, sub.PaymentMethodID)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 2)
+		i := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == *sub.PaymentMethodID })
+		require.GreaterOrEqual(t, i, 0)
+		recurring := methods.Items[i]
+		require.Len(t, recurring.Mandates, 1)
+		require.Equal(t, billing.MandateRecurring, recurring.Mandates[0].Kind)
+		require.Equal(t, billing.MandateActive, recurring.Mandates[0].Status)
+		require.NotNil(t, recurring.Mandates[0].InitialTransactionID)
+		listed, err := json.Marshal(recurring)
+		require.NoError(t, err)
+		require.Contains(t, string(listed), `"default_eligible":false`)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: *sub.PaymentMethodID})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
+		require.Equal(t, "Pay once with this card before making it your default.", refusal.Error.Message)
+
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "5556", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var saved billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &saved))
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 3)
+		i = slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == saved.ID })
+		require.GreaterOrEqual(t, i, 0)
+		listed, err = json.Marshal(methods.Items[i])
+		require.NoError(t, err)
+		require.Contains(t, string(listed), `"default_eligible":true`)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: saved.ID})
+		require.Equal(t, http.StatusOK, status, string(raw))
 	})
 	t.Run("OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {

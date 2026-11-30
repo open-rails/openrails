@@ -659,6 +659,10 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
 		}
+		// A custodian card's charging account is resolved only when it is
+		// made the default, which then decides.
+		view.DefaultEligible = pm.Custodian != models.CustodianPSP ||
+			pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
 		out = append(out, view)
 	}
 	return out, nil

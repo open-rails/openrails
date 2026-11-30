@@ -2248,6 +2248,7 @@ export type PaymentMethod = {
   health: PaymentMethodHealth
   contact_cardholder_at: string | null
   reusable: boolean
+  default_eligible: boolean
   mandates: Mandate[]
   subscriptions: PaymentMethodSubscription[]
   default_currencies: string[]

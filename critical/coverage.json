@@ -5335,7 +5335,7 @@
     {
       "id": "OR-J12-S78",
       "journey": "J12",
-      "name": "An imported card not yet paid with gets a plain default refusal and is not reusable"
+      "name": "Default eligibility matches default agreement acceptance for imported, recurring-only and normally saved NMI cards"
     },
     {
       "id": "OR-J12-S79",
