@@ -3588,11 +3588,6 @@
       "name": "Six legacy CCBill members and no renewal outcome known: two renew in the next 30 days, one's cancel ends her in them, and in the three months before one canceled, one was lost to a failed payment and one ended on a cancel decided before them: expected_rebill_rate is null, the cancel and involuntary rates are one of the five not already scheduled, and expected_renewal_revenue is what is due less the scheduled end less those rates applied to each renewal, read the same by the overview"
     },
     {
-      "id": "OR-J53-S27",
-      "journey": "J53",
-      "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due counts the first; undated_renewals names the three by the PSP whose read would date them, and the forecast counts their MRR over the window (estimated_renewals_due), never a guessed date"
-    },
-    {
       "id": "OR-J53-S28",
       "journey": "J53",
       "name": "Alice cancels twenty days ago, Bob cancels and resumes an hour later, the merchant cancels Carol eight days ago, and a legacy book holds a cancel decided twenty-five days ago and one no one dated: the voluntary churn tile's chart draws each day's cancel decisions by when they were made, Alice's, Carol's and the dated legacy one, the resumed and the undated on no day"

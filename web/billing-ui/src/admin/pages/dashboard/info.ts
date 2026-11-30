@@ -10,8 +10,6 @@ import {
   GROUP_DIM,
   PRODUCT_DIM,
   collectedRevenue,
-  undatedText,
-  type Undated,
   dimValue,
   dimValueLabel,
   formatMeasure,
@@ -130,12 +128,10 @@ export function tileInfo(
   {
     currency,
     collected,
-    undated,
     products,
   }: {
     currency?: string
     collected?: MetricsResult
-    undated?: Undated | null
     products?: ShownProduct[]
   } = {}
 ): TileInfo {
@@ -251,13 +247,6 @@ export function tileInfo(
         value: `${formatMeasure(lost, "ratio")} ${text("a month")}`,
         tip: `${text("Involuntary churn,")} ${months}: ${text("no renewal outcome is known yet")}`,
       })
-    if (undated)
-      info.figures.splice(1, 0, {
-        key: "estimated_renewals_due",
-        label: text("Estimated from MRR, no confirmed date"),
-        value: money(undated.estimated),
-        tip: undatedText(undated, money(undated.mrr), text),
-      })
     if (collected) {
       const brought = collectedRevenue(collected)
       info.figures.push({
@@ -275,14 +264,7 @@ export function tileInfo(
         "Expected = due − scheduled − expected: each renewal kept at the cancel rate for the months until it, and paid at the renewals-paid rate (else one less the failed-payment rate)."
       )
     )
-    if (undated)
-      info.notes.push(
-        text(
-          "A renewal with no confirmed date counts its MRR for each month of the window, at the same rates; a read of its provider dates it."
-        )
-      )
-    if (!row && !undated)
-      info.notes.push(text("Nothing is due in this window."))
+    if (!row) info.notes.push(text("Nothing is due in this window."))
     else if (cancels === null)
       info.notes.push(
         `${text("Unknown until there is subscriber history: nobody was subscribed as")} ${months} ${text("began.")}`
