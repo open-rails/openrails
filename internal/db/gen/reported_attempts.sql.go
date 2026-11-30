@@ -12,24 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const deleteUnattemptedRebillCycle = `-- name: DeleteUnattemptedRebillCycle :exec
-DELETE FROM billing.rebill_cycles c
-WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid AND c.missed_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id)
-`
-
-type DeleteUnattemptedRebillCycleParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A cycle only a reported attempt held, once its provider placed it elsewhere.
-func (q *Queries) DeleteUnattemptedRebillCycle(ctx context.Context, arg DeleteUnattemptedRebillCycleParams) error {
-	_, err := q.db.Exec(ctx, deleteUnattemptedRebillCycle, arg.MerchantID, arg.ID)
-	return err
-}
-
 const deleteReportedCheckoutsBefore = `-- name: DeleteReportedCheckoutsBefore :execrows
 DELETE FROM billing.reported_attempts
 WHERE id IN (
@@ -53,6 +35,24 @@ func (q *Queries) DeleteReportedCheckoutsBefore(ctx context.Context, arg DeleteR
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteUnattemptedRebillCycle = `-- name: DeleteUnattemptedRebillCycle :exec
+DELETE FROM billing.rebill_cycles c
+WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid AND c.missed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id)
+`
+
+type DeleteUnattemptedRebillCycleParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A cycle only a reported attempt held, once its provider placed it elsewhere.
+func (q *Queries) DeleteUnattemptedRebillCycle(ctx context.Context, arg DeleteUnattemptedRebillCycleParams) error {
+	_, err := q.db.Exec(ctx, deleteUnattemptedRebillCycle, arg.MerchantID, arg.ID)
+	return err
 }
 
 const getReportedAttemptCycle = `-- name: GetReportedAttemptCycle :one

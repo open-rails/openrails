@@ -1003,7 +1003,7 @@ func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg Ge
 }
 
 const importEndedSubscriptions = `-- name: ImportEndedSubscriptions :many
-WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $1::text, true))
+WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $3::text, true))
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
@@ -1013,14 +1013,14 @@ INSERT INTO billing.subscriptions (
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
     created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, end_known
 ) SELECT
-    r.id, $2::uuid, r.customer_id, r.product_id, r.price_id,
+    r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, 'canceled', r.started_at,
     r.ended_at, r.current_period_starts_at, r.current_period_ends_at, r.rail,
     r.rail_subscription_id, NULL, NULL,
     NULL, NULL, NULL, r.cancel_feedback,
     r.cancel_type, r.canceled_at, NULL, NULL,
     r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.end_known
-FROM history, jsonb_to_recordset($3::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
+FROM history, jsonb_to_recordset($2::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, started_at timestamptz, ended_at timestamptz,
     current_period_starts_at timestamptz, current_period_ends_at timestamptz, rail text, rail_subscription_id text,
     cancel_feedback text, cancel_type text, canceled_at timestamptz, created_at timestamptz, updated_at timestamptz,
@@ -1031,16 +1031,16 @@ RETURNING id
 `
 
 type ImportEndedSubscriptionsParams struct {
-	HistoryAttribution string
 	MerchantID         uuid.UUID
 	Rows               []byte
+	HistoryAttribution string
 }
 
 // CreateSubscription for a book's ended subscriptions, in its order (ord):
 // canceled, as their source ended them. One a unique key refuses is left
 // out, its id not returned.
 func (q *Queries) ImportEndedSubscriptions(ctx context.Context, arg ImportEndedSubscriptionsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, importEndedSubscriptions, arg.HistoryAttribution, arg.MerchantID, arg.Rows)
+	rows, err := q.db.Query(ctx, importEndedSubscriptions, arg.MerchantID, arg.Rows, arg.HistoryAttribution)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,20 +1099,20 @@ func (q *Queries) LinkImportedSubscriptionPaymentMethod(ctx context.Context, arg
 
 const linkImportedSubscriptionsPaymentMethods = `-- name: LinkImportedSubscriptionsPaymentMethods :exec
 UPDATE billing.subscriptions s SET payment_method_id = r.payment_method_id
-FROM unnest($1::uuid[], $2::uuid[]) AS r(id, payment_method_id)
-WHERE s.id = r.id AND s.merchant_id = $3::uuid AND s.payment_method_id IS NULL
+FROM unnest($2::uuid[], $3::uuid[]) AS r(id, payment_method_id)
+WHERE s.id = r.id AND s.merchant_id = $1::uuid AND s.payment_method_id IS NULL
   AND s.deleted_at IS NULL
 `
 
 type LinkImportedSubscriptionsPaymentMethodsParams struct {
+	MerchantID       uuid.UUID
 	Ids              []uuid.UUID
 	PaymentMethodIds []uuid.UUID
-	MerchantID       uuid.UUID
 }
 
 // LinkImportedSubscriptionPaymentMethod for many.
 func (q *Queries) LinkImportedSubscriptionsPaymentMethods(ctx context.Context, arg LinkImportedSubscriptionsPaymentMethodsParams) error {
-	_, err := q.db.Exec(ctx, linkImportedSubscriptionsPaymentMethods, arg.Ids, arg.PaymentMethodIds, arg.MerchantID)
+	_, err := q.db.Exec(ctx, linkImportedSubscriptionsPaymentMethods, arg.MerchantID, arg.Ids, arg.PaymentMethodIds)
 	return err
 }
 
@@ -3463,19 +3463,19 @@ UPDATE billing.subscriptions s
 SET gateway_response = COALESCE(r.gateway_response::jsonb, s.gateway_response),
     retry_attempts = GREATEST(s.retry_attempts, r.retry_attempts),
     last_retry_at = COALESCE(r.last_retry_at, s.last_retry_at)
-FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, gateway_response text, retry_attempts bigint, last_retry_at timestamptz)
-WHERE s.id = r.id AND s.merchant_id = $2::uuid AND s.deleted_at IS NULL
+FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, gateway_response text, retry_attempts bigint, last_retry_at timestamptz)
+WHERE s.id = r.id AND s.merchant_id = $1::uuid AND s.deleted_at IS NULL
 `
 
 type StampImportedSubscriptionsEvidenceParams struct {
-	Rows       []byte
 	MerchantID uuid.UUID
+	Rows       []byte
 }
 
 // StampImportedSubscriptionEvidence for many: each row's legacy payload
 // (gateway_response), retry count and last retry.
 func (q *Queries) StampImportedSubscriptionsEvidence(ctx context.Context, arg StampImportedSubscriptionsEvidenceParams) error {
-	_, err := q.db.Exec(ctx, stampImportedSubscriptionsEvidence, arg.Rows, arg.MerchantID)
+	_, err := q.db.Exec(ctx, stampImportedSubscriptionsEvidence, arg.MerchantID, arg.Rows)
 	return err
 }
 

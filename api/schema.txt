@@ -7,6 +7,7 @@ migration 0003_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77
 migration 0004_import_evidence.up.sql sha256:f2de813daf2190edb374af21e24717adb8ae523f6ec83151397cc1ead59a1f5c
 migration 0005_member_facts.up.sql sha256:4ea4375e15052258ce2c26ec3ba6891d3c6e6925ce3b20e7f338dc0d54c82c37
 migration 0006_ccbill_history.up.sql sha256:fb9fb07b2378c699440d780eef5c227a56411451bbf331797be2392c8f6acc05
+migration 0007_reported_attempts.up.sql sha256:32e8f9deeb86ed917bd93df69f9620e30f358ee4f44b265a6a31189fd3d17d65
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2999,6 +3000,38 @@ table billing.reconciliation_state
   constraint reconciliation_state_pkey PRIMARY KEY (merchant_id, source_domain)
   index CREATE UNIQUE INDEX reconciliation_state_pkey ON billing.reconciliation_state USING btree (merchant_id, source_domain)
 
+table billing.reported_attempts
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column merchant_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column rail text NOT NULL
+  column source_id text NOT NULL
+  column kind text NOT NULL
+  column transaction_id text
+  column customer_id uuid NOT NULL
+  column subscription_id uuid
+  column cycle_id uuid
+  column outcome text NOT NULL
+  column reported_at timestamp with time zone NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint reported_attempts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
+  constraint reported_attempts_cycle_id_fkey FOREIGN KEY (merchant_id, cycle_id) REFERENCES billing.rebill_cycles(merchant_id, id) ON DELETE CASCADE
+  constraint reported_attempts_kind_check CHECK ((kind = ANY (ARRAY['renewal'::text, 'checkout'::text])))
+  constraint reported_attempts_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint reported_attempts_outcome_check CHECK ((outcome = ANY (ARRAY['approved'::text, 'declined'::text])))
+  constraint reported_attempts_pkey PRIMARY KEY (merchant_id, id)
+  constraint reported_attempts_placed_check CHECK (((kind = 'renewal'::text) = ((subscription_id IS NOT NULL) AND (cycle_id IS NOT NULL))))
+  constraint reported_attempts_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
+  constraint reported_attempts_source_id_check CHECK ((source_id <> ''::text))
+  constraint reported_attempts_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  constraint reported_attempts_transaction_id_check CHECK ((transaction_id <> ''::text))
+  index CREATE INDEX reported_attempts_checkout_reported_at_idx ON billing.reported_attempts USING btree (merchant_id, reported_at) WHERE (kind = 'checkout'::text)
+  index CREATE INDEX reported_attempts_cycle_id_idx ON billing.reported_attempts USING btree (merchant_id, cycle_id) WHERE (cycle_id IS NOT NULL)
+  index CREATE UNIQUE INDEX reported_attempts_pkey ON billing.reported_attempts USING btree (merchant_id, id)
+  index CREATE UNIQUE INDEX reported_attempts_psp_id_source_id_key ON billing.reported_attempts USING btree (merchant_id, psp_id, source_id)
+  index CREATE UNIQUE INDEX reported_attempts_psp_id_transaction_id_key ON billing.reported_attempts USING btree (merchant_id, psp_id, transaction_id)
+  index CREATE INDEX reported_attempts_subscription_id_idx ON billing.reported_attempts USING btree (merchant_id, subscription_id)
+
 table billing.revenue_schedules
   column merchant_id uuid NOT NULL
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -4577,6 +4610,7 @@ function billing.guard_billing_restore_receipt()
                     'psps',
                     'rebill_cycles',
                     'reconciliation_findings',
+                    'reported_attempts',
                     'reconciliation_state',
                     'revenue_schedules',
                     'running_charges',

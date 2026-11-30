@@ -126,7 +126,7 @@ func TestReportedAttempts(t *testing.T) {
 		require.Equal(t, 6, c.count(t, "reported_attempts", "true"))
 
 		// The same book again places nothing twice.
-		res = c.importBook(t, book)
+		c.importBook(t, book)
 		require.Equal(t, 6, c.count(t, "reported_attempts", "true"))
 		require.Equal(t, 4, c.count(t, "rebill_cycles", "true"))
 	})
