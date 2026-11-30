@@ -247,30 +247,12 @@ func readNMIAccess(ctx context.Context, d *db.DB, client *nmi.NMIClient, subject
 		}
 		v := billing.AccessProvider{Source: billing.AccessSourceNMISchedule, ObjectID: strPtr(s.Sub.RailSubscriptionID), ReadAt: timePtr(snap.FetchedAt), Status: billing.AccessProviderEnded}
 		remote := snapSubscription(snap, s.Sub)
-		switch {
-		case !snap.Capabilities.Subscriptions:
+		if !snap.Capabilities.Subscriptions {
 			lines[i] = s.line(billing.AccessUnread, unheldSchedule, billing.AccessProvider{Source: billing.AccessSourceNMISchedule, ObjectID: v.ObjectID, ReadAt: v.ReadAt, Status: billing.AccessProviderUnknown})
 			continue
-		case remote == nil:
-			// Absent from the recurring report: only NMI's deletion record
-			// ends it; E_NOT_FOUND proves nothing of it.
-			rec, found, err := client.GetSubscription(ctx, s.Sub.RailSubscriptionID)
-			switch {
-			case err != nil:
-				unread(i, err)
-				continue
-			case found:
-				next, _ := rec.NextBilling()
-				remote = &RemoteSubscription{RailSubscriptionID: s.Sub.RailSubscriptionID, Status: SubscriptionStatusUnknown}
-				if !next.IsZero() {
-					remote.Status, remote.NextBillingAt = SubscriptionStatusActive, &next
-				}
-			case strings.TrimSpace(rec.ID) == "":
-				v.Status = billing.AccessProviderUnknown
-				lines[i] = s.line(billing.AccessUnread, unheldSchedule, v)
-				continue
-			}
 		}
+		// The batch read a schedule the report omitted by id: no entry is
+		// NMI's deletion record, so it ended.
 		if remote != nil {
 			v.Status, v.RawStatus, v.NextChargeAt = billing.AccessProviderUnknown, strPtr(string(remote.Status)), utcPtr(remote.NextBillingAt)
 			if remote.NextBillingAt != nil {

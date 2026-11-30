@@ -103,7 +103,7 @@ func (h *heldWorld) keyConfigured(t *testing.T) int {
 
 func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow {
 	t.Helper()
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery"))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
 	require.NoError(t, err)
 	return jobs.Jobs
 }
@@ -112,7 +112,7 @@ func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow
 // snoozes parks (a configuration reload may wake it once more); it never
 // fails the test itself, so it can poll.
 func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery"))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
 	if err != nil || len(jobs.Jobs) != 1 {
 		return false
 	}
@@ -184,7 +184,7 @@ func TestPSPHolds(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		fleet := quietFleet(t, c.a.world)
-		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one recovery read")
+		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
 
 		// The read waits a day for the key: no error, no retry, no attempt.
 		require.Eventually(t, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, 20*time.Second, 50*time.Millisecond, "the recovery parks or fails")
@@ -192,7 +192,7 @@ func TestPSPHolds(t *testing.T) {
 		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.
 		before := snoozes(t, fleet)
-		wakeJobs(t, fleet, "openrails.import_recovery")
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		waitParked(t, h, fleet, before+1, "woken early, it parks again")
 		time.Sleep(2 * time.Second)
 		require.LessOrEqual(t, snoozes(t, fleet), before+2, "nothing keeps waking it")

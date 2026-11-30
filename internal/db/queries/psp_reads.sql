@@ -1,0 +1,48 @@
+-- name: QueuePSPReads :many
+-- Queues a read of each named subscription for reason, due at due_at; one
+-- already waiting is brought forward to it. Answers the PSPs of the rows it
+-- queued or brought forward.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, sqlc.arg(reason)::text, sqlc.arg(due_at)::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL
+ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
+SET due_at = EXCLUDED.due_at, updated_at = now()
+WHERE billing.psp_reads.due_at > EXCLUDED.due_at
+RETURNING psp_id;
+
+-- name: ListDuePSPReads :many
+-- The PSP's subscriptions due by now, whatever their reasons, oldest due
+-- first: one read answers every reason.
+SELECT subscription_id, max(attempts)::int AS attempts
+FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND due_at <= sqlc.arg(now)::timestamptz
+GROUP BY subscription_id
+ORDER BY min(due_at), subscription_id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: NextPSPReadDue :one
+-- When the PSP's next row is due; no row when none waits.
+SELECT due_at
+FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+ORDER BY due_at
+LIMIT 1;
+
+-- name: DeletePSPReads :exec
+-- The subscriptions a read settled.
+DELETE FROM billing.psp_reads
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: DeferPSPReads :exec
+-- The subscriptions a read failed: due again at due_at.
+UPDATE billing.psp_reads
+SET due_at = sqlc.arg(due_at)::timestamptz, attempts = attempts + 1, last_error = sqlc.arg(last_error)::text, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListSubscriptionRails :many
+-- The named subscriptions' rails and provider ids.
+SELECT id, rail, rail_subscription_id
+FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
+ORDER BY id;

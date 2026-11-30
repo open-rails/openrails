@@ -152,8 +152,8 @@ func readNMISchedules(ctx context.Context, database *db.DB, client *nmi.NMIClien
 
 // applyVerified decides every read row of one PSP, passes the batch's
 // cancellations through the cancel gate once, and applies them. With NMI's
-// client, each schedule read past NMIRebillDeadline then settles its cycle
-// (settleNMICycle).
+// client, the schedules read past NMIRebillDeadline then settle their cycles
+// (settleNMICycles).
 func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, nmiClient *nmi.NMIClient) error {
 	if len(snaps) == 0 {
 		return nil
@@ -182,6 +182,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
 	errs = errors.Join(errs, correctRefutedClaims(ctx, database, lc, refuted, now))
+	var overdue []*models.Subscription
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
 		if snap == nil {
@@ -196,10 +197,11 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
 		// A cycle without its price is no obligation OpenRails collects.
 		if nmiClient != nil && read.PriceID != uuid.Nil && overdueNMICycle(&read, now) {
-			if err := settleNMICycle(ctx, database, lc, nmiClient, &read, snap, now); err != nil {
-				errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
-			}
+			overdue = append(overdue, &read)
 		}
+	}
+	if len(overdue) > 0 {
+		errs = errors.Join(errs, settleNMICycles(ctx, database, lc, nmiClient, overdue, snaps, now))
 	}
 	return errs
 }

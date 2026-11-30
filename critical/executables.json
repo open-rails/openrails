@@ -3542,6 +3542,9 @@
     ],
     "OR-J60-S12": [
       "TestPSPImportReads/OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise"
+    ],
+    "OR-J60-S13": [
+      "TestBatchedProviderReads/OR-J60-S13/an-imports-nmi-schedules-are-read-fifty-a-search-and-nothing-is-written-to-nmi"
     ]
   }
 }
