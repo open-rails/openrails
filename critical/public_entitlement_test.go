@@ -842,6 +842,9 @@ func TestImportedAdminGrants(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "legacy-member", DisplayName: "Legacy member", Entitlements: []string{"member:read"}})
 		require.NoError(t, err)
+		// The catalog predates the import, as a host applies it first: tenure
+		// counts a key only from when its product gained it.
+		a.clock.Advance(72 * time.Hour)
 		comped, longtime := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		recorded := a.clock.Now().UTC().Truncate(time.Microsecond)
 		grant := func(customer billing.CustomerID, source string, fields map[string]any) map[string]any {
