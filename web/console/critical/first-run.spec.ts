@@ -159,8 +159,8 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
   await page.screenshot({ path: info.outputPath("restoring.png") })
 
   // 2. The session back, the frame fills in: the merchant, then its overview.
+  // Later token requests pass the route at once.
   release()
-  await page.unroute(token)
   await expect(setup).toContainText(
     "Connect a payment provider to take payments"
   )
