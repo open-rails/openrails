@@ -3685,7 +3685,7 @@
     {
       "id": "OR-J46-S18",
       "journey": "J46",
-      "name": "A chargeback of a refunded charge says to contest it"
+      "name": "An NMI chargeback of a refunded charge books nothing and raises no unbooked finding; the customer review advises contesting it citing the refund"
     },
     {
       "id": "OR-J46-S19",

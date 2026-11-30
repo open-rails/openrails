@@ -822,13 +822,33 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 		} else {
 			// The match is exact: the chargeback is the charge's amount in its currency.
 			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Amount, payments.ReversalChargeback); refundErr != nil {
-				effects.reconcileErrors++
-				cbMetadata["chargeback_payment_status"] = "failed"
-				cbMetadata["chargeback_payment_error"] = refundErr.Error()
-				entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
-				if effects.ledgerErr == nil {
-					effects.ledgerErr = entryLedgerErr
-					s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+				var refunded int64
+				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
+					mid, err := merchant.Require(ctx)
+					if err != nil {
+						return err
+					}
+					rows, err := s.DB.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: mid.UUID(), RefundedPaymentID: &match.PaymentID})
+					if err != nil {
+						return fmt.Errorf("read refunds of NMI charged-back payment: %w", err)
+					}
+					for _, row := range rows {
+						if row.Status == "succeeded" && row.ReversalKind != nil && *row.ReversalKind == "refund" {
+							refunded -= row.Amount
+						}
+					}
+				}
+				if refunded >= match.Amount {
+					cbMetadata["chargeback_payment_status"] = "already_refunded"
+				} else {
+					effects.reconcileErrors++
+					cbMetadata["chargeback_payment_status"] = "failed"
+					cbMetadata["chargeback_payment_error"] = refundErr.Error()
+					entryLedgerErr = fmt.Errorf("record NMI chargeback reversal: %w", refundErr)
+					if effects.ledgerErr == nil {
+						effects.ledgerErr = entryLedgerErr
+						s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
+					}
 				}
 			} else {
 				cbMetadata["chargeback_payment_status"] = "recorded"
