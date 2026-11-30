@@ -5,6 +5,7 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,7 +95,8 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 
-		for _, failReadBeforeDelete := range []bool{true, false} {
+		for _, preflightReply := range []string{"route not found", `{"error_code":"E_NOT_FOUND"}`, ""} {
+			failReadBeforeDelete := preflightReply != ""
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
 				PSPID:          psps.Items[0].ID,
 				Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}),
@@ -108,13 +111,18 @@ func TestMerchantCardRemoval(t *testing.T) {
 			matchesVault := func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, recordPath) }
 			var deletes atomic.Int32
 			journal.core.Intercept(matchesVault, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
-				if r.Method == http.MethodDelete && !failReadBeforeDelete {
+				if r.Method == http.MethodDelete {
 					deletes.Add(1)
-					response := next()
-					_ = response.Body.Close()
-					return answer(r, http.StatusNotFound, "route not found"), nil
+					if !failReadBeforeDelete {
+						response := next()
+						_ = response.Body.Close()
+						return answer(r, http.StatusNotFound, "route not found"), nil
+					}
 				}
-				if r.Method == http.MethodGet && (failReadBeforeDelete || deletes.Load() > 0) {
+				if r.Method == http.MethodGet && failReadBeforeDelete {
+					return answer(r, http.StatusNotFound, preflightReply), nil
+				}
+				if r.Method == http.MethodGet && deletes.Load() > 0 {
 					return answer(r, http.StatusNotFound, "route not found"), nil
 				}
 				return next(), nil
@@ -131,7 +139,8 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.True(t, strings.HasPrefix(parkReason, "delete:"), "an unresolved erasure retains its fence")
 			if failReadBeforeDelete {
 				require.Equal(t, "failed_retryable", operationStatus)
-				require.Len(t, journal.core.Vaults(), 1, "an inconclusive preflight sends no delete")
+				require.Zero(t, deletes.Load(), "a missing preflight does not send a delete")
+				require.Len(t, journal.core.Vaults(), 1, "the original account still holds the card")
 			} else {
 				require.Equal(t, "unknown_needs_verify", operationStatus)
 				require.Empty(t, journal.core.Vaults(), "the ambiguous response followed an actual provider deletion")
@@ -160,6 +169,72 @@ func TestMerchantCardRemoval(t *testing.T) {
 				require.EqualValues(t, 1, deletes.Load(), "verified absence completes without sending another delete")
 			}
 		}
+		t.Run("changed-credential-cannot-confirm-an-uncertain-delete", func(t *testing.T) {
+			t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+			t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+			vault := vaulttest.New(t)
+			a, journal := newNMIWorld(t, func(w *world) {
+				w.cfg.Vault = vault.Config()
+				w.deps.Vault = vault.Client()
+				for i := range w.cfg.Merchants {
+					w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
+				}
+			})
+			const originalKey, otherAccountKey = "critical-nmi-key", "critical-other-nmi-key"
+			psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{
+				Key: "nmi", Rail: billing.RailNMI, Environment: "test", PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"},
+				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": originalKey, "webhook_signing_secret": "critical-nmi-webhook"},
+			})
+			require.NoError(t, err)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+				PSPID: psp.ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+			})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var method billing.PaymentMethod
+			require.NoError(t, json.Unmarshal(raw, &method))
+			vaults := journal.core.Vaults()
+			require.Len(t, vaults, 1)
+			var deletes, otherAccountReads atomic.Int32
+			journal.core.Intercept(func(r *http.Request) bool {
+				return strings.HasSuffix(r.URL.Path, "/v5/customers/"+vaults[0].ID)
+			}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+				if r.Method == http.MethodGet && r.Header.Get("Authorization") == otherAccountKey {
+					otherAccountReads.Add(1)
+					return answer(r, http.StatusNotFound, `{"error_code":"E_NOT_FOUND"}`), nil
+				}
+				if r.Method == http.MethodDelete {
+					deletes.Add(1)
+					return answer(r, http.StatusNotFound, `{"error_code":"E_NOT_FOUND"}`), nil
+				}
+				if deletes.Load() > 0 {
+					return answer(r, http.StatusNotFound, "route not found"), nil
+				}
+				return next(), nil
+			})
+			path := "/v1/me/payment-methods/" + method.ID.String()
+			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			require.EqualValues(t, 1, deletes.Load())
+			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": otherAccountKey}})
+			require.NoError(t, err)
+			a.clock.Advance(time.Hour)
+			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			require.Positive(t, otherAccountReads.Load(), "verification used the changed key")
+			require.EqualValues(t, 1, deletes.Load())
+			require.Len(t, journal.core.Vaults(), 1)
+			methods, err := a.alpha.ListPaymentMethods(t.Context(), method.CustomerID, billing.PaymentMethodListParams{})
+			require.NoError(t, err)
+			require.Len(t, methods.Items, 1, "the unconfirmed removal keeps the local card")
+
+			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": originalKey}})
+			require.NoError(t, err)
+			journal.core.ClearIntercepts()
+			a.clock.Advance(time.Hour)
+			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
+			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Empty(t, journal.core.Vaults(), "the original key can still remove the card")
+		})
 	})
 	t.Run("OR-J12-S72/a-card-with-history-is-never-hard-deleted", func(t *testing.T) {
 		a, journal := newNMIWorld(t)

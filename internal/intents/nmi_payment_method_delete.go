@@ -2,6 +2,9 @@ package intents
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +32,8 @@ import (
 // TypeNMIPaymentMethodDelete records an explicit NMI customer-vault delete and
 // executes it inline. An ambiguous response can be verified during that request
 // or a later manual retry; workers never execute this operation. An absent
-// vault (or billing entry) confirms completion.
+// target only confirms an attempted removal under the same credential that
+// read the target before sending it.
 //
 // OpenRails never deletes a stored payment method on its own: not on expiry,
 // a stolen card or cancellation. The only producer is
@@ -42,6 +46,8 @@ import (
 // earlier in the same request (paymentmethods.CleanupPaymentMethodBestEffort).
 // The value is persisted in provider_intents.intent_type, so it never changes.
 const TypeNMIPaymentMethodDelete = "nmi_vault_delete"
+
+const nmiCardDeleteCredentialProof = "nmi_card_delete_credential_proof"
 
 // NMIPaymentMethodDeletePayload freezes the owned target and deletion scope.
 // Recovery re-reads the accepted local fence before verifying this exact target.
@@ -134,16 +140,13 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 		return parkedBeforeEffect(fmt.Sprintf("vault %s is shared by other stored payment methods and this row carries no billing id to scope the delete", vaultID))
 	}
 
-	// Verify-then-execute: absent at the provider IS success.
 	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
 	if err != nil {
 		return Retryable("provider read before delete failed: " + err.Error())
 	}
-	if !present {
-		return h.complete(ctx, intent, p, map[string]any{"verified_absent": true, "vault_id": vaultID})
-	}
-	if shared && !billingEntryPresent(customer, pm.RailMethodRef) {
-		return h.complete(ctx, intent, p, map[string]any{"verified_entry_absent": true, "vault_id": vaultID, "billing_id": pm.RailMethodRef})
+	if !present || shared && !billingEntryPresent(customer, pm.RailMethodRef) {
+		// An NMI key for another account may also see no such target.
+		return Retryable("NMI did not find the card before removal; the original vault could not be confirmed")
 	}
 
 	// Local aliases alone cannot authorize erasing provider-only addresses.
@@ -155,6 +158,13 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
 	}
+	store := NewStore(h.DB)
+	if err := store.RequireClaim(ctx, intent.ID, h.Clock.Now()); err != nil {
+		return parkedBeforeEffect("check NMI card removal claim: " + err.Error())
+	}
+	if err := store.RecordProgress(ctx, intent.ID, map[string]any{nmiCardDeleteCredentialProof: nmiDeleteCredentialProof(intent, client)}); err != nil {
+		return parkedBeforeEffect("record NMI card removal proof: " + err.Error())
+	}
 	if shared {
 		err = client.DeleteCustomerBillingEntry(ctx, vaultID, pm.RailMethodRef)
 	} else {
@@ -164,11 +174,8 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
 			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
-		case errors.Is(err, nmi.ErrV5Missing):
-			// NMI confirmed the target was already gone.
-			return h.complete(ctx, intent, p, map[string]any{"already_absent": true, "vault_id": vaultID})
 		case errors.Is(err, nmi.ErrV5NotFound), nmi.IsTransportAmbiguous(err):
-			// The delete MAY have landed; the verifier resolves via reads.
+			// A 404 on the write still needs a read of the exact target.
 			return Ambiguous("vault delete outcome unknown: " + err.Error())
 		default:
 			// Parsed clean rejection: the delete definitely did not execute.
@@ -183,9 +190,8 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 	return h.complete(ctx, intent, p, evidence)
 }
 
-// Verify resolves an ambiguous delete via provider READS: vault (or billing
-// entry) absent means the delete is done; present means it verifiably did not
-// happen and the executor may retry.
+// Verify resolves an ambiguous delete using the exact provider target. Only
+// the credential that saw the card before this attempt can confirm absence.
 func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
@@ -211,13 +217,24 @@ func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.B
 	if err != nil {
 		return Ambiguous("provider read failed: " + err.Error())
 	}
-	if !present {
-		return h.complete(ctx, intent, p, map[string]any{"verified_absent": true, "vault_id": vaultID})
+	if present && (!shared || billingEntryPresent(customer, pm.RailMethodRef)) {
+		return Retryable("vault still present at provider; delete verified not executed")
 	}
-	if shared && strings.TrimSpace(pm.RailMethodRef) != "" && !billingEntryPresent(customer, pm.RailMethodRef) {
+	if !hmac.Equal([]byte(EvidenceString(intent, nmiCardDeleteCredentialProof)), []byte(nmiDeleteCredentialProof(intent, client))) {
+		return Ambiguous("NMI did not find the card, but the removal credential could not be confirmed")
+	}
+	if present {
 		return h.complete(ctx, intent, p, map[string]any{"verified_entry_absent": true, "vault_id": vaultID, "billing_id": pm.RailMethodRef})
 	}
-	return Retryable("vault still present at provider; delete verified not executed")
+	return h.complete(ctx, intent, p, map[string]any{"verified_absent": true, "vault_id": vaultID})
+}
+
+// Bind the proof to this attempt so a later retry only trusts its own preflight.
+// The operation records the proof without storing the credential.
+func nmiDeleteCredentialProof(intent gen.BillingProviderIntent, client *nmi.NMIClient) string {
+	mac := hmac.New(sha256.New, []byte(client.SecurityKey))
+	fmt.Fprintf(mac, "openrails/nmi-card-delete/v1:%s:%d", intent.ID, intent.Attempts)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // loadPaymentMethod requires the canonical accepted row and its fence. Atomic
