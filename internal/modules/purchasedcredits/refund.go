@@ -365,10 +365,6 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 					if pastExpiry {
 						retiredAccount = ledger.UnitsExpired
 					}
-				} else {
-					// A reinstated lot's revoked share returns to its live balance.
-					withdrawn += revoked
-					revoked = 0
 				}
 				more = withdrawn
 				source = "credit_restore:" + reversesID.String()
@@ -480,7 +476,27 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 					return 0, err
 				}
 			}
+			// A lot reinstated since its chargeback is live: the revoked units
+			// the recovery restored are reinstated, their money after it.
+			live := units.revoked > 0 && g.RevokedAt == nil && (g.ExpiresAt == nil || g.ExpiresAt.After(s.now()))
+			reinstate := func() error {
+				if err := leg(ledger.UnitsRevoked, ledger.CustomerUnits, units.revoked, ledger.CreditReinstate, "revoked_credit_reinstate"+restore); err != nil {
+					return err
+				}
+				if g.ExpiresAt == nil {
+					return nil
+				}
+				if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
+					return fmt.Errorf("credits: watch the lapsing lot: %w", err)
+				}
+				return nil
+			}
 			if path == reversalUnbooked {
+				if live {
+					if err := reinstate(); err != nil {
+						return 0, err
+					}
+				}
 				return faceDelta, unbookedLot(ctx, q, g, paymentID, reversalID)
 			}
 			original, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid.UUID(), ID: *reversesID})
@@ -500,6 +516,18 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				Cash: cashDelta, CashAccount: account, Repaid: units.repaid, Retired: units.retired, At: at, Now: s.now(), Zone: zone,
 			}); err != nil {
 				return 0, err
+			}
+			if live {
+				if err := reinstate(); err != nil {
+					return 0, err
+				}
+				if g, err = lots.Get(ctx, g.ID); err != nil {
+					return 0, err
+				}
+				if err := gl.MoveCredit(ctx, books.CreditLotOf(g), books.CreditMove{Kind: books.CreditReinstated, At: at,
+					Coord: books.Coord{Operation: books.OpCreditRefund, Source: "revoked_credit_reinstate" + restore, SourceID: reversalID.String()}}); err != nil {
+					return 0, err
+				}
 			}
 			if units.retired == 0 {
 				return faceDelta, nil

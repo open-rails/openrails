@@ -647,6 +647,10 @@ func wonDisputeOnReinstatedLot(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, read.RevokedAmount, "the live lot keeps none of it revoked")
 	require.EqualValues(t, 1, watches())
+	require.Zero(t, glBalance(t, w, "chargebacks"), "the win reverses the chargeback")
+	require.Zero(t, glBalance(t, w, "breakage_revenue"), "the reinstated credits' money is deferred again")
+	deferred, released := lotMoney(t, w, lot)
+	require.EqualValues(t, 25_000_000, deferred-released, "27.5 credits on the balance are worth $25")
 
 	w.clock.Advance(25 * time.Hour)
 	require.False(t, runPass(t, fleet))
@@ -654,5 +658,6 @@ func wonDisputeOnReinstatedLot(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 27_500_000, read.ExpiredAmount)
 	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.EqualValues(t, 25_000_000, glBalance(t, w, "breakage_revenue"), "breakage is the lapsed 27.5 credits' worth")
 	booksAudited(t, w)
 }
