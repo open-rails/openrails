@@ -25,3 +25,12 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
      OR EXISTS (SELECT 1 FROM billing.usage_receipts WHERE usage_receipts.merchant_id = sqlc.arg(merchant_id)::uuid))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.credit_grants WHERE credit_grants.merchant_id = sqlc.arg(merchant_id)::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = sqlc.arg(merchant_id)::uuid AND purchase_number IS NOT NULL)::boolean AS has_checkouts;
+
+-- name: ListDashboardProducts :many
+-- The products a dashboard's product picker offers: each the merchant has
+-- priced and not deleted, those on sale first, then the archived, by name.
+SELECT p.id, p.display_name, p.archived
+FROM billing.products p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = p.merchant_id AND pr.product_id = p.id)
+ORDER BY p.archived, p.display_name, p.id;

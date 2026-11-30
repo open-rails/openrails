@@ -128,6 +128,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "member_moves":
 			if slices.Contains(plan.Dims, "member_state") || plan.Filters["member_state"] != nil {
 				st, err = compileMemberStateMoves(plan, merchantID, leaves)
+			} else if byDim(plan, "product_id") {
+				st, err = compileMemberMoves(plan, merchantID, leaves)
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}

@@ -3227,6 +3227,7 @@ pkg openrails/billing, type MetricsMeasure struct, Group MetricsGroup `json:"gro
 pkg openrails/billing, type MetricsMeasure struct, Money bool `json:"money,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Name string `json:"name"`
 pkg openrails/billing, type MetricsMeasure struct, Per string `json:"per,omitempty"`
+pkg openrails/billing, type MetricsMeasure struct, PerProduct bool `json:"per_product,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Program DisputeProgram `json:"program,omitempty"`
 pkg openrails/billing, type MetricsMeasure struct, Thresholds []MetricsThreshold `json:"thresholds"`
 pkg openrails/billing, type MetricsMeasure struct, UTCDays bool `json:"utc_days,omitempty"`
@@ -3242,8 +3243,13 @@ pkg openrails/billing, type MetricsPageAnswer struct
 pkg openrails/billing, type MetricsPageAnswer struct, Currencies []catalog.Currency `json:"currencies"`
 pkg openrails/billing, type MetricsPageAnswer struct, Currency *catalog.Currency `json:"currency"`
 pkg openrails/billing, type MetricsPageAnswer struct, Freshness []PSPKnownThrough `json:"freshness"`
+pkg openrails/billing, type MetricsPageAnswer struct, Products []MetricsPageProduct `json:"products"`
 pkg openrails/billing, type MetricsPageAnswer struct, Range MetricsResultRange `json:"range"`
 pkg openrails/billing, type MetricsPageAnswer struct, Timezone string `json:"timezone"`
+pkg openrails/billing, type MetricsPageProduct struct
+pkg openrails/billing, type MetricsPageProduct struct, Archived bool `json:"archived"`
+pkg openrails/billing, type MetricsPageProduct struct, ID ProductID `json:"id"`
+pkg openrails/billing, type MetricsPageProduct struct, Name string `json:"name"`
 pkg openrails/billing, type MetricsRange struct
 pkg openrails/billing, type MetricsRange struct, From string `json:"from,omitempty"`
 pkg openrails/billing, type MetricsRange struct, Last string `json:"last,omitempty"`
