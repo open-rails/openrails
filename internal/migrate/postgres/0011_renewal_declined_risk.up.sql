@@ -32,6 +32,9 @@ END
 $$;
 COMMENT ON FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[]) IS 'The reasons a subscription adding MRR is at risk, from its status: past_due, needs_payment_method (awaiting_method; a provider''s past due is past_due) and unverified when a read left it unconfirmed (awaiting its provider is not at risk); and renewal_declined while active or unverified with an unsettled renewal_declines row for its current renewal. Canceled at its period end, it keeps p_prev.';
 
+ALTER TABLE billing.subscription_mrr DROP CONSTRAINT subscription_mrr_risk_check;
+ALTER TABLE billing.subscription_mrr ADD CONSTRAINT subscription_mrr_risk_check
+    CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified', 'renewal_declined']::text[] AND (risk = '{}' OR mrr > 0));
 ALTER TABLE billing.mrr_risk_cases DROP CONSTRAINT mrr_risk_cases_entry_reason_check;
 ALTER TABLE billing.mrr_risk_cases ADD CONSTRAINT mrr_risk_cases_entry_reason_check
     CHECK (entry_reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'renewal_declined'));
