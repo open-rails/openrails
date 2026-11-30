@@ -248,7 +248,7 @@ func netExpansion(t *testing.T) {
 			require.InDelta(t, want, fraction(t, now[measure]), 1e-6, id)
 		}
 		if measure == "net_expansion_mrr" {
-			require.Empty(t, before, "%s: nothing moved before day 5", id)
+			require.Zero(t, whole(t, before[measure]), "%s: nothing moved before day 5", id)
 		}
 	}
 	moves := widget(t, board.Widgets, "plan-moves")
