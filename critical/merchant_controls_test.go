@@ -484,7 +484,9 @@ func TestMerchantControls(t *testing.T) {
 		n.a.clock.Advance(8 * 24 * time.Hour)
 		heldAt := n.a.clock.Now()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return parkedUntil(t, n.a.world, heldAt.Add(23*time.Hour), "destructive actions are not armed for merchant ") }, 20*time.Second, 50*time.Millisecond,
+		require.Eventually(t, func() bool {
+			return parkedUntil(t, n.a.world, heldAt.Add(23*time.Hour), "destructive actions are not armed for merchant ")
+		}, 20*time.Second, 50*time.Millisecond,
 			"the delete waits a day for the arming, not a retry")
 		// Woken before the arming, it stays held.
 		wakeOperations(t, fleet)
