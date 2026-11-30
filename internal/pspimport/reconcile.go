@@ -352,6 +352,10 @@ func (im *Importer) snapshotOf(ctx context.Context, row gen.BillingPspImport, pr
 				if t.SubscriptionID == "" {
 					t.SubscriptionID = deref(r.SubscriptionRef)
 				}
+				if provider == reconcile.ProviderCCBill && t.Amount != "" && t.Currency == "" {
+					t.AccountingCurrency = data.ccbillAccountingCurrency()
+					t.Raw = nil
+				}
 				snap.Transactions = append(snap.Transactions, t)
 			}
 		}

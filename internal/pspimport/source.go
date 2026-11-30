@@ -88,10 +88,11 @@ type subscriptionData struct {
 	Remote *reconcile.RemoteSubscription `json:"remote,omitempty"`
 }
 
-// statedTerms are recurring terms a provider states without a currency.
+// statedTerms hold the recurring accounting terms a CCBill signup reports.
 type statedTerms struct {
-	Decimal       string `json:"decimal"`
-	IntervalHours int    `json:"interval_hours"`
+	Decimal            string `json:"decimal"`
+	AccountingCurrency string `json:"accounting_currency,omitempty"`
+	IntervalHours      int    `json:"interval_hours"`
 }
 
 // transactionData is one charge, decline or refund. Amount is in the
@@ -106,8 +107,8 @@ type transactionData struct {
 	Amount                int64     `json:"amount,string"`
 	Currency              string    `json:"currency"`
 	OccurredAt            time.Time `json:"occurred_at"`
-	// Decimal is a major-unit amount a provider reports without a currency;
-	// the subscription's price denominates it.
+	// Decimal is the major-unit amount provided without a billed currency.
+	// CCBill's Remote carries the accounting currency of that amount.
 	Decimal string `json:"decimal,omitempty"`
 	// Recurring is a charge a provider's schedule made (NMI's source
 	// recurring).

@@ -492,6 +492,12 @@ func (l *lander) declare(groups []customerGroup, known map[string]bool) (declara
 			}
 			if data.Currency == "" {
 				price := priced[subRef]
+				if l.scope.Rail == "ccbill" {
+					if reason := ccbillAccountingMismatch(data.ccbillAccountingCurrency(), price.currency); reason != "" {
+						d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
+						continue
+					}
+				}
 				amount, reason := denominate(price, data.Decimal)
 				if reason != "" {
 					d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
@@ -615,6 +621,9 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingPspImpor
 	var data subscriptionData
 	if err := json.Unmarshal(r.Data, &data); err != nil {
 		return billing.DeclaredSubscription{}, priceTerms{}, "", err
+	}
+	if l.scope.Rail == "ccbill" {
+		data.Evidence = ccbillImportEvidence(data.Evidence)
 	}
 	price, reason := l.priceOf(r, data.Plan, data.Stated, rebill, rebill.cadence(data.NextBillingAt))
 	switch {
@@ -769,11 +778,11 @@ func denominate(price priceTerms, decimal string) (int64, string) {
 	return native, ""
 }
 
-// rebills are a subscription's latest two currency-less charges: the
-// latest's amount and when each was.
+// rebills hold the latest rebill's accounting amount and currency and the
+// times of the latest two rebills.
 type rebills struct {
-	decimal        string
-	at, previousAt time.Time
+	decimal, accountingCurrency string
+	at, previousAt              time.Time
 }
 
 // rebillsOf is each subscription's latest rebills.
@@ -790,7 +799,7 @@ func rebillsOf(records []gen.BillingPspImportRecord) map[string]rebills {
 		ref, at := *r.SubscriptionRef, data.OccurredAt
 		switch rb := out[ref]; {
 		case at.After(rb.at):
-			out[ref] = rebills{decimal: data.Decimal, at: at, previousAt: rb.at}
+			out[ref] = rebills{decimal: data.Decimal, accountingCurrency: data.ccbillAccountingCurrency(), at: at, previousAt: rb.at}
 		case at.Before(rb.at) && at.After(rb.previousAt):
 			rb.previousAt = at
 			out[ref] = rb
@@ -842,9 +851,9 @@ func (t priceTerms) agrees(cadence time.Duration) bool {
 // priceOf is the provider price a subscription lands on, or why it has none.
 // A plan lands on the live provider price mapping it. A plan-less (CCBill)
 // subscription lands on the price picked for it by hand, else on the one
-// recurring provider price of the PSP its latest rebill equals, read in that
-// price's currency, whose interval agrees with the cadence it rebills at
-// when that is known; one that never rebilled, on the terms it signed up for.
+// recurring provider price matching its latest rebill's accounting amount
+// and cadence. The price stays unknown when any candidate uses another
+// currency or when the provider's terms are ambiguous.
 func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *statedTerms, rebill rebills, cadence time.Duration) (priceTerms, string) {
 	if inferred(r.Ref) {
 		return l.inferredPrice(r)
@@ -868,12 +877,17 @@ func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *stat
 	terms := "its latest rebill"
 	if rebill.decimal == "" && stated != nil && stated.Decimal != "" {
 		terms, rebill.decimal, cadence = "its signup's recurring amount", stated.Decimal, time.Duration(stated.IntervalHours)*time.Hour
+		rebill.accountingCurrency = stated.AccountingCurrency
 	}
 	if rebill.decimal == "" {
 		return priceTerms{}, "it has no rebill: 0 match among this PSP's recurring provider prices; " + pick
 	}
 	var match []priceTerms
+	currency := ccbillAccountingCurrency(rebill.accountingCurrency)
 	for _, t := range l.pspPrices {
+		if why := ccbillAccountingMismatch(currency, t.currency); why != "" {
+			return priceTerms{}, why + "; " + pick
+		}
 		minor, err := moneyutil.DecimalToRailMinor(t.currency, rebill.decimal)
 		if err != nil {
 			continue

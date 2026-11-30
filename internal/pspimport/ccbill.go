@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -19,6 +20,47 @@ import (
 // read: its terms are the provider price the merchant declares.
 type ccbillSource struct {
 	dl *ccbill.DataLinkClient
+}
+
+const ccbillRosterSource = "ccbill_datalink_activemembers"
+
+type ccbillRosterEvidence struct {
+	Source string              `json:"source"`
+	Record ccbill.CCBillRecord `json:"record"`
+}
+
+// ccbillImportEvidence reprojects staged roster evidence before landing it.
+// Older staged rows used an untyped projection that can contain private fields.
+func ccbillImportEvidence(raw json.RawMessage) json.RawMessage {
+	var evidence ccbillRosterEvidence
+	if json.Unmarshal(raw, &evidence) != nil || evidence.Source != ccbillRosterSource {
+		return nil
+	}
+	safe, _ := json.Marshal(evidence)
+	return safe
+}
+
+// A staged DataLink decimal from before accounting_currency was recorded
+// also came from the USD accounting column.
+func ccbillAccountingCurrency(recorded string) string {
+	if recorded != "" {
+		return recorded
+	}
+	return ccbill.DataLinkAccountingCurrency
+}
+
+func (t transactionData) ccbillAccountingCurrency() string {
+	if t.Remote != nil {
+		return ccbillAccountingCurrency(t.Remote.AccountingCurrency)
+	}
+	return ccbill.DataLinkAccountingCurrency
+}
+
+func ccbillAccountingMismatch(currency, local string) string {
+	if !strings.EqualFold(currency, local) {
+		return fmt.Sprintf("CCBill DataLink reports a %s accounting amount and no billed amount in %s", currency, local)
+	}
+	return ""
 }
 
 func ccbillDate(s string) (time.Time, bool) {
@@ -37,16 +79,11 @@ func (s *ccbillSource) roster(ctx context.Context) ([]staged, error) {
 		f.add(FactSubscriptionRef, m.SubscriptionID)
 		f.add(FactUsername, m.Username)
 		f.add(FactEmail, m.Email)
-		data := subscriptionData{}
-		data.Evidence, _ = json.Marshal(map[string]any{"source": "ccbill_psp_import", "record": m})
-		if t, ok := ccbillDate(m.Date); ok {
-			data.StartedAt = t
-		}
-		if t, ok := ccbillDate(m.RebillDate); ok {
-			data.NextBillingAt = &t
-		} else if t, ok := ccbillDate(m.ExpiryDate); ok {
+		data := subscriptionData{StartedAt: m.StartedAt, NextBillingAt: m.NextBillingAt}
+		data.Evidence, _ = json.Marshal(ccbillRosterEvidence{Source: ccbillRosterSource, Record: m})
+		if data.NextBillingAt == nil && m.ExpiresAt != nil {
 			// Canceled with access left: it ends at its expiry.
-			end := ccbill.DayEnd(t)
+			end := ccbill.DayEnd(*m.ExpiresAt)
 			data.NextBillingAt, data.Ended, data.EndedAt = &end, true, &end
 		}
 		remote := reconcile.CCBillRemoteSubscription(m)
@@ -89,10 +126,10 @@ func (s *ccbillSource) history(ctx context.Context, since, until time.Time, _ bo
 			at, _ := ccbillDate(row.Timestamp())
 			f := facts{}
 			f.add(FactSubscriptionRef, sub)
-			// DataLink names no currency: the subscription's price prices it.
 			remote := reconcile.CCBillRemoteTransaction(row)
+			remote.Raw = nil // Preserve the recognized transaction fields in staging.
 			out = append(out, staged{kind: billing.PSPImportTransaction, ref: row.TransactionID(), subscriptionRef: sub, occurredAt: at, facts: f,
-				data: transactionData{TransactionID: row.TransactionID(), Type: "sale", Success: true, Decimal: row.Amount(), OccurredAt: at, Remote: &remote}})
+				data: transactionData{TransactionID: row.TransactionID(), Type: "sale", Success: true, Decimal: remote.Amount, OccurredAt: at, Remote: &remote}})
 		}
 	}
 	return out, nil
@@ -112,7 +149,7 @@ func ccbillSignup(row ccbill.DataLinkExportRow) staged {
 		data["started_at"] = at
 	}
 	if signup.RecurringAmount != "" && signup.RecurringDays > 0 {
-		data["stated"] = statedTerms{Decimal: signup.RecurringAmount, IntervalHours: signup.RecurringDays * 24}
+		data["stated"] = statedTerms{Decimal: signup.RecurringAmount, AccountingCurrency: ccbill.DataLinkAccountingCurrency, IntervalHours: signup.RecurringDays * 24}
 	}
 	return staged{kind: billing.PSPImportSubscription, ref: row.SubscriptionID(), occurredAt: at, facts: f, data: data, merge: true}
 }

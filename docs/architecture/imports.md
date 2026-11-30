@@ -52,9 +52,15 @@ Per rail: NMI reads v5 customers and subscriptions and the Query API reports; a
 live schedule lands with its own terms as an accepted schedule, and a sale no
 subscription holds as a `DeclaredHistoricalPayment`. Stripe reads customers,
 cards, subscriptions in every status, charges, refunds and invoices; a linked
-customer lands in `psp_customers`. CCBill reads DataLink members and daily
-rebills; a member lands on a picked price or the one recurring provider price
-its latest rebill and cadence match.
+customer lands in `psp_customers`.
+
+CCBill reads the default DataLink `ACTIVEMEMBERS` roster or the original
+10-column OpenRails projection, with daily signup and rebill history.
+DataLink's default amount columns contain USD accounting amounts. A member
+lands on a manually picked price or a unique USD price matching its reported
+accounting amount and cadence when the PSP's prices are all in USD. A price
+picked by hand in another currency still needs a billed amount in that
+currency before its receipt can be booked. [CCBill Data Link guide](https://ccbill.com/doc/data-link-extract-system-user-guide)
 
 An import's book skips every held row (`reconcile.SkippedHeld`) and proposes its
 differences instead; a host book skips `provider` rows

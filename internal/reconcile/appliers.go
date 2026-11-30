@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -39,6 +40,12 @@ func (w *PGLocalWriter) now() time.Time {
 func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAction) (bool, error) {
 	if strings.TrimSpace(a.Currency) == "" {
 		return false, fmt.Errorf("payment currency required")
+	}
+	// A proposal retained before accounting_currency was recorded can still
+	// carry a DataLink decimal denominated by the subscription's price.
+	if a.Rail == string(models.RailCCBill) && a.Metadata["currency_provenance"] == "inherited_from_subscription_price" &&
+		!strings.EqualFold(a.Currency, ccbill.DataLinkAccountingCurrency) {
+		return false, fmt.Errorf("CCBill DataLink reports a USD accounting amount, not a billed amount in %s", a.Currency)
 	}
 	var changed bool
 	err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

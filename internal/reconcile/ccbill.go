@@ -24,7 +24,7 @@ import (
 // window) or one day of transactions (TransactionsOnly).
 // It has no vault read. A termination appears only inside its window, so
 // absence means inactive-or-out-of-window, never unknown-to-CCBill. Rows carry
-// no currency: the matched local record denominates them, never a default. The
+// USD accounting amounts, separate from the currency billed to the member. The
 // roster has no server-side filter, so SubscriptionID narrows here.
 type CCBillFetcher struct {
 	DataLink *ccbill.DataLinkClient
@@ -175,6 +175,7 @@ func (e *Engine) confirmCCBillCallbackRebills(ctx context.Context, pspID uuid.UU
 		remote := map[string]any{"source": "ccbill_datalink_export", "read_through": readThrough.UTC()}
 		if p.ListedSubscriptionKey != nil {
 			remote["listed_subscription_id"], remote["listed_amount"] = *p.ListedSubscriptionKey, p.ListedAmount
+			remote["listed_accounting_currency"] = ccbill.DataLinkAccountingCurrency
 		}
 		out = append(out, Finding{
 			Provider:          ProviderCCBill,
@@ -211,7 +212,8 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 		RawStatus:          strings.TrimSpace(rec.Status),
 		Email:              strings.TrimSpace(rec.Email),
 		Username:           strings.TrimSpace(rec.Username),
-		PlanID:             strings.TrimSpace(rec.Field2),
+		PlanID:             rec.Subaccount,
+		NextBillingAt:      rec.NextBillingAt,
 		Raw: rawJSON(map[string]any{
 			"source": "ccbill_activemembers",
 			"record": rec,
@@ -219,9 +221,6 @@ func CCBillRemoteSubscription(rec ccbill.CCBillRecord) RemoteSubscription {
 	}
 	if !ccbill.IsDataLinkActiveStatus(rec.Status) {
 		sub.Status = SubscriptionStatusUnknown
-	}
-	if next, err := ccbill.ParseTime(rec.RebillDate); err == nil {
-		sub.NextBillingAt = &next
 	}
 	return sub
 }
@@ -382,7 +381,10 @@ func CCBillRemoteTransaction(row ccbill.DataLinkExportRow) RemoteTransaction {
 	default:
 		txn.Type = TransactionTypeSale
 	}
-	txn.setAmount(row.Amount())
+	if amount := row.Amount(); amount != "" {
+		txn.setAmount(amount)
+		txn.AccountingCurrency = ccbill.DataLinkAccountingCurrency
+	}
 	if ts, err := ccbill.ParseTime(row.Timestamp()); err == nil {
 		txn.OccurredAt = ts
 	}
