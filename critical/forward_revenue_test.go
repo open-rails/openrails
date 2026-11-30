@@ -110,13 +110,14 @@ func expectedRenewals(t *testing.T) {
 	}
 	alice := buyCard(t, a, p, a.aliceToken, plan, "forecast-alice", "1111")
 	bob := buyCard(t, a, p, a.bobToken, plan, "forecast-bob", "2222")
-	buyCard(t, a, p, carolToken, plan, "forecast-carol", "3333")
+	carols := buyCard(t, a, p, carolToken, plan, "forecast-carol", "3333")
 	erins := buyCard(t, a, p, erinToken, plan, "forecast-erin", "5555")
 	a.clock.Advance(time.Hour)
 	cancel(erinToken, erins)
 	a.clock.Advance(window.Add(3 * 24 * time.Hour).Sub(a.clock.Now()))
 	customerCancel(t, a, alice.ID)
 
+	enableLifecycleMaintenance(t, a)
 	p.core.SetDecline("3333", "insufficient_funds")
 	fleet := startFleet(t, a.world)
 	renew := func() {
@@ -132,6 +133,13 @@ func expectedRenewals(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "Bob's renewal settles")
 	}
 	renew()
+	// Carol's retries run on the daily passes production would run, until
+	// her dunning ends her renewal lost.
+	for range 14 {
+		a.clock.Advance(24 * time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+	}
+	subscriptionState(t, a, carols.ID, "canceled")
 	renew()
 	a.clock.Advance(start.AddDate(0, 0, -5).Sub(a.clock.Now()))
 	daves := buyCard(t, a, p, daveToken, plan, "forecast-dave", "4444")

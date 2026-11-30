@@ -117,7 +117,7 @@ func rangeTiles(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, before["subscriber_movements"]), "Carol's first start, the 30 days before")
 	now, before = over("kpi-reactivated-customers", month)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Carol came back")
-	require.Empty(t, before, "nobody came back before: nothing to count")
+	require.Zero(t, whole(t, before["subscriber_movements"]), "nobody came back in the 30 days before")
 	now, _ = over("kpi-new-customers", week)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Bob alone in 7 days")
 	now, _ = over("kpi-reactivated-customers", week)
@@ -155,7 +155,7 @@ func rangeTiles(t *testing.T) {
 			byDay[bucket][row["movement"].(string)] = n
 		}
 	}
-	dayOf := func(s *billing.Subscription) string { return s.CreatedAt.UTC().Truncate(day).Format(time.RFC3339) }
+	dayOf := func(s *billing.Subscription) string { return s.StartedAt.UTC().Truncate(day).Format(time.RFC3339) }
 	require.Equal(t, map[string]map[string]int64{dayOf(alice): {"new": 1}, dayOf(back): {"reactivation": 1}, dayOf(bob): {"new": 1}}, byDay)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 2, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))
@@ -220,10 +220,14 @@ func levelAcrossImport(t *testing.T) {
 // next 30 days the base is five (Eve's cancel was decided before them: its
 // renewal was taken off as scheduled), one canceled and one was lost to a
 // failed payment. The forecast is what is due, less Fay's scheduled end, less
-// those rates applied to Ann's and Ben's renewals.
+// those rates applied to Ann's and Ben's renewals. The range starts on a
+// month's first day, so its three months before are whole months.
 func forecastFromChurn(t *testing.T) {
 	day := 24 * time.Hour
-	iw := bootImportWorld(t, "ccbill")
+	iw := bootImportWorldDeclaring(t, true, func(w *world) {
+		now := time.Now().UTC()
+		w.clock.Advance(time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Sub(w.clock.Now()))
+	}, "ccbill")
 	price := ccbillMemberPrice(t, iw.alpha)
 	now := iw.clock.Now().UTC().Truncate(time.Second)
 	started := now.Add(-200 * day)
