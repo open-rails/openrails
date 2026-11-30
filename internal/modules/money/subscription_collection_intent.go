@@ -98,7 +98,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	if err != nil {
 		if errors.Is(err, nmi.ErrV5Missing) {
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
-			action := fmt.Sprintf("the saved card %s of subscription %s no longer exists at NMI, so its renewal cannot be charged and keeps retrying; ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
+			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
 			if _, err := h.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String(),
 				Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
