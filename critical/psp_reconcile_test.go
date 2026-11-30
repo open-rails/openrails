@@ -840,7 +840,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.Equal(t, prices["current19"].ID.String(), iw.held(t, schedule).Price)
 	})
 
-	t.Run("OR-J38-S35/correction-adopts-an-ended-rows-cancel-facts", func(t *testing.T) {
+	t.Run("OR-J38-S35/a-providers-end-records-its-cancel-kind-and-date-and-needs-no-correction", func(t *testing.T) {
 		iw := newImportWorld(t, "stripe")
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
@@ -870,10 +870,10 @@ func TestPSPReconcile(t *testing.T) {
 
 		// At Stripe: Alice cancels; Bob's subscription ends in a dispute;
 		// Carol asked to cancel, then went unpaid, so Stripe has not ended
-		// it. OpenRails hears two days later and records each end as the
-		// provider's, that day.
+		// it. OpenRails hears two days later and records each end as Stripe
+		// states it: whose, and when it was decided.
 		canceledAt := time.Unix(int64(iw.stripe.CancelSubscription(subs["alice"])["canceled_at"].(float64)), 0).UTC()
-		iw.stripe.EndSubscription(subs["bob"], "payment_disputed")
+		disputedAt := time.Unix(int64(iw.stripe.EndSubscription(subs["bob"], "payment_disputed")["canceled_at"].(float64)), 0).UTC()
 		iw.stripe.CancelSubscription(subs["carol"])
 		iw.stripe.SetSubscriptionStatus(subs["carol"], "unpaid", false)
 		iw.clock.Advance(2 * 24 * time.Hour)
@@ -895,52 +895,17 @@ func TestPSPReconcile(t *testing.T) {
 			f.At = f.At.UTC()
 			return f
 		}
-		before := map[string]facts{}
-		for who := range subs {
-			before[who] = cancel(who)
-		}
-		require.Equal(t, map[string]string{"alice": "provider", "bob": "provider", "carol": "provider", "dave": "chargeback"},
-			map[string]string{"alice": before["alice"].Kind, "bob": before["bob"].Kind, "carol": before["carol"].Kind, "dave": before["dave"].Kind})
-		require.False(t, before["alice"].At.Truncate(24*time.Hour).Equal(canceledAt.Truncate(24*time.Hour)), "recorded on another day: %s", before["alice"].At)
-		accessColumns := func(who string) string {
-			var out string
-			require.NoError(t, iw.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT jsonb_build_object('status', status, 'price_id', price_id, 'product_id', product_id,
-				'current_period_starts_at', current_period_starts_at, 'current_period_ends_at', current_period_ends_at, 'ended_at', ended_at)::text
-				FROM %s WHERE merchant_id = $1 AND rail_subscription_id = $2`, iw.table("subscriptions")), iw.alpha.MerchantID().UUID(), subs[who]).Scan(&out))
-			return out
-		}
-		rows, access := map[string]string{}, map[string]string{}
-		for who := range subs {
-			rows[who], access[who] = accessColumns(who), iw.accessDump(t, customers[who])
-		}
+		require.Equal(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
+		require.Equal(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
+		require.Equal(t, "provider", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
+		require.Equal(t, "chargeback", cancel("dave").Kind, "the book's chargeback stands")
+		require.False(t, iw.entitled(t, customers["bob"], "member:basic"), "a chargeback ends access at once")
 		writes := len(iw.stripe.Mutations(""))
 
+		// A pull finds nothing to correct: the ends are Stripe's own.
 		imp := iw.manual(t, "stripe")
-		open := iw.proposals(t, imp.ID)
-		correct := proposalOf(t, open, billing.ChangeCorrectSubscription, subscriptionOf(t, iw, customers["alice"], subs["alice"]).ID.String())
-		require.False(t, correct.Change.Effects.EndsAccess, "cancel facts are metadata")
-		require.Equal(t, "user", correct.Change.To["cancel_type"])
-		require.Equal(t, canceledAt.Format(time.RFC3339), correct.Change.To["canceled_at"])
-		require.Equal(t, 1, kinds(open)[billing.ChangeCorrectSubscription],
-			"no correction moves a row into or out of a chargeback, and an unpaid subscription has not ended: %s", iw.findingDump(t))
-		iw.apply(t, imp.ID)
-		applied, err := iw.alpha.GetFinding(t.Context(), correct.ID)
-		require.NoError(t, err)
-		require.NotNil(t, applied.Resolution, "Apply approves it as a correction: %s, notes %v, %v", applied.Status, deref(applied.Notes), applied.Evidence["resolution"])
-		require.Equal(t, "approved", *applied.Resolution, "notes %v", deref(applied.Notes))
-		settle(t, iw.fleet, kindConverge, "openrails.customer_converge")
-		require.Equal(t, facts{"user", canceledAt}, cancel("alice"), "the provider's cancel kind and date")
-		for who := range subs {
-			if who != "alice" {
-				require.Equal(t, before[who], cancel(who), "%s keeps its cancel", who)
-			}
-			require.Equal(t, rows[who], accessColumns(who), "%s: status, period and end stand", who)
-			require.Equal(t, access[who], iw.accessDump(t, customers[who]), "%s: access stays byte-identical", who)
-		}
-		require.Len(t, iw.stripe.Mutations(""), writes, "the pull, Apply and the correction write nothing to Stripe")
-
-		again := iw.manual(t, "stripe")
-		require.Zero(t, kinds(iw.proposals(t, again.ID))[billing.ChangeCorrectSubscription], "the adopted facts agree")
+		require.Zero(t, kinds(iw.proposals(t, imp.ID))[billing.ChangeCorrectSubscription], "%s", iw.findingDump(t))
+		require.Len(t, iw.stripe.Mutations(""), writes, "the pull writes nothing to Stripe")
 	})
 }
 

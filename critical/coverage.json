@@ -1990,7 +1990,7 @@
     {
       "id": "OR-J38-S35",
       "journey": "J38",
-      "name": "A correction adopts an ended row's cancel kind and date from the provider at Apply, never into or out of a chargeback and never for an unpaid Stripe subscription; status, period and access stay byte-identical and the provider sees no write"
+      "name": "A Stripe end a read finds is recorded as Stripe states it, for every rail: a member's cancel as the user's, a dispute's end as a chargeback (access ended at once), each decided when the provider says; an unpaid subscription Stripe has not ended keeps OpenRails' own end, a book's chargeback stands, and a later pull proposes no correction and writes nothing"
     },
     {
       "id": "OR-J38-S36",
