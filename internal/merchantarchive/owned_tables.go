@@ -108,7 +108,6 @@ var ownedTables = []string{
 	"renewal_declines",
 	"reported_attempts",
 	"reconciliation_findings",
-	"reconciliation_state",
 	"revenue_schedules",
 	"running_charges",
 	"scheduled_changes",

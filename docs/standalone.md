@@ -989,7 +989,7 @@ objects; an unknown object without the mark is a low finding
 
 ## Findings, proposals and undo
 
-Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.reconciliation_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Retractions from a provider read wait until the merchant's domain is proven fully reconciled (`billing.reconciliation_state`). Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
+Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.reconciliation_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
 
 ```sh
 openrails proposals list    --merchant <name> [--psp KEY] [--kind K] [--source pull|verification]
@@ -1122,7 +1122,6 @@ the merchant the token is bound to.
 | `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
 | `openrails ledger-audit [--merchant NAME] [--format json]` | check ledger conservation, account counters, credit lot counters, rollups and sign rules, and warn of a general-ledger total opposite its normal side; non-zero on a finding, not a warning. Nothing schedules it |
-| `openrails nmi decline-report --merchant NAME --since DATE [--until] [--psp]` | read-only NMI approval and refusal rates by month and reason |
 | `openrails solana-pay resolve --merchant NAME --signature SIG --resolution TEXT` | close a reviewed Solana Pay receipt |
 
 ## Kubernetes and Helm

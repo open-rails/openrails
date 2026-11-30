@@ -161,7 +161,6 @@ var Tables = map[string]Table{
 	"nmi_bulk_checkpoints":             {Class: State},
 	"psp_reads":                        {Class: State},
 	"subscription_mrr":                 {Class: State},
-	"reconciliation_state":             {Class: State},
 	"ownership_claims":                 {Class: State},
 }
 

@@ -3022,16 +3022,6 @@ table billing.reconciliation_findings
   trigger CREATE TRIGGER reconciliation_findings_requeue_stripe_fee_read AFTER UPDATE OF status ON billing.reconciliation_findings FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_fee_read()
   trigger CREATE TRIGGER reconciliation_findings_requeue_stripe_payout_read AFTER UPDATE OF status ON billing.reconciliation_findings FOR EACH ROW EXECUTE FUNCTION billing.requeue_stripe_payout_read()
 
-table billing.reconciliation_state
-  column merchant_id uuid NOT NULL
-  column source_domain text NOT NULL
-  column fully_reconciled boolean NOT NULL
-  column updated_at timestamp with time zone NOT NULL DEFAULT now()
-  constraint reconciliation_state_domain_check CHECK ((source_domain = ANY (ARRAY['subscriptions'::text, 'payments'::text, 'grants'::text])))
-  constraint reconciliation_state_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
-  constraint reconciliation_state_pkey PRIMARY KEY (merchant_id, source_domain)
-  index CREATE UNIQUE INDEX reconciliation_state_pkey ON billing.reconciliation_state USING btree (merchant_id, source_domain)
-
 table billing.renewal_declines
   column merchant_id uuid NOT NULL
   column subscription_id uuid NOT NULL
@@ -4677,7 +4667,6 @@ function billing.guard_billing_restore_receipt()
                     'renewal_declines',
                     'reconciliation_findings',
                     'reported_attempts',
-                    'reconciliation_state',
                     'revenue_schedules',
                     'running_charges',
                     'scheduled_changes',

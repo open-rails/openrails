@@ -581,26 +581,6 @@ WHERE id = sqlc.arg(id)
        OR (sqlc.narg(card_exp_month)::smallint IS NOT NULL AND card_exp_month IS DISTINCT FROM sqlc.narg(card_exp_month)::smallint)
        OR (sqlc.narg(card_exp_year)::smallint IS NOT NULL AND card_exp_year IS DISTINCT FROM sqlc.narg(card_exp_year)::smallint));
 
--- The per-(merchant, source_domain) confirmed-absence gate.
--- reconcile.MarkReconciledSourceDomains sets it once a pull proves exhaustive
--- coverage of every PSP whose rail could hold the domain's sources. No pull
--- proves the local-sourced grants domain; it stays a manual decision. Pulls
--- never unset the flag.
-
--- name: UpsertReconciliationState :one
--- Mark a source domain's reconciliation watermark: pass fully_reconciled=true
--- after a completed authoritative pull/import for that domain.
-INSERT INTO billing.reconciliation_state (
-    merchant_id, source_domain, fully_reconciled, updated_at
-) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(source_domain)::text,
-    sqlc.arg(fully_reconciled)::boolean, now()
-)
-ON CONFLICT (merchant_id, source_domain) DO UPDATE SET
-    fully_reconciled = EXCLUDED.fully_reconciled,
-    updated_at = now()
-RETURNING *;
-
 -- CROSS-MERCHANT: merchants holding an active provider-billed subscription
 -- past its rail's deadline with no renewal payment (see ListOverdueRenewals),
 -- ids in order after a cursor.
