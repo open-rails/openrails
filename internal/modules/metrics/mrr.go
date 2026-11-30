@@ -626,6 +626,9 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 	return stmt{family: FamCohort, sql: sql, args: b.args, leaves: leaves}, nil
 }
 
+// riskCols are the columns of at-risk MRR's rows read now, by dimension.
+var riskCols = map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "x.product_id", "product_group": "x.product_group"}
+
 // compileRisk is at-risk MRR at each edge: before the as-of instant, the
 // episodes open there (reason any counts a subscription once); from it on,
 // what state says now. Grouped by risk_reason, each reason apart; filtered
@@ -654,13 +657,17 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 		}
 		last := b.arg(past[len(past)-1])
 		src := snapshotSource{
-			from: `(SELECT e.merchant_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
+			from: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.entered_at AS at, e.mrr_at_entry AS amount FROM billing.mrr_risk_episodes e
     WHERE e.merchant_id = ` + m + ` AND e.entered_at < ` + last + ` AND ` + reason + `
     UNION ALL
-    SELECT e.merchant_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e
+    SELECT e.merchant_id, e.subscription_id, e.currency, e.reason, e.left_at, -e.mrr_at_entry FROM billing.mrr_risk_episodes e
     WHERE e.merchant_id = ` + m + ` AND e.left_at < ` + last + ` AND ` + reason + `) x`,
 			merchant: "x.merchant_id", at: "x.at",
-			dims: map[string]string{"currency": "x.currency", "risk_reason": "x.reason"},
+			dims: map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "'prod_' || sm.product_id::text", "product_group": productGroupKey("sm")},
+		}
+		// By product, each subscription's product.
+		if byProducts(plan) {
+			src.from += "\n  JOIN billing.subscription_mrr sm ON sm.merchant_id = x.merchant_id AND sm.subscription_id = x.subscription_id"
 		}
 		sql, err := snapshotSQL(plan, b, m, src, leaves, func(l *Measure) string { return l.Expr }, past)
 		if err != nil {
@@ -671,24 +678,29 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 	if len(now) > 0 {
 		at := b.arg(plan.AsOf)
 		grouped := slices.Contains(plan.Dims, "risk_reason")
-		rows := `SELECT r.currency, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r WHERE r.merchant_id = ` + m
+		cols, product := "r.currency", ""
+		if byProducts(plan) {
+			cols += ", 'prod_' || sm.product_id::text AS product_id, " + productGroupKey("sm") + " AS product_group"
+			product = "\n    JOIN billing.subscription_mrr sm ON sm.merchant_id = r.merchant_id AND sm.subscription_id = r.subscription_id"
+		}
+		rows := `SELECT ` + cols + `, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + ` WHERE r.merchant_id = ` + m
 		switch {
 		case grouped:
-			rows = `SELECT r.currency, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r
+			rows = `SELECT ` + cols + `, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r` + product + `
     CROSS JOIN LATERAL unnest(r.reasons) AS x(reason) WHERE r.merchant_id = ` + m
 		case byReason:
 			rows += ` AND r.reasons && ` + b.arg(plan.Filters["risk_reason"]) + `::text[]`
 		}
 		sel, group, where := []string{"e.edge AS bucket"}, []string{"e.edge"}, []string{}
 		for _, d := range plan.Dims {
-			col := map[string]string{"currency": "x.currency", "risk_reason": "x.reason"}[d]
+			col := riskCols[d]
 			sel, group = append(sel, col+" AS dim_"+d), append(group, col)
 		}
 		for _, d := range sortedFilterDims(plan.Filters) {
 			if d == "risk_reason" && !grouped {
 				continue
 			}
-			col := map[string]string{"currency": "x.currency", "risk_reason": "x.reason"}[d]
+			col := riskCols[d]
 			where = append(where, col+" = ANY("+b.arg(plan.Filters[d])+")")
 		}
 		sel = append(sel, "COALESCE(sum(x.amount), 0)::bigint AS m_mrr_at_risk")
