@@ -91,6 +91,24 @@ func (q *Queries) ListPaidThroughClaims(ctx context.Context, arg ListPaidThrough
 	return items, nil
 }
 
+const markSubscriptionPeriodStartDerived = `-- name: MarkSubscriptionPeriodStartDerived :exec
+UPDATE billing.subscriptions SET period_start_known = false
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND current_period_starts_at = $3::timestamptz
+`
+
+type MarkSubscriptionPeriodStartDerivedParams struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	PeriodStartsAt time.Time
+}
+
+// The import derived the period's start; a later write of it states it.
+func (q *Queries) MarkSubscriptionPeriodStartDerived(ctx context.Context, arg MarkSubscriptionPeriodStartDerivedParams) error {
+	_, err := q.db.Exec(ctx, markSubscriptionPeriodStartDerived, arg.MerchantID, arg.ID, arg.PeriodStartsAt)
+	return err
+}
+
 const recordPaidThroughClaim = `-- name: RecordPaidThroughClaim :exec
 INSERT INTO billing.subscription_paid_through_claims (merchant_id, subscription_id, paid_through, claimed_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz)
@@ -194,18 +212,29 @@ func (q *Queries) RecoverMRRCause(ctx context.Context, arg RecoverMRRCauseParams
 	return err
 }
 
-const settlePaidThroughClaim = `-- name: SettlePaidThroughClaim :execrows
-DELETE FROM billing.subscription_paid_through_claims
-WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+const recoverSubscriptionEnd = `-- name: RecoverSubscriptionEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
+  AND started_at <= $1::timestamptz AND (canceled_at IS NULL OR canceled_at <= $1::timestamptz)
 `
 
-type SettlePaidThroughClaimParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
+type RecoverSubscriptionEndParams struct {
+	EndedAt    time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
-func (q *Queries) SettlePaidThroughClaim(ctx context.Context, arg SettlePaidThroughClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, settlePaidThroughClaim, arg.MerchantID, arg.SubscriptionID)
+// An end its source did not date, as its provider's record dates it: never
+// before its start or its cancel's decision.
+func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscriptionEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverSubscriptionEnd,
+		arg.EndedAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -250,51 +279,18 @@ func (q *Queries) RedateDeclaredEnd(ctx context.Context, arg RedateDeclaredEndPa
 	return result.RowsAffected(), nil
 }
 
-const markSubscriptionPeriodStartDerived = `-- name: MarkSubscriptionPeriodStartDerived :exec
-UPDATE billing.subscriptions SET period_start_known = false
-WHERE merchant_id = $1::uuid AND id = $2::uuid
-  AND current_period_starts_at = $3::timestamptz
+const settlePaidThroughClaim = `-- name: SettlePaidThroughClaim :execrows
+DELETE FROM billing.subscription_paid_through_claims
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
 `
 
-type MarkSubscriptionPeriodStartDerivedParams struct {
+type SettlePaidThroughClaimParams struct {
 	MerchantID     uuid.UUID
-	ID             uuid.UUID
-	PeriodStartsAt time.Time
+	SubscriptionID uuid.UUID
 }
 
-// The import derived the period's start; a later write of it states it.
-func (q *Queries) MarkSubscriptionPeriodStartDerived(ctx context.Context, arg MarkSubscriptionPeriodStartDerivedParams) error {
-	_, err := q.db.Exec(ctx, markSubscriptionPeriodStartDerived,
-		arg.MerchantID,
-		arg.ID,
-		arg.PeriodStartsAt,
-	)
-	return err
-}
-
-const recoverSubscriptionEnd = `-- name: RecoverSubscriptionEnd :execrows
-UPDATE billing.subscriptions
-SET ended_at = $1::timestamptz, end_known = true, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND NOT end_known AND status = 'canceled' AND deleted_at IS NULL
-  AND started_at <= $1::timestamptz AND (canceled_at IS NULL OR canceled_at <= $1::timestamptz)
-`
-
-type RecoverSubscriptionEndParams struct {
-	EndedAt    time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// An end its source did not date, as its provider's record dates it: never
-// before its start or its cancel's decision.
-func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscriptionEndParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recoverSubscriptionEnd,
-		arg.EndedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
+func (q *Queries) SettlePaidThroughClaim(ctx context.Context, arg SettlePaidThroughClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, settlePaidThroughClaim, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}

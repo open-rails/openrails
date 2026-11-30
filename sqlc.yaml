@@ -6,7 +6,7 @@ sql:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_access_report.up.sql"
       - "internal/migrate/postgres/0003_grant_start_unknown.up.sql"
-      - "internal/migrate/postgres/0003_import_evidence.up.sql"
+      - "internal/migrate/postgres/0004_import_evidence.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

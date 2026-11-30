@@ -105,9 +105,10 @@ type InsertChargeAttributionParams struct {
 }
 
 // A declared provider transaction to read, once per provider transaction:
-// of its declared subscription, or of the customer alone until its
-// provider's record names one. A replay changes nothing but naming the
-// mandate a pending one may anchor.
+// of its declared subscription, or of the customer alone. A replay names the
+// subscription and mandate an earlier declaration left unnamed, and reopens
+// one given up as unresolvable: the provider answering nothing proved
+// nothing. A resolved one stands.
 func (q *Queries) InsertChargeAttribution(ctx context.Context, arg InsertChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertChargeAttribution,
 		arg.MerchantID,
@@ -231,8 +232,8 @@ type ResolveChargeAttributionParams struct {
 }
 
 // The attributed charge is recorded as this payment, even one already given up
-// as unresolvable (a provider pull read it after all), on the subscription its
-// provider's record names when it was declared by id.
+// as unresolvable (a provider pull read it after all), of the subscription it
+// was found to belong to (its provider's record wins over its book).
 func (q *Queries) ResolveChargeAttribution(ctx context.Context, arg ResolveChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveChargeAttribution,
 		arg.PaymentID,

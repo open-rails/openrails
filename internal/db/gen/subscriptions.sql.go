@@ -127,7 +127,7 @@ func (q *Queries) CountSubscriptionsByCustomer(ctx context.Context, arg CountSub
 
 const createSubscription = `-- name: CreateSubscription :execrows
 
-WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $31::text, true))
+WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $32::text, true))
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
@@ -153,7 +153,7 @@ INSERT INTO billing.subscriptions (
     COALESCE(NULLIF($28::text, ''), 'provider'),
     $29::int,
     COALESCE(NULLIF($30::text, ''), 'provider'),
-    NOT $32::boolean
+    NOT $31::boolean
 FROM history
 `
 
@@ -188,8 +188,8 @@ type CreateSubscriptionParams struct {
 	CollectionPolicy              string
 	Quantity                      *int32
 	FactsAuthority                string
-	HistoryAttribution            string
 	EndUnknown                    bool
+	HistoryAttribution            string
 }
 
 // billing.subscriptions. tier_group is set by the
@@ -226,8 +226,8 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		arg.CollectionPolicy,
 		arg.Quantity,
 		arg.FactsAuthority,
-		arg.HistoryAttribution,
 		arg.EndUnknown,
+		arg.HistoryAttribution,
 	)
 	if err != nil {
 		return 0, err
