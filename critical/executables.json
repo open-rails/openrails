@@ -3100,6 +3100,9 @@
     "OR-J06-S98": [
       "TestMerchantControls/OR-J06-S98/arming-a-copy-of-the-book-runs-what-the-copy-held"
     ],
+    "OR-J06-S99": [
+      "TestMerchantControls/OR-J06-S99/a-system-delete-a-disarmed-merchant-holds-waits-a-day-and-arming-runs-it"
+    ],
     "OR-J08-S72": [
       "TestMerchantInvoicesStayOpen/OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days"
     ],
@@ -3168,6 +3171,9 @@
     ],
     "OR-J15-S98": [
       "TestImportUnknownAmounts/OR-J15-S98/an-imported-solana-sale-of-unknown-amount-takes-its-usdc-quantity-from-the-chain-and-a-sol-sale-stays-unknown"
+    ],
+    "OR-J15-S99": [
+      "TestPSPHolds/OR-J15-S99/a-recovery-read-of-a-psp-without-credentials-waits-for-them-and-runs-once-they-are-added"
     ],
     "OR-J16-S73": [
       "TestNMIScheduleEnds/OR-J16-S73/an-nmi-schedule-whose-dunning-fails-ends-and-its-delete-is-sent-under-full-writes"

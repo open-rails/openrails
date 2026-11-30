@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -127,7 +128,12 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 	}
 
 	for tries := 1; tries <= maxRetries; tries++ {
-		c.Log.InfoContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
+		c.Log.DebugContext(ctx, "Requesting data from CCBill DataLink API (POST)", "try", tries, "endpoint", apiURL)
+		// A request's first failure warns; its retries are debug.
+		retryLevel := slog.LevelDebug
+		if tries == 1 {
+			retryLevel = slog.LevelWarn
+		}
 
 		var req *http.Request
 		req, err = http.NewRequestWithContext(ctx, "POST", apiURL, strings.NewReader(formData.Encode()))
@@ -140,7 +146,7 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 
 		resp, err = c.HTTPClient.Do(req)
 		if err != nil {
-			c.Log.WarnContext(ctx, "Request failed", "try", tries, "error", err.Error())
+			c.Log.Log(ctx, retryLevel, "Request failed", "try", tries, logx.Err(err))
 
 			if tries == maxRetries {
 				return "", fmt.Errorf("failed after %d retries: %w: %w", maxRetries, transient.ErrUnavailable, err)
@@ -160,7 +166,7 @@ func (c *DataLinkClient) fetchDataLink(ctx context.Context, extra url.Values) (s
 			return "", fmt.Errorf("%w: status %d", ErrDataLinkAuth, resp.StatusCode)
 		}
 
-		c.Log.WarnContext(ctx, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
+		c.Log.Log(ctx, retryLevel, "Non-200 response from CCBill", "status_code", resp.StatusCode, "try", tries)
 
 		if tries == maxRetries {
 			resp.Body.Close()
@@ -212,6 +218,14 @@ func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]
 	var records []CCBillRecord
 	recordNumber := 0
 	skippedRecords := 0
+	// The response's first skipped record, logged once with the count.
+	firstSkipped, skipReason := 0, ""
+	skip := func(reason string) {
+		skippedRecords++
+		if firstSkipped == 0 {
+			firstSkipped, skipReason = recordNumber, reason
+		}
+	}
 
 	for {
 		record, err := reader.Read()
@@ -225,23 +239,22 @@ func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]
 		recordNumber++
 
 		if len(record) < 10 {
-			skippedRecords++
-			c.Log.WarnContext(ctx, "Incomplete CSV record, skipping", "record_number", recordNumber, "fields", len(record))
+			skip(fmt.Sprintf("incomplete record: %d fields", len(record)))
 			continue
 		}
 
 		ccbillRecord, err := c.parseRecord(record)
 		if err != nil {
-			skippedRecords++
-			c.Log.WarnContext(ctx, "Failed to parse record, skipping", "record_number", recordNumber, "error", err.Error())
+			skip(err.Error())
 			continue
 		}
 
 		records = append(records, *ccbillRecord)
 	}
 
-	c.Log.InfoContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
+	c.Log.DebugContext(ctx, "Completed CSV processing", "total_records", recordNumber, "parsed_records", len(records), "skipped_records", skippedRecords)
 	if skippedRecords > 0 {
+		c.Log.WarnContext(ctx, "CSV records skipped", "skipped_records", skippedRecords, "total_records", recordNumber, "first_record_number", firstSkipped, "first_reason", skipReason)
 		return nil, fmt.Errorf("ccbill datalink response contained %d skipped records", skippedRecords)
 	}
 

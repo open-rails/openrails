@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -220,9 +221,14 @@ func RecoverHTTP(logger *slog.Logger) HTTPMiddleware {
 	}
 }
 
-// RequestLogHTTP logs one line per request: method, path, status, latency and
+// slowRequest is the latency from which a request's line warns.
+const slowRequest = 5 * time.Second
+
+// RequestLogHTTP logs one line per request, at debug, or warn when it took
+// slowRequest or longer: method, path, route template, status, latency and
 // ip, the client resolver names as the rate limiter does (nil: the socket
-// peer). skipPaths (health probes) are not logged.
+// peer). skipPaths (health probes) are not logged. A refusal's own line is
+// the request package's.
 func RequestLogHTTP(logger *slog.Logger, resolver *iputil.TrustedProxies, skipPaths ...string) HTTPMiddleware {
 	skip := make(map[string]bool, len(skipPaths))
 	for _, p := range skipPaths {
@@ -238,8 +244,21 @@ func RequestLogHTTP(logger *slog.Logger, resolver *iputil.TrustedProxies, skipPa
 			}
 			start := time.Now()
 			sw := &statusWriter{ResponseWriter: w}
-			next.ServeHTTP(sw, r)
-			logger.InfoContext(r.Context(), r.Method+" "+loggedPath(r), "status", sw.status(), "latency", time.Since(start).String(), "ip", resolver.ClientIP(r), "request_id", requestID)
+			route := &routeSlot{}
+			next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), routeSlotKey{}, route)))
+			latency := time.Since(start)
+			level, msg := slog.LevelDebug, "http request"
+			if latency >= slowRequest {
+				level, msg = slog.LevelWarn, "slow http request"
+			}
+			if !logger.Enabled(r.Context(), level) {
+				return
+			}
+			attrs := []any{"method", r.Method, "path", loggedPath(r), "status", sw.status(), "latency", latency, "ip", resolver.ClientIP(r), "request_id", requestID}
+			if route.path != "" {
+				attrs = append(attrs, "route", route.path)
+			}
+			logger.Log(r.Context(), level, msg, attrs...)
 		})
 	}
 }

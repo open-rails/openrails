@@ -2047,6 +2047,9 @@
     "internal/proposals": [
       "type position struct {\n\tRank int32     `json:\"r\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}"
     ],
+    "internal/psphold": [
+      "func (c copied) MarshalJSON() ([]byte, error) { return c.args, nil }"
+    ],
     "internal/pspimport": [
       "type JobArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tImportID   uuid.UUID `json:\"import_id\"`\n\tStep       Step      `json:\"step\"`\n\n\tApprovalActor *destructive.Actor `json:\"approval_actor,omitempty\"`\n\n\tApprovedKinds []billing.ChangeKind `json:\"approved_kinds\"`\n}",
       "type cardData struct {\n\tMethodRef string `json:\"method_ref\"`\n\tPrimary   bool   `json:\"primary,omitempty\"`\n\tBrand     string `json:\"brand,omitempty\"`\n\tLast4     string `json:\"last4,omitempty\"`\n\tExpMonth  int    `json:\"exp_month,omitempty\"`\n\tExpYear   int    `json:\"exp_year,omitempty\"`\n}",
@@ -3775,8 +3778,6 @@
     "internal/intents/wake/wake.go": {
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
-      "errors": "errors",
-      "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "math": "math",
@@ -4088,6 +4089,7 @@
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "http": "net/http",
@@ -4152,6 +4154,7 @@
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
       "fees": "github.com/open-rails/openrails/internal/modules/money/fees",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
@@ -4930,6 +4933,21 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
+    "internal/psphold/psphold.go": {
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "slices": "slices",
+      "slog": "log/slog",
+      "sync": "sync",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
+    },
     "internal/pspimport/importer.go": {
       "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
       "billing": "github.com/open-rails/openrails/billing",
@@ -5180,12 +5198,14 @@
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
       "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
+      "psphold": "github.com/open-rails/openrails/internal/psphold",
       "river": "github.com/riverqueue/river",
       "strconv": "strconv",
       "strings": "strings",
@@ -5215,6 +5235,7 @@
       "billing": "github.com/open-rails/openrails/billing",
       "context": "context",
       "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
@@ -5305,11 +5326,13 @@
       "db": "github.com/open-rails/openrails/internal/db",
       "debug": "runtime/debug",
       "errors": "errors",
+      "failures": "github.com/open-rails/openrails/internal/failures",
       "fmt": "fmt",
       "logx": "github.com/open-rails/openrails/internal/logx",
       "money": "github.com/open-rails/openrails/internal/modules/money",
       "river": "github.com/riverqueue/river",
       "slog": "log/slog",
+      "strings": "strings",
       "time": "time"
     },
     "internal/river/jobs_ccbill_history.go": {

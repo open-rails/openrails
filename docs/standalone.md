@@ -199,7 +199,7 @@ run a server on this machine against the repository's Compose dependencies
 | `host` | `127.0.0.1` | the address both listeners bind (`HOST`), an IP literal. The loopback default reaches nothing off this machine; a container sets `0.0.0.0` (the image, the chart and Compose do) and its platform decides exposure. Off loopback the server refuses to start while the development operator `operator@localhost.test` exists ([local development](#local-development)) |
 | `port` | `3053` | the public listener: API, console, payment page, webhooks |
 | `metrics_port` | unset | the metrics listener: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), on its own port so it is never public; unset serves none, and the chart sets 9090. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port` |
-| `logger.level` | `info` | `debug`, `info`, `warn` or `error`; logs go to stderr, text on a terminal and JSON otherwise |
+| `logger.level` | `info` | `debug`, `info`, `warn` or `error`; logs go to stderr, text on a terminal and JSON otherwise. At `info` a standing state (a PSP held without credentials, a readonly merchant, a parked operation) logs once per change, a loop's failures as one line with a count per cause; each request logs at `debug`, one that took 5s or more at `warn` |
 
 **Routes**
 

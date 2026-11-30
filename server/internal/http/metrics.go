@@ -44,7 +44,11 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	if runtime != nil && runtime.DB != nil {
 		var err error
 		if workers, err = runtime.ListWorkerHealth(ctx); err != nil {
-			s.Log.WarnContext(ctx, "metrics: job health", logx.Err(err))
+			if s.noted.Changed(noteJobHealth, err.Error()) {
+				s.Log.WarnContext(ctx, "metrics: job health", logx.Err(err))
+			}
+		} else {
+			s.noted.Clear(noteJobHealth)
 		}
 	}
 	writeMetrics(w, deps, abuse, workers)

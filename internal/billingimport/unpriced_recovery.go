@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failures"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -40,28 +41,31 @@ const saleClockSlack = 24 * time.Hour
 // OpenRails' own Solana rail bills it): the sale and its payment are recorded
 // at that amount. Any other asset (SOL among them: no rate is read), a failed
 // transaction or a sale of several lines stays unknown, its finding saying
-// why. A failed read is returned for a retry.
+// why. Failed reads are returned as one error, a count per cause, for a
+// retry.
 func RecoverUnpricedPurchases(ctx context.Context, database *db.DB, merchantID uuid.UUID, ids []uuid.UUID, solana SolanaReader, now time.Time) error {
 	q := database.Gen(ctx)
 	rows, err := q.ListUnpricedPurchases(ctx, gen.ListUnpricedPurchasesParams{MerchantID: merchantID, Ids: ids})
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	var errs error
+	failed := failures.New("sales")
 	for _, row := range rows {
 		if row.Rail != string(models.RailSolana) {
 			continue
 		}
 		if solana == nil {
-			return errors.Join(errs, errors.New("import recovery: no Solana reader is wired"))
+			return errors.New("import recovery: no Solana reader is wired")
 		}
 		plan, reason, err := solanaSale(ctx, q, merchantID, row, solana)
 		switch {
 		case err != nil:
-			errs = errors.Join(errs, fmt.Errorf("sale %s: %w", row.SourceID, err))
+			failed.Add(row.SourceID, fmt.Errorf("solana read: %w", err))
 			continue
 		case reason != "":
-			errs = errors.Join(errs, noteUnpricedPurchase(ctx, q, merchantID, row, reason))
+			if err := noteUnpricedPurchase(ctx, q, merchantID, row, reason); err != nil {
+				failed.Add(row.SourceID, fmt.Errorf("note: %w", err))
+			}
 			continue
 		}
 		err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -69,10 +73,10 @@ func RecoverUnpricedPurchases(ctx context.Context, database *db.DB, merchantID u
 			return err
 		})
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("record sale %s: %w", row.SourceID, err))
+			failed.Add(row.SourceID, fmt.Errorf("record: %w", err))
 		}
 	}
-	return errs
+	return failed.Err()
 }
 
 // solanaSale is an unpriced Solana sale as its transaction shows it, or why

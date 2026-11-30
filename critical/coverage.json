@@ -4823,6 +4823,11 @@
       "name": "Arming a copy of the billing book runs the operation the copy held"
     },
     {
+      "id": "OR-J06-S99",
+      "journey": "J06",
+      "name": "A system delete a disarmed merchant holds waits a day, not a retry, and arming the merchant's destructive actions runs it in that commit"
+    },
+    {
       "id": "OR-J08-S72",
       "journey": "J08",
       "name": "A merchant invoice never expires: well past 30 days it is open, has no expiry and its customer pays it"
@@ -4911,6 +4916,11 @@
       "id": "OR-J15-S98",
       "journey": "J15",
       "name": "Imported Solana sales whose source recorded no amount are read by their signatures: one its transaction paid in its network's USDC is recorded at that quantity (USDC is USD 1:1), its payment and import grant settled once; one paid in SOL stays unknown, its finding saying the chain shows lamports, no USD"
+    },
+    {
+      "id": "OR-J15-S99",
+      "journey": "J15",
+      "name": "An import's recovery read of a PSP declared without credentials parks a day without an error or a retry, the PSP logs once that it is held, and credentials added to Vault outside OpenRails wake the read, which runs without anyone queuing it"
     },
     {
       "id": "OR-J16-S73",

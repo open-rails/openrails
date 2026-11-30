@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -93,16 +94,20 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 	}
 	operations := map[string]uuid.UUID{}
 	var ids []uuid.UUID
+	unreadable := failures.New("charges")
 	for _, charge := range candidates {
 		id, err := reader.OperationOf(ctx, charges[charge])
 		if err != nil {
-			e.Log.WarnContext(ctx, "reconcile: the operation behind a charge is unreadable; the charge stays a finding", logx.Err(err), "provider", provider, "transaction_id", charge)
+			unreadable.Add(charge, err)
 			continue
 		}
 		if id != uuid.Nil {
 			operations[charge] = id
 			ids = append(ids, id)
 		}
+	}
+	if err := unreadable.Err(); err != nil {
+		e.Log.WarnContext(ctx, "reconcile: the operation behind a charge is unreadable; the charge stays a finding", logx.Err(err), "provider", provider)
 	}
 	if len(ids) == 0 {
 		return findings, nil
@@ -114,13 +119,19 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 	}
 	out := findings[:0]
 	deferred := map[string]bool{}
+	var first string
 	for _, f := range findings {
 		if f.Type == FindingChargeMissingLocal && executing[operations[f.SubjectKey]] && operations[f.SubjectKey] != uuid.Nil {
-			e.Log.InfoContext(ctx, "reconcile: charge left to the operation executing it", "provider", provider, "transaction_id", f.SubjectKey, "operation_id", operations[f.SubjectKey])
+			if first == "" {
+				first = f.SubjectKey
+			}
 			deferred[f.SubjectKey] = true
 			continue
 		}
 		out = append(out, f)
+	}
+	if first != "" {
+		e.Log.InfoContext(ctx, "reconcile: charge left to the operation executing it", "provider", provider, "charges", len(deferred), "transaction_id", first, "operation_id", operations[first])
 	}
 	return out, deferred
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 )
 
@@ -44,18 +44,18 @@ func (w RevenueRecognitionWorker) DueBy(ctx context.Context, at time.Time) (bool
 
 func (w RevenueRecognitionWorker) Pass(ctx context.Context) error {
 	now := workerNow(w.Clock)
-	logger := w.Log.With("worker", KindRevenueRecognition)
 	args := gen.ListDueRevenueSchedulesParams{Now: now, RowLimit: revenueRecognitionBatch}
 	zones := map[uuid.UUID]*time.Location{}
-	var failed error
+	// One schedule's failure must not hold up the rest: it stays due.
+	failed := failures.New("revenue schedules")
 	for {
 		due, err := w.DB.GenDirectory().ListDueRevenueSchedules(ctx, args)
 		if err != nil {
-			return errors.Join(failed, err)
+			return errors.Join(failed.Err(), err)
 		}
 		for _, row := range due {
 			if err := ctx.Err(); err != nil {
-				return errors.Join(failed, fmt.Errorf("revenue recognition: %w", err))
+				return errors.Join(failed.Err(), fmt.Errorf("revenue recognition: %w", err))
 			}
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "revenue recognition", func(ctx context.Context) error {
 				loc, ok := zones[row.MerchantID]
@@ -68,14 +68,10 @@ func (w RevenueRecognitionWorker) Pass(ctx context.Context) error {
 				}
 				return books.Recognize(ctx, w.DB, row.ID, loc, now)
 			})
-			if err != nil {
-				// One schedule's failure must not hold up the rest: it stays due.
-				logger.ErrorContext(ctx, "revenue recognition: schedule failed; continuing", logx.Err(err), "merchant_id", row.MerchantID, "revenue_schedule_id", row.ID)
-				failed = errors.Join(failed, fmt.Errorf("revenue recognition: merchant %s schedule %s: %w", row.MerchantID, row.ID, err))
-			}
+			failed.Add(fmt.Sprintf("%s/%s", row.MerchantID, row.ID), err)
 		}
 		if len(due) < revenueRecognitionBatch {
-			return failed
+			return failed.Err()
 		}
 		last := due[len(due)-1]
 		args.AfterAt, args.AfterMerchantID, args.AfterID = &last.NextRecognitionAt, &last.MerchantID, &last.ID

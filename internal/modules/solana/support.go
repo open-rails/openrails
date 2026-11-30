@@ -35,14 +35,28 @@ func stablecoinPriceUSD(ctx context.Context, logger *slog.Logger, symbol string,
 	}
 	p, err := priceProvider.PriceUSD(ctx, symbol)
 	if err != nil || p <= 0 {
-		logger.WarnContext(ctx, "stablecoin price feed unavailable; using $1.00 peg", "token", symbol, logx.Err(err))
+		logger.Log(ctx, pegNoted.level(symbol, "unavailable"), "stablecoin price feed unavailable; using $1.00 peg", "token", symbol, logx.Err(err))
 		return 1.0, true
 	}
 	if math.Abs(p-1.0) <= stablecoinPegTolerance {
+		pegNoted.Clear(symbol)
 		return 1.0, true
 	}
-	logger.WarnContext(ctx, "stablecoin depeg beyond tolerance; using live price (failsafe)", "token", symbol, "price_usd", p)
+	logger.Log(ctx, pegNoted.level(symbol, "depeg"), "stablecoin depeg beyond tolerance; using live price (failsafe)", "token", symbol, "price_usd", p)
 	return p, false
+}
+
+// pegNoted is each stablecoin's price state last warned of: an unavailable
+// feed or a depeg warns once, then is debug until the peg holds again.
+var pegNoted pegStates
+
+type pegStates struct{ logx.States }
+
+func (s *pegStates) level(symbol, state string) slog.Level {
+	if s.Changed(symbol, state) {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }
 
 // microDecimals is the decimal precision of MICROS (millionths) — the scale every

@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/vault"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
@@ -123,7 +124,7 @@ func (s *Service) PlatformCustodianConfig(ctx context.Context, id billing.Mercha
 	if c.Environment == config.ClassTest {
 		base = "https://api.test.basistheory.com"
 	}
-	armed, lookahead := platformAccountUpdater(ctx, s.Log, doc.Data)
+	armed, lookahead := platformAccountUpdater(ctx, s.Log, prefix+"/platform_vault/"+s.platformVault.TenantID, doc.Data)
 	return &config.ResolvedCustodian{Key: config.PlatformCustodianKey, Custodian: models.CustodianPlatform,
 		Environment: c.Environment,
 		APIBaseURL:  base,
@@ -132,10 +133,15 @@ func (s *Service) PlatformCustodianConfig(ctx context.Context, id billing.Mercha
 		AccountUpdater: armed, AccountUpdaterLookaheadDays: lookahead}, nil
 }
 
+// updaterNoted is the malformed Account Updater value last logged per
+// platform document.
+var updaterNoted logx.States
+
 // platformAccountUpdater reads the Account Updater settings of the platform
-// document apart from its credentials: a malformed optional value leaves the
-// updater unarmed and every other use of the vault working.
-func platformAccountUpdater(ctx context.Context, logger *slog.Logger, doc []byte) (bool, int) {
+// document at path apart from its credentials: a malformed optional value
+// leaves the updater unarmed and every other use of the vault working. A
+// malformed value warns once per document and value.
+func platformAccountUpdater(ctx context.Context, logger *slog.Logger, path string, doc []byte) (bool, int) {
 	var raw struct {
 		Armed     json.RawMessage `json:"account_updater"`
 		Lookahead json.RawMessage `json:"account_updater_lookahead_days"`
@@ -143,14 +149,19 @@ func platformAccountUpdater(ctx context.Context, logger *slog.Logger, doc []byte
 	var armed bool
 	lookahead := 0
 	if json.Unmarshal(doc, &raw) != nil || len(raw.Armed) == 0 || json.Unmarshal(raw.Armed, &armed) != nil {
-		if len(raw.Armed) != 0 {
+		if len(raw.Armed) == 0 {
+			updaterNoted.Clear(path)
+		} else if updaterNoted.Changed(path, "account_updater="+string(raw.Armed)) {
 			logger.WarnContext(ctx, "platform vault: account_updater is not a boolean; the Account Updater stays unarmed")
 		}
 		return false, custodians.DefaultAccountUpdaterLookaheadDays
 	}
 	if len(raw.Lookahead) != 0 && (json.Unmarshal(raw.Lookahead, &lookahead) != nil || lookahead < 1 || lookahead > custodians.MaxAccountUpdaterLookaheadDays) {
-		logger.WarnContext(ctx, "platform vault: account_updater_lookahead_days must be a whole number from 1 to max; the Account Updater stays unarmed", "max", custodians.MaxAccountUpdaterLookaheadDays)
+		if updaterNoted.Changed(path, "account_updater_lookahead_days="+string(raw.Lookahead)) {
+			logger.WarnContext(ctx, "platform vault: account_updater_lookahead_days must be a whole number from 1 to max; the Account Updater stays unarmed", "max", custodians.MaxAccountUpdaterLookaheadDays)
+		}
 		return false, custodians.DefaultAccountUpdaterLookaheadDays
 	}
+	updaterNoted.Clear(path)
 	return armed, custodians.Settings{AccountUpdaterLookaheadDays: lookahead}.LookaheadDays()
 }

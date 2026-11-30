@@ -155,16 +155,19 @@ func (c *RPCClient) getActiveEndpoints() []int {
 	return active
 }
 
-// markFailed records a failure for an endpoint.
+// markFailed records a failure for an endpoint, logging when it starts
+// cooling: one still cooling (every endpoint is tried then) logs nothing.
 func (c *RPCClient) markFailed(idx int, cooldown time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cooldown <= 0 {
 		cooldown = failureCooldown
 	}
+	retryAt, cooling := c.failures[idx]
 	c.failures[idx] = time.Now().Add(cooldown)
-
-	c.Log.Warn("RPC endpoint failed, entering cooldown", "endpoint", c.endpoints[idx].Name, "url", c.endpoints[idx].URL)
+	if !cooling || time.Now().After(retryAt) {
+		c.Log.Warn("RPC endpoint failed, entering cooldown", "endpoint", c.endpoints[idx].Name, "url", c.endpoints[idx].URL, "cooldown", cooldown)
+	}
 }
 
 // markSuccess clears the failure status for an endpoint.
@@ -224,7 +227,7 @@ func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(
 
 		// Belt-and-braces over the credential-free endpoint URL: upstream error
 		// text is third-party-formatted and must never be logged verbatim.
-		c.Log.InfoContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", redact.Secrets(err.Error()))
+		c.Log.DebugContext(ctx, "RPC operation failed, trying next endpoint", "endpoint", endpoint.Name, "operation", operation, "error", redact.Secrets(rpcErrorText(err)))
 	}
 
 	return &allEndpointsFailedError{operation: operation, err: lastErr}
@@ -244,7 +247,17 @@ type allEndpointsFailedError struct {
 }
 
 func (e *allEndpointsFailedError) Error() string {
-	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, redact.Secrets(e.err.Error()))
+	return fmt.Sprintf("all RPC endpoints failed for %s: %s", e.operation, redact.Secrets(rpcErrorText(e.err)))
+}
+
+// rpcErrorText is err as one line: a JSON-RPC error by its code and message,
+// not the multi-line dump its own Error prints.
+func rpcErrorText(err error) string {
+	var rpcErr *jsonrpc.RPCError
+	if errors.As(err, &rpcErr) {
+		return fmt.Sprintf("rpc error %d: %s", rpcErr.Code, rpcErr.Message)
+	}
+	return err.Error()
 }
 
 func (e *allEndpointsFailedError) Unwrap() []error { return []error{ErrAllRPCEndpointsFailed, e.err} }
@@ -585,7 +598,7 @@ func (c *RPCClient) SendTransaction(ctx context.Context, tx *solanago.Transactio
 		return nil
 	})
 	if err == nil {
-		c.Log.InfoContext(ctx, "Transaction sent to Solana", "network", c.network)
+		c.Log.DebugContext(ctx, "Transaction sent to Solana", "network", c.network)
 	}
 	return sig, err
 }

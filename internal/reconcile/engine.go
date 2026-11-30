@@ -326,7 +326,8 @@ func (e *Engine) Run(ctx context.Context, params RunParams) (*RunResult, error) 
 		if perr != nil {
 			rep.Error = perr.Error()
 			providerErrs = append(providerErrs, fmt.Errorf("%s: %w", p, perr))
-			e.Log.ErrorContext(ctx, "reconcile: provider run failed", logx.Err(perr), "provider", p)
+			// Returned to the caller, which logs it.
+			e.Log.DebugContext(ctx, "reconcile: provider run failed", logx.Err(perr), "provider", p)
 		}
 		summary.Totals.Findings += rep.NewFindings + rep.UpdatedFindings
 		summary.Totals.RequiresReview += rep.RequiresReview
@@ -728,7 +729,8 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 				runAffected["provider_intents"] += n
 			}
 			appliedChanges = append(appliedChanges, mutationRecordsForFinding(provider, rec.ID, f, evidence, "applied")...)
-			e.Log.InfoContext(ctx, "reconcile: enforce applied local fix", "finding_id", rec.ID, "type", f.Type, "subject_key", f.SubjectKey, "provider", provider, "evidence", evidence)
+			// The finding and the run's applied changes record it.
+			e.Log.DebugContext(ctx, "reconcile: enforce applied local fix", "finding_id", rec.ID, "type", f.Type, "subject_key", f.SubjectKey, "provider", provider, "evidence", evidence)
 			if err := e.Store.MarkFindingAutoFixed(ctx, rec.ID, evidence); err != nil {
 				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: mark auto_fixed: %v", f.Type, f.SubjectKey, err))
 				continue

@@ -63,6 +63,9 @@ type UnknownReconcileResult struct {
 	Backfilled    int                 // payments imported
 	RailCustomers int                 // psp_customers materialized from a remote customer id
 	RailErrors    map[Provider]string // rails that could not be pulled (their subs stay unknown; caller backs off)
+	// Unarmed are the rows of PSPs that cannot arm: held, logged once, no
+	// failure; they stay unknown until the PSP's configuration changes.
+	Unarmed int
 }
 
 // reconcilableRails returns the rails with PSPs in stable order; each rail
@@ -122,9 +125,14 @@ func ReconcileUnknownCohort(ctx context.Context, database *db.DB, lc *subscripti
 func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, builder MerchantFetcherBuilder, merchantID billing.MerchantID, provider Provider, psp uuid.UUID, rows []gen.ListUnknownSubscriptionsRow, now time.Time, opts UnknownReconcileOptions, res *UnknownReconcileResult) error {
 	q := database.Gen(ctx)
 	rail := string(provider)
-	armed, armedRail, ok := builder.BuildPSP(ctx, merchantID, psp)
+	armed, armedRail, arming := builder.ArmPSP(ctx, merchantID, psp)
 	fetcher, prober := armed.Fetchers[provider], armed.Probers[provider]
-	if !ok || armedRail != provider || (fetcher == nil && prober == nil) {
+	if arming == PSPUnarmed {
+		res.Unarmed += len(rows)
+		res.StillUnknown += len(rows)
+		return nil
+	}
+	if arming != PSPArmed || armedRail != provider || (fetcher == nil && prober == nil) {
 		res.RailErrors[provider] = fmt.Sprintf("PSP %s not armed", psp)
 		res.StillUnknown += len(rows)
 		return nil

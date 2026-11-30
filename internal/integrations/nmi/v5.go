@@ -124,7 +124,7 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 			return err
 		}
 		wait := pace.limited(ctx, header)
-		c.Log.WarnContext(ctx, "NMI rate limit: the account backs off", "provider", c.providerName, "api", "v5", "method", method, "path", path, "backoff", wait, "attempt", attempt)
+		c.noteBackoff(ctx, pace, "api", "v5", "method", method, "path", path, "backoff", wait, "attempt", attempt)
 		if mutating {
 			return errors.Join(ErrNotDispatched, err)
 		}
