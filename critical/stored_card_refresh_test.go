@@ -208,16 +208,29 @@ func startVaultFleet(t *testing.T, v *vaultCards) *river.Client[pgx.Tx] {
 
 // operationsIdle reports no provider operation running or queued to run: each
 // woken attempt has recorded its outcome. One snoozing is waiting, not working.
+// River keeps a wake inserted at a time already past scheduled until its
+// leader's scheduler releases it on a tick of its own; a scenario's clock runs
+// behind the wall, so its wakes are such ones. Each is released here, so no
+// tick runs it later on a clock the scenario has moved since.
 func operationsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	t.Helper()
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateAvailable, rivertype.JobStateRunning).First(200))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(200))
 	require.NoError(t, err)
+	idle := true
 	for _, job := range jobs.Jobs {
-		if !jobAsleep(job) {
-			return false
+		switch {
+		case job.State == rivertype.JobStateScheduled:
+			if job.ScheduledAt.After(time.Now()) {
+				continue
+			}
+			_, err := fleet.JobRetry(t.Context(), job.ID)
+			require.NoError(t, err)
+			idle = false
+		case !jobAsleep(job):
+			idle = false
 		}
 	}
-	return true
+	return idle
 }
 
 // driveOperations runs provider operations waiting on their backoff; the
