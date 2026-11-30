@@ -34,14 +34,16 @@ const (
 // Unconfirmed MRR is a widget to add, not a default: it reads stale or
 // imported records, not the business. Then sections, each its tiles then its
 // charts: Members (who holds access, in which state, today and each day of
-// the range, and who joined or came back each day), Revenue (led by MRR over
-// the range), Retention, Plans (more than one recurring plan), Payment health
-// and what else the profile shows it sells. Sections without data are left out; an empty merchant gets the
-// tiles of a subscription business and no charts. A widget follows the range
-// the viewer picks (its saved range, the last 30 days, is the default) at a
-// grain that fits it, but those that say now or a window of their own. basis
-// picks which view of revenue leads the Revenue charts: recognised revenue
-// (accrual) or cash collected; the section shows both.
+// the range, and who joined or came back each day), Revenue (a subscription
+// business's churn and contraction already scheduled; any other's revenue and
+// cash), Retention, Plans (more than one recurring plan), Payment health and
+// what else the profile shows it sells. Sections without data are left out;
+// an empty merchant gets the tiles of a subscription business and no charts.
+// A widget follows the range the viewer picks (its saved range, the last 30
+// days, is the default) at a grain that fits it, but those that say now or a
+// window of their own. basis picks which view of revenue leads a business
+// without subscriptions' Revenue charts: recognised revenue (accrual) or cash
+// collected; the section shows both.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	empty := Empty(p)
 	revenue := []string{"recognized_revenue", "cash"}
@@ -60,7 +62,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
-			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
+			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
 			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
 		var members []Widget
 		if !empty {
@@ -74,7 +76,12 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	}
 
 	var charts []Widget
-	if !empty {
+	switch {
+	case empty:
+	case p.Subscriptions:
+		charts = append(charts, fixed("scheduled-mrr", "Scheduled churn and contraction by effective week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
+			By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}))
+	default:
 		accrual := []Widget{
 			chart("revenue-by-account", "Recognised revenue by account", "area", series([]string{"recognized_revenue"}, "account")),
 			chart("deferred-revenue", "Deferred revenue", "line", metrics.Query{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "auto",
@@ -87,18 +94,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		if revenue[0] == "cash" {
 			accrual, cash = cash, accrual
 		}
-		if p.Subscriptions {
-			charts = append(charts, wide(chart("mrr", "MRR over time", "line", series([]string{"mrr"}))))
-		}
 		charts = append(append(append(charts, wide(fixed("revenue-vs-cash", "Recognised revenue against cash by month", "line", monthly(revenue)))), accrual...), cash...)
-		if p.Subscriptions {
-			charts = append(charts,
-				fixed("mrr-movements", "MRR movements by month", "bar", monthly([]string{"mrr_movements"}, "movement")),
-				fixed("scheduled-mrr", "Scheduled churn and contraction by effective week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
-					By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}),
-				chart("at-risk-by-reason", "At-risk MRR by reason", "area", series([]string{"mrr_at_risk"}, "risk_reason")),
-			)
-		}
 	}
 	l.section("revenue", "Revenue", nil, charts...)
 
@@ -107,8 +103,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			l.section("retention", "Retention", nil,
 				wide(fixed("cohort-retention", "Retention by cohort", Cohort, metrics.Query{Measures: []string{"cohort_retention"},
 					By: []string{"cohort", "months_since_start", "basis"}, Range: &metrics.QueryRange{Last: "12m"}})),
-				fixed("revenue-retention", "Net and gross revenue retention by month", "line", monthly([]string{"nrr", "grr"})),
-				fixed("rebill-rate", "Rebill rate by month", "line", monthly([]string{"rebill_rate"})),
+				fixed("revenue-retention", "Net revenue retention by month", "line", monthly([]string{"nrr"})),
 			)
 		}
 	}
@@ -120,7 +115,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	var tiles []Widget
 	charts = nil
 	if subscriptions {
-		tiles = append(tiles, kpi("kpi-first-try-rebill", "First-try rebill approval", "first_try_rebill_approval_rate", nil))
+		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "First-try rebill approval", "first_try_rebill_approval_rate", nil), RenewalsPaid))
 	}
 	if cards {
 		tiles = append(tiles,
@@ -134,7 +129,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			chart("rebills-by-outcome", "Renewals by outcome", "bar", series([]string{"rebills"}, "outcome")),
 			chart("dunning-recovery", "Dunning recovery rate", "line", series([]string{"dunning_recovery_rate"})),
 			chart("at-risk-recovery", "At-risk MRR recovered, by the reason it entered with", "line", series([]string{"at_risk_recovery_rate"}, "risk_reason")),
-			fixed("first-try-rebill", "First-try rebill approval by month", "line", monthly([]string{"first_try_rebill_approval_rate"})),
+			fixed("renewals-paid", "Renewals paid by month: first try and after retries", "line", monthly(RenewalsPaid.Measures)),
 		)
 	}
 	if p.CardPayments {
@@ -287,10 +282,20 @@ var FailedPaymentEnds = billing.DashboardChart{Measures: []string{"subscribers_l
 
 // charted is w drawing chart by day in place of its figure.
 func charted(w Widget, chart billing.DashboardChart) Widget {
-	chart.Measures, chart.Filters = slices.Clone(chart.Measures), maps.Clone(chart.Filters)
+	chart.Measures, chart.By, chart.Filters = slices.Clone(chart.Measures), slices.Clone(chart.By), maps.Clone(chart.Filters)
 	w.Chart = &chart
 	return w
 }
+
+// AtRiskByReason is the at-risk tile's chart: its MRR apart by why it is at
+// risk (a subscription under each of its reasons).
+var AtRiskByReason = billing.DashboardChart{Measures: []string{"mrr_at_risk"}, By: []string{"risk_reason"},
+	Filters: map[string][]string{"risk_reason": AtRiskReasons}, Label: "At-risk MRR by reason"}
+
+// RenewalsPaid is the first-try tile's chart: the renewals paid on their first
+// attempt beside those paid by the end of their retries.
+var RenewalsPaid = billing.DashboardChart{Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"},
+	Label: "Renewals paid: first try and after retries"}
 
 // kpi is a tile following the page's range, compared with the period
 // before: a flow's total or rate over it, a level at its end.

@@ -837,6 +837,7 @@ export type Dashboard = {
 
 export type DashboardChart = {
   measures: string[]
+  by: string[]
   filters: Record<string, string[]> | null
   label: string
 }

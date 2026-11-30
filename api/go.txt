@@ -2062,6 +2062,7 @@ pkg openrails/billing, type Dashboard struct, UpdatedAt *time.Time `json:"update
 pkg openrails/billing, type Dashboard struct, UpdatedBy *string `json:"updated_by"`
 pkg openrails/billing, type Dashboard struct, Widgets []DashboardWidget `json:"widgets"`
 pkg openrails/billing, type DashboardChart struct
+pkg openrails/billing, type DashboardChart struct, By []string `json:"by"`
 pkg openrails/billing, type DashboardChart struct, Filters map[string][]string `json:"filters"`
 pkg openrails/billing, type DashboardChart struct, Label string `json:"label"`
 pkg openrails/billing, type DashboardChart struct, Measures []string `json:"measures"`

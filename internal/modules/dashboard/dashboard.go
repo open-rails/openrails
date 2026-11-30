@@ -197,9 +197,9 @@ func validateChart(w Widget, now time.Time, at func(string) string) []metrics.Fi
 	}
 	if strings.TrimSpace(w.Chart.Label) == "" {
 		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart.label"),
-			Message: "a chart says what each day counts: its label is required"})
+			Message: "a chart says what it draws: its label is required"})
 	}
-	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: []string{"time"}, Grain: "day", Range: w.Query.Range}
+	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: append([]string{"time"}, w.Chart.By...), Grain: "day", Range: w.Query.Range}
 	if _, verr := metrics.ValidateAt(&q, now); verr != nil {
 		for _, fe := range verr.Errors {
 			fe.Param = at("chart." + fe.Param)

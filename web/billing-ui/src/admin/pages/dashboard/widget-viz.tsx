@@ -1445,8 +1445,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   if (nets.length)
     for (const n of nets)
       config[n.key] = { label: n.label, color: "var(--foreground)" }
+  // A series apart by a dimension is named by its value, even alone.
   const legend =
-    series.length > 1 ? (
+    series.length > 1 || series.some((s) => s.dimensions.length > 0) ? (
       <ChartLegend
         content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
       />

@@ -815,7 +815,7 @@
       "type CustomerTokenParams struct {\n\tCustomerID CustomerID\n\n\tEmail string\n\n\tEmailVerified bool\n}",
       "type CustomerType string",
       "type Dashboard struct {\n\tWidgets []DashboardWidget `json:\"widgets\"`\n\n\tIsDefault bool              `json:\"is_default\"`\n\tProfile   *DashboardProfile `json:\"profile\"`\n\tUpdatedAt *time.Time        `json:\"updated_at\"`\n\tUpdatedBy *string           `json:\"updated_by\"`\n}",
-      "type DashboardChart struct {\n\tMeasures []string            `json:\"measures\"`\n\tFilters  map[string][]string `json:\"filters\"`\n\n\tLabel string `json:\"label\"`\n}",
+      "type DashboardChart struct {\n\tMeasures []string `json:\"measures\"`\n\n\tBy      []string            `json:\"by\"`\n\tFilters map[string][]string `json:\"filters\"`\n\n\tLabel string `json:\"label\"`\n}",
       "type DashboardGrid struct {\n\tX int `json:\"x\"`\n\tY int `json:\"y\"`\n\tW int `json:\"w\"`\n\tH int `json:\"h\"`\n}",
       "type DashboardProfile struct {\n\tSubscriptions bool `json:\"subscriptions\"`\n\tCardPayments  bool `json:\"card_payments\"`\n\tUsage         bool `json:\"usage\"`\n\tCredits       bool `json:\"credits\"`\n\n\tCheckouts bool `json:\"checkouts\"`\n\n\tPlans bool `json:\"plans\"`\n}",
       "type DashboardWidget struct {\n\tID         string             `json:\"id\"`\n\tTitle      string             `json:\"title\"`\n\tViz        string             `json:\"viz\"`\n\tQuery      QueryMetricsParams `json:\"query\"`\n\tChart      *DashboardChart    `json:\"chart\"`\n\tGrid       DashboardGrid      `json:\"grid\"`\n\tFixedRange bool               `json:\"fixed_range\"`\n}",
