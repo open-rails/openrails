@@ -1204,15 +1204,17 @@ WHERE s.merchant_id = $1::uuid
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
+  AND s.last_seen_at IS NULL
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $3::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour' >= $3::timestamptz))
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= $3::timestamptz))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
-ORDER BY s.customer_id, COALESCE(s.current_period_starts_at, s.started_at), s.id
+ORDER BY s.customer_id, COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id
 `
 
 type ListUngrantedSubscriptionsOfCustomersParams struct {
@@ -1228,7 +1230,7 @@ type ListUngrantedSubscriptionsOfCustomersRow struct {
 	Status                        string
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool

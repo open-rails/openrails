@@ -203,3 +203,25 @@ SELECT ` + sel + `,
 FROM ` + from
 	return stmt{family: FamUnconfirmed, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
+
+// memberMovesSQL is each customer's joins and leaves of holding access: the
+// runs of the union of its live windows of products granting a key. A run's
+// start is an opening when no window of a recorded start begins there.
+const memberMovesSQL = `SELECT r.merchant_id, r.customer_id, x.at, x.delta, x.opening
+  FROM (
+    SELECT pa.merchant_id, pa.customer_id,
+           range_agg(tstzrange(pa.starts_at, least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')), '[)')) AS held
+    FROM billing.product_access pa
+    WHERE pa.deleted_at IS NULL
+      AND pa.starts_at < least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity'))
+      AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id)
+    GROUP BY pa.merchant_id, pa.customer_id
+  ) r
+  CROSS JOIN LATERAL unnest(r.held) AS run(span)
+  CROSS JOIN LATERAL (VALUES
+    (lower(run.span), 1, NOT EXISTS (SELECT 1 FROM billing.product_access k
+       JOIN billing.grants g ON g.merchant_id = k.merchant_id AND g.customer_id = k.customer_id AND g.id = k.grant_id
+       WHERE k.merchant_id = r.merchant_id AND k.customer_id = r.customer_id AND k.deleted_at IS NULL
+         AND k.starts_at = lower(run.span) AND g.starts_at IS NOT NULL)),
+    (upper(run.span), -1, false)) AS x(at, delta, opening)
+  WHERE x.at < 'infinity'`

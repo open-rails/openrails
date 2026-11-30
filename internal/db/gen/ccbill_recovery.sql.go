@@ -16,7 +16,7 @@ const cCBillHistoryFloor = `-- name: CCBillHistoryFloor :one
 SELECT started_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND deleted_at IS NULL AND price_id IS NULL AND start_known AND started_at IS NOT NULL
+  AND deleted_at IS NULL AND price_id IS NULL AND started_at IS NOT NULL
 ORDER BY started_at
 LIMIT 1
 `
@@ -28,9 +28,9 @@ type CCBillHistoryFloorParams struct {
 
 // The earliest known start among the PSP's subscriptions still waiting for
 // their price; no row when none waits with a known start.
-func (q *Queries) CCBillHistoryFloor(ctx context.Context, arg CCBillHistoryFloorParams) (time.Time, error) {
+func (q *Queries) CCBillHistoryFloor(ctx context.Context, arg CCBillHistoryFloorParams) (*time.Time, error) {
 	row := q.db.QueryRow(ctx, cCBillHistoryFloor, arg.MerchantID, arg.PspID)
-	var started_at time.Time
+	var started_at *time.Time
 	err := row.Scan(&started_at)
 	return started_at, err
 }
@@ -39,7 +39,7 @@ const cCBillHistoryWaitsForStart = `-- name: CCBillHistoryWaitsForStart :one
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-      AND deleted_at IS NULL AND (NOT start_known OR started_at IS NULL)
+      AND deleted_at IS NULL AND started_at IS NULL
 ) AS waits
 `
 
@@ -166,11 +166,11 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 }
 
 const listCCBillUnknowns = `-- name: ListCCBillUnknowns :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
   AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown')
 ORDER BY id
 `
 
@@ -188,10 +188,10 @@ type ListCCBillUnknownsRow struct {
 	RailSubscriptionID *string
 	Status             string
 	CancelType         *string
-	StartKnown         bool
-	StartedAt          time.Time
-	EndKnown           bool
+	StartedAt          *time.Time
+	FirstSeenAt        *time.Time
 	EndedAt            *time.Time
+	LastSeenAt         *time.Time
 }
 
 // The named CCBill subscriptions with a fact their source did not record:
@@ -214,10 +214,10 @@ func (q *Queries) ListCCBillUnknowns(ctx context.Context, arg ListCCBillUnknowns
 			&i.RailSubscriptionID,
 			&i.Status,
 			&i.CancelType,
-			&i.StartKnown,
 			&i.StartedAt,
-			&i.EndKnown,
+			&i.FirstSeenAt,
 			&i.EndedAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -230,11 +230,11 @@ func (q *Queries) ListCCBillUnknowns(ctx context.Context, arg ListCCBillUnknowns
 }
 
 const listCCBillUnknownsByKey = `-- name: ListCCBillUnknownsByKey :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND rail_subscription_key = ANY($3::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown')
 `
 
 type ListCCBillUnknownsByKeyParams struct {
@@ -253,10 +253,10 @@ type ListCCBillUnknownsByKeyRow struct {
 	RailSubscriptionKey *string
 	Status              string
 	CancelType          *string
-	StartKnown          bool
-	StartedAt           time.Time
-	EndKnown            bool
+	StartedAt           *time.Time
+	FirstSeenAt         *time.Time
 	EndedAt             *time.Time
+	LastSeenAt          *time.Time
 }
 
 // The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
@@ -280,10 +280,10 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 			&i.RailSubscriptionKey,
 			&i.Status,
 			&i.CancelType,
-			&i.StartKnown,
 			&i.StartedAt,
-			&i.EndKnown,
+			&i.FirstSeenAt,
 			&i.EndedAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}

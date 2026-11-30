@@ -734,7 +734,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, end_known
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, 'canceled', r.started_at,
@@ -742,20 +742,15 @@ INSERT INTO billing.subscriptions (
     r.rail_subscription_id, NULL, NULL,
     NULL, NULL, NULL, r.cancel_feedback,
     r.cancel_type, r.canceled_at, NULL, NULL,
-    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.end_known
+    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.first_seen_at, r.last_seen_at
 FROM history, jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, started_at timestamptz, ended_at timestamptz,
     current_period_starts_at timestamptz, current_period_ends_at timestamptz, rail text, rail_subscription_id text,
     cancel_feedback text, cancel_type text, canceled_at timestamptz, created_at timestamptz, updated_at timestamptz,
-    psp_id uuid, collection_policy text, facts_authority text, end_known boolean)
+    psp_id uuid, collection_policy text, facts_authority text, first_seen_at timestamptz, last_seen_at timestamptz)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING id;
-
--- name: MarkSubscriptionsStartUnknown :exec
--- MarkSubscriptionStartUnknown for many.
-UPDATE billing.subscriptions SET start_known = false
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: StampImportedSubscriptionsEvidence :exec
 -- StampImportedSubscriptionEvidence for many: each row's legacy payload

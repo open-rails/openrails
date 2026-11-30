@@ -21,6 +21,7 @@ UPDATE billing.subscriptions SET last_seen_at = ended_at, ended_at = NULL, lifec
 UPDATE billing.subscriptions SET first_seen_at = started_at, started_at = NULL
  WHERE NOT start_known;
 
+DROP INDEX billing.subscriptions_unknown_terms_idx;
 ALTER TABLE billing.subscriptions DROP COLUMN start_known, DROP COLUMN period_start_known, DROP COLUMN end_known,
     ADD CONSTRAINT subscriptions_first_seen_check CHECK ((started_at IS NULL) = (first_seen_at IS NOT NULL)),
     ADD CONSTRAINT subscriptions_last_seen_check CHECK (last_seen_at IS NULL OR status = 'canceled' AND ended_at IS NULL);
@@ -29,6 +30,10 @@ COMMENT ON COLUMN billing.subscriptions.first_seen_at IS 'Set exactly when start
 COMMENT ON COLUMN billing.subscriptions.current_period_starts_at IS 'When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle''s start). Its cycle is its price''s.';
 COMMENT ON COLUMN billing.subscriptions.ended_at IS 'When it ended or ends; NULL on a canceled row whose source recorded that it ended, not when (last_seen_at then bounds it).';
 COMMENT ON COLUMN billing.subscriptions.last_seen_at IS 'Set exactly when a canceled row''s end is unknown: the latest evidence OpenRails holds that it was live (a charge attempt of it, its cancel decision, else when it was first seen). It grants nothing and adds no MRR or churn until its provider''s record or a later book dates the end.';
+
+-- The subscriptions still waiting for their price or start, by PSP.
+CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions (merchant_id, psp_id, started_at)
+    WHERE deleted_at IS NULL AND (price_id IS NULL OR started_at IS NULL);
 
 -- A writer that states what was unknown clears its bound.
 CREATE FUNCTION billing.subscriptions_bounds_stated() RETURNS trigger

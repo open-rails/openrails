@@ -5226,6 +5226,11 @@
       "id": "OR-J58-S05",
       "journey": "J58",
       "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end, until NMI's record dates it and the churn lands then"
+    },
+    {
+      "id": "OR-J58-S06",
+      "journey": "J58",
+      "name": "Over a week spanning an import, MRR's and members' change counts only the member who began in it: subscriptions whose starts the book did not record open at the import's evidence, and their MRR and access are no growth (net_new_mrr, net_new_members), though the levels hold them"
     }
   ]
 }

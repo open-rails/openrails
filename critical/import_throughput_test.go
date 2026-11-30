@@ -408,7 +408,7 @@ func TestImportThroughput(t *testing.T) {
 		c := l.c
 		require.Equal(t, rows, c.count(t, "subscriptions", "true"), "every row landed")
 		require.Equal(t, refs, c.count(t, "provider_charge_attributions", "status = 'pending'"), "every charge known by id waits for NMI's record")
-		earlier := c.count(t, "subscriptions", "price_id IS NULL AND status = 'canceled' AND NOT start_known AND NOT end_known")
+		earlier := c.count(t, "subscriptions", "price_id IS NULL AND status = 'canceled' AND started_at IS NULL AND ended_at IS NULL AND last_seen_at IS NOT NULL")
 		require.Positive(t, earlier)
 		for _, kind := range []string{"life.import.price_unknown", "life.import.start_unknown", "life.import.end_unknown"} {
 			require.Equal(t, earlier, c.count(t, "reconciliation_findings", "finding_type = $2", kind), "each earlier schedule keeps what its source did not record: %s", kind)

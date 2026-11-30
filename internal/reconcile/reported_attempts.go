@@ -141,7 +141,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		}
 		slices.SortStableFunc(list, func(a, b ReportedCharge) int { return a.At.Compare(b.At) })
 		var due time.Time
-		if !sub.StartUnknown {
+		if sub.StartedAt != nil {
 			due = addCycle(sub.StartedAt.UTC().Truncate(time.Microsecond), hours, months)
 		}
 		var last time.Time
@@ -165,7 +165,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 			for next := addCycle(due, hours, months); !c.At.Before(next.Add(-slack)); next = addCycle(due, hours, months) {
 				due = next
 			}
-			if sub.EndedAt != nil && !sub.EndUnknown && due.After(sub.EndedAt.Add(slack)) {
+			if sub.EndedAt != nil && due.After(sub.EndedAt.Add(slack)) {
 				res.Unplaced++
 				continue
 			}
@@ -248,7 +248,7 @@ func reportedCycle(sub *models.Subscription, accepted *ReportedTerms) (hours, mo
 // reported declines show: the last attempts of its last cycle, more than one,
 // with no approval after them.
 func reportedFailedEnd(ctx context.Context, d *db.DB, sub *models.Subscription, txns []RemoteTransaction, accepted *ReportedTerms) error {
-	if len(txns) == 0 || sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUnknown || sub.EndedAt == nil || sub.EndUnknown {
+	if len(txns) == 0 || sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUnknown || sub.EndedAt == nil {
 		return nil
 	}
 	hours, months, _, _, _ := reportedCycle(sub, accepted)
@@ -306,8 +306,8 @@ func attachReported(ctx context.Context, q *gen.Queries, merchant uuid.UUID, cha
 					continue
 				}
 				named := c.RailSubscriptionID != "" && r.RailSubscriptionID != nil && *r.RailSubscriptionID == c.RailSubscriptionID
-				spans := c.RailSubscriptionID == "" && (!r.StartKnown || !c.At.Before(r.StartedAt.Add(-renewalAlignmentSlack))) &&
-					(r.EndedAt == nil || !r.EndKnown || !c.At.After(r.EndedAt.Add(reportedWindow+renewalAlignmentSlack)))
+				spans := c.RailSubscriptionID == "" && (r.StartedAt == nil || !c.At.Before(r.StartedAt.Add(-renewalAlignmentSlack))) &&
+					(r.EndedAt == nil || !c.At.After(r.EndedAt.Add(reportedWindow+renewalAlignmentSlack)))
 				if named || spans {
 					id := r.ID
 					match, n = &id, n+1

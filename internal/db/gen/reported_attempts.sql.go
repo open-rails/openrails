@@ -144,7 +144,7 @@ func (q *Queries) InsertReportedAttempts(ctx context.Context, arg InsertReported
 }
 
 const listCustomersPSPSubscriptions = `-- name: ListCustomersPSPSubscriptions :many
-SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.start_known, s.ended_at, s.end_known
+SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.ended_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.rail = $3::text
   AND s.customer_id = ANY($4::uuid[]) AND s.deleted_at IS NULL
@@ -161,10 +161,8 @@ type ListCustomersPSPSubscriptionsRow struct {
 	ID                 uuid.UUID
 	CustomerID         uuid.UUID
 	RailSubscriptionID *string
-	StartedAt          time.Time
-	StartKnown         bool
+	StartedAt          *time.Time
 	EndedAt            *time.Time
-	EndKnown           bool
 }
 
 // The named customers' subscriptions on one PSP's rail, with their lives.
@@ -187,9 +185,7 @@ func (q *Queries) ListCustomersPSPSubscriptions(ctx context.Context, arg ListCus
 			&i.CustomerID,
 			&i.RailSubscriptionID,
 			&i.StartedAt,
-			&i.StartKnown,
 			&i.EndedAt,
-			&i.EndKnown,
 		); err != nil {
 			return nil, err
 		}

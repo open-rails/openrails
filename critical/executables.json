@@ -3371,6 +3371,9 @@
     ],
     "OR-J58-S05": [
       "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-churns-when-nmi-dates-it"
+    ],
+    "OR-J58-S06": [
+      "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
     ]
   }
 }

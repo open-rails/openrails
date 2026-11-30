@@ -292,6 +292,39 @@ func TestUnknownStarts(t *testing.T) {
 		require.WithinDuration(t, end, kinds["churn"], time.Second, "the churn lands at the dated end")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 	})
+	t.Run("OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Two members whose starts the book did not record open on the
+		// import's day; a third began three days ago, in its first week.
+		began := c.now.Add(-3 * claimDay)
+		m := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(2*claimDay))
+		n := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(4*claimDay))
+		o := c.schedule(t, began, began.Add(7*claimDay))
+		book := c.startlessBook(t, m, "opens-1", c.now.Add(2*claimDay), nil)
+		for _, other := range []map[string]any{c.startlessBook(t, n, "opens-2", c.now.Add(4*claimDay), nil), c.startlessBook(t, o, "began", began.Add(7*claimDay), nil)} {
+			book["customers"] = append(book["customers"].([]any), other["customers"].([]any)...)
+			book["payment_methods"] = append(book["payment_methods"].([]any), other["payment_methods"].([]any)...)
+			book["subscriptions"] = append(book["subscriptions"].([]any), other["subscriptions"].([]any)...)
+		}
+		subs := book["subscriptions"].([]any)
+		subs[len(subs)-1].(map[string]any)["started_at"] = began
+		res := c.importJSONBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		level, _ := subscriptionMRRRow(t, c.a, onlySubscription(t, c.a.alpha, o.customer).ID)
+		require.Positive(t, level)
+		week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
+		then, now := mrrThrough(t, c.a, "mrr", c.now.Add(-7*claimDay)), mrrThrough(t, c.a, "mrr", c.now.Add(time.Hour))
+		require.Zero(t, then)
+		require.EqualValues(t, 3*level, now, "the level holds all three")
+
+		rows := metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_mrr"}, Range: week, Filters: usdOnly})
+		require.Len(t, rows, 1)
+		require.EqualValues(t, level, whole(t, rows[0]["net_new_mrr"]), "only the member who began is growth: the openings are no change")
+		rows = metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, Range: week})
+		require.Len(t, rows, 1)
+		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "one join: access that opened at the import's evidence is none")
+	})
 }
 
 // kindsOf is a movement map's kinds, sorted.

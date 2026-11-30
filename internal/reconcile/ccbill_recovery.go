@@ -279,11 +279,11 @@ func RecoverCCBillUnknowns(ctx context.Context, database *db.DB, merchantID uuid
 		if unarmed[r.PspID] {
 			continue
 		}
-		if (r.PriceID == nil || !r.StartKnown) && !waiting[r.PspID] {
+		if (r.PriceID == nil || r.StartedAt == nil) && !waiting[r.PspID] {
 			waiting[r.PspID] = true
 			psps = append(psps, r.PspID)
 		}
-		if r.StartKnown && r.EndKnown && !(r.Status == string(models.StatusCanceled) && models.DerefStr(r.CancelType) == string(models.CancelTypeUnknown)) {
+		if r.StartedAt != nil && r.LastSeenAt == nil && !(r.Status == string(models.StatusCanceled) && models.DerefStr(r.CancelType) == string(models.CancelTypeUnknown)) {
 			continue // only the price is unknown: no status read states it
 		}
 		status, err := client.ViewSubscriptionStatus(ctx, *r.RailSubscriptionID)
@@ -307,10 +307,10 @@ func RecoverCCBillUnknowns(ctx context.Context, database *db.DB, merchantID uuid
 // applyCCBillStatus fills what one status read states.
 func applyCCBillStatus(ctx context.Context, d *db.DB, r gen.ListCCBillUnknownsRow, status ccbill.SubscriptionStatusResult, now time.Time) error {
 	var start, end *time.Time
-	if at, ok := status.SignedUpAt(); ok && !r.StartKnown {
+	if at, ok := status.SignedUpAt(); ok && r.StartedAt == nil {
 		start = &at
 	}
-	if day, ok := status.ExpiresOn(); ok && !r.EndKnown && status.RawStatus == "0" {
+	if day, ok := status.ExpiresOn(); ok && r.LastSeenAt != nil && status.RawStatus == "0" {
 		if at := ccbill.DayEnd(day); !at.After(now) {
 			end = &at
 		}
@@ -423,7 +423,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if err != nil {
 				continue
 			}
-			if sub.StartUnknown {
+			if sub.StartedAt == nil {
 				if _, err := FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, nil, now, nil); err != nil {
 					return err
 				}

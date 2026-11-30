@@ -91,6 +91,7 @@ const (
 	FamCommitted      Family = "committed"       // the MRR at t of cancel decisions and downgrades pending at t
 	FamUnconfirmed    Family = "unconfirmed"     // the MRR at t of subscriptions unverified at t (their status history)
 	FamMembers        Family = "members"         // customers holding access at t, each in one state
+	FamMemberMoves    Family = "member_moves"    // flow over customers' joins and leaves of holding access
 	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
 	FamCancellations  Family = "cancellations"   // flow over subscription_cancellations (decided_at)
 	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' next charges still ahead (current_period_ends_at)
@@ -487,6 +488,17 @@ var families = map[Family]familySpec{
 	FamUnconfirmed: {
 		Kind:     "unconfirmed",
 		DimExprs: map[string]string{"currency": `x.currency`},
+	},
+	// Each customer's runs of holding access (the union of its windows of
+	// products granting a key): a join at a run's start, a leave at its end.
+	// A run that opens on windows whose start no source recorded opens at
+	// their evidence: an opening, no join.
+	FamMemberMoves: {
+		Kind:      "flow",
+		From:      `(` + memberMovesSQL + `) mm`,
+		TimeExpr:  `mm.at`,
+		BaseWhere: `true`,
+		AsOf:      true,
 	},
 	FamMembers: {
 		Kind:      "members",
@@ -1215,6 +1227,11 @@ var declared = []Measure{
 		SnapshotAtPeriodStart: true, Expr: `m.delta`, Dims: []string{"currency"}},
 	{Name: "subscribers_at_period_start", Class: ClassSnapshot, Family: FamMRR, Unit: "count", Internal: true,
 		SnapshotAtPeriodStart: true, Expr: `m.logo_delta`, ByLine: `l.subscriber_delta`, Dims: []string{"currency", "churn_type", "psp"}},
+	{Name: "net_new_mrr", Class: ClassAdditive, Family: FamMRRFlows, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "MRR's change in the bucket from the business: new, expansion and reactivation less contraction and churn. An opening (a subscription whose start no source recorded, entering at its evidence) and a correction change no business: a level's change over a period is this, its percentage this over the level at the period's end less it",
+		Formula:     "SUM(MRR movements of kind new, expansion, reactivation, contraction, churn)",
+		Expr:        `COALESCE(SUM(m.delta) FILTER (WHERE m.kind IN ('new', 'expansion', 'reactivation', 'contraction', 'churn')), 0)::bigint`,
+		Dims:        []string{"currency"}},
 	{Name: "mrr_movements", Class: ClassAdditive, Family: FamMRRFlows, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "MRR change in the bucket by movement: new, expansion, contraction, churn, reactivation, correction (a prune or its undo), opening (a subscription whose start no source recorded, entering at its earliest evidence); its total less opening is net new MRR",
 		Formula:     "SUM(MRR movements)",
@@ -1472,6 +1489,10 @@ var declared = []Measure{
 		Formula:     "SUM(daily drift counters)",
 		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
 		Dims:        webhookDims},
+	{Name: "net_new_members", Class: ClassAdditive, Family: FamMemberMoves, Unit: "count", Direction: UpIsGood,
+		Description: "members' change in the bucket: customers who began holding access less those who stopped. A customer whose access opens on a window whose start no source recorded opens at its evidence, no join: members' change over a period is this, its percentage this over members at the period's end less it",
+		Formula:     "COUNT(runs of holding access starting in the bucket, openings left out) - COUNT(runs ending in it)",
+		Expr:        `COALESCE(SUM(mm.delta) FILTER (WHERE NOT mm.opening), 0)::bigint`},
 	{Name: "members", Class: ClassSnapshot, Family: FamMembers, Unit: "count", Direction: UpIsGood,
 		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once, by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period, or the customer delinquent); cancel_scheduled (access running on a subscription whose cancel is decided); unconfirmed (a subscription unverified: not yet read from its provider, or a read could not confirm it); first_month_new (the first period of a subscription with no earlier access or subscription of theirs); first_month_returning (a first period after earlier access or an earlier subscription); tenure_unknown (a first period that cannot be told new or returning, or may not be first: its subscription's start or period start, or an earlier one's start, was not recorded); established (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
 		Formula:     "COUNT(customers with a live access window at t), each in its first state",

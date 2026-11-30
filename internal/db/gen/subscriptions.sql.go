@@ -1002,7 +1002,7 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, end_known
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
 ) SELECT
     r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, 'canceled', r.started_at,
@@ -1010,12 +1010,12 @@ INSERT INTO billing.subscriptions (
     r.rail_subscription_id, NULL, NULL,
     NULL, NULL, NULL, r.cancel_feedback,
     r.cancel_type, r.canceled_at, NULL, NULL,
-    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.end_known
+    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.first_seen_at, r.last_seen_at
 FROM history, jsonb_to_recordset($2::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
     access_duration_hours_snapshot int, provider_access_default_snapshot boolean, started_at timestamptz, ended_at timestamptz,
     current_period_starts_at timestamptz, current_period_ends_at timestamptz, rail text, rail_subscription_id text,
     cancel_feedback text, cancel_type text, canceled_at timestamptz, created_at timestamptz, updated_at timestamptz,
-    psp_id uuid, collection_policy text, facts_authority text, end_known boolean)
+    psp_id uuid, collection_policy text, facts_authority text, first_seen_at timestamptz, last_seen_at timestamptz)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
 RETURNING id
@@ -2534,7 +2534,7 @@ func (q *Queries) ListSubscriptionsByIDs(ctx context.Context, arg ListSubscripti
 }
 
 const listSubscriptionsByPSPSubIDs = `-- name: ListSubscriptionsByPSPSubIDs :many
-SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.start_known, sub.end_known, sub.period_start_known
+SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at
 FROM unnest($1::uuid[], $2::text[], $3::text[]) AS r(psp_id, rail, ref)
 JOIN billing.subscriptions sub ON sub.merchant_id = $4::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
     AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL
@@ -2617,9 +2617,8 @@ func (q *Queries) ListSubscriptionsByPSPSubIDs(ctx context.Context, arg ListSubs
 			&i.BillingSubscription.CheckoutInvoiceID,
 			&i.BillingSubscription.UnverifiedReason,
 			&i.BillingSubscription.ProviderEndedAt,
-			&i.BillingSubscription.StartKnown,
-			&i.BillingSubscription.EndKnown,
-			&i.BillingSubscription.PeriodStartKnown,
+			&i.BillingSubscription.FirstSeenAt,
+			&i.BillingSubscription.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3246,22 +3245,6 @@ func (q *Queries) MarkSubscriptionProviderEnded(ctx context.Context, arg MarkSub
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const markSubscriptionsStartUnknown = `-- name: MarkSubscriptionsStartUnknown :exec
-UPDATE billing.subscriptions SET start_known = false
-WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
-`
-
-type MarkSubscriptionsStartUnknownParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// MarkSubscriptionStartUnknown for many.
-func (q *Queries) MarkSubscriptionsStartUnknown(ctx context.Context, arg MarkSubscriptionsStartUnknownParams) error {
-	_, err := q.db.Exec(ctx, markSubscriptionsStartUnknown, arg.MerchantID, arg.Ids)
-	return err
 }
 
 const resolveSubscriptionPaymentMethodID = `-- name: ResolveSubscriptionPaymentMethodID :one
