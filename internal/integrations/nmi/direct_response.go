@@ -36,7 +36,9 @@ func ParseSaleResponse(raw string, amount moneyutil.Cents, currency string) (*Sa
 	if err := fullApproval(output, amount, currency); err != nil {
 		return nil, err
 	}
-	return saleResponse(output, raw), nil
+	response := saleResponse(output, raw)
+	response.FullApproval = strings.TrimSpace(output.Get("amount_authorized")) != "" || strings.TrimSpace(output.Get("partial_payment_balance")) != ""
+	return response, nil
 }
 
 // fullApproval refuses an approval for less than amount: NMI's

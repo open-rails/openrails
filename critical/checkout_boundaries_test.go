@@ -773,6 +773,11 @@ func testNMISaleBoundaries(t *testing.T) {
 			})
 			invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
 			require.Equal(t, billing.InvoiceProcessing, invoice.Status)
+			if i == 0 {
+				// An answer check marked before its receipt failed to retain does not hold the release.
+				_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+` SET result_evidence = result_evidence || '{"answer_check": "pending"}' WHERE id = $1`, nmiCheckoutOperation(t, a, invoice, false).ID)
+				require.NoError(t, err)
+			}
 			a.clock.Advance(59 * time.Minute)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperation(t, a, invoice, true).Status)
 			a.clock.Advance(2 * time.Minute)
@@ -843,6 +848,15 @@ func testNMISaleBoundaries(t *testing.T) {
 			}
 			a.clock.Advance(6 * time.Minute)
 			row = nmiCheckoutOperation(t, a, invoice, true)
+			if key == "answer-contradicted" {
+				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+				require.Equal(t, "pending", intents.EvidenceString(row, "answer_check"))
+				findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleAnswerContradictedFinding})
+				require.NoError(t, err)
+				require.Empty(t, findings.Items)
+				a.clock.Advance(time.Hour)
+				row = nmiCheckoutOperation(t, a, invoice, true)
+			}
 			require.Equal(t, intents.StatusSucceeded, row.Status)
 			require.NoError(t, intents.ValidateNMISaleTerminal(row))
 			require.Equal(t, calls, len(p.core.Attempts()), "verification never resends the sale")
@@ -857,6 +871,11 @@ func testNMISaleBoundaries(t *testing.T) {
 			if key != "answer-contradicted" {
 				require.Equal(t, "confirmed", intents.EvidenceString(row, "answer_check"))
 				require.Empty(t, findings.Items)
+				paid, err := a.alpha.GetPayment(t.Context(), *current.Payment.PaymentID)
+				require.NoError(t, err)
+				require.NotNil(t, paid.Card)
+				require.Equal(t, "visa", *paid.Card.Brand)
+				require.Equal(t, "4242", *paid.Card.Last4)
 			} else {
 				require.Equal(t, "contradicted", intents.EvidenceString(row, "answer_check"))
 				require.NotEmpty(t, intents.EvidenceString(row, "answer_check_reason"))
@@ -869,6 +888,24 @@ func testNMISaleBoundaries(t *testing.T) {
 			require.Len(t, p.core.Attempts(), i+2)
 		}
 		p.money(t, 4, 2000)
+		p.core.QueryUnavailable(true)
+		p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := serve()
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			fields, err := url.ParseQuery(string(body))
+			require.NoError(t, err)
+			fields.Del("amount_authorized")
+			response.Body = io.NopCloser(strings.NewReader(fields.Encode()))
+			return response, nil
+		})
+		invoice := nmiCheckoutInvoice(t, a, "answer-unproven", false)
+		invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false)
+		require.Equal(t, billing.InvoiceProcessing, invoice.Status)
+		row = nmiCheckoutOperation(t, a, invoice, false)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		require.Empty(t, intents.EvidenceString(row, "answer_check"))
 	})
 	t.Run("OR-J09-S75/operator-attests-an-empty-order-release", func(t *testing.T) {
 		a, p := newNMIWorld(t)

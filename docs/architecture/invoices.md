@@ -150,7 +150,7 @@ Checks:
 
 ### 2. Agreement with providers
 
-An approved NMI Direct Post answer (code 100 and a transaction id) is booked from NMI's record when the read confirms the checkout sale, granting access and completing the intent. When NMI's records cannot be read or do not show the sale yet, the answer itself books the sale and grants access; the intent stays open with `answer_check` pending until NMI's record is checked. A later disagreement raises `life.sale.answer_contradicted` while the invoice stays paid and its access granted.
+An approved NMI Direct Post answer (code 100 and a transaction id) is booked from NMI's record when the read confirms the checkout sale, granting access and completing the intent. When NMI's records cannot be read or do not show the sale yet, the answer itself books the sale and grants access; the intent stays open with `answer_check` pending until NMI's record is checked, and the payment takes its card from that read. An answer that does not prove full approval (`amount_authorized` or `partial_payment_balance`) is never booked unread. A record naming another sale, amount or vault, or an order search still empty an hour after submission, raises `life.sale.answer_contradicted` while the invoice stays paid and its access granted.
 
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under

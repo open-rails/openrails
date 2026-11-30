@@ -415,7 +415,7 @@ func (h *NMISaleIntentHandler) Verify(ctx context.Context, in gen.BillingProvide
 	return h.collect(ctx, current, client, intents.EvidenceString(current, "transaction_id"))
 }
 
-// checkAnswer compares the booked answer with NMI's records without changing payment.
+// checkAnswer compares the booked answer with NMI's records.
 func (h *NMISaleIntentHandler) checkAnswer(ctx context.Context, in gen.BillingProviderIntent, receipt intents.CollectedReceipt) intents.Outcome {
 	p, err := payments.DecodeNMISalePayload(in)
 	if err != nil {
@@ -435,11 +435,8 @@ func (h *NMISaleIntentHandler) checkAnswer(ctx context.Context, in gen.BillingPr
 	case found && read.NMICustomerVaultID() != receipt.NMICustomerVaultID():
 		reason = "the sale names another customer vault"
 	case !found:
-		history, err := intents.LoadSubmissionHistory(in)
-		if err != nil {
-			return intents.Ambiguous(err.Error())
-		}
-		if !history.Settled(h.Sale.now()) {
+		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(in, "submitted_at"))
+		if err != nil || h.Sale.now().Before(submitted.Add(saleUnconfirmedWindow)) {
 			return intents.Ambiguous("sale answer is not yet visible in NMI's records")
 		}
 		reason = "NMI shows no qualifying sale under the order"
@@ -460,6 +457,12 @@ func (h *NMISaleIntentHandler) checkAnswer(ctx context.Context, in gen.BillingPr
 			return intents.Ambiguous("cannot retain sale answer disagreement: " + err.Error())
 		}
 		progress["answer_check_reason"] = reason
+	} else if card := read.NMICard(); card.Last4 != "" {
+		card.Brand = strings.ToLower(card.Brand)
+		brand, last4, _, _ := card.Columns()
+		if err := h.database().Gen(ctx).FillPaymentCard(ctx, gen.FillPaymentCardParams{MerchantID: in.MerchantID, ID: p.PaymentID, CardBrand: brand, CardLast4: last4}); err != nil {
+			return intents.Ambiguous("cannot retain sale card: " + err.Error())
+		}
 	}
 	progress["answer_check"] = check
 	if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, progress); err != nil {
@@ -745,7 +748,7 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: SaleCardNotSavedFinding, SubjectKey: in.ID.String()}); err != nil {
 			return err
 		}
-		if evidence["answer_check"] == "pending" {
+		if success && evidence["answer_check"] == "pending" {
 			answerPending = true
 			return nil
 		}

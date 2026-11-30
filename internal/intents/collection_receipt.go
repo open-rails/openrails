@@ -123,7 +123,7 @@ func collectionBinding(in gen.BillingProviderIntent) (receiptBinding, error) {
 
 // NMIAnswerReceipt qualifies an approved Direct Post answer for a checkout sale.
 func NMIAnswerReceipt(in gen.BillingProviderIntent, answer *nmi.SaleResponse) (CollectedReceipt, error) {
-	if in.IntentType != payments.TypeNMISale || answer.ResponseCode != "100" || answer.TransactionID == "" {
+	if in.IntentType != payments.TypeNMISale || answer.ResponseCode != "100" || answer.TransactionID == "" || !answer.FullApproval {
 		return CollectedReceipt{}, errors.New("answer is not an approved NMI checkout sale")
 	}
 	binding, err := collectionBinding(in)
