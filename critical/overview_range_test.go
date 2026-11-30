@@ -155,7 +155,7 @@ func rangeTiles(t *testing.T) {
 			byDay[bucket][row["movement"].(string)] = n
 		}
 	}
-	dayOf := func(s *billing.Subscription) string { return s.CreatedAt.UTC().Truncate(day).Format(time.RFC3339) }
+	dayOf := func(s *billing.Subscription) string { return s.StartedAt.UTC().Truncate(day).Format(time.RFC3339) }
 	require.Equal(t, map[string]map[string]int64{dayOf(alice): {"new": 1}, dayOf(back): {"reactivation": 1}, dayOf(bob): {"new": 1}}, byDay)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 2, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))

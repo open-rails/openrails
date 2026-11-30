@@ -299,11 +299,12 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.keyboard.press("Escape")
   await expect(expanded).toHaveCount(0)
   await page.locator('[data-widget="kpi-mrr"] [data-expand]').click()
+  // A level draws a line (flat when it held: no box to be visible in).
   await expect(
     page.locator(
       '[data-expanded-widget="kpi-mrr"] [data-expanded-chart] .recharts-line'
     )
-  ).toBeVisible()
+  ).toHaveCount(1)
   await page.keyboard.press("Escape")
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
