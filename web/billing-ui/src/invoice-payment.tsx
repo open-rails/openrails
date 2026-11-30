@@ -47,9 +47,15 @@ import {
 import { PlatformCardForm } from "./components/platform-card-form"
 import type { SavedPaymentMethod } from "./types"
 import { cn } from "cn"
+import { useBillingStyles } from "./styles"
 
 export interface InvoicePaymentProps {
   invoiceId: string
+  /**
+   * The invoice as already read (just created, or read by the page): shown at
+   * once instead of read again. Ignored unless its id is `invoiceId`.
+   */
+  invoice?: Invoice
   /** The client to pay through; default: the provider's. */
   client?: BillingClient
   /** Where a redirect PSP will return to; card PSPs need none. */
@@ -116,6 +122,7 @@ const PROCESSING_POLL_MAX_MS = 60000
 /** Pays one invoice. Requires `BillingProvider`. */
 export function InvoicePayment({
   invoiceId,
+  invoice: read,
   client: given,
   returnUrl,
   savedPaymentMethods = true,
@@ -126,6 +133,7 @@ export function InvoicePayment({
   appearance,
   className,
 }: InvoicePaymentProps) {
+  useBillingStyles()
   const m = useMessages()
   const context = useBillingContext()
   const client = given ?? context.client
@@ -136,7 +144,11 @@ export function InvoicePayment({
     refetch: refetchMerchant,
   } = useCustomerConfig()
   const scales = useCurrencyScales()
-  const [invoice, setInvoice] = React.useState<Invoice>()
+  const [invoice, setInvoice] = React.useState(() =>
+    read?.id === invoiceId ? read : undefined
+  )
+  // The invoice it was given stands for the first read only.
+  const supplied = React.useRef(invoice)
   const [methods, setMethods] = React.useState<PaymentMethod[]>([])
   const [choice, setChoice] = React.useState<string>(NEW_CARD_VALUE)
   const [pspID, setPspID] = React.useState<string>()
@@ -156,6 +168,10 @@ export function InvoicePayment({
   })
 
   React.useEffect(() => {
+    if (supplied.current?.id === invoiceId) {
+      supplied.current = undefined
+      return
+    }
     const abort = new AbortController()
     client.getInvoice(invoiceId, abort.signal).then(setInvoice, (cause: unknown) => {
       if (!abort.signal.aborted) setError(m.error(cause))

@@ -27,7 +27,7 @@ npm with provenance. Guides: [frontend](../client.md#invoices-and-checkout),
 subscriptions, payment methods, history and (`UsagePanel`) usage over time by interval in a zone the customer picks, and runs cancel, resume, plan and card
 changes. A live subscription whose renewal date has passed shows when it was last paid ("Active, last payment …"), never a renewal date in the past: its provider's next charge may not be known yet. Card data is tokenized in the PSP's own fields (Collect.js, Stripe
 Elements, Basis Theory) and never enters the host page. `InvoicePayment` pays with
-`expectedTotal` set to the invoice's total. Amounts are formatted with BigInt
+`expectedTotal` set to the invoice's total, and shows an invoice its page already read (`invoice`: `BuyButton`'s and `Cart`'s new invoice, the payment page's) without reading it again. Amounts are formatted with BigInt
 (`amountUnits`, `formatAmount`) at the scale from `OPENRAILS_CURRENCY_SCALES`
 merged with `GET /v1/config`'s currencies (`useCurrencyScales`); a Stripe wallet
 gets the total in minor units (`amountToMinorUnits`), and none is offered when the
@@ -39,7 +39,7 @@ billing-ui owns no inbox.
 `resourceFetch` with `exchange`), `basePath`, `navigation`, `merchant` or
 `merchants`, `appearance` and an optional `queryClient`; each instance owns its
 transport and TanStack Query cache. It reads `GET /v1/admin/access`
-(`src/admin/lib/capabilities.ts`) and shows only the areas the caller may use:
+(`src/admin/lib/capabilities.ts`), or takes the host's read as `access`, and shows only the areas the caller may use:
 customer support (customers, subscriptions, payments, invoices), catalog, merchant
 configuration (settings, ops: findings, proposals, PSP imports, records, provider
 prices, parked) and metrics (dashboard, reports). Hidden areas grant nothing; the

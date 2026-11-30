@@ -184,32 +184,32 @@ function firstArea(access: AdminAccess): string {
 
 // useCurrencies lists the currencies with activity in the range (cash,
 // usage, credits sold, or credit held in a merchant's own unit), the one
-// with the most cash (in major units) first. Its read reports each PSP's
-// known-through as the widgets' reads beside it do: the note beside the
-// range and the PSP pickers take them from it, so they say what the figures
-// shown knew, and nothing polls them.
-function useCurrencies(
-  range: DashboardRange,
-  enabled: boolean
-): { currencies: string[]; freshness?: PSPKnownThrough[] } {
+// with the most cash (in major units) first, read beside the layout. Its
+// read reports each PSP's known-through as the widgets' reads beside it do:
+// the note beside the range and the PSP pickers take them from it, so they
+// say what the figures shown knew, and nothing polls them. known: both reads
+// have answered, so the page's currency is settled.
+function useCurrencies(range: DashboardRange): {
+  currencies: string[]
+  known: boolean
+  freshness?: PSPKnownThrough[]
+} {
   const { adminQueries } = useAdminServices()
-  const { data } = useQuery({
-    ...adminQueries.widgetMetrics({
+  const { data, isPending } = useQuery(
+    adminQueries.widgetMetrics({
       measures: ["cash", "usage_charged", "credits_sold"],
       by: ["currency"],
       range: metricsRange(range),
-    }),
-    enabled,
-  })
-  const { data: held } = useQuery({
-    ...adminQueries.widgetMetrics({
+    })
+  )
+  const { data: held, isPending: holding } = useQuery(
+    adminQueries.widgetMetrics({
       measures: ["balance"],
       by: ["currency"],
       range: metricsRange(range),
       filters: { account: ["customer_units"] },
-    }),
-    enabled,
-  })
+    })
+  )
   const currencies = React.useMemo(() => {
     if (!data) return []
     const cash = data.columns.findIndex((c) => c.name === "cash")
@@ -223,7 +223,11 @@ function useCurrencies(
     }
     return listed
   }, [data, held])
-  return { currencies, freshness: data?.freshness }
+  return {
+    currencies,
+    known: !isPending && !holding,
+    freshness: data?.freshness,
+  }
 }
 
 const COMPARES: { value: Compare; label: string }[] = [
@@ -280,7 +284,7 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  const { currencies, freshness } = useCurrencies(view.range, !!data && !empty)
+  const { currencies, known, freshness } = useCurrencies(view.range)
   // The page's currency: the one picked if it has activity, else the one
   // with the most cash.
   const currency =
@@ -492,6 +496,7 @@ function MetricsDashboard() {
       registry={registry}
       psps={psps}
       empty={empty}
+      currencyKnown={known}
       editable={editable}
       onEdit={() => setEditing({ widget: w, added: false })}
       onDelete={() => void removeWidget(w)}

@@ -237,6 +237,7 @@ function Console({
         billable && (
           <BillingAdmin
             {...connection}
+            access={grant}
             basePath={`${base}/billing`}
             navigation={navigation}
             userHref={userHref}
