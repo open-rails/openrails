@@ -1396,7 +1396,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 				chargebackRepairAlert.Operation = "chargeback_unmatched"
 				chargebackRepairAlert.IdempotencyKey = "ccbill:chargeback_unmatched:chargeback:" + ref + ":" + psp.String()
 				chargebackRepairAlert.TransactionID = "chargeback:" + ref
-				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so nothing was booked; the subscription was canceled and its access ended; the loss is outside OpenRails' books until the charge is recorded.", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
+				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so OpenRails books nothing for it and will not book it later; the subscription was canceled and its access ended; review the chargeback in CCBill (OpenRails has no command to attach a CCBill chargeback to a charge).", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
 			}
 		}
 
