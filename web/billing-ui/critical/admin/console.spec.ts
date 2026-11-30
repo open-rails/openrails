@@ -844,6 +844,26 @@ function shape(body: string): string {
   return JSON.stringify(sorted(query))
 }
 
+// The overview asks its figures in one request: the page and every
+// widget's reads, each answered on its own line as it is computed.
+test("console-dashboard-loads-in-one-request", async ({ page }) => {
+  const asked: string[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === "POST" && path.startsWith("/v1/metrics/"))
+      asked.push(path)
+  })
+  await open(page, "/")
+  await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
+  await expect(
+    page.locator('[data-widget] [data-slot="skeleton"]')
+  ).toHaveCount(0)
+  await page.waitForLoadState("networkidle")
+  expect(asked, "the overview's metrics requests").toEqual([
+    "/v1/metrics/batch",
+  ])
+})
+
 test("console-dashboard-reads-each-figure-once", async ({ page }) => {
   test.setTimeout(120_000)
   const watch = await idle(page)

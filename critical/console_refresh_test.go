@@ -44,6 +44,15 @@ func TestConsoleRefresh(t *testing.T) {
 		require.Empty(t, writes(counts), "opening the dashboard writes nothing")
 	})
 
+	t.Run("OR-J42-S53/the-overview-asks-its-figures-in-one-request", func(t *testing.T) {
+		a, _, _ := staleAndLive(t, true)
+		staff := consoleStaff(t, a, "console-one-request", billing.MerchantMetricsRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-dashboard-loads-in-one-request")
+		require.Equal(t, 1, counts["POST /v1/metrics/batch"], "the overview asks its figures in one request")
+		require.Zero(t, counts["POST /v1/metrics/query"], "and no figure on its own")
+	})
+
 	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database, err := producerDB(a.pool, a.schema)
