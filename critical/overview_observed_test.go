@@ -35,7 +35,7 @@ func TestOverviewObserved(t *testing.T) {
 }
 
 // overviewRisk are the reasons the overview's at-risk tile counts.
-var overviewRisk = []string{"past_due", "needs_payment_method", "renewal_declined", "delinquent", "card_expiring"}
+var overviewRisk = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
 
 // legacyRenewals imports one CCBill member subscribed 200 days ago, paid
 // through five days ahead with the sale that opened its cycle, and records
@@ -204,7 +204,7 @@ func atRiskOnce(t *testing.T) {
 	require.NoError(t, err)
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
-			require.ElementsMatch(t, overviewRisk, w.Query.Filters["risk_reason"], "dunning, legacy renewal declines and card expiry; unverified is unconfirmed MRR's")
+			require.ElementsMatch(t, overviewRisk, w.Query.Filters["risk_reason"], "dunning, delinquency and card expiry; unverified is unconfirmed MRR's")
 			// Opened large it draws its MRR apart by reason, each day.
 			require.NotNil(t, w.Chart, "the at-risk tile charts its reasons")
 			require.Equal(t, []string{"risk_reason"}, w.Chart.By)
