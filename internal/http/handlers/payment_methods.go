@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -649,20 +650,25 @@ func paymentMethodsView(r *httprequest.Request, customer identity.CustomerID, me
 	}
 	now := time.Now().UTC()
 	for _, pm := range methods {
-		var charge *models.PaymentMethodCharge
+		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
-			charge = &c
+			latest = &c
 		}
-		view := PaymentMethodToAPI(pm, charge, defaults[pm.ID], now)
+		view := PaymentMethodToAPI(pm, latest, defaults[pm.ID], now)
 		view.Mandates = []billing.Mandate{}
 		for _, m := range agreements[pm.ID] {
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
 		}
-		// A custodian card's charging account is resolved only when it is
-		// made the default, which then decides.
-		view.DefaultEligible = pm.Custodian != models.CustodianPSP ||
-			pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
+		if pm.Custodian == models.CustodianPSP {
+			view.DefaultEligible = pm.PspID != nil && mandates.DefaultCitable(string(pm.Rail), *pm.PspID, agreements[pm.ID])
+		} else {
+			method, err := r.State.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pm.ID})
+			if err == nil {
+				psp, err := charge.RoutePSP(ctx, charge.CustodyOf(r.State.DB), method)
+				view.DefaultEligible = err == nil && mandates.DefaultCitable(string(pm.Rail), psp, agreements[pm.ID])
+			}
+		}
 		out = append(out, view)
 	}
 	return out, nil

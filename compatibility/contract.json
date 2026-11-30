@@ -3108,6 +3108,7 @@
       "billing": "github.com/open-rails/openrails/billing",
       "cardguard": "github.com/open-rails/openrails/internal/cardguard",
       "catalog": "github.com/open-rails/openrails/catalog",
+      "charge": "github.com/open-rails/openrails/internal/modules/payments/charge",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
       "fmt": "fmt",
