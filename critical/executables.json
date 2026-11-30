@@ -1997,6 +1997,9 @@
     "OR-J53-S29": [
       "TestOverviewRange/OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day"
     ],
+    "OR-J53-S30": [
+      "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],

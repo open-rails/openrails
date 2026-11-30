@@ -24072,6 +24072,9 @@
           },
           "per": {
             "type": "string"
+          },
+          "per_product": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -24136,6 +24139,12 @@
               }
             ]
           },
+          "products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricsPageProduct"
+            }
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -24148,7 +24157,27 @@
           "timezone",
           "currencies",
           "currency",
+          "products",
           "freshness"
+        ]
+      },
+      "MetricsPageProduct": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "archived"
         ]
       },
       "MetricsRange": {

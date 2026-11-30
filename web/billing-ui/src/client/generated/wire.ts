@@ -1855,6 +1855,7 @@ export type MetricsMeasure = {
   utc_days?: boolean
   program?: "acquirer" | "mastercard_ecp" | "mastercard_efm" | "stripe" | "visa_vamp"
   per?: string
+  per_product?: boolean
 }
 
 export type MetricsOrder = {
@@ -1873,7 +1874,14 @@ export type MetricsPageAnswer = {
   timezone: string
   currencies: string[]
   currency: string | null
+  products: MetricsPageProduct[]
   freshness: PSPKnownThrough[]
+}
+
+export type MetricsPageProduct = {
+  id: string
+  name: string
+  archived: boolean
 }
 
 export type MetricsRange = {

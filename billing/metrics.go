@@ -108,14 +108,24 @@ type MetricsBatchAnswer struct {
 
 // MetricsPageAnswer is a page as the server settled it: its range as
 // resolved in the merchant's timezone, the currencies with activity there,
-// the most cash first, the one applied (null when none has activity) and
-// each PSP's known-through at the read.
+// the most cash first, the one applied (null when none has activity), the
+// products its product picker offers and each PSP's known-through at the
+// read.
 type MetricsPageAnswer struct {
-	Range      MetricsResultRange `json:"range"`
-	Timezone   string             `json:"timezone"`
-	Currencies []catalog.Currency `json:"currencies"`
-	Currency   *catalog.Currency  `json:"currency"`
-	Freshness  []PSPKnownThrough  `json:"freshness"`
+	Range      MetricsResultRange   `json:"range"`
+	Timezone   string               `json:"timezone"`
+	Currencies []catalog.Currency   `json:"currencies"`
+	Currency   *catalog.Currency    `json:"currency"`
+	Products   []MetricsPageProduct `json:"products"`
+	Freshness  []PSPKnownThrough    `json:"freshness"`
+}
+
+// MetricsPageProduct is a product a page's figures may be narrowed to: each
+// the merchant has priced, those on sale first, then the archived, by name.
+type MetricsPageProduct struct {
+	ID       ProductID `json:"id"`
+	Name     string    `json:"name"`
+	Archived bool      `json:"archived"`
 }
 
 // MetricsResultRange is the [From, To) a result covers.
@@ -206,6 +216,10 @@ type MetricsMeasure struct {
 	// Per is a dimension a query groups the measure by or filters to one
 	// value of (balance by account): its sum across it means nothing.
 	Per string `json:"per,omitempty"`
+	// PerProduct: the measure counts customers, so by product_id each
+	// product's figure stands alone (a customer holding two products counts
+	// in each) and products' figures are never summed.
+	PerProduct bool `json:"per_product,omitempty"`
 }
 
 // MetricsDimension is one axis to group or filter by.
