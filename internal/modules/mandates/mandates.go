@@ -201,17 +201,23 @@ type Agreement struct {
 	Currency       string
 	// Lineage is the cited mandate's references, or the storing transaction's;
 	// nil when consent comes before any storing transaction.
-	Lineage    *charge.Mandate
+	Lineage *charge.Mandate
+	// AcceptedAt is when the customer consented; zero when no source
+	// recorded it (an imported agreement), stored NULL.
 	AcceptedAt time.Time
 }
 
 func (a Agreement) insert() (gen.InsertMandateParams, error) {
 	p := gen.InsertMandateParams{
 		MerchantID: a.MerchantID, CustomerID: a.CustomerID, PaymentMethodID: a.PaymentMethodID, PspID: a.PSPID,
-		Rail: a.Rail, Kind: string(a.Kind), SubscriptionID: a.SubscriptionID, AcceptedAt: a.AcceptedAt.UTC(),
+		Rail: a.Rail, Kind: string(a.Kind), SubscriptionID: a.SubscriptionID,
 	}
-	if a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PaymentMethodID == uuid.Nil || a.PSPID == uuid.Nil || a.Rail == "" || a.AcceptedAt.IsZero() {
-		return p, errors.New("mandate: merchant, customer, card, account, rail and acceptance are required")
+	if !a.AcceptedAt.IsZero() {
+		at := a.AcceptedAt.UTC()
+		p.AcceptedAt = &at
+	}
+	if a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PaymentMethodID == uuid.Nil || a.PSPID == uuid.Nil || a.Rail == "" {
+		return p, errors.New("mandate: merchant, customer, card, account and rail are required")
 	}
 	switch a.Kind {
 	case charge.AgreementRecurring:
@@ -364,6 +370,9 @@ func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
 // it waits for consent: the customer's storing charge is that consent, and
 // replaces it.
 func fill(ctx context.Context, q *gen.Queries, a Agreement) error {
+	if a.AcceptedAt.IsZero() {
+		return errors.New("mandate: a consent given now has its instant")
+	}
 	live, found, err := liveInScope(ctx, q, a)
 	if err != nil {
 		return err

@@ -122,7 +122,7 @@ export type Agreement = {
   payment_method_id: string | null
   card: CardDetails | null
   subscription: AgreementSubscription | null
-  accepted_at: string
+  accepted_at: string | null
   ended_at: string | null
 }
 
@@ -1675,7 +1675,7 @@ export type Mandate = {
   network_transaction_id: string | null
   transaction_link_id: string | null
   storing_attempt_id: string | null
-  accepted_at: string
+  accepted_at: string | null
   created_at: string
 }
 

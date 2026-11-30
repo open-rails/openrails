@@ -106,6 +106,7 @@ func (im *Importer) AdoptNMISubscription(ctx context.Context, pspID uuid.UUID, s
 		case reconcile.TransactionTypeRefund:
 			typ = "refund"
 		case reconcile.TransactionTypeSale:
+			typ = "sale"
 		default:
 			continue // authorizations and voids moved no money
 		}

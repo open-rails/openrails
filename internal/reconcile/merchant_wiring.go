@@ -204,7 +204,7 @@ func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID,
 	_, fetches := out.Fetchers[provider]
 	_, probes := out.Probers[provider]
 	if fetches || probes {
-		psphold.Clear(ctx, b.Log, scope.ID)
+		psphold.Clear(ctx, b.Log, mid.UUID(), scope.ID)
 		for _, what := range []string{"psp-config", "secret", "nmi-build", "ccbill-account"} {
 			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
 		}

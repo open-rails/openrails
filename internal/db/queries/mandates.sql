@@ -19,7 +19,7 @@ INSERT INTO billing.mandates (
     (SELECT a.id FROM billing.payment_attempts a
      WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.psp_id = sqlc.arg(psp_id)::uuid
        AND a.transaction_id = sqlc.narg(initial_transaction_id)::text),
-    sqlc.arg(accepted_at)::timestamptz
+    sqlc.narg(accepted_at)::timestamptz
 )
 RETURNING *;
 

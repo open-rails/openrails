@@ -114,7 +114,11 @@ func (s *Service) agreements(ctx context.Context, customer billing.CustomerID, r
 	}
 	out := make([]billing.Agreement, 0, len(rows))
 	for _, m := range rows {
-		a := billing.Agreement{ID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status), AcceptedAt: m.AcceptedAt.UTC()}
+		a := billing.Agreement{ID: billing.MandateID(m.ID), Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status)}
+		if m.AcceptedAt != nil {
+			at := m.AcceptedAt.UTC()
+			a.AcceptedAt = &at
+		}
 		if m.EndedAt != nil {
 			at := m.EndedAt.UTC()
 			a.EndedAt = &at
