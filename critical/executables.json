@@ -49,6 +49,9 @@
     "OR-J03-S06": [
       "TestHostedCheckout/OR-J03-S06/return-urls-name-only-the-merchants-own-sites"
     ],
+    "OR-J03-S07": [
+      "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
+    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
@@ -3284,6 +3287,12 @@
     ],
     "OR-J04-S97": [
       "TestInvoicePaymentBrowser/OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait"
+    ],
+    "OR-J04-S98": [
+      "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
+    ],
+    "OR-J04-S99": [
+      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
     ],
     "OR-J54-S01": [
       "TestAccessReport/OR-J54-S01/an-access-report-sorts-nmi-subscriptions-by-nmis-record-changes-nothing-and-its-proposals-apply-through-pending-actions"
