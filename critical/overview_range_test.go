@@ -78,6 +78,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-voluntary-churn")
+	require.NotNil(t, tile.Chart, "the tile draws its cancellations each day")
 	require.Equal(t, "Cancellations each day", tile.Chart.Label)
 	require.Equal(t, map[string]int64{dayOf(aliceDay): 1, dayOf(carolDay): 1}, chartByDay(t, a.alpha, tile),
 		"each cancel on the day it was decided; Bob took his back")
@@ -136,6 +137,7 @@ func failedPaymentEndsByDay(t *testing.T) {
 	board, err := iw.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	tile := widget(t, board.Widgets, "kpi-involuntary-churn")
+	require.NotNil(t, tile.Chart, "the tile draws its failed-payment ends each day")
 	require.Equal(t, "Ended for failed payment each day", tile.Chart.Label)
 	require.Equal(t, map[string]int64{dayOf(ends[0].end): 1}, chartByDay(t, iw.alpha, tile),
 		"Dee on the day her MRR ended; a cancel or an end of no recorded reason is not a failed payment")
