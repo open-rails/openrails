@@ -3465,7 +3465,7 @@
     {
       "id": "OR-J53-S06",
       "journey": "J53",
-      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
+      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; a year of subscribers gained, lost and net by day, one row a day to the last; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
     },
     {
       "id": "OR-J53-S07",

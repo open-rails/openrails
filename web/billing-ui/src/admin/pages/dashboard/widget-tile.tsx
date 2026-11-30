@@ -57,7 +57,6 @@ import {
 import { ProgramsView } from "./programs"
 import {
   collectedQuery,
-  rangeDates,
   sparkQuery,
   widgetQuery,
   type DashboardView,
@@ -106,6 +105,7 @@ function ProgramsTile({
   onEdit,
   onDelete,
 }: TileProps) {
+  const dates = "from" in view.range ? view.range : view.dates
   return (
     <Card
       className="group/tile @container/tile relative h-full gap-2"
@@ -119,8 +119,10 @@ function ProgramsTile({
         <div className="min-h-0 flex-1">
           {empty ? (
             <div className="text-2xl font-semibold tabular-nums">—</div>
+          ) : dates ? (
+            <ProgramsView at={`${dates.to}T00:00:00Z`} />
           ) : (
-            <ProgramsView at={`${rangeDates(view.range).to}T00:00:00Z`} />
+            <Skeleton className="h-6 w-2/3" />
           )}
         </div>
       </CardContent>
