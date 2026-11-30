@@ -56,6 +56,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable", disputeStripeChargebackFinal)
 	t.Run("OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding", disputeUnbookableOnce)
 	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest", disputeNMIClosest)
+	t.Run("OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits", disputeCCBillFallback)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -585,6 +586,65 @@ func disputeCCBill(t *testing.T) {
 	require.NotNil(t, dispute.ReversalPaymentID)
 	require.NotNil(t, dispute.Amount)
 	require.EqualValues(t, 10_000_000, *dispute.Amount)
+}
+
+func disputeCCBillFallback(t *testing.T) {
+	for _, name := range []string{"fits", "exceeds"} {
+		t.Run(name, func(t *testing.T) {
+			a := ccbillWebhookWorld(t)
+			price := ccbillMemberPrice(t, a.alpha)
+			customer := customerOf(a.alice)
+			now := a.clock.Now().UTC().Truncate(time.Second)
+			importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customer, price, "334455667788990011", "0812233445566778803", now.Add(5*24*time.Hour)))
+			sub := onlySubscription(t, a.alpha, customer)
+			paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+			require.NoError(t, err)
+			require.Len(t, paid.Items, 1)
+			payment := paid.Items[0]
+			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
+			amount := "10.00"
+			if name == "exceeds" {
+				amount = "25.00"
+			}
+			status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566779999",
+				"amount": amount, "currencyCode": "840", "reason": "Fraudulent transaction", "cardType": "VISA"})
+			require.Equal(t, http.StatusOK, status, body)
+			page, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			dispute := page.Items[0]
+			read, err := a.alpha.GetPayment(t.Context(), payment.ID)
+			require.NoError(t, err)
+			canceled := onlySubscription(t, a.alpha, customer)
+			require.Equal(t, billing.SubscriptionStatus("canceled"), canceled.Status)
+			require.Equal(t, "chargeback", *canceled.CancelType)
+			require.False(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+			require.NoError(t, err)
+			if name == "fits" {
+				require.NotNil(t, dispute.PaymentID)
+				require.Equal(t, payment.ID, *dispute.PaymentID)
+				require.NotNil(t, dispute.ReversalPaymentID)
+				require.EqualValues(t, 10_000_000, read.AmountRefunded)
+				require.Len(t, read.Refunds, 1)
+				require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
+				require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
+				require.Empty(t, findings.Items)
+			} else {
+				require.Nil(t, dispute.PaymentID)
+				require.Nil(t, dispute.ReversalPaymentID)
+				require.Zero(t, read.AmountRefunded)
+				require.Empty(t, read.Refunds)
+				require.Len(t, findings.Items, 1)
+				finding := findings.Items[0]
+				require.Equal(t, "critical", finding.Severity)
+				require.Equal(t, "ccbill:chargeback_unmatched:chargeback:0812233445566779999:"+payment.PSPID.UUID().String(), finding.SubjectKey)
+				require.Contains(t, *finding.RecommendedAction, "nothing was booked")
+				require.Contains(t, *finding.RecommendedAction, "the subscription was canceled and its access ended")
+				require.NotContains(t, *finding.RecommendedAction, "openrails disputes attach")
+			}
+		})
+	}
 }
 
 func (m *disputedMembership) fraudWarning(t *testing.T, event, kind, id string, actionable bool) {

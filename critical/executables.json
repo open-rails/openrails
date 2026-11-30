@@ -2065,6 +2065,11 @@
     "OR-J46-S22": [
       "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
     ],
+    "OR-J46-S23": [
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/fits",
+      "TestDisputes/OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits/exceeds"
+    ],
     "OR-J46-S18": [
       "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding",
       "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/already-refunded",

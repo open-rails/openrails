@@ -1317,6 +1317,9 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			if paymentErr != nil && !db.IsNotFound(paymentErr) {
 				return fmt.Errorf("lookup latest payment for CCBill chargeback: %w", paymentErr)
 			}
+			if originalPayment != nil && (originalPayment.Currency != currency || int64(moneyutil.CentsToMicros(moneyutil.Cents(chargebackAmountCents))) > originalPayment.Amount) {
+				originalPayment = nil
+			}
 		}
 		if originalPayment != nil {
 			reversalID := "chargeback:" + strings.TrimSpace(chargebackTransactionID)
@@ -1380,6 +1383,20 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 					"chargeback_amount_cents": chargebackAmountCents,
 					"chargeback_reason":       chargebackReason,
 				},
+			}
+			if originalPayment == nil {
+				psp, err := db.RequirePSPID(ctx)
+				if err != nil {
+					return err
+				}
+				ref := strings.TrimSpace(chargebackTransactionID)
+				if ref == "" {
+					ref = strings.TrimSpace(pSubscriptionID)
+				}
+				chargebackRepairAlert.Operation = "chargeback_unmatched"
+				chargebackRepairAlert.IdempotencyKey = "ccbill:chargeback_unmatched:chargeback:" + ref + ":" + psp.String()
+				chargebackRepairAlert.TransactionID = "chargeback:" + ref
+				chargebackRepairAlert.Action = fmt.Sprintf("CCBill chargeback %s (%s, subscription %s) names no recorded charge that can hold it, so nothing was booked; the subscription was canceled and its access ended; the loss is outside OpenRails' books until the charge is recorded.", ref, moneyutil.FormatRailMinor(chargebackAmountCents, currency), pSubscriptionID)
 			}
 		}
 
