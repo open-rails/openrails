@@ -261,6 +261,25 @@ export function rangeWords(
   }
 }
 
+// undatedQuery is the renewals no one has dated over a forecast's range,
+// with what the forecast estimates of them from MRR, by the PSP whose read
+// would date them.
+export function undatedQuery(
+  view: DashboardView,
+  currency?: string
+): QueryMetricsParams {
+  return {
+    measures: [
+      "undated_renewals",
+      "undated_renewal_mrr",
+      "estimated_renewals_due",
+    ],
+    by: ["psp"],
+    range: aheadOf(view.range),
+    ...(currency ? { filters: { currency: [currency] } } : {}),
+  }
+}
+
 // sparkQuery is a kpi's query by time: a level at each day, a flow each
 // day's, a rate each week's (each day's over a week or less, each month's
 // past half a year); a tile of a day or less draws its last 30 days by day.
