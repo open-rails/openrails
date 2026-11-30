@@ -108,8 +108,9 @@ func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow
 	return jobs.Jobs
 }
 
-// parked reports the one recovery job asleep for a day after its snoozes-th
-// park; it never fails the test itself, so it can poll.
+// parked reports the one recovery job asleep for a day after at least
+// snoozes parks (a configuration reload may wake it once more); it never
+// fails the test itself, so it can poll.
 func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery"))
 	if err != nil || len(jobs.Jobs) != 1 {
@@ -122,7 +123,17 @@ func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
 	var meta struct {
 		Snoozes int64 `json:"snoozes"`
 	}
-	return json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes == snoozes
+	return json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes >= snoozes
+}
+
+// snoozes is how often the one recovery job has parked.
+func snoozes(t *testing.T, fleet *river.Client[pgx.Tx]) int64 {
+	t.Helper()
+	var meta struct {
+		Snoozes int64 `json:"snoozes"`
+	}
+	require.NoError(t, json.Unmarshal(recoveryJobs(t, fleet)[0].Metadata, &meta))
+	return meta.Snoozes
 }
 
 // waitParked waits for the recovery's snoozes-th park, showing the job and
@@ -180,8 +191,11 @@ func TestPSPHolds(t *testing.T) {
 		require.Empty(t, recoveryJobs(t, fleet)[0].Errors, "a held PSP is no error")
 		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.
+		before := snoozes(t, fleet)
 		wakeJobs(t, fleet, "openrails.import_recovery")
-		waitParked(t, h, fleet, 2, "woken early, it parks again")
+		waitParked(t, h, fleet, before+1, "woken early, it parks again")
+		time.Sleep(2 * time.Second)
+		require.LessOrEqual(t, snoozes(t, fleet), before+2, "nothing keeps waking it")
 		require.Equal(t, 0, recoveryJobs(t, fleet)[0].Attempt, "parking spends no attempt")
 		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id), "no price is read without the key")
 		held := logged(t, h.logs, heldMessage)
