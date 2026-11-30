@@ -65,8 +65,12 @@ A retry with the same key reuses the reservation and intent
 (`preparedRefundReplay`); other terms are `idempotency_key_reused`.
 
 - **Stripe** (`StripeRefundHandler`): the intent key is the Stripe
-  `Idempotency-Key`; `Verify` finds the refund by it
-  (`FindRefundByIdempotencyKey`). 4xx is terminal, 429 retryable, 5xx ambiguous.
+  `Idempotency-Key`; `Verify` pages the charge's refunds for it
+  (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with
+  the same key only while Stripe still holds the key (`StripeReplaySafe`,
+  counted from the operation's creation); after that it stays
+  `unknown_needs_verify` until its receipt is found. 4xx is terminal, 429
+  retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
   sends again. A refusal NMI answered (a v5 4xx, a decline, or a response 3 the
   gateway did not process, `nmi.ErrSaleRefused`) releases the reservation and
@@ -154,7 +158,7 @@ The reservation and the intent commit before the request is sent; the intent is
 unique per merchant on its key (`provider_intents_idempotency_key_key`). Just
 before the call, `startProtectedEffect` starts the staff admission and fences the
 send to this attempt (`FenceDestructiveProviderSend`). Stripe dedupes on the
-intent key; NMI never resends and needs a captured receipt or a provider-confirmed
+intent key, and a resend waits on its retention; NMI never resends and needs a captured receipt or a provider-confirmed
 resolution. An ambiguous outcome keeps the reservation.
 
 Checks:
@@ -162,9 +166,11 @@ Checks:
   `ReserveRefund`; `issuePreparedAdminRefund` runs only after it commits.
 - `NMIRefundHandler.Execute` calls `recoverReceipt`, never `client.Refund`, when
   `intent.Attempts > 1`.
-- `StripeRefundHandler.Execute` passes `intent.IdempotencyKey` as the Stripe key.
+- `StripeRefundHandler.Execute` passes `intent.IdempotencyKey` as the Stripe key,
+  and verifies instead of resending once `StripeReplaySafe` no longer holds.
 - `finalize` writes the receipt under `LedgerWriteContext` before its transaction.
-- OR-J20-S03: a lost Stripe refund response is found by its key and booked once.
+- OR-J20-S03: a lost Stripe refund response is not resent past the key's
+  retention, and is found by its key on a later page and booked once.
 
 ### 2. Agreement with providers
 Every provider fact is keyed by its transaction id
