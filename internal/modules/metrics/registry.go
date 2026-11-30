@@ -88,6 +88,7 @@ const (
 	FamMRRFlows       Family = "mrr_movements"    // flow over mrr_movements by kind (occurred_at)
 	FamMRRBase        Family = "mrr_base"         // flow over the movements of the customers with MRR at each period's start: its opening base
 	FamMRRTrailing    Family = "mrr_trailing"     // the opening base and its churn over the three months ending at each bucket's end
+	FamExpansion      Family = "expansion"        // the opening base's expansion and contraction movements; by product their lines
 	FamScheduled      Family = "scheduled_mrr"    // scheduled movements still ahead and scheduled changes priced now, by when they take effect
 	FamCommitted      Family = "committed"        // the MRR at t of cancel decisions and downgrades pending at t
 	FamUnconfirmed    Family = "unconfirmed"      // the MRR at t of subscriptions unverified at t (their status history)
@@ -187,6 +188,10 @@ type Measure struct {
 	// Per is a dimension a query groups the measure by or filters to one
 	// value of: its sum across that dimension means nothing.
 	Per string
+	// PerProduct marks a measure counting customers: by product_id each
+	// product's figure stands alone (a customer counts in each product it
+	// holds), never summed across products.
+	PerProduct bool
 	// Change is a snapshot's change over a period from the business: the
 	// additive measure whose sum over it is the level's movement, what
 	// opened in the record left out. A figure's comparison reads it
@@ -253,7 +258,7 @@ var Dimensions = []Dimension{
 	{Name: "billing_cycle", Description: "price cadence: hourly|daily|weekly|monthly|quarterly|semiannual|annual|one_time", Values: []string{"hourly", "daily", "weekly", "monthly", "quarterly", "semiannual", "annual", "one_time"}},
 	{Name: "cancel_type", Description: "cancellation type recorded on the subscription (e.g. user, merchant, chargeback, failed_payment, expired)"},
 	{Name: "reversed", Description: "whether a cancellation was later reversed (a resume): true | false", Values: []string{"true", "false"}},
-	{Name: "movement", Description: "what moved MRR: new (first MRR) | expansion | contraction | churn (to none) | reactivation (MRR again after none) | correction (a prune or its undo) | opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, it is not new and not in net new MRR); an import's at the dates of its subscriptions' history; on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction", "opening"}},
+	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune or its undo) | opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, it is not new and not in net new MRR); an import's at the dates of its subscriptions' history; on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction", "opening"}},
 	{Name: "churn_type", Description: "why a customer churned: voluntary (their or the merchant's cancel) | chargeback | involuntary (a failed payment) | unknown (an end no one recorded a reason for)", Values: []string{"voluntary", "involuntary", "chargeback", "unknown"}},
 	{Name: "cohort", Description: "the month (YYYY-MM, accounting timezone) a customer first had MRR"},
 	{Name: "months_since_start", Description: "whole months since the cohort's month: 0 is the cohort's own month"},
@@ -317,7 +322,7 @@ var Dimensions = []Dimension{
 	{Name: "finding_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
 	{Name: "severity", Description: "finding severity", Values: []string{"critical", "high", "medium", "low"}},
 	{Name: "finding_status", Description: "requires_review (needs a person; the console's bell counts these) | reconcile_required (OpenRails is repairing it)", Values: []string{"requires_review", "reconcile_required"}},
-	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk | cancel_scheduled | unconfirmed | first_month_new | first_month_returning | tenure_unknown | established | no_subscription (members describes each)", Values: MemberStates},
+	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed, or a first period that cannot be told) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
 	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | renewal_declined (the latest attempt a host reported at its current renewal was declined, nothing approving it since, until a provider read settles it: legacy records) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
 }
 
@@ -472,7 +477,7 @@ var families = map[Family]familySpec{
 		Kind:     "flow",
 		From:     `billing.mrr_movements m`,
 		TimeExpr: `m.occurred_at`,
-		DimExprs: map[string]string{"currency": `m.currency`, "movement": `m.kind`},
+		DimExprs: map[string]string{"currency": `m.currency`, "movement": `m.kind`, "churn_type": movementChurnType},
 		AsOf:     true,
 	},
 	// A period's opening base is the customers whose run of MRR began before
@@ -484,6 +489,13 @@ var families = map[Family]familySpec{
 		From:     `billing.mrr_movements m`,
 		TimeExpr: `m.occurred_at`,
 		DimExprs: map[string]string{"currency": `mv.currency`, "churn_type": `ct.churn_type`, "psp": `mv.psp`},
+	},
+	// The opening base's expansion and contraction (compileExpansion).
+	FamExpansion: {
+		Kind:      "expansion",
+		TimeExpr:  `m.occurred_at`,
+		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product_id`},
+		DimValues: map[string][]string{"movement": {"expansion", "contraction"}},
 	},
 	// Each window is the three months ending at a bucket's end, labelled by
 	// the bucket.
@@ -1327,7 +1339,7 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(m.delta), 0)::bigint`,
 		Dims:        []string{"currency", "movement"}},
 	{Name: "subscriber_movements", Class: ClassAdditive, Family: FamMRRFlows, Unit: "count", Direction: UpIsGood,
-		Description: "change in customers with MRR in the bucket by movement: new (their first MRR ever), reactivation (MRR again after none), churn (negative), correction, opening (a customer whose subscription's start no source recorded, entering at its earliest evidence: no gain); its total less opening is net new subscribers",
+		Description: "change in customers with MRR in the bucket by movement: new (from none: never having paid for a subscription, or a first currency while another has MRR), reactivation (from none after MRR, or with none after paying for an earlier subscription), churn (negative), correction, opening (a customer whose subscription's start no source recorded, entering at its earliest evidence: no gain); its total less opening is net new subscribers",
 		Formula:     "SUM(customers gaining MRR from none - customers losing all of it)",
 		Expr:        `COALESCE(SUM(m.logo_delta), 0)::bigint`,
 		Dims:        []string{"currency", "movement"}},
@@ -1337,10 +1349,10 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(m.logo_delta) FILTER (WHERE m.kind IN ('new', 'reactivation')), 0)::bigint`,
 		Dims:        []string{"currency"}},
 	{Name: "subscribers_lost", Class: ClassAdditive, Family: FamMRRFlows, Unit: "count", Direction: DownIsGood,
-		Description: "customers losing all of their MRR",
+		Description: "customers losing all of their MRR, on the day it went to none; by churn_type, why (involuntary: a failed payment)",
 		Formula:     "SUM(churned subscribers)",
 		Expr:        `COALESCE(-SUM(m.logo_delta) FILTER (WHERE m.kind = 'churn'), 0)::bigint`,
-		Dims:        []string{"currency"}},
+		Dims:        []string{"currency", "churn_type"}},
 	{Name: "subscriber_net_change", Class: ClassAdditive, Family: FamMRRFlows, Unit: "count", Direction: UpIsGood,
 		Description: "net change in customers with MRR, including corrections and excluding openings with an unknown start",
 		Formula:     "SUM(subscriber movements except openings)",
@@ -1461,6 +1473,15 @@ var declared = []Measure{
 	{Name: "grr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "grr_retained", Den: "retention_base",
 		Description: "gross revenue retention: nrr without expansion, at most 100%",
 		Formula:     "(base MRR - contraction - churn of the opening base, each customer's loss at most its MRR at start) / base MRR",
+		Dims:        []string{"currency"}},
+	{Name: "net_expansion_mrr", Class: ClassAdditive, Family: FamExpansion, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "the MRR existing customers added or gave up without leaving: of the customers with MRR at the period's start, their expansion less their contraction in it (upgrades and downgrades between prices and products, seat changes, a price change to their subscriptions, a product added or dropped while others stay); negative when downgrades outweigh upgrades. New customers, reactivations, churn and openings are none of it: a downgrade and then a cancel is contraction, then churn. By movement, expansion and contraction (negative) apart; by product_id, each product's lines of those movements, summing to the whole",
+		Formula:     "SUM(expansion + contraction movements of the customers with MRR at the period's start); by product, SUM(their lines)",
+		Expr:        `COALESCE(SUM(x.delta), 0)::bigint`,
+		Dims:        []string{"currency", "movement", "product_id"}},
+	{Name: "net_expansion_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "net_expansion_mrr", Den: "retention_base",
+		Description: "net_expansion_mrr over the opening base's MRR at the period's start (less its corrections, nrr's base): the part of nrr that is not churn, so nrr = 1 + net_expansion_rate - the base's churned MRR / base MRR while no customer loses more than it had; negative when downgrades outweigh upgrades",
+		Formula:     "(expansion - contraction of the opening base) / base MRR, base MRR = MRR at start less the base's corrections",
 		Dims:        []string{"currency"}},
 	{Name: "arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "mrr", Den: "subscribers",
 		Description: "average MRR per customer with MRR at t",
@@ -1634,14 +1655,14 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
 		Dims:        webhookDims},
 	{Name: "net_new_members", Class: ClassAdditive, Family: FamMemberMoves, Unit: "count", Direction: UpIsGood,
-		Description: "members' change in the bucket: customers who began holding access less those who stopped. A customer whose access opens on a window whose start no source recorded opens at its evidence, no join: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next, an opening enters no state",
+		Description: "members' change in the bucket: customers who began holding access less those who stopped; by product_id, each product's (a move from one product to another is a leave of the first and a join of the second), filtered to products, holding any of them. A customer whose access opens on a window whose start no source recorded opens at its evidence, no join: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next, an opening enters no state",
 		Formula:     "COUNT(runs of holding access starting in the bucket, openings left out) - COUNT(runs ending in it); by member_state, entries into the state less leaves of it",
 		Expr:        `COALESCE(SUM(mm.delta) FILTER (WHERE NOT mm.opening), 0)::bigint`,
-		Dims:        []string{"member_state"}},
+		Dims:        []string{"member_state", "product_id"}, PerProduct: true},
 	{Name: "members", Class: ClassSnapshot, Family: FamMembers, Unit: "count", Direction: UpIsGood, Change: "net_new_members",
-		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once, by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period (not one unverified on its provider's schedule: that end is its source's claim) or whose renewal legacy records report declined, or the customer delinquent); cancel_scheduled (access running on a subscription whose cancel is decided); unconfirmed (a subscription unverified: not yet read from its provider, or a read could not confirm it); first_month_new (the first period of a subscription with no earlier access or subscription of theirs); first_month_returning (a first period after earlier access or an earlier subscription); tenure_unknown (a first period that cannot be told new or returning, or may not be first: its subscription's start or period start, or an earlier one's start, was not recorded); established (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
-		Formula:     "COUNT(customers with a live access window at t), each in its first state",
-		Dims:        []string{"member_state"}},
+		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once; by product_id, each product's holders apart (a customer holding two products counts in each, its state from that product's windows and subscriptions), filtered to products, those holding any of them; by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period (not one unverified on its provider's schedule: that end is its source's claim) or whose renewal legacy records report declined, or the customer delinquent); leaving (access running on a subscription whose cancel is decided); unknown (a subscription unverified: not yet read from its provider, or a read could not confirm it; or a first period that cannot be told, or may not be first: its subscription's start or period start, or an earlier one's start, was not recorded); new (the first period of a subscription, their first or after earlier access); stable (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
+		Formula:     "COUNT(customers with a live access window at t), each in its first state; by product_id, each product's holders",
+		Dims:        []string{"member_state", "product_id"}, PerProduct: true},
 	{Name: "entitled_customers", Class: ClassSnapshot, Family: FamEntitlSnapshot, Unit: "count", Group: GroupOps, Direction: UpIsGood,
 		Description: "distinct customers holding a live entitlement at t: a key of a product they hold (includes timed/comped access, not just subscribers); an imported comp whose start its source did not record counts from when it was recorded",
 		Formula:     "COUNT(DISTINCT customers) with an entitlement at t",

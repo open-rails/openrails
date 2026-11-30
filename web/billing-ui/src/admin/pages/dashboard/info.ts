@@ -41,6 +41,10 @@ const MEASURE_INFO: Record<string, string> = {
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
   mrr_movements:
     "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
+  net_expansion_mrr:
+    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out, so is a subscription whose start no source recorded. Negative when downgrades outweigh upgrades.",
+  net_expansion_rate:
+    "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
   recognized_revenue: "Revenue earned in the window.",
   cash: "Cash collected in the window, less refunds, chargebacks and fees.",
@@ -305,6 +309,10 @@ export function tileInfo(
   if (atRisk)
     info.notes.push(
       `${text("From legacy records, not yet confirmed by NMI:")} ${atRisk.renewals} ${text("of")} ${atRisk.all} ${text("at risk, their renewal declined.")}`
+    )
+  if (widget.chart)
+    info.notes.push(
+      `${text("Its chart:")} ${text(widget.chart.label).toLowerCase()}.`
     )
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(

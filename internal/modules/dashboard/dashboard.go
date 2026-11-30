@@ -94,7 +94,7 @@ func decodeFieldError(err error) metrics.FieldError {
 		return metrics.FieldError{
 			Code:    "unknown_body_key",
 			Param:   field,
-			Message: fmt.Sprintf("unknown key %q in dashboard body; valid widget keys: id, title, viz, query, grid, fixed_range — query keys follow the metrics schema", field),
+			Message: fmt.Sprintf("unknown key %q in dashboard body; valid widget keys: id, title, viz, query, chart, grid, fixed_range — query keys follow the metrics schema", field),
 		}
 	}
 	return metrics.FieldError{Code: "invalid_body", Param: "body", Message: fmt.Sprintf("malformed JSON body: %v", err)}
@@ -137,6 +137,9 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 			errs = append(errs, metrics.FieldError{Code: "invalid_grid", Param: at("grid"),
 				Message: "grid needs x>=0, y>=0, w>=1, h>=1"})
 		}
+		if w.Chart != nil {
+			errs = append(errs, validateChart(w, now, at)...)
+		}
 		if Queryless(w.Viz) {
 			if !emptyQuery(w.Query) {
 				errs = append(errs, metrics.FieldError{Code: "widget_has_query", Param: at("query"),
@@ -173,6 +176,28 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 		return &metrics.ValidationError{Errors: errs}
 	}
 	return nil
+}
+
+// validateChart checks a kpi's chart: a label and measures the metrics
+// compiler takes by day over the widget's range.
+func validateChart(w Widget, now time.Time, at func(string) string) []metrics.FieldError {
+	var errs []metrics.FieldError
+	if w.Viz != "kpi" {
+		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart"),
+			Message: fmt.Sprintf("only a kpi draws a chart of its own; a %s draws its query", w.Viz)})
+	}
+	if strings.TrimSpace(w.Chart.Label) == "" {
+		errs = append(errs, metrics.FieldError{Code: "invalid_widget_chart", Param: at("chart.label"),
+			Message: "a chart says what each day counts: its label is required"})
+	}
+	q := metrics.Query{Measures: w.Chart.Measures, Filters: w.Chart.Filters, By: []string{"time"}, Grain: "day", Range: w.Query.Range}
+	if _, verr := metrics.ValidateAt(&q, now); verr != nil {
+		for _, fe := range verr.Errors {
+			fe.Param = at("chart." + fe.Param)
+			errs = append(errs, fe)
+		}
+	}
+	return errs
 }
 
 // funnelShaped is a query a funnel or a breakdown draws: one measure that is

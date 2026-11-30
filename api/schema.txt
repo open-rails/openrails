@@ -15,6 +15,8 @@ migration 0012_customer_signed_in.up.sql sha256:2ed86a0979471da24d08245fb8d6c375
 migration 0013_restate_passed_end.up.sql sha256:ccf9321674955f7f8f20602044d56e8e83e398e0106cdf00bda13738db9f897e
 migration 0014_renewal_declined_risk.up.sql sha256:370b5515c344ca3c94bdf87665154bb2f04ab7fa887b0c52d37fd06129daa9eb
 migration 0015_import_invents_nothing.up.sql sha256:c7c8d6395c0032730564e5eada5072f94beff3a91972b3e2c2934ee1ec908c06
+migration 0016_churn_tile_charts.up.sql sha256:f9b6b601cf5d526228762345b9fcb5a547d170fb7714612de2756d57c204c829
+migration 0017_returning_is_reactivation.up.sql sha256:63e048261cd3c247c2f1a23a3e5682377f84e6456a94d4bc2257bad884c948c6
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -5374,6 +5376,30 @@ function billing.notification_event_record(billing.notification_events)
   END;
   $function$
 
+function billing.paid_before(uuid,uuid,timestamp with time zone,uuid[])
+  CREATE OR REPLACE FUNCTION billing.paid_before(p_merchant uuid, p_customer uuid, p_at timestamp with time zone, p_moving uuid[])
+   RETURNS boolean
+   LANGUAGE sql
+   STABLE
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  SELECT EXISTS (
+      SELECT 1 FROM billing.subscriptions s
+       WHERE s.merchant_id = p_merchant AND s.customer_id = p_customer AND s.deleted_at IS NULL
+         AND COALESCE(s.started_at, s.first_seen_at) < p_at AND s.id <> ALL (p_moving)
+         AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.subscription_id = s.id AND b.origin = 'subscription'
+                         AND b.status = 'complete' AND b.total > 0)
+              OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.id = s.checkout_invoice_id
+                         AND b.status = 'complete' AND b.total > 0)
+              OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p_merchant AND y.subscription_id = s.id
+                         AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
+              OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = p_merchant AND a.subscription_id = s.id AND a.outcome = 'approved')
+              OR EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = p_merchant AND r.subscription_id = s.id AND r.outcome = 'approved')
+              OR EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = p_merchant AND r.kind = 'checkout' AND r.reported_at = s.started_at
+                         AND r.customer_id = s.customer_id AND r.psp_id = s.psp_id AND r.outcome = 'approved'))
+  )
+  $function$
+
 function billing.payment_network_activity()
   CREATE OR REPLACE FUNCTION billing.payment_network_activity()
    RETURNS trigger
@@ -6045,7 +6071,12 @@ function billing.settle_customer_mrr(uuid,uuid)
               v_kind := CASE
                   WHEN v_cause IN ('prune', 'undo') THEN 'correction'
                   WHEN v_cause = 'opening' THEN 'opening'
-                  WHEN v_before = 0 THEN CASE WHEN v_first IS NULL THEN 'new' ELSE 'reactivation' END
+                  WHEN v_before = 0 THEN CASE
+                      WHEN v_first IS NOT NULL THEN 'reactivation'
+                      WHEN v_active > 0 THEN 'new'
+                      WHEN billing.paid_before(p_merchant, p_customer, v_at,
+                          ARRAY(SELECT l.subscription_id FROM billing.pending_mrr_lines(p_merchant, p_customer, v_currency, v_at) l)) THEN 'reactivation'
+                      ELSE 'new' END
                   WHEN v_after = 0 THEN 'churn'
                   WHEN v_total > 0 THEN 'expansion'
                   ELSE 'contraction'
@@ -6921,12 +6952,22 @@ function billing.write_mrr_history(uuid,timestamp with time zone)
                     FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at, h.subscription_id, h.cause) p
            WHERE p.net <> 0
            ORDER BY p.customer_id, p.currency, p.at, (p.cause = 'upgrade') DESC, abs(p.net) DESC, p.subscription_id
+      ),
+      moving AS (
+          SELECT h.customer_id, h.currency, h.at, array_agg(h.subscription_id) AS subscriptions
+            FROM mrr_history_lines h GROUP BY h.customer_id, h.currency, h.at
       )
-      SELECT uuidv7(), a.customer_id, a.currency, a.at, CASE WHEN c.cause = 'opening' THEN 'opening' ELSE a.kind END, a.delta, a.before, a.after, a.logo,
+      SELECT uuidv7(), a.customer_id, a.currency, a.at,
+             CASE WHEN c.cause = 'opening' THEN 'opening'
+                  WHEN a.kind <> 'new' OR a.active - a.logo > 0 THEN a.kind
+                  WHEN billing.paid_before(p_merchant, a.customer_id, a.at, mv.subscriptions) THEN 'reactivation'
+                  ELSE 'new' END,
+             a.delta, a.before, a.after, a.logo,
              (a.active > 0)::integer - (a.active - a.logo > 0)::integer, COALESCE(a.prior_first, a.at), c.cause,
              CASE WHEN a.kind = 'churn' AND c.cause <> 'opening' THEN c.cause IN ('canceled', 'merchant_canceled') END
         FROM active a
         JOIN cause c ON c.customer_id = a.customer_id AND c.currency = a.currency AND c.at = a.at
+        JOIN moving mv ON mv.customer_id = a.customer_id AND mv.currency = a.currency AND mv.at = a.at
        WHERE a.ord = 1
        ORDER BY a.at, a.customer_id, a.currency;
       INSERT INTO billing.mrr_movements (merchant_id, id, customer_id, currency, kind, delta, mrr_before, mrr_after, logo_delta,

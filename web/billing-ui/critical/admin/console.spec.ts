@@ -216,6 +216,16 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // follow what the merchant sells, and a PSP reads as its key in the cash
   // donut and the attempts table.
   await page.setViewportSize({ width: 1440, height: 900 })
+  // Viewing the overview saves nothing: a board nobody changed keeps
+  // following the defaults.
+  const saves: string[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().includes("/v1/merchant/dashboard")
+    )
+      saves.push(request.url())
+  })
   await open(page, "/")
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
@@ -224,6 +234,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
+  // One recurring plan: no customer can move between plans.
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toHaveCount(0)
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
   // The overview leads with the owner's tiles, each one headline number over
   // the page's range with its info: the renewals it expects over as long
@@ -260,15 +274,19 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A change reads as one line: how far and from what, when; never a bare
-  // amount beside a percentage. A level compares with a range ago, a flow
-  // with the window before.
+  // A change reads as one line, signed, from what: a count's percentage,
+  // money's amount, never both; the page's comparison says when, and the
+  // line's title names it (a level a range ago, a flow the window before).
   const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
-  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).toContainText(
+    /^([+−]\$[\d,.]+|No change) from \$[\d,.]+$/
+  )
+  await expect(mrrChange).toHaveAttribute("title", /30 days ago$/)
   await expect(mrrChange).not.toContainText("vs ")
   const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
-  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
-  await expect(joined).not.toContainText(/^[+−]\d/)
+  await expect(joined).toContainText(/^([+−][\d,.]+%?|No change) from [\d,]+$/)
+  await expect(joined).toHaveAttribute("title", /in the previous 30 days$/)
+  await expect(joined).not.toContainText(" · ")
   // The sparkline is a shape: nothing follows the pointer over it.
   const newTile = page.locator('[data-widget="kpi-new-customers"]')
   const line = (await newTile.locator("[data-sparkline]").boundingBox())!
@@ -281,8 +299,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
   await expect(expanded).toBeVisible()
   await expect(expanded.getByRole("heading")).toHaveText("New customers")
-  await expect(expanded.locator("[data-change]")).toContainText(
-    "in the previous 30 days"
+  await expect(expanded.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
   )
   const chart = expanded.locator("[data-expanded-chart]")
   await expect(
@@ -306,6 +325,18 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     )
   ).toHaveCount(1)
   await page.keyboard.press("Escape")
+  // A churn tile reads its rate and draws what it is made of each day: the
+  // cancel decisions, the ends for a failed payment.
+  for (const [tile, label] of [
+    ["kpi-voluntary-churn", "Cancellations each day"],
+    ["kpi-involuntary-churn", "Ended for failed payment each day"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
+    const opened = page.locator(`[data-expanded-widget="${tile}"]`)
+    await expect(opened.locator("[data-expanded-label]")).toContainText(label)
+    await page.keyboard.press("Escape")
+    await expect(opened).toHaveCount(0)
+  }
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
@@ -329,13 +360,8 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(card).toBeVisible()
     await expect(card.locator("[data-tile-info]")).toBeVisible()
   }
-  // Members: the breakdown's states add up to Members at the range's end.
-  const breakdown = page.locator('[data-widget="members-by-state"]')
-  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
-  const total = await breakdown.locator("[data-headline]").innerText()
-  await expect(
-    page.locator('[data-widget="kpi-members"] .text-2xl').first()
-  ).toHaveText(total)
+  // Members now is the total; no tile repeats it.
+  await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)
   for (const chart of [
     "members-today",
     "members-by-day",
@@ -370,6 +396,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       )
       .toBe(true)
   }
+
+  await page.waitForTimeout(1_200)
+  expect(saves).toEqual([])
 
   // Lists lead with who and what: the customer's contact and the plan, on
   // the customer's page what each subscription and payment bought.
@@ -631,6 +660,42 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
     ).toContainText(amount)
     await expect(page.getByText("unregistered currency")).toHaveCount(0)
   }
+})
+
+test("console-plans-section-reads-net-expansion", async ({ page }) => {
+  // Basic and Pro: Alice, paying as the 30 days began, upgraded in them.
+  // The Plans section reads her upgrade as net expansion against nothing
+  // the period before, its change one line with no period phrase, and each
+  // tile says what it counts.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, "/")
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toBeVisible()
+  const net = page.locator('[data-widget="kpi-net-expansion"]')
+  await expect(net.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion MRR"
+  )
+  await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
+  await expect(net.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
+  )
+  const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
+  await expect(rate.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion rate"
+  )
+  await expect(rate).toContainText("150")
+  for (const [tile, says] of [
+    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion-rate", "not churn"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
+    await expect(page.locator("[data-tile-info-content]")).toContainText(says)
+    await page.mouse.move(0, 0)
+    await expect(page.locator("[data-tile-info-content]")).toHaveCount(0)
+  }
+  await expect(page.locator('[data-widget="net-expansion"]')).toBeVisible()
 })
 
 test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({

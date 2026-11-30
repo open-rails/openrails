@@ -18853,6 +18853,41 @@
           "updated_by"
         ]
       },
+      "DashboardChart": {
+        "type": "object",
+        "properties": {
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filters": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "measures",
+          "filters",
+          "label"
+        ]
+      },
       "DashboardGrid": {
         "type": "object",
         "properties": {
@@ -18893,6 +18928,9 @@
           },
           "checkouts": {
             "type": "boolean"
+          },
+          "plans": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -18900,7 +18938,8 @@
           "card_payments",
           "usage",
           "credits",
-          "checkouts"
+          "checkouts",
+          "plans"
         ]
       },
       "DashboardWidget": {
@@ -18918,6 +18957,16 @@
           "query": {
             "$ref": "#/components/schemas/QueryMetricsParams"
           },
+          "chart": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DashboardChart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "grid": {
             "$ref": "#/components/schemas/DashboardGrid"
           },
@@ -18930,6 +18979,7 @@
           "title",
           "viz",
           "query",
+          "chart",
           "grid",
           "fixed_range"
         ]
@@ -24026,6 +24076,9 @@
           },
           "per": {
             "type": "string"
+          },
+          "per_product": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -24090,6 +24143,12 @@
               }
             ]
           },
+          "products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricsPageProduct"
+            }
+          },
           "freshness": {
             "type": "array",
             "items": {
@@ -24102,7 +24161,27 @@
           "timezone",
           "currencies",
           "currency",
+          "products",
           "freshness"
+        ]
+      },
+      "MetricsPageProduct": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "archived"
         ]
       },
       "MetricsRange": {

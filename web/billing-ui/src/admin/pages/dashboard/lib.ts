@@ -116,9 +116,27 @@ export interface DimValue {
 }
 
 // DIM_VALUES are the dimensions whose values read in their own words, in
-// their order: member_state in its precedence.
+// their order.
 export const DIM_VALUES: Record<string, DimValue[]> = {
   member_state: [
+    {
+      value: "new",
+      label: "New",
+      tip: "First month of a subscription, their first or after earlier access.",
+      color: "var(--chart-1)",
+    },
+    {
+      value: "stable",
+      label: "Stable",
+      tip: "Second month or later, no billing issue.",
+      color: "var(--settled)",
+    },
+    {
+      value: "leaving",
+      label: "Leaving",
+      tip: "Canceled: access runs to the end of the period they paid for.",
+      color: "var(--held)",
+    },
     {
       value: "at_risk",
       label: "At risk",
@@ -126,46 +144,16 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       color: "var(--failed)",
     },
     {
-      value: "cancel_scheduled",
-      label: "Canceling",
-      tip: "Access runs to its end; the cancel is decided.",
-      color: "var(--held)",
-    },
-    {
-      value: "unconfirmed",
-      label: "Unconfirmed",
-      tip: "Their provider has not confirmed the subscription yet. Not at risk.",
+      value: "unknown",
+      label: "Unknown",
+      tip: "Their provider has not confirmed the subscription, or the import did not record when it started.",
       color: "var(--inactive)",
-    },
-    {
-      value: "first_month_new",
-      label: "New",
-      tip: "First month of their first subscription.",
-      color: "var(--chart-1)",
-    },
-    {
-      value: "first_month_returning",
-      label: "Returning",
-      tip: "First month of a subscription; they held access before.",
-      color: "var(--chart-2)",
-    },
-    {
-      value: "tenure_unknown",
-      label: "Tenure unknown",
-      tip: "A first month whose start, or an earlier one's, was not recorded.",
-      color: "var(--chart-5)",
-    },
-    {
-      value: "established",
-      label: "Established",
-      tip: "Second month or later, no billing issue.",
-      color: "var(--settled)",
     },
     {
       value: "no_subscription",
       label: "No subscription",
       tip: "Access from a grant, a comp or a one-off purchase.",
-      color: "var(--chart-4)",
+      color: "var(--chart-3)",
     },
   ],
 }
@@ -269,22 +257,30 @@ export function moved(change: StatChange, unit?: string): boolean {
   return Math.round(change.amount) !== 0
 }
 
-// changeLine says a change in one line: how far (a ratio's points, anything
-// else's percentage) from what, and when: "165.0% from 428 in the previous
-// 30 days". Against zero it says only from what; no bare amount.
+// changeLine says a change in one line, signed, from what: a count's
+// percentage ("+165.0% from 428"), money's amount ("+$1,761 from $79,754"),
+// a ratio's points ("+1.0 pp from 13.0%"). The page's comparison says when.
 export function changeLine(
   change: StatChange,
-  when: string,
   unit?: string,
   currency?: string,
   units?: MerchantUnits
 ): string {
-  const from = `${formatMeasure(unit === "money" ? String(Math.round(change.before)) : change.before, unit, currency, units)} ${when}`
+  const money = (n: number) =>
+    formatMeasure(String(Math.round(n)), "money", currency, units)
+  const from =
+    unit === "money"
+      ? money(change.before)
+      : formatMeasure(change.before, unit, currency, units)
   if (!moved(change, unit)) return `No change from ${from}`
+  const sign = change.amount > 0 ? "+" : "−"
   if (unit === "ratio")
-    return `${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
-  if (change.share === null) return `From ${from}`
-  return `${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
+    return `${sign}${(Math.abs(change.amount) * 100).toFixed(1)} pp from ${from}`
+  if (unit === "money")
+    return `${sign}${money(Math.abs(change.amount))} from ${from}`
+  if (change.share === null)
+    return `${sign}${Math.abs(change.amount).toLocaleString()} from ${from}`
+  return `${sign}${(Math.abs(change.share) * 100).toFixed(1)}% from ${from}`
 }
 
 // collectedRevenue is the renewal revenue a read collected over its range,

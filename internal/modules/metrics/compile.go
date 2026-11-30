@@ -113,6 +113,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			continue
 		case "mrr_base":
 			st, err = compileMRRBase(plan, merchantID, leaves)
+		case "expansion":
+			st, err = compileExpansion(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -128,6 +130,8 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "member_moves":
 			if slices.Contains(plan.Dims, "member_state") || plan.Filters["member_state"] != nil {
 				st, err = compileMemberStateMoves(plan, merchantID, leaves)
+			} else if byDim(plan, "product_id") {
+				st, err = compileMemberMoves(plan, merchantID, leaves)
 			} else {
 				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
 			}
@@ -176,6 +180,7 @@ var merchantCols = map[Family]string{
 	FamMRRTrailing:    "m.merchant_id",
 	FamMRRFlows:       "m.merchant_id",
 	FamMRRBase:        "m.merchant_id",
+	FamExpansion:      "m.merchant_id",
 	FamScheduled:      "m.merchant_id",
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",

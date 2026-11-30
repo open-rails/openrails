@@ -9,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -32,13 +35,14 @@ type BatchAnswer struct {
 }
 
 // Page is a batch's page as the server settled it: the currencies with
-// activity in its range, the most cash first, the one applied, and the
-// PSPs' known-through at the read.
+// activity in its range, the most cash first, the one applied, the products
+// its figures may be narrowed to, and the PSPs' known-through at the read.
 type Page struct {
 	Range      RangeOut
 	Timezone   string
 	Currencies []string
 	Currency   string
+	Products   []billing.MetricsPageProduct
 	Freshness  []billing.PSPKnownThrough
 }
 
@@ -193,7 +197,26 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 			out.Currency = out.Currencies[0]
 		}
 	}
-	return out, nil
+	out.Products, err = s.products(ctx)
+	return out, err
+}
+
+// products are the merchant's priced products, those on sale first.
+func (s *Service) products(ctx context.Context) ([]billing.MetricsPageProduct, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rows []gen.ListDashboardProductsRow
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err = gen.New(tx).ListDashboardProducts(ctx, mid.UUID())
+		return err
+	})
+	out := make([]billing.MetricsPageProduct, len(rows))
+	for i, r := range rows {
+		out[i] = billing.MetricsPageProduct{ID: billing.ProductID(r.ID), Name: r.DisplayName, Archived: r.Archived}
+	}
+	return out, err
 }
 
 // takesCurrency reports a query whose measures all take a currency filter

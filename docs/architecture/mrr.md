@@ -5,7 +5,7 @@ OpenRails records monthly recurring revenue as subscriptions change: one movemen
 ## Concepts
 
 - **MRR**: what a live subscription adds to monthly recurring revenue, in its price's currency (`subscription_mrr`, served as `mrr`).
-- **Movement** (`mrr_movements`, with `mrr_movement_lines` per subscription): one change of a customer's MRR in one currency, of a kind: `new`, `reactivation`, `expansion`, `contraction`, `churn`, `correction` or `opening` (a subscription whose start no source recorded, entering at its earliest evidence).
+- **Movement** (`mrr_movements`, with `mrr_movement_lines` per subscription): one change of a customer's MRR in one currency, of a kind: `new` (from none, the customer never having paid for a subscription; or a first MRR in this currency while another has MRR), `reactivation` (from none after MRR in it; or, the customer having MRR in no currency, after it paid for an earlier subscription, whether or not its end is known: a receipt, an approved charge, or the approved checkout its source recorded at its start, `billing.paid_before`; that unknown end stays unknown and moves nothing), `expansion`, `contraction`, `churn`, `correction` or `opening` (a subscription whose start no source recorded, entering at its earliest evidence).
 - **Scheduled movement** (`mrr_movements.scheduled`): a cancellation at period end, written when it is decided and dated at its end; it counts once that instant passes. A scheduled price or seat change (`scheduled_changes`) is priced when read.
 - **At-risk case** (`mrr_risk_cases`, with an `mrr_risk_episodes` row per reason and one of reason `any`): a subscription adding MRR while its status puts it at risk, closed `recovered`, `churned` or `superseded`.
 

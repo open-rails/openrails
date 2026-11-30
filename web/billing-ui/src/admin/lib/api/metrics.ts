@@ -135,11 +135,23 @@ export interface WidgetGrid {
   h: number
 }
 
+// WidgetChart is what a kpi draws each day of its range when that is not
+// its own figure by day: a count beside a rate.
+export interface WidgetChart {
+  measures: string[]
+  filters: Record<string, string[]> | null
+  // label says what each day counts.
+  label: string
+}
+
 export interface Widget {
   id: string
   title: string
   viz: WidgetViz
   query: QueryMetricsParams
+  // chart, on a kpi, replaces its figure by day in the sparkline and the
+  // tile opened large.
+  chart?: WidgetChart | null
   grid: WidgetGrid
   // fixed_range keeps the query's own range; other widgets follow the
   // dashboard's range picker.

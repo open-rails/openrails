@@ -1982,6 +1982,24 @@
     "OR-J53-S27": [
       "TestOverviewRange/OR-J53-S27/a-provider-run-renewal-no-read-dates-counts-from-its-mrr-and-is-named-undated"
     ],
+    "OR-J53-S28": [
+      "TestOverviewRange/OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none"
+    ],
+    "OR-J53-S29": [
+      "TestOverviewRange/OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day"
+    ],
+    "OR-J53-S30": [
+      "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
+    ],
+    "OR-J38-S140": [
+      "TestPlans/OR-J38-S140/console-plans-section-reads-net-expansion-with-its-change-and-info"
+    ],
+    "OR-J53-S40": [
+      "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
+    ],
+    "OR-J53-S41": [
+      "TestPlans/OR-J53-S41/an-opening-beside-a-customers-known-subscription-is-no-expansion"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],
@@ -3279,6 +3297,9 @@
     "OR-J42-S53": [
       "TestConsoleRefresh/OR-J42-S53/the-overview-asks-its-figures-in-one-request"
     ],
+    "OR-J42-S54": [
+      "TestKnownThroughMetrics/OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
@@ -3471,6 +3492,9 @@
     "OR-J59-S11": [
       "TestImportInventsNothing/OR-J59-S11/a-card-expiring-before-a-claimed-renewal-puts-nothing-at-risk"
     ],
+    "OR-J59-S12": [
+      "TestImportInventsNothing/OR-J59-S12/a-return-after-a-paid-subscription-of-unknown-end-is-a-reactivation-and-that-end-stays-unknown"
+    ],
     "OR-J60-S01": [
       "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
     ],
@@ -3497,6 +3521,9 @@
     ],
     "OR-J57-S08": [
       "TestReportedAttempts/OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it"
+    ],
+    "OR-J57-S09": [
+      "TestReportedAttempts/OR-J57-S09/a-book-keeps-every-attempt-of-a-customer-it-names-nowhere-else"
     ],
     "OR-J60-S09": [
       "TestPSPImportReads/OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods"

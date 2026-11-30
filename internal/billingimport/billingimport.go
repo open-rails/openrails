@@ -569,24 +569,35 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := deriveImportedAccess(ctx, q, merchantID, opts.Book, opts.Clock, asOf); err != nil {
 			return fmt.Errorf("derive imported access: %w", err)
 		}
+		// The outcomes the book reported decide its renewals' outcomes.
+		reported, terms := declaredReported(opts.Book, facts, outcomes, skipped)
+		logged, err := reportedAttempts(psps, opts.Book.ReportedAttempts, opts.Book.AsOf)
+		if err != nil {
+			return err
+		}
+		// A customer the book names only in its attempts is its customer too.
+		if len(logged) > 0 {
+			customers := make([]uuid.UUID, 0, len(logged))
+			for _, c := range logged {
+				customers = append(customers, c.CustomerID)
+			}
+			slices.SortFunc(customers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+			if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID.UUID(), Ids: slices.Compact(customers)}); err != nil {
+				return fmt.Errorf("ensure reported attempts' customers: %w", err)
+			}
+		}
+		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms, now); err != nil {
+			return err
+		}
 		// What the book landed adds MRR from its start, at its own dates:
-		// nothing is booked at the import.
+		// nothing is booked at the import. After the charges it reported: a
+		// return after one that paid is a reactivation.
 		if len(created) > 0 {
 			slices.SortFunc(created, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 			if err := q.RecordMRRHistory(ctx, gen.RecordMRRHistoryParams{MerchantID: merchantID.UUID(), SubscriptionIds: created,
 				EndedSubscriptionIds: ended, EndedAts: ends, AsOf: asOf}); err != nil {
 				return fmt.Errorf("record imported MRR history: %w", err)
 			}
-		}
-		// The outcomes the book reported decide its renewals' outcomes, after
-		// its MRR history, which an end they explain refines.
-		reported, terms := declaredReported(opts.Book, facts, outcomes, skipped)
-		logged, err := reportedAttempts(psps, opts.Book.ReportedAttempts, opts.Book.AsOf)
-		if err != nil {
-			return err
-		}
-		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms, now); err != nil {
-			return err
 		}
 		sort.Strings(res.Imported)
 		sort.Strings(res.Skipped)
