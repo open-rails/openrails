@@ -40,7 +40,7 @@ func declaredReported(book billing.DeclaredBilling, facts []reconcile.DeclaredSu
 		l, ok := byRail[t.RailSubscriptionID]
 		typ := reconcile.TransactionType(strings.ToLower(t.Type))
 		if !ok || l.fact.Rail != string(models.RailNMI) || !providerTransactionID(l.fact.Rail, t.TransactionID) ||
-			typ != "" && typ != reconcile.TransactionTypeSale && typ != reconcile.TransactionTypeDecline {
+			typ != reconcile.TransactionTypeSale && typ != reconcile.TransactionTypeDecline {
 			continue
 		}
 		id := l.id

@@ -98,6 +98,12 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 	if err := rejectDeclaredPANs(opts.Book); err != nil {
 		return res, err
 	}
+	// A transaction's kind is the source's to state, never assumed.
+	for _, t := range opts.Book.Transactions {
+		if strings.TrimSpace(t.Type) == "" {
+			return res, apperr.Invalidf("transaction %s names no type (sale, refund, chargeback or decline)", t.TransactionID).WithParam("transactions")
+		}
+	}
 	asOf := opts.Book.AsOf.UTC()
 	authority := opts.Authority
 	if authority == "" {
@@ -318,9 +324,6 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		invoiceSnapshots := map[string][]byte{}
 		for _, t := range opts.Book.Transactions {
 			typ := reconcile.TransactionType(t.Type)
-			if t.Type == "" {
-				typ = reconcile.TransactionTypeSale
-			}
 			if rail := railOf[t.RailSubscriptionID]; rail == string(models.RailNMI) || rail == string(models.RailCCBill) {
 				charge := typ == reconcile.TransactionTypeSale || typ == reconcile.TransactionTypeDecline
 				approved := typ == reconcile.TransactionTypeSale && t.Success
@@ -357,9 +360,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			})
 		}
 
-		// The first approved sale the book states of each NMI schedule is its
-		// customer-initiated recurring signup: the stored-credential anchor
-		// dunning retries cite.
+		// The first approved sale the book states of each NMI schedule: its
+		// customer-initiated recurring signup when it falls on the recorded
+		// start's day, else a candidate NMI confirms.
 		firstScheduleSale := map[string]reconcile.RemoteTransaction{}
 		stated := map[string]bool{}
 		for _, t := range txns {
@@ -503,7 +506,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			}
 			// A stated anchor is cited now; any other agreement waits for
 			// NMI to confirm the charge it names.
-			mandate, err := importRecurringMandate(ctx, q, merchantID.UUID(), f, sub, mandateAnchors[f.SourceID], asOf)
+			mandate, err := importRecurringMandate(ctx, q, merchantID.UUID(), f, sub, mandateAnchors[f.SourceID])
 			if err != nil {
 				return err
 			}
@@ -767,10 +770,12 @@ const FindingNoRecurringAnchor = "life.import.no_recurring_anchor"
 // dunNMISchedule finds the recurring anchor OpenRails dunning charges an
 // imported NMI schedule's retries against (NMI never retries): one the book
 // states, else the one the schedule's mandate already holds, else the
-// schedule's first approved sale the book states (its recurring signup),
-// else the card's recurring lineage on the schedule's account. A declared
-// agreement the book states no sale of is a candidate: the mandate cites it
-// once NMI confirms it. Without an anchor an operator finding names the
+// schedule's first approved sale the book states when it falls on the
+// recorded start's day (its recurring signup), else the card's recurring
+// lineage on the schedule's account. A declared agreement the book states no
+// sale of, or a first sale on no recorded start's day (the book may not reach
+// back to the signup), is a candidate: the mandate cites it once NMI confirms
+// it stored the card. Without an anchor an operator finding names the
 // schedule OpenRails cannot retry.
 func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f *reconcile.DeclaredSubscriptionFact, held map[subKey]gen.BillingSubscription, declared map[uuid.UUID]string, stated map[string]bool, firstSale map[string]reconcile.RemoteTransaction) (anchor, candidate string, err error) {
 	if !nmiScheduleOf(*f) {
@@ -788,10 +793,11 @@ func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f
 				return lineage.InitialTransactionID, "", nil
 			}
 		}
-		if candidate == "" {
-			if sale, ok := firstSale[f.RailSubscriptionID]; ok {
+		if sale, ok := firstSale[f.RailSubscriptionID]; ok && candidate == "" {
+			if !f.StartedAt.IsZero() && sale.OccurredAt.UTC().Truncate(24*time.Hour).Equal(f.StartedAt.UTC().Truncate(24*time.Hour)) {
 				return sale.TransactionID, "", nil
 			}
+			candidate = sale.TransactionID
 		}
 		lineage, err := mandates.Citable(ctx, q, merchantID, f.Customer, *f.PaymentMethodID, f.PspID, f.Rail, charge.AgreementRecurring)
 		if err != nil {
@@ -802,7 +808,7 @@ func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f
 		}
 	}
 	evidence, _ := json.Marshal(map[string]any{"source_id": f.SourceID, "rail_subscription_id": f.RailSubscriptionID})
-	action := fmt.Sprintf("imported NMI schedule %s has no confirmed recurring card agreement (none the book states a sale of, and no approved sale for the schedule), so OpenRails cannot retry its declines. A declared agreement is cited once NMI confirms it; otherwise import the schedule's first approved sale or the card's recurring agreement", f.RailSubscriptionID)
+	action := fmt.Sprintf("imported NMI schedule %s has no confirmed recurring card agreement (none the book states a sale of, and no approved sale of the schedule on its recorded start's day), so OpenRails cannot retry its declines. A charge the book names is cited once NMI confirms it stored the card; otherwise import the schedule's start and first approved sale, or the card's recurring agreement", f.RailSubscriptionID)
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 		MerchantID: merchantID, FindingType: FindingNoRecurringAnchor, SubjectKey: f.RailSubscriptionID,
 		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
@@ -816,10 +822,11 @@ func nmiScheduleOf(f reconcile.DeclaredSubscriptionFact) bool {
 }
 
 // importRecurringMandate gives an imported schedule the recurring mandate that
-// cites its anchor, or cites nothing until NMI confirms one ("" anchor). A
+// cites its anchor, or cites nothing until NMI confirms one ("" anchor). No
+// source recorded when the customer consented: that stays unknown. A
 // reimport never replaces an accepted agreement. It returns the schedule's
 // live mandate, nil when its card is not the book's.
-func importRecurringMandate(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f reconcile.DeclaredSubscriptionFact, sub gen.BillingSubscription, anchor string, at time.Time) (*gen.BillingMandate, error) {
+func importRecurringMandate(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f reconcile.DeclaredSubscriptionFact, sub gen.BillingSubscription, anchor string) (*gen.BillingMandate, error) {
 	if sub.PaymentMethodID == nil || f.PaymentMethodID == nil || *sub.PaymentMethodID != *f.PaymentMethodID {
 		return nil, nil
 	}
@@ -843,7 +850,7 @@ func importRecurringMandate(ctx context.Context, q *gen.Queries, merchantID uuid
 		return nil, err
 	}
 	m, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: sub.CustomerID, PaymentMethodID: *sub.PaymentMethodID, PSPID: sub.PspID, Rail: sub.Rail,
-		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: at})
+		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage})
 	return &m, err
 }
 
