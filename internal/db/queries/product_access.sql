@@ -66,13 +66,14 @@ ORDER BY pa.product_id;
 SELECT pg_advisory_xact_lock(sqlc.arg(key)::bigint);
 
 -- name: GetAccessTimelineTailEnd :one
--- The latest finite end of a customer's live windows of a product: where a new
--- rental starts.
+-- The latest finite end of a customer's live product windows, excluding free
+-- grants when paid_only.
 SELECT pa.ends_at FROM billing.product_access pa
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg(customer_id)::uuid
   AND pa.product_id = sqlc.arg(product_id)::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.ends_at IS NOT NULL
+  AND (NOT sqlc.arg(paid_only)::boolean OR pa.source_type <> 'grant')
 ORDER BY pa.ends_at DESC
 LIMIT 1;
 

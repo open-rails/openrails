@@ -45,9 +45,11 @@ usage costs is [usage billing](usage-billing.md).
 
 **Writing access.** Checkout, subscriptions and free grants open windows through
 `EntitlementService.PushAccess`, under `LockAccessTimeline` (the customer's lock,
-then an advisory lock per customer and product). A duration purchase stacks
-after the customer's live windows of the product; a subscription period and
-renewal grace keep their own interval; a replay consults only its own source.
+then an advisory lock per customer and product). A paid duration purchase stacks
+after the customer's live paid windows of the product and starts at once beside
+free grants; a free timed grant still stacks after every live window. A
+subscription period and renewal grace keep their own interval; a replay consults
+only its own source.
 Free grants are `productaccess.Service.GrantProducts`, all or none, once per
 idempotency key. Revocation ends a started window (`revoked_at`) and removes a
 future one (`deleted_at`): `RevokeGrantedAccess`, `RevokeRefundedPaymentAccess`,

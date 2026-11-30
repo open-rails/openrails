@@ -3464,6 +3464,9 @@
     ],
     "OR-J60-S12": [
       "TestPSPImportReads/OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise"
+    ],
+    "OR-J27-S19": [
+      "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
     ]
   }
 }

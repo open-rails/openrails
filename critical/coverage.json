@@ -5381,6 +5381,11 @@
       "id": "OR-J60-S12",
       "journey": "J60",
       "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
+    },
+    {
+      "id": "OR-J27-S19",
+      "journey": "J27",
+      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
     }
   ]
 }

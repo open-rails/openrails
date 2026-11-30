@@ -161,6 +161,7 @@ WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
   AND pa.product_id = $3::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.ends_at IS NOT NULL
+  AND (NOT $4::boolean OR pa.source_type <> 'grant')
 ORDER BY pa.ends_at DESC
 LIMIT 1
 `
@@ -169,12 +170,18 @@ type GetAccessTimelineTailEndParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductID  uuid.UUID
+	PaidOnly   bool
 }
 
-// The latest finite end of a customer's live windows of a product: where a new
-// rental starts.
+// The latest finite end of a customer's live product windows, excluding free
+// grants when paid_only.
 func (q *Queries) GetAccessTimelineTailEnd(ctx context.Context, arg GetAccessTimelineTailEndParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, getAccessTimelineTailEnd, arg.MerchantID, arg.CustomerID, arg.ProductID)
+	row := q.db.QueryRow(ctx, getAccessTimelineTailEnd,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.PaidOnly,
+	)
 	var ends_at *time.Time
 	err := row.Scan(&ends_at)
 	return ends_at, err
