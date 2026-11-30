@@ -5151,6 +5151,11 @@
       "id": "OR-J56-S05",
       "journey": "J56",
       "name": "A live CCBill account's DataLink history waits while the refresh is a day behind, then reads one day an hour, newest first, each day once across a restart, and ends once no subscription whose start it has not passed waits for its price"
+    },
+    {
+      "id": "OR-J56-S06",
+      "journey": "J56",
+      "name": "A CCBill refresh's DataLink rebill of a subscription an import left without its price names the one price billing its amount, the rebill its evidence, and writes nothing to CCBill"
     }
   ]
 }

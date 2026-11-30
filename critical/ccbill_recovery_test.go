@@ -111,8 +111,8 @@ func ccbillRenewal(t *testing.T, a *authorityWorld, ref, transaction, amount str
 	require.Equal(t, http.StatusOK, status, body)
 }
 
-// importUnpricedCCBill imports members known only by their product.
-func importUnpricedCCBill(t *testing.T, client *openrails.Client, asOf time.Time, subs ...billing.DeclaredSubscription) {
+// importCCBillBook imports CCBill members as a host's legacy book.
+func importCCBillBook(t *testing.T, client *openrails.Client, asOf time.Time, subs ...billing.DeclaredSubscription) {
 	t.Helper()
 	book := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "ccbill"}, Subscriptions: subs}
 	var want []string
@@ -184,7 +184,7 @@ func TestCCBillRecovery(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		paid := now.Add(time.Hour)
 		// Legacy stored the product and the rebill date, never the price.
-		importUnpricedCCBill(t, a.alpha, now, billing.DeclaredSubscription{SourceID: "legacy-ccbill", Customer: alice, Product: product, Rail: "ccbill",
+		importCCBillBook(t, a.alpha, now, billing.DeclaredSubscription{SourceID: "legacy-ccbill", Customer: alice, Product: product, Rail: "ccbill",
 			RailSubscriptionID: "223344556600000101", StartedAt: now.Add(-20 * ccbillDay), PaidThrough: &paid})
 		require.Nil(t, onlySubscription(t, a.alpha, alice).PriceID)
 
@@ -221,7 +221,7 @@ func TestCCBillRecovery(t *testing.T) {
 		alice, bob := customerOf(a.alice), customerOf(a.bob)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		paid := now.Add(time.Hour)
-		importUnpricedCCBill(t, a.alpha, now,
+		importCCBillBook(t, a.alpha, now,
 			billing.DeclaredSubscription{SourceID: "shared", Customer: alice, Product: product, Rail: "ccbill", RailSubscriptionID: "223344556600000111", StartedAt: now.Add(-20 * ccbillDay), PaidThrough: &paid},
 			billing.DeclaredSubscription{SourceID: "unlisted", Customer: bob, Product: product, Rail: "ccbill", RailSubscriptionID: "223344556600000112", StartedAt: now.Add(-20 * ccbillDay), PaidThrough: &paid})
 
@@ -276,7 +276,7 @@ func TestCCBillRecovery(t *testing.T) {
 		} {
 			dataLink.SetStatus(s)
 		}
-		importUnpricedCCBill(t, w.alpha, now, subs...)
+		importCCBillBook(t, w.alpha, now, subs...)
 		accessBefore := entitledTo(t, w.alpha, runway.Customer, "ccbill:member")
 
 		recoveryFleet(t, w)
@@ -327,7 +327,7 @@ func TestCCBillRecovery(t *testing.T) {
 				End: &billing.DeclaredEnd{At: ended, Reason: billing.EndUnknown}}
 		}
 		deep := now.Add(-50 * ccbillDay)
-		importUnpricedCCBill(t, w.alpha, now,
+		importCCBillBook(t, w.alpha, now,
 			member("0223344556600000401", now.Add(-40*ccbillDay), now.Add(-5*ccbillDay)),
 			member("0223344556600000402", now.Add(-6*ccbillDay), now.Add(-2*ccbillDay)),
 			member("0223344556600000403", now.Add(-30*ccbillDay), now.Add(-5*ccbillDay)),
@@ -387,7 +387,7 @@ func TestCCBillRecovery(t *testing.T) {
 			return billing.DeclaredSubscription{SourceID: ref, Customer: billing.CustomerID(uuid.New()), Product: product, Rail: "ccbill", RailSubscriptionID: ref, StartedAt: started,
 				End: &billing.DeclaredEnd{At: now.Add(-time.Hour), Reason: billing.EndUnknown}}
 		}
-		importUnpricedCCBill(t, w.alpha, now, member("0223344556600000501", now.Add(-2*ccbillDay)), member("0223344556600000502", now.Add(-4*ccbillDay)),
+		importCCBillBook(t, w.alpha, now, member("0223344556600000501", now.Add(-2*ccbillDay)), member("0223344556600000502", now.Add(-4*ccbillDay)),
 			member("0223344556600000503", now.Add(-2*ccbillDay)))
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000501", TransactionID: "0912233445500000501", At: now.Add(-30 * time.Hour), Amount: "23.00"})
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000502", TransactionID: "0912233445500000502", At: now.Add(-3*ccbillDay - 5*time.Hour), Amount: "14.95"})
@@ -453,5 +453,38 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Len(t, liveRequestsAnHourApart(t, dataLink), 4)
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
+	})
+
+	t.Run("OR-J56-S06/a-ccbill-refreshs-rebill-names-the-price-of-a-subscription-waiting-for-it", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
+		dataLink.SetClock(w.clock.Now)
+		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000601", amount: 14_950_000, days: 30},
+			ccbillOption{key: "option-23", option: "0000000602", amount: 23_000_000, days: 30})
+		now := w.clock.Now().UTC().Truncate(time.Second)
+		start, paid := now.Add(-40*ccbillDay), now.Add(2*ccbillDay)
+		const ref, rebill = "0223344556600000601", "0912233445500000601"
+		importCCBillBook(t, w.alpha, now, billing.DeclaredSubscription{SourceID: "live", Customer: billing.CustomerID(uuid.New()), Product: product, Rail: "ccbill",
+			RailSubscriptionID: ref, StartedAt: start, PaidThrough: &paid})
+		// CCBill rebilled the member three hours ago; its webhook never came.
+		next := now.Add(27 * ccbillDay)
+		dataLink.AddMember(ccbillmock.Member{SubscriptionID: ref, Username: "member601", Email: "member601@critical.invalid", Signup: start, Rebill: &next})
+		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: ref, TransactionID: rebill, At: now.Add(-3 * time.Hour), Amount: "23.00"})
+		psp, _, run := liveCCBillRefresh(t, w)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+			return database.Gen(ctx).UpsertPSPRefreshWatermark(ctx, gen.UpsertPSPRefreshWatermarkParams{MerchantID: w.alpha.MerchantID().UUID(), PspID: psp, WatermarkAt: now.Add(-30 * time.Hour)})
+		}))
+
+		require.Positive(t, drainPaced(t, w, run))
+		sub := ccbillSubscription(t, w, ref)
+		require.NotNil(t, sub.price, "the refresh's rebill names the price")
+		require.Equal(t, prices["option-23"].String(), *sub.price)
+		require.Equal(t, 1, recoveryCount(t, w, "reconciliation_findings", "finding_type = 'life.import.price_unknown' AND subject_key = $2 AND status = 'auto_fixed'"+
+			" AND evidence->'record'->>'source' = 'ccbill_datalink_rebill' AND evidence->'record'->>'transaction_id' = $3", "subscription:"+sub.id.String(), rebill))
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
 }

@@ -3326,6 +3326,9 @@
     ],
     "OR-J56-S05": [
       "TestCCBillRecovery/OR-J56-S05/a-live-ccbill-accounts-history-is-read-a-day-an-hour-after-current-state-and-resumes"
+    ],
+    "OR-J56-S06": [
+      "TestCCBillRecovery/OR-J56-S06/a-ccbill-refreshs-rebill-names-the-price-of-a-subscription-waiting-for-it"
     ]
   }
 }
