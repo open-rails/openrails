@@ -329,6 +329,8 @@ type BillingCustomer struct {
 	LastSeenAt time.Time
 	// The billing policy staff assigned this customer, by its name in the merchant's settings; NULL follows the tier, then the default.
 	BillingPolicy *string
+	// When the customer first signed in here with a credential its issuer gave it: never a merchant's assertion, a pay URL or a host's mapping. NULL until then. A standalone server names a customer from its own accounts only once it is set. An archive never carries it.
+	SignedInAt *time.Time
 }
 
 // A customer's contact as the merchant's directory last reported it, when OpenRails is not embedded beside that directory: pushed over SCIM, or recorded from a verified access token's claims. Newest wins by directory_updated_at. Erasure keeps the row without its values, so an older report cannot restore them.

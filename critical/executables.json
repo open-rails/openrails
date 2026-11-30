@@ -2754,6 +2754,9 @@
     "OR-J07-S14": [
       "TestCustomerDirectory/OR-J07-S14/an-asserted-customers-verified-email-is-its-contact-on-a-standalone-server"
     ],
+    "OR-J07-S15": [
+      "TestCustomerDirectory/OR-J07-S15/a-servers-account-names-a-merchants-customer-only-once-it-signed-in-there"
+    ],
     "OR-J38-S82": [
       "TestCCBillIdentity/OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain"
     ],
