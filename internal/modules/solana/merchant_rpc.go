@@ -20,9 +20,10 @@ import (
 )
 
 // MerchantRPCBuilder resolves one merchant's Solana RPC client at use time for
-// the process-wide services (poller, crank, intent verify). Nothing is cached,
-// so a rotated rpc_url takes effect on the next pass. MerchantsFn is
-// late-bound; a nil fn or service arms nothing.
+// the process-wide services (poller, crank, intent verify). The rpc_url is read
+// at use time, so a rotated one takes effect on the next pass; the chain it
+// names is shared (solanarpc.RPCClientFor). MerchantsFn is late-bound; a nil
+// fn or service arms nothing.
 type MerchantRPCBuilder struct {
 	MerchantsFn func() *merchants.Service
 	// Endpoint replaces the network's public endpoint: a loopback fake node
@@ -71,7 +72,7 @@ func (b *MerchantRPCBuilder) Resolve(ctx context.Context, mid billing.MerchantID
 	if err != nil {
 		return nil, fmt.Errorf("solana: merchant %s rpc_url: %w", mid.String(), err)
 	}
-	return solanarpc.NewRPCClientWithConfig(b.Log, solanarpc.RPCClientConfig{
+	return solanarpc.RPCClientFor(b.Log, solanarpc.RPCClientConfig{
 		Network:   scope.Environment,
 		URL:       rpcURL,
 		PublicURL: b.Endpoint,
@@ -97,7 +98,7 @@ func (b *MerchantRPCBuilder) ResolvePSP(ctx context.Context, mid billing.Merchan
 	if err != nil {
 		return nil, scope.Environment, err
 	}
-	return solanarpc.NewRPCClientWithConfig(b.Log, solanarpc.RPCClientConfig{
+	return solanarpc.RPCClientFor(b.Log, solanarpc.RPCClientConfig{
 		Network: scope.Environment, URL: rpcURL, PublicURL: b.Endpoint,
 		ReadOnly: b.readOnly(ctx, mid),
 	}), scope.Environment, nil

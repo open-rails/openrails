@@ -2930,6 +2930,12 @@
     "OR-J37-S75": [
       "TestSolanaContracts/OR-J37-S75/an-unpaid-reference-is-read-less-often-as-it-ages"
     ],
+    "OR-J37-S77": [
+      "TestSolanaEndpoints/OR-J37-S77/chain-reads-reuse-the-merchants-rpc-connections"
+    ],
+    "OR-J37-S78": [
+      "TestSolanaEndpoints/OR-J37-S78/a-node-that-has-not-finalized-a-transfer-cools-no-endpoint"
+    ],
     "OR-J38-S86": [
       "TestCCBillCallbackEvidence/OR-J38-S86/a-back-dated-rebill-callback-no-read-lists-is-raised-once-after-36-hours"
     ],
