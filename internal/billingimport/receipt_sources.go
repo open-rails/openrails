@@ -83,7 +83,7 @@ func validateReceiptSources(book billing.DeclaredBilling, receiptRail map[string
 				}
 				matched := false
 				for _, charge := range book.Transactions {
-					if charge.TransactionID == t.OriginalTransactionID && charge.RailSubscriptionID == t.RailSubscriptionID && charge.Success && (charge.Type == "" || charge.Type == "sale") && charge.Amount > 0 {
+					if charge.TransactionID == t.OriginalTransactionID && charge.RailSubscriptionID == t.RailSubscriptionID && charge.Success && charge.Type == "sale" && charge.Amount > 0 {
 						matched = true
 					}
 				}

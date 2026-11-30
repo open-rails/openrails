@@ -58,9 +58,8 @@ import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
 import {
   changeOf,
-  changeText,
+  changeLine,
   collectedRevenue,
-  comparedWith,
   donutSlices,
   type DonutSlice,
   chartColor,
@@ -68,6 +67,8 @@ import {
   filteredCurrency,
   groupSeries,
   moved,
+  undatedText,
+  type Undated,
   rowCurrency,
   statChange,
   type StatChange,
@@ -88,6 +89,7 @@ import {
 } from "./registry"
 import { band, inForce, nearest, reached, severest } from "./levels"
 import { MerchantUnitsContext, useDeclaredUnits, useUnits } from "./units"
+import type { RangeWords } from "./range"
 
 export function WidgetVizView({
   viz,
@@ -95,6 +97,8 @@ export function WidgetVizView({
   query,
   spark,
   collected,
+  words,
+  undated,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -102,6 +106,10 @@ export function WidgetVizView({
   query?: QueryMetricsParams
   // spark is a kpi's query by time.
   spark?: MetricsResult
+  // words say the page's range and its comparison.
+  words?: RangeWords
+  // undated is a forecast's renewals no one has dated.
+  undated?: Undated | null
   // collected is a forecast's comparison: what the same renewals brought
   // over the page's range.
   collected?: MetricsResult
@@ -116,6 +124,8 @@ export function WidgetVizView({
         query={query}
         spark={spark}
         collected={collected}
+        words={words}
+        undated={undated}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -128,6 +138,8 @@ function WidgetVizBody({
   query,
   spark,
   collected,
+  words,
+  undated,
   registry,
 }: {
   viz: VizType
@@ -135,6 +147,8 @@ function WidgetVizBody({
   query?: QueryMetricsParams
   spark?: MetricsResult
   collected?: MetricsResult
+  words?: RangeWords
+  undated?: Undated | null
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -145,6 +159,7 @@ function WidgetVizBody({
           result={result}
           spark={spark}
           currency={currency}
+          words={words}
           registry={registry}
         />
       )
@@ -154,13 +169,22 @@ function WidgetVizBody({
           result={result}
           collected={collected}
           currency={currency}
+          words={words}
+          undated={undated}
           registry={registry}
         />
       )
     case "breakdown":
       return <BreakdownViz result={result} />
     case "stat":
-      return <StatViz result={result} currency={currency} registry={registry} />
+      return (
+        <StatViz
+          result={result}
+          currency={currency}
+          words={words}
+          registry={registry}
+        />
+      )
     case "line":
     case "area":
     case "bar":
@@ -264,25 +288,26 @@ function better(
   }
 }
 
-// Change is a figure's change from its comparison: its direction, its
-// amount and, when the comparison is not zero, its share, coloured by the
-// measure's direction.
+// Change is a figure's change from its comparison in one line: its
+// direction, how far (a ratio's points, anything else's percentage) and
+// from what, when, coloured by the measure's direction.
 function Change({
   change,
   unit,
   currency,
   good,
-  against,
+  when,
 }: {
   change: StatChange
   unit?: string
   currency?: string
   good: boolean | null
-  against: string
+  when: string
 }) {
+  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
-  const none = unit === "ratio" ? "0.0 pp" : "0.0%"
+  const text = changeLine(change, when, unit, currency, units)
   return (
     <span
       className={cn(
@@ -293,19 +318,32 @@ function Change({
             ? "text-settled"
             : "text-failed"
       )}
+      title={text}
       data-change
     >
       {shown && (
         <HugeiconsIcon
           icon={change.amount > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
           className="size-3 shrink-0"
+          aria-label={adminText(change.amount > 0 ? "Up" : "Down")}
         />
       )}
-      <span className="truncate">
-        {`${shown ? changeText(change, unit, currency, units) : none} vs ${against}`}
-      </span>
+      <span className="truncate">{text}</span>
     </span>
   )
+}
+
+// whenOf says what a figure's change compares with: a level's value a
+// range ago, a flow's or a rate's the window before.
+function whenOf(
+  registry: Registry,
+  measure: string,
+  words?: RangeWords
+): string {
+  if (!words) return "before"
+  return registry.measure(measure)?.class === "snapshot"
+    ? words.ago
+    : words.previous
 }
 
 // KpiViz is a tile's value over the range (a snapshot at its end), its
@@ -315,11 +353,13 @@ function KpiViz({
   result,
   spark,
   currency: fallback,
+  words,
   registry,
 }: {
   result: MetricsResult
   spark?: MetricsResult
   currency?: string
+  words?: RangeWords
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -400,7 +440,7 @@ function KpiViz({
           unit={primary.unit}
           currency={currency}
           good={better(registry, primary.name, change.amount)}
-          against={comparedWith(result)}
+          when={whenOf(registry, primary.name, words)}
         />
       ) : null}
       {levels.length > 0 ? (
@@ -471,11 +511,15 @@ function ForecastViz({
   result,
   collected,
   currency: fallback,
+  words,
+  undated,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
+  words?: RangeWords
+  undated?: Undated | null
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -514,12 +558,27 @@ function ForecastViz({
           unit={figure.unit}
           currency={currency}
           good={better(registry, figure.name, change.amount)}
-          against={adminText("collected")}
+          when={`${adminText("collected")} ${words?.last ?? ""}`.trim()}
         />
       ) : null}
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
           {adminText(needs)}
+        </span>
+      ) : null}
+      {undated ? (
+        <span
+          className="truncate text-xs text-muted-foreground"
+          title={undatedText(
+            undated,
+            formatMeasure(undated.mrr, "money", currency, units),
+            adminText
+          )}
+          data-undated
+        >
+          {adminText("Includes")}{" "}
+          {formatMeasure(undated.estimated, "money", currency, units)}{" "}
+          {adminText("estimated from MRR: no confirmed date")}
         </span>
       ) : null}
     </div>
@@ -576,7 +635,12 @@ const Sparkline = React.memo(function Sparkline({
   const [entering, entered] = useEntrance()
   const config: ChartConfig = { [dataKey]: { color: chartColor(0) } }
   return (
-    <ChartContainer config={config} className="aspect-auto h-10 w-full">
+    <ChartContainer
+      config={config}
+      className="pointer-events-none aspect-auto h-10 w-full"
+      aria-hidden
+      data-sparkline
+    >
       <LineChart data={data} margin={{ left: 0, right: 0, top: 2, bottom: 2 }}>
         <YAxis hide domain={[0, "auto"]} />
         {thresholds.map((t) => (
@@ -595,6 +659,7 @@ const Sparkline = React.memo(function Sparkline({
           stroke={chartColor(0)}
           strokeWidth={1.5}
           dot={false}
+          activeDot={false}
           connectNulls
           isAnimationActive={entering}
           onAnimationEnd={entered}
@@ -615,10 +680,12 @@ function Empty({ label }: { label: string }) {
 function StatViz({
   result,
   currency: fallback,
+  words,
   registry,
 }: {
   result: MetricsResult
   currency?: string
+  words?: RangeWords
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -640,7 +707,7 @@ function StatViz({
   }
   // One rendered value per row (rows differ by dims — usually currency).
   const rows = result.rows.slice(0, 3)
-  const against = comparedWith(result)
+  const when = whenOf(registry, primary.name, words)
   return (
     <div className="flex h-full flex-col justify-center gap-1">
       {rows.map((row, i) => {
@@ -680,7 +747,7 @@ function StatViz({
                   unit={primary.unit}
                   currency={currency}
                   good={better(registry, primary.name, change.amount)}
-                  against={against}
+                  when={when}
                 />
               </span>
             ) : null}

@@ -26,9 +26,14 @@ SET cancel_type = sqlc.arg(cancel_type)::text,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown';
 
 -- name: RecoverCancellationReason :exec
-UPDATE billing.subscription_cancellations
-SET cancel_type = sqlc.arg(cancel_type)::text
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND cancel_type = 'unknown';
+-- The decision takes the recovered reason, and the decision date the
+-- subscription now records where its own was unknown.
+UPDATE billing.subscription_cancellations c
+SET cancel_type = sqlc.arg(cancel_type)::text, decided_at = COALESCE(c.decided_at, s.canceled_at),
+    first_seen_at = CASE WHEN COALESCE(c.decided_at, s.canceled_at) IS NULL THEN c.first_seen_at END
+FROM billing.subscriptions s
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
+  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
 
 -- name: RecoverMRRCause :exec
 -- The subscription's MRR row and the movements its end wrote take the
@@ -77,3 +82,26 @@ UPDATE billing.subscriptions
 SET ended_at = sqlc.arg(ended_at)::timestamptz, lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND last_seen_at IS NOT NULL AND status = 'canceled' AND deleted_at IS NULL
   AND last_seen_at <= sqlc.arg(ended_at)::timestamptz AND (canceled_at IS NULL OR canceled_at <= sqlc.arg(ended_at)::timestamptz);
+
+-- name: RaiseSubscriptionLastSeen :execrows
+-- Later evidence that a subscription whose end is undated was live raises
+-- its bound; it dates no end.
+UPDATE billing.subscriptions
+SET last_seen_at = sqlc.arg(seen_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND ended_at IS NULL AND deleted_at IS NULL
+  AND last_seen_at < sqlc.arg(seen_at)::timestamptz;
+
+-- name: RedateCancellation :exec
+-- The open decision of a subscription a later book ended, as the book
+-- records it: decided at decided_at, else undated and known by as_of.
+UPDATE billing.subscription_cancellations
+SET decided_at = sqlc.narg(decided_at)::timestamptz,
+    first_seen_at = CASE WHEN sqlc.narg(decided_at)::timestamptz IS NULL THEN sqlc.arg(as_of)::timestamptz END
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reversed_at IS NULL;
+
+-- name: RedateEndMRR :exec
+-- A later book's end at or before its as_of: the MRR change not yet
+-- recorded is dated at the end, of its cause, for the commit to book.
+UPDATE billing.subscription_mrr
+SET changed_at = sqlc.arg(ended_at)::timestamptz, cause = billing.mrr_cancel_cause(sqlc.arg(cancel_type)::text)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND dirty;

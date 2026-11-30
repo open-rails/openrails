@@ -4,6 +4,7 @@ import { useAdminServices } from "#orck/admin/context"
 // the page's view, renders the viz, and offers edit / delete. A kpi
 // also runs its sparkline; a heading is a section title. Count widgets
 // deep-link to the matching admin list.
+import * as React from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   ArrowUpRight01Icon,
@@ -30,6 +31,13 @@ import {
   PopoverTrigger,
 } from "#orck/admin/components/ui/popover"
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "#orck/admin/components/ui/dialog"
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -39,6 +47,7 @@ import {
 import { ApiError } from "#orck/admin/lib/api/client"
 import { errorText } from "#orck/admin/lib/error-text"
 import {
+  type MetricsPage,
   type MetricsResult,
   type QueryMetricsParams,
   type Widget,
@@ -50,6 +59,8 @@ import {
   churnSplitQuery,
   deepLinkFor,
   filteredCurrency,
+  undatedOf,
+  type Undated,
   formatMeasure,
   otherChurn,
   pspNarrowable,
@@ -57,14 +68,19 @@ import {
 import { ProgramsView } from "./programs"
 import {
   collectedQuery,
+  rangeLabel,
+  rangeWords,
+  resolvedDates,
   sparkQuery,
+  undatedQuery,
   widgetQuery,
   type DashboardView,
+  type RangeWords,
 } from "./range"
 import { tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
-import { WidgetVizView } from "./widget-viz"
+import { usePSPKeys, WidgetVizView } from "./widget-viz"
 
 // PSPChoice is a PSP a widget's picker narrows to.
 export interface PSPChoice {
@@ -80,9 +96,9 @@ interface TileProps {
   psps?: PSPChoice[]
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
-  // currencyKnown: the page's currency is settled. A widget whose measures
-  // take one reads only then, so it reads once, with the currency shown.
-  currencyKnown?: boolean
+  // page is what the dashboard's reads are batched under: the server applies
+  // its currency, so a widget reads once, before the page settles it.
+  page?: MetricsPage
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
   onEdit: () => void
@@ -164,7 +180,7 @@ function QueryTile({
   registry,
   psps = [],
   empty = false,
-  currencyKnown = true,
+  page,
   editable = true,
   onEdit,
   onDelete,
@@ -175,15 +191,18 @@ function QueryTile({
   // A widget whose measures all take psp narrows to one PSP from its tile.
   const narrowable = pspNarrowable(widget.query, registry.dims)
   const [psp, setPSP] = useWidgetPSP(widget.id)
-  const viewed = widgetQuery(widget, view, registry.takesCurrency)
-  // Its query is final once the schema says what it takes and, if it takes a
-  // currency, the page has settled on one.
-  const ready =
-    registry.loaded && (currencyKnown || !registry.takesCurrency(widget.query))
-  const query =
-    narrowable && psp
-      ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
-      : viewed
+  const narrowed = (q: QueryMetricsParams) =>
+    narrowable && psp ? { ...q, filters: { ...q.filters, psp: [psp] } } : q
+  // What it reads: on a page, the page applies the currency; and what it
+  // shows: in the page's currency, once settled.
+  const read = narrowed(
+    page
+      ? widgetQuery(widget, view)
+      : widgetQuery(widget, view, registry.takesCurrency)
+  )
+  const query = narrowed(widgetQuery(widget, view, registry.takesCurrency))
+  // Its query is final once the schema says what it takes.
+  const ready = registry.loaded
   // A measure read from a rollup kept per UTC date says so on its title.
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
@@ -196,25 +215,43 @@ function QueryTile({
     isPending: loading,
     error,
   } = useQuery({
-    ...adminQueries.widgetMetrics(query),
+    ...adminQueries.widgetMetrics(read, page),
     enabled: !empty && ready,
   })
+  // A rate draws each week's; a level and a flow each day's.
+  const rate = widget.query.measures.some(
+    (m) => registry.measure(m)?.unit === "ratio"
+  )
+  const sparkQ = sparkQuery(query, rate)
   const spark = useQuery({
-    ...adminQueries.widgetMetrics(sparkQuery(query)),
+    ...adminQueries.widgetMetrics(sparkQuery(read, rate), page),
     enabled: !empty && ready && widget.viz === "kpi",
   })
+  const words = rangeWords(view.range, view.compare)
+  const [expanded, setExpanded] = React.useState(false)
   // A forecast compares with what renewals brought over the page's range.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
-      collectedQuery(view, filteredCurrency(query))
+      collectedQuery(view, filteredCurrency(read)),
+      page
     ),
     enabled: !empty && ready && forecast,
   })
+  // A forecast names the renewals no one has dated, by the PSP to read.
+  const undatedRead = useQuery({
+    ...adminQueries.widgetMetrics(
+      undatedQuery(view, filteredCurrency(read)),
+      page
+    ),
+    enabled: !empty && ready && forecast,
+  })
+  const keyOf = usePSPKeys(forecast)
+  const undated = forecast ? undatedOf(undatedRead.data, keyOf) : null
   // A churn tile counts the churn of the types it and its twin leave out.
-  const split = churnSplitQuery(widget.viz, query)
+  const split = churnSplitQuery(widget.viz, read)
   const others = useQuery({
-    ...adminQueries.widgetMetrics(split ?? query),
+    ...adminQueries.widgetMetrics(split ?? read, page),
     enabled: !empty && ready && split !== null,
   })
   const churn = otherChurn(split ? others.data : undefined).map((c) => {
@@ -263,6 +300,7 @@ function QueryTile({
                 widget={widget}
                 data={data}
                 collected={forecast ? collected.data : undefined}
+                undated={undated}
                 registry={registry}
                 currency={filteredCurrency(query)}
                 extra={churn}
@@ -313,13 +351,96 @@ function QueryTile({
               data={data ?? null}
               spark={spark.data}
               collected={forecast ? collected.data : undefined}
+              words={words}
+              undated={undated}
               registry={registry}
               query={query}
+              onExpand={
+                widget.viz === "kpi" && data
+                  ? () => setExpanded(true)
+                  : undefined
+              }
             />
           )}
         </div>
       </CardContent>
+      {expanded && data ? (
+        <ExpandedTile
+          widget={widget}
+          data={data}
+          spark={spark.data}
+          sparkQuery={sparkQ}
+          query={query}
+          words={words}
+          registry={registry}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
     </Card>
+  )
+}
+
+// ExpandedTile is a tile opened large: its figure and change, then its
+// measure each day (each week for a rate) over the range with axes, and a
+// tooltip giving each point's date and value. A flow draws bars, a level
+// or a rate a line.
+function ExpandedTile({
+  widget,
+  data,
+  spark,
+  sparkQuery: sq,
+  query,
+  words,
+  registry,
+  onClose,
+}: {
+  widget: Widget
+  data: MetricsResult
+  spark?: MetricsResult
+  sparkQuery: QueryMetricsParams
+  query: QueryMetricsParams
+  words: RangeWords
+  registry: Registry
+  onClose: () => void
+}) {
+  const { text: adminText } = useAdminUI()
+  const measure = registry.measure(widget.query.measures[0] ?? "")
+  const flow = measure?.class === "additive" || measure?.class === "distinct"
+  const dates = resolvedDates(data)
+  const per = sq.grain === "day" ? "each day" : `each ${sq.grain}`
+  return (
+    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
+      <DialogContent className="sm:max-w-3xl" data-expanded-widget={widget.id}>
+        <DialogHeader>
+          <DialogTitle>{widget.title}</DialogTitle>
+          <DialogDescription>
+            {dates ? `${rangeLabel(dates)}, ` : ""}
+            {adminText(per)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="h-20">
+          <WidgetVizView
+            viz="kpi"
+            result={data}
+            query={query}
+            words={words}
+            registry={registry}
+          />
+        </div>
+        <div className="h-72" data-expanded-chart>
+          {spark ? (
+            <WidgetVizView
+              viz={flow ? "bar" : "line"}
+              result={spark}
+              query={sq}
+              registry={registry}
+            />
+          ) : (
+            <Skeleton className="h-full w-full" />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -329,6 +450,7 @@ function InfoButton({
   widget,
   data,
   collected,
+  undated,
   registry,
   currency,
   extra = [],
@@ -337,6 +459,7 @@ function InfoButton({
   widget: Widget
   data?: MetricsResult
   collected?: MetricsResult
+  undated?: Undated | null
   registry: Registry
   currency?: string
   // extra are figures the tile reads beside its query (a churn tile's other
@@ -345,7 +468,15 @@ function InfoButton({
   asOf: string | null
 }) {
   const { text: adminText } = useAdminUI()
-  const info = tileInfo(widget, data, registry, adminText, currency, collected)
+  const info = tileInfo(
+    widget,
+    data,
+    registry,
+    adminText,
+    currency,
+    collected,
+    undated
+  )
   const figures = [...info.figures, ...extra]
   return (
     <Popover>
@@ -469,8 +600,11 @@ function TileBody({
   data,
   spark,
   collected,
+  words,
+  undated,
   registry,
   query,
+  onExpand,
 }: {
   loading: boolean
   error: unknown
@@ -478,9 +612,14 @@ function TileBody({
   data: MetricsResult | null
   spark?: MetricsResult
   collected?: MetricsResult
+  words: RangeWords
+  undated?: Undated | null
   registry: Registry
   query: QueryMetricsParams
+  // onExpand opens the tile large; a tile without it draws in place.
+  onExpand?: () => void
 }) {
+  const { text: adminText } = useAdminUI()
   if (loading) {
     return (
       <div className="flex h-full flex-col justify-center gap-2">
@@ -505,15 +644,31 @@ function TileBody({
   }
   if (!data) return null
   const asOf = staleAsOf(data)
-  const view = (
+  const drawn = (
     <WidgetVizView
       viz={widget.viz}
       result={data}
       query={query}
       spark={spark}
       collected={collected}
+      words={words}
+      undated={undated}
       registry={registry}
     />
+  )
+  // A kpi opens large on a click, Enter or Space.
+  const view = onExpand ? (
+    <button
+      type="button"
+      onClick={onExpand}
+      className="block h-full w-full cursor-zoom-in rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      aria-label={`${adminText("Open")} ${widget.title} ${adminText("by day")}`}
+      data-expand
+    >
+      {drawn}
+    </button>
+  ) : (
+    drawn
   )
   if (!asOf) return view
   // A figure past its PSPs' known-through is their last known value.

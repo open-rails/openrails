@@ -23,8 +23,10 @@ type Agreement struct {
 	Card            *CardDetails     `json:"card"`
 	// Subscription is a recurring agreement's terms; null for unscheduled.
 	Subscription *AgreementSubscription `json:"subscription"`
-	AcceptedAt   time.Time              `json:"accepted_at"`
-	EndedAt      *time.Time             `json:"ended_at"`
+	// AcceptedAt is when the customer gave it; null when no source recorded
+	// it (an imported agreement).
+	AcceptedAt *time.Time `json:"accepted_at"`
+	EndedAt    *time.Time `json:"ended_at"`
 }
 
 // AgreementSubscription is what a recurring agreement charges: the

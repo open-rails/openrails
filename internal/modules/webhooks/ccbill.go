@@ -1683,7 +1683,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		if err := s.recordNotices(ctx, d, ccbillNotice{data: billing.NotificationData{Rail: billing.RailCCBill, RailSubscriptionID: railSubID, TransactionID: transactionID, FailureCode: data.FailureCode, FailureReason: data.FailureReason}}.build(sub, lifecycle.NoticePaymentFailed)); err != nil {
 			return err
 		}
-		return s.recordCCBillAttempt(ctx, d, sub, period, transactionID, false, decline.Evidence{Code: strings.TrimSpace(data.FailureCode), Text: strings.TrimSpace(data.FailureReason)})
+		return s.recordCCBillDecline(ctx, d, sub, period, transactionID, *at, decline.Evidence{Code: strings.TrimSpace(data.FailureCode), Text: strings.TrimSpace(data.FailureReason)})
 	})
 	if err != nil {
 		return err
@@ -1705,9 +1705,10 @@ func ccbillDeclinedPeriod(sub *models.Subscription, renewalAt *time.Time) time.T
 	return paidThrough
 }
 
-// recordCCBillAttempt records CCBill's own rebill (approved or declined) as its
-// cycle's attempt: the cycle's rebill, then CCBill's retries.
-func (s *CCBillWebhookService) recordCCBillAttempt(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, transactionID string, approved bool, answer decline.Evidence) error {
+// recordCCBillDecline records CCBill's declined rebill as its cycle's
+// attempt, when CCBill dated it. CCBill's RenewalFailure states no amount or
+// currency: the attempt's stay unknown, and its cycle bills the price.
+func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, transactionID string, at time.Time, answer decline.Evidence) error {
 	if sub.Price == nil {
 		price, err := catalog.NewPriceService(d).GetByID(ctx, sub.PriceID)
 		if err != nil {
@@ -1715,11 +1716,15 @@ func (s *CCBillWebhookService) recordCCBillAttempt(ctx context.Context, d *db.DB
 		}
 		sub.Price = price
 	}
+	amount, err := subscriptions.SeatAmount(sub.Price.Amount, sub.Quantity)
+	if err != nil {
+		return err
+	}
 	return attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
 		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
-		Approved: approved, Answer: answer, TransactionID: strings.TrimSpace(transactionID), Amount: sub.Price.Amount, Currency: sub.Price.Currency,
-		At: s.now(), SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID, Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity},
+		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
+		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: due, Quantity: sub.Quantity, Terms: &attempts.CycleTerms{Amount: &amount, Currency: sub.Price.Currency}},
 	})
 }
 

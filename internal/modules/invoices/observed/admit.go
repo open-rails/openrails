@@ -83,6 +83,9 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		due = b.PeriodStart
 	}
 	params.DueAt = &due
+	if b.Kind == KindUnknown {
+		params.SubscriptionBillKind = nil
+	}
 	if b.Kind == "purchase" {
 		params.Origin = "merchant"
 		params.SubscriptionBillKind = nil

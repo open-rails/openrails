@@ -13,10 +13,12 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// MaxBatch caps the queries one batch asks.
-const MaxBatch = 64
+// MaxBatch caps the queries one batch asks: a full board (80 widgets, a
+// tile with its sparkline and companions) fits in one.
+const MaxBatch = 256
 
-// batchParallel is how many of a batch's queries run at once, in order.
+// batchParallel is how many workers run a batch's queries, in order: a
+// batch holds at most this many of the pool's connections.
 const batchParallel = 4
 
 // BatchAnswer is one query's answer, by its id: its result or why it has
@@ -33,6 +35,8 @@ type BatchAnswer struct {
 // activity in its range, the most cash first, the one applied, and the
 // PSPs' known-through at the read.
 type Page struct {
+	Range      RangeOut
+	Timezone   string
 	Currencies []string
 	Currency   string
 	Freshness  []billing.PSPKnownThrough
@@ -93,36 +97,45 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		byKey[string(key)] = j
 		jobs = append(jobs, j)
 	}
+	// A few workers take the jobs in order, each answering its own as soon
+	// as it is computed: a slow query holds one worker, never the others'
+	// answers.
+	queue := make(chan *job)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, batchParallel)
-	for _, j := range jobs {
-		slots <- struct{}{}
+	for range min(batchParallel, len(jobs)) {
 		wg.Add(1)
 		go func() {
-			defer func() { <-slots; wg.Done() }()
-			res, err := s.Execute(ctx, j.plan)
-			mu.Lock()
-			defer mu.Unlock()
-			for i, id := range j.ids {
-				a := BatchAnswer{ID: id, Currency: j.applied, Err: err}
-				if err == nil {
-					a.Result = res
-					if i > 0 {
-						a.Result = clone(res)
+			defer wg.Done()
+			for j := range queue {
+				res, err := s.Execute(ctx, j.plan)
+				mu.Lock()
+				for i, id := range j.ids {
+					a := BatchAnswer{ID: id, Currency: j.applied, Err: err}
+					if err == nil {
+						a.Result = res
+						if i > 0 {
+							a.Result = clone(res)
+						}
 					}
+					answer(a)
 				}
-				answer(a)
+				mu.Unlock()
 			}
 		}()
 	}
+	for _, j := range jobs {
+		queue <- j
+	}
+	close(queue)
 	wg.Wait()
 	return nil
 }
 
-// page settles a page's currency: the one asked, else the range's with the
-// most cash (major units); currencies with activity there come first by
-// cash, then those customers hold in the merchant's own units.
+// page settles a page: its range as resolved, and its currency, the one
+// asked, else the range's with the most cash (major units); currencies with
+// activity there come first by cash, then those customers hold in the
+// merchant's own units.
 func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error) (Page, error) {
 	measures := []string{"cash", "usage_charged", "credits_sold", "mrr"}
 	activity := billing.QueryMetricsParams{Measures: measures, By: []string{"currency"}, Range: &page.Range}
@@ -156,7 +169,7 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		rows = append(rows, row{code, amount})
 	}
 	slices.SortStableFunc(rows, func(a, b row) int { return b.cash.Cmp(a.cash) })
-	out := Page{Freshness: res.Freshness}
+	out := Page{Range: res.Range, Timezone: res.Timezone, Freshness: res.Freshness}
 	for _, r := range rows {
 		out.Currencies = append(out.Currencies, r.currency)
 	}
