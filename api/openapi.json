@@ -18853,6 +18853,41 @@
           "updated_by"
         ]
       },
+      "DashboardChart": {
+        "type": "object",
+        "properties": {
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filters": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "measures",
+          "filters",
+          "label"
+        ]
+      },
       "DashboardGrid": {
         "type": "object",
         "properties": {
@@ -18918,6 +18953,16 @@
           "query": {
             "$ref": "#/components/schemas/QueryMetricsParams"
           },
+          "chart": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DashboardChart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "grid": {
             "$ref": "#/components/schemas/DashboardGrid"
           },
@@ -18930,6 +18975,7 @@
           "title",
           "viz",
           "query",
+          "chart",
           "grid",
           "fixed_range"
         ]

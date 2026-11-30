@@ -1,6 +1,9 @@
 package dashboard
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
@@ -54,8 +57,8 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			kpi("kpi-members", "Members", "members", nil),
 			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
 			kpi("kpi-reactivated-customers", "Reactivated customers", "subscriber_movements", map[string][]string{"movement": {"reactivation"}}),
-			kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}),
-			kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
+			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
+			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
 			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
 			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
@@ -242,6 +245,25 @@ func CustomersGained() Widget {
 func Members() Widget {
 	return Widget{ID: "members-by-state", Title: "Members by state", Viz: Breakdown, FixedRange: true, Grid: Grid{W: 2 * tileW},
 		Query: metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}}
+}
+
+// VoluntaryCancels is what the voluntary churn tile draws each day: the
+// customers' and the merchant's cancel decisions on the day they were made,
+// not when access ends; a cancel a resume took back, or one no source dated,
+// on none.
+var VoluntaryCancels = billing.DashboardChart{Measures: []string{"cancellations"},
+	Filters: map[string][]string{"cancel_type": {"user", "merchant"}, "reversed": {"false"}}, Label: "Cancellations each day"}
+
+// FailedPaymentEnds is what the involuntary churn tile draws each day: the
+// customers whose MRR went to none for a failed payment, on that day.
+var FailedPaymentEnds = billing.DashboardChart{Measures: []string{"subscribers_lost"},
+	Filters: map[string][]string{"churn_type": {"involuntary"}}, Label: "Ended for failed payment each day"}
+
+// charted is w drawing chart by day in place of its figure.
+func charted(w Widget, chart billing.DashboardChart) Widget {
+	chart.Measures, chart.Filters = slices.Clone(chart.Measures), maps.Clone(chart.Filters)
+	w.Chart = &chart
+	return w
 }
 
 // kpi is a tile following the page's range, compared with the period

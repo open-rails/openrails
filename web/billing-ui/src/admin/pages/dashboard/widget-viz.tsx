@@ -99,6 +99,7 @@ export function WidgetVizView({
   collected,
   words,
   undated,
+  label,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -110,6 +111,8 @@ export function WidgetVizView({
   words?: RangeWords
   // undated is a forecast's renewals no one has dated.
   undated?: Undated | null
+  // label names a one-series chart's values in its tooltip.
+  label?: string
   // collected is a forecast's comparison: what the same renewals brought
   // over the page's range.
   collected?: MetricsResult
@@ -126,6 +129,7 @@ export function WidgetVizView({
         collected={collected}
         words={words}
         undated={undated}
+        label={label}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -140,6 +144,7 @@ function WidgetVizBody({
   collected,
   words,
   undated,
+  label,
   registry,
 }: {
   viz: VizType
@@ -149,6 +154,7 @@ function WidgetVizBody({
   collected?: MetricsResult
   words?: RangeWords
   undated?: Undated | null
+  label?: string
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -193,6 +199,7 @@ function WidgetVizBody({
           viz={viz}
           result={result}
           currency={currency}
+          label={label}
           registry={registry}
         />
       )
@@ -307,7 +314,7 @@ function Change({
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
-  const text = changeLine(change, when, unit, currency, units)
+  const text = changeLine(change, unit, currency, units)
   return (
     <span
       className={cn(
@@ -318,7 +325,7 @@ function Change({
             ? "text-settled"
             : "text-failed"
       )}
-      title={text}
+      title={`${text} ${when}`}
       data-change
     >
       {shown && (
@@ -828,20 +835,25 @@ function TimeSeriesViz({
   viz,
   result,
   currency,
+  label,
   registry,
 }: {
   viz: "line" | "area" | "bar"
   result: MetricsResult
   currency?: string
+  // label names a one-series chart's values.
+  label?: string
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
 
   const drawn = useDrawn(result)
-  const { data, series } = React.useMemo(
-    () => pivotTimeSeries(drawn, currency),
-    [drawn, currency]
-  )
+  const { data, series } = React.useMemo(() => {
+    const pivoted = pivotTimeSeries(drawn, currency)
+    return label && pivoted.series.length === 1
+      ? { ...pivoted, series: [{ ...pivoted.series[0], label }] }
+      : pivoted
+  }, [drawn, currency, label])
   const groups = React.useMemo(() => groupSeries(series), [series])
   if (data.length === 0 || series.length === 0)
     return <Empty label={adminText("no data in range")} />

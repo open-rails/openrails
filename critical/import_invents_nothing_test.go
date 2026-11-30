@@ -269,6 +269,6 @@ func TestImportInventsNothing(t *testing.T) {
 		require.Nil(t, mrrRiskOf(t, c.a.alpha, sub.ID), "no renewal is dated before which the card expires")
 		states := split(t, metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"},
 			Range: &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.a.clock.Now().Format(time.RFC3339)}}), "member_state", "members")
-		require.Equal(t, map[string]int64{"unconfirmed": 1}, states, "unconfirmed, not at risk")
+		require.Equal(t, map[string]int64{"unknown": 1}, states, "unconfirmed, not at risk")
 	})
 }

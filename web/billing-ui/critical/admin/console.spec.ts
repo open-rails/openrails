@@ -216,6 +216,16 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // follow what the merchant sells, and a PSP reads as its key in the cash
   // donut and the attempts table.
   await page.setViewportSize({ width: 1440, height: 900 })
+  // Viewing the overview saves nothing: a board nobody changed keeps
+  // following the defaults.
+  const saves: string[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      request.url().includes("/v1/merchant/dashboard")
+    )
+      saves.push(request.url())
+  })
   await open(page, "/")
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
@@ -260,15 +270,19 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A change reads as one line: how far and from what, when; never a bare
-  // amount beside a percentage. A level compares with a range ago, a flow
-  // with the window before.
+  // A change reads as one line, signed, from what: a count's percentage,
+  // money's amount, never both; the page's comparison says when, and the
+  // line's title names it (a level a range ago, a flow the window before).
   const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
-  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).toContainText(
+    /^([+−]\$[\d,.]+|No change) from \$[\d,.]+$/
+  )
+  await expect(mrrChange).toHaveAttribute("title", /30 days ago$/)
   await expect(mrrChange).not.toContainText("vs ")
   const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
-  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
-  await expect(joined).not.toContainText(/^[+−]\d/)
+  await expect(joined).toContainText(/^([+−][\d,.]+%?|No change) from [\d,]+$/)
+  await expect(joined).toHaveAttribute("title", /in the previous 30 days$/)
+  await expect(joined).not.toContainText(" · ")
   // The sparkline is a shape: nothing follows the pointer over it.
   const newTile = page.locator('[data-widget="kpi-new-customers"]')
   const line = (await newTile.locator("[data-sparkline]").boundingBox())!
@@ -281,8 +295,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
   await expect(expanded).toBeVisible()
   await expect(expanded.getByRole("heading")).toHaveText("New customers")
-  await expect(expanded.locator("[data-change]")).toContainText(
-    "in the previous 30 days"
+  await expect(expanded.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
   )
   const chart = expanded.locator("[data-expanded-chart]")
   await expect(
@@ -306,6 +321,18 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     )
   ).toHaveCount(1)
   await page.keyboard.press("Escape")
+  // A churn tile reads its rate and draws what it is made of each day: the
+  // cancel decisions, the ends for a failed payment.
+  for (const [tile, label] of [
+    ["kpi-voluntary-churn", "Cancellations each day"],
+    ["kpi-involuntary-churn", "Ended for failed payment each day"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
+    const opened = page.locator(`[data-expanded-widget="${tile}"]`)
+    await expect(opened.locator("[data-expanded-label]")).toContainText(label)
+    await page.keyboard.press("Escape")
+    await expect(opened).toHaveCount(0)
+  }
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()
@@ -370,6 +397,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
       )
       .toBe(true)
   }
+
+  await page.waitForTimeout(1_200)
+  expect(saves).toEqual([])
 
   // Lists lead with who and what: the customer's contact and the plan, on
   // the customer's page what each subscription and payment bought.

@@ -48,7 +48,7 @@ The server listens on loopback (`127.0.0.1`) unless `host` names another address
 | password | `openrails` |
 | role | `root:owner`; the first sign-in enrolls an authenticator app |
 
-Vault is a development server in memory, root token `openrails-dev-root`, with KV v2 at `kv` (the server's `vault.kv_mount`) and Transit at `transit`. It forgets everything when its container restarts; `task dev:services` mounts both again and re-creates nothing else. `docker compose down -v` discards every local service's data.
+Vault is a development server in memory, root token `openrails-dev-root`, with KV v2 at `kv` (the server's `vault.kv_mount`) and Transit at `transit`. Its container mounts both each time it starts, so a restart keeps the mounts but loses everything stored in them. `docker compose down -v` discards every local service's data.
 
 Root holds that operator, so the server logs no setup link ([the first operator](#first-run)). That operator's password is published, so the server refuses to start listening beyond loopback while the account exists, wherever the database came from. The Compose `openrails` service (`docker compose --profile openrails up -d`, followed by `docker compose logs -f openrails`) listens on `0.0.0.0` in its container and so refuses a database `task dev` seeded: start it on a fresh one (`docker compose --profile openrails down -v` removes everything, volumes included).
 
