@@ -35,17 +35,22 @@ func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated", revocationKeysAndLapsedReinstatement)
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
-	t.Run("OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
-		for _, state := range []string{"revoked", "spent"} {
+	t.Run("OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts", func(t *testing.T) {
+		for _, state := range []string{"revoked", "spent", "spent-then-revoked"} {
 			t.Run(state, func(t *testing.T) {
 				s := newCreditShop(t)
 				a, w := s.a, s.a.world
 				payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-				if state == "revoked" {
+				switch state {
+				case "spent":
+					s.spend(t, 55_000_000, "all-of-it")
+				case "spent-then-revoked":
+					// 22 credits are left to revoke: less than either refund's share.
+					s.spend(t, 33_000_000, "most-of-it")
+				}
+				if state != "spent" {
 					_, err := a.alpha.RevokeCreditGrant(t.Context(), "revoke", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
 					require.NoError(t, err)
-				} else {
-					s.spend(t, 55_000_000, "all-of-it")
 				}
 				database, err := producerDB(w.pool, w.schema)
 				require.NoError(t, err)
@@ -64,19 +69,39 @@ func TestCreditBooksEdges(t *testing.T) {
 					}
 					t.Run(name, func(t *testing.T) {
 						err := purchasedcredits.New(database, w.clock).ValidateRefund(ctx, payment.UUID(), amount)
+						if state == "revoked" {
+							require.NoError(t, err)
+							refund, err := a.alphaRemote.RefundPayment(t.Context(), name, payment, params)
+							require.NoError(t, err)
+							require.Equal(t, billing.PaymentSucceeded, refund.Status)
+							return
+						}
 						require.ErrorIs(t, err, billing.ErrConflict)
 						_, err = a.alphaRemote.RefundPayment(t.Context(), name, payment, params)
 						var refusal *billing.StatusError
 						require.ErrorAs(t, err, &refusal)
 						require.Equal(t, http.StatusConflict, refusal.Status)
 						require.Equal(t, billing.CodeResourceConflict, refusal.Code)
-						message := "refund requires unused purchased credit"
-						if state == "revoked" {
-							message = "credit grant is no longer refundable"
-						}
-						require.Equal(t, message, refusal.Message)
+						require.Equal(t, "refund requires unused purchased credit", refusal.Message)
 						require.ErrorIs(t, err, billing.ErrConflict)
 					})
+				}
+				if state == "revoked" {
+					require.Equal(t, []int64{25_000_000, 25_000_000}, lotLegs(t, w, lot, "refund_recognized"))
+					var funded int64
+					require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(t.amount), 0) FROM "+booksTable(w, "ledger_transfers")+" t JOIN "+
+						booksTable(w, "ledger_accounts")+" d ON d.merchant_id=t.merchant_id AND d.id=t.debit_account_id JOIN "+booksTable(w, "ledger_accounts")+
+						" c ON c.merchant_id=t.merchant_id AND c.id=t.credit_account_id WHERE t.merchant_id=$1 AND t.credit_grant_id=$2"+
+						" AND t.book='units' AND t.transfer_type='credit_refund_funding' AND t.source='revoked_credit'"+
+						" AND d.account_type='units_revoked' AND c.account_type='units_refunded'", a.alpha.MerchantID().UUID(), lot.UUID()).Scan(&funded))
+					require.EqualValues(t, 55_000_000, funded)
+					var withdrawn int
+					require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "ledger_transfers")+
+						" WHERE merchant_id=$1 AND credit_grant_id=$2 AND book='units' AND transfer_type='credit_refund'", a.alpha.MerchantID().UUID(), lot.UUID()).Scan(&withdrawn))
+					require.Zero(t, withdrawn)
+					balance(t, a.alpha, s.customer, 0, 0, 0)
+					booksAudited(t, w)
+					return
 				}
 				read, err := a.alpha.GetPayment(t.Context(), payment)
 				require.NoError(t, err)

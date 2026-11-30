@@ -173,8 +173,11 @@ func (s *Service) supersedePending(ctx context.Context, q *gen.Queries, lot gen.
 // refundUnits is what a refund of cash withdraws from the lot, under the
 // customer's lock: its share of the lot's face, cumulative with the refunds
 // before it (pending, the pending refunds' cash ahead of it), rounded down.
-// A revoked or lapsed lot is not refundable, and the units must be on the lot
-// and not owed to pending usage.
+// A lapsed lot is not refundable. A live lot's units must be on the lot and
+// not owed to pending usage. A revoked lot's units are already off the
+// balance, in units_revoked: its refund withdraws none, and they must cover
+// its share and the pending refunds' ahead of it, which settlement takes
+// from there.
 func (s *Service) refundUnits(ctx context.Context, q *gen.Queries, mid uuid.UUID, grant gen.BillingCreditGrant, pending, cash int64) (int64, error) {
 	balance, unposted, err := s.lockBalance(ctx, q, mid, grant.CustomerID, grant.Unit)
 	if err != nil {
@@ -202,8 +205,19 @@ func (s *Service) refundUnits(ctx context.Context, q *gen.Queries, mid uuid.UUID
 	if err != nil {
 		return 0, err
 	}
-	if lot.RevokedAt != nil || (lot.ExpiresAt != nil && !lot.ExpiresAt.After(s.now())) {
+	if lot.ExpiresAt != nil && !lot.ExpiresAt.After(s.now()) {
 		return 0, apperr.Conflictf("credit grant is no longer refundable")
+	}
+	if lot.RevokedAt != nil {
+		retired, err := q.GetPurchasedCreditRetiredBalance(ctx, gen.GetPurchasedCreditRetiredBalanceParams{MerchantID: mid, CreditGrantID: lot.ID})
+		if err != nil {
+			return 0, err
+		}
+		share := proportional(lot.Units, net.Cash+before+requested, paid, false) - proportional(lot.Units, net.Cash, paid, false)
+		if share > retired.Revoked {
+			return 0, apperr.Conflictf("refund requires unused purchased credit")
+		}
+		return 0, nil
 	}
 	units := proportional(lot.Units, net.Cash+before+requested, paid, false) - proportional(lot.Units, net.Cash+before, paid, false)
 	if units > credits.Remaining(lot) || units > balance-unposted {

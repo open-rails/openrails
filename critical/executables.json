@@ -2513,13 +2513,16 @@
       "TestCreditBooksEdges/OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding"
     ],
     "OR-J40-S42": [
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked/partial",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked/full",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/revoked",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent/partial",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent/full",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing/spent",
-      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing"
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/revoked/partial",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/revoked/full",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/revoked",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent/partial",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent/full",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked/partial",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked/full",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts"
     ],
     "OR-J40-S60": [
       "TestStripePayouts/OR-J40-S60/a-payout-and-its-reserve-lines-are-read-exactly-and-only-read"
