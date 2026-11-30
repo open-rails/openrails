@@ -258,26 +258,33 @@ func RecoverCCBillUnknowns(ctx context.Context, database *db.DB, merchantID uuid
 		return nil, err
 	}
 	clients := map[uuid.UUID]*ccbill.DataLinkClient{}
+	unarmed := map[uuid.UUID]bool{}
 	waiting := map[uuid.UUID]bool{}
 	var psps []uuid.UUID
 	var errs error
 	for _, r := range rows {
-		if r.PriceID == nil || !r.StartKnown {
-			if !waiting[r.PspID] {
-				psps = append(psps, r.PspID)
+		client, ok := clients[r.PspID]
+		if !ok && !unarmed[r.PspID] {
+			client, err = reader(ctx, r.PspID)
+			switch {
+			case errors.Is(err, ErrCCBillUnarmed):
+				unarmed[r.PspID] = true // its findings say what stays unknown
+			case err != nil:
+				errs = errors.Join(errs, err)
+				continue
+			default:
+				clients[r.PspID] = client
 			}
+		}
+		if unarmed[r.PspID] {
+			continue
+		}
+		if (r.PriceID == nil || !r.StartKnown) && !waiting[r.PspID] {
 			waiting[r.PspID] = true
+			psps = append(psps, r.PspID)
 		}
 		if r.StartKnown && r.EndKnown && !(r.Status == string(models.StatusCanceled) && models.DerefStr(r.CancelType) == string(models.CancelTypeUnknown)) {
 			continue // only the price is unknown: no status read states it
-		}
-		client, ok := clients[r.PspID]
-		if !ok {
-			if client, err = reader(ctx, r.PspID); err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
-			clients[r.PspID] = client
 		}
 		status, err := client.ViewSubscriptionStatus(ctx, *r.RailSubscriptionID)
 		if errors.Is(err, ccbill.ErrStatusUnanswered) {

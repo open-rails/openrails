@@ -92,13 +92,21 @@ func CCBillHistoryStep(ctx context.Context, database *db.DB, merchantID, psp uui
 	}
 }
 
-// CCBillDataLink arms the PSP's DataLink client; an error when it does not
-// arm, for a retry.
+// ErrCCBillUnarmed is a CCBill PSP declared without DataLink credentials:
+// nothing of it can be read, so nothing waits on a retry.
+var ErrCCBillUnarmed = errors.New("ccbill psp has no datalink credentials")
+
+// CCBillDataLink arms the PSP's DataLink client: ErrCCBillUnarmed when it
+// has no credentials, another error when its configuration could not be
+// read, for a retry.
 func (b MerchantFetcherBuilder) CCBillDataLink(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*ccbill.DataLinkClient, error) {
 	armed, provider, arming := b.ArmPSP(ctx, mid, psp)
 	prober, ok := armed.Probers[ProviderCCBill].(*CCBillSubscriptionProber)
-	if provider != ProviderCCBill || arming != PSPArmed || !ok || prober.Client == nil {
-		return nil, fmt.Errorf("psp %s: no armed CCBill DataLink", psp)
+	switch {
+	case provider == ProviderCCBill && arming == PSPArmed && ok && prober.Client != nil:
+		return prober.Client, nil
+	case arming == PSPUnarmed:
+		return nil, fmt.Errorf("psp %s: %w", psp, ErrCCBillUnarmed)
 	}
-	return prober.Client, nil
+	return nil, fmt.Errorf("psp %s: ccbill datalink unavailable", psp)
 }

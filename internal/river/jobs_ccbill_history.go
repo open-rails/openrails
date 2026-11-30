@@ -2,6 +2,7 @@ package riverjobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,6 +49,9 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[CCBillHis
 	var wait time.Duration
 	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "ccbill history", func(ctx context.Context) error {
 		dl, err := w.Pulls.CCBillDataLink(ctx, billing.MerchantID(mid), psp)
+		if errors.Is(err, reconcile.ErrCCBillUnarmed) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
