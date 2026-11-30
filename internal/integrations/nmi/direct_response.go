@@ -77,6 +77,7 @@ func partialBalance(raw string) bool {
 
 func saleResponse(output url.Values, raw string) *SaleResponse {
 	return &SaleResponse{
+		ResponseCode:    output.Get("response_code"),
 		TransactionID:   output.Get("transactionid"),
 		CustomerVaultID: strings.TrimSpace(output.Get("customer_vault_id")),
 		Authcode:        output.Get("authcode"),

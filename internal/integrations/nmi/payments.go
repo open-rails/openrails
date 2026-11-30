@@ -34,6 +34,7 @@ type SaleParams struct {
 }
 
 type SaleResponse struct {
+	ResponseCode  string
 	TransactionID string
 	// CustomerVaultID is the vault a SaveCard sale created.
 	CustomerVaultID string

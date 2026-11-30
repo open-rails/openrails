@@ -47,16 +47,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   non-200 responses stay ambiguous. Checkout and engine renewals recognize
   `response=3` refusal codes 300, 410, 411, 440, 441, 460 and 461 through
   `nmi.ErrSaleRefused`; engine renewals take the normal decline/dunning path.
-  A charge settles only from the exact
-  receipt under its invoice id, which every attempt for one period shares; an
-  empty search proves nothing. Checkout sales release after 24 hours with an empty
-  order search, or earlier on operator attestation, raising a high finding for
-  reconciliation if money later appears. Engine renewals accept operator resolution
-  from an exact receipt, a definitive decline, or an attested empty order; they
-  never release automatically. An empty-order release admits the next attempt
-  under the same obligation order, read before submission to catch late money.
-  An unresolved NMI submission is never resent
-  (`Store.ArmLostSubmissionResend` refuses any rail but Stripe).
+  An approved Direct Post answer (response code 100 and a transaction id) is booked from NMI's record when the read confirms the checkout sale, granting access and completing the intent. When NMI's records cannot be read or do not show the sale yet, the answer itself books the sale and grants access, with a later record check; a disagreement raises `life.sale.answer_contradicted` while payment and access stand. Other charges settle from the exact receipt under their invoice id, which every attempt for one period shares; an empty search proves nothing. Checkout sales release one hour after submission once the order search reads empty, or earlier on operator attestation, raising a high finding for reconciliation if money later appears. Engine renewals accept operator resolution from an exact receipt, a definitive decline, or an attested empty order; they never release automatically. An empty-order release admits the next attempt under the same obligation order, read before submission to catch late money. An unresolved NMI submission is never resent (`Store.ArmLostSubmissionResend` refuses any rail but Stripe).
   NMI's rate limit (Payment API `response=3`, code 301, or HTTP 429 anywhere) processed nothing: a write so answered is `nmi.ErrNotDispatched` with `nmi.ErrRateLimited`, never a decline or an attempt, and a read is sent again after the backoff, at most three times.
 - **NMI pacing.** NMI publishes no limits and an immediate retry lengthens its wait, so every request is paced per account (merchant, gateway and `account_id`), whichever client sends it, custodian proxies included: at most 4 in flight per process, reads at most 2 of them, and sends spaced on one schedule per account, at most 5 a second, reads at most 3. A write reserves the next send instant, waiting at most 10 seconds; a read takes the schedule only when it is idle, waiting at most 30, so reads yield to writes. A rate-limit answer shuts the account's schedule for its `Retry-After` (at most 10 minutes) or a jittered backoff from 2 seconds doubling to 2 minutes. With `Deps.Redis` the schedule is shared by every instance (`nmi.SharePacing`); the in-flight caps are each process's.
 - **Stripe** requests carry an `Idempotency-Key` rooted in the operation id
