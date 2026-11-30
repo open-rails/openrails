@@ -164,11 +164,3 @@ SELECT
 FROM billing.destructive_run_before_images
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND destructive_run_id = sqlc.arg(run_id)::uuid;
-
--- name: ResetReconciliationStateUnproven :execrows
--- After a rollback the book is incomplete: a stale fully_reconciled = true would
--- license mass retraction against it.
-UPDATE billing.reconciliation_state
-SET fully_reconciled = false, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND fully_reconciled = true;

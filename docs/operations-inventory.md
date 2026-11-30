@@ -181,7 +181,7 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
 | [delinquency.sql](../internal/db/queries/delinquency.sql) | 4 | `customer_delinquency` |
 | [destructive_actions.sql](../internal/db/queries/destructive_actions.sql) | 7 | `destructive_actions`, `destructive_holds`, `host_outbox`, `reconciliation_findings` |
-| [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 8 | `destructive_run_before_images`, `product_access`, `provider_intents`, `reconciliation_state`, `subscriptions` |
+| [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 11 | `disputes`, `fraud_reports`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 2 | `eventlog_events`, `eventlog_streams` |
 | [event_store.sql](../internal/db/queries/event_store.sql) | 10 | `catalog_field_owners`, `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `customer_limit_overrides`, `event_store`, `limit_adjustments`, `limit_windows` |
@@ -238,7 +238,7 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 1 | `credit_reversal_shares` |
 | [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 11 | `maintenance_runs`, `invoice_attempts`, `payments`, `product_access`, `subscriptions` |
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 4 | `rebill_cycles` |
-| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 26 | `nmi_bulk_checkpoints`, `payment_methods`, `reconciliation_findings`, `reconciliation_state`, `subscription_verifications`, `subscriptions` |
+| [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 25 | `nmi_bulk_checkpoints`, `payment_methods`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [retention.sql](../internal/db/queries/retention.sql) | 15 | `customer_messages`, `host_outbox`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `invoice_attempts`, `parked_provider_subscriptions`, `periodic_leases`, `provider_intents`, `reconciliation_findings`, `subscription_billing_changes`, `subscription_status_transitions`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 3 | `reconciliation_findings`, `revenue_schedules` |
@@ -274,7 +274,7 @@ The migrations declare these 125 billing tables; usage events live in the event 
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`, `provider_bills`
 - `provider_catalog_objects`, `provider_charge_attributions`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
 - `psp_customers`, `psp_import_basis`, `psp_import_mappings`, `psp_import_records`, `psp_imports`, `psp_reads`, `psp_refresh_watermarks`, `psps`
-- `rebill_cycles`, `reconciliation_findings`, `reconciliation_state`, `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`
+- `rebill_cycles`, `reconciliation_findings`, `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`
 - `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`, `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_billing_changes`, `subscription_cancellations`
 - `subscription_mrr`, `subscription_status_transitions`, `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`
 - `usage_totals`, `webhook_events`, `webhook_health`, `webhook_health_daily`

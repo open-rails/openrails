@@ -324,34 +324,15 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 		if !overwrite {
 			return nil
 		}
-		if psp != uuid.Nil {
-			// One paced PSP: the merchant's own refresh proves domains and
-			// reads the unknown cohort.
-			if res.Changed {
-				if err := w.runConvergence(tctx, mid); err != nil {
-					stats.ConvergeErrors++
-					logger.WarnContext(ctx, "Provider Refresh: scoped convergence failed", logx.Err(err), "merchant_id", mid)
-				}
-			}
-			return nil
-		}
-
-		// Confirmed-absence gate: a completed exhaustive pull proves a source
-		// domain; mark it reconciled before convergence so held excess
-		// repairs can proceed.
-		if len(res.Proofs) > 0 {
-			if flipped, err := reconcile.MarkReconciledSourceDomains(tctx, w.DB.Gen(tctx), mid, res.Proofs); err != nil {
-				stats.LaneErrors++
-				logger.WarnContext(ctx, "Provider Refresh: mark reconciled domains failed", logx.Err(err), "merchant_id", mid)
-			} else if len(flipped) > 0 {
-				logger.InfoContext(ctx, "Provider Refresh: source domains proven reconciled", "merchant_id", mid, "domains", flipped)
-			}
-		}
 		if res.Changed {
 			if err := w.runConvergence(tctx, mid); err != nil {
 				stats.ConvergeErrors++
 				logger.WarnContext(ctx, "Provider Refresh: scoped convergence failed", logx.Err(err), "merchant_id", mid)
 			}
+		}
+		if psp != uuid.Nil {
+			// One paced PSP: the merchant's own refresh reads the unknown cohort.
+			return nil
 		}
 		// Reconcile the `unknown` cohort against the provider, each row with
 		// its own PSP. A PSP that cannot arm leaves its rows `unknown`.
@@ -534,8 +515,6 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 			out.NewFindings += rep.NewFindings
 			out.UpdatedFindings += rep.UpdatedFindings
 		}
-		// A completed enforce window's coverage is a pull proof.
-		out.Proofs = res.PullProofs()
 		out.AppliedChanges += len(res.AppliedChanges)
 		out.Changed = out.Changed || len(res.AppliedChanges) > 0
 		// Webhook drift: pull-applied corrections while the rail's
@@ -788,12 +767,6 @@ func (r *providerRefreshMerchantResult) add(p providerRefreshProviderResult) {
 	r.LaneErrors += p.LaneErrors
 	r.Held += p.Held
 	r.Changed = r.Changed || p.Changed
-	if len(p.Proofs) > 0 {
-		if r.Proofs == nil {
-			r.Proofs = reconcile.PullProofs{}
-		}
-		r.Proofs.Merge(p.Proofs)
-	}
 }
 
 type providerRefreshProviderResult struct {
@@ -809,6 +782,4 @@ type providerRefreshProviderResult struct {
 	LaneErrors int
 	Held       int
 	Changed    bool
-	// Proofs carries the completed pull's coverage for the confirmed-absence gate.
-	Proofs reconcile.PullProofs
 }

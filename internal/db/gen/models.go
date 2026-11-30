@@ -2156,14 +2156,6 @@ type BillingReconciliationFinding struct {
 	DismissedAt *time.Time
 }
 
-// Per-(merchant, source_domain) reconciliation watermark. fully_reconciled gates the confirmed-absence rule: a destructive EXCESS repair is HELD until its source domain (subscriptions|payments|grants) is proven fully reconciled.
-type BillingReconciliationState struct {
-	MerchantID      uuid.UUID
-	SourceDomain    string
-	FullyReconciled bool
-	UpdatedAt       time.Time
-}
-
 // A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
 type BillingRenewalDecline struct {
 	MerchantID     uuid.UUID

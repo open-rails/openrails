@@ -23,6 +23,7 @@ sql:
       - "internal/migrate/postgres/0020_provider_terms.up.sql"
       - "internal/migrate/postgres/0021_psp_reads.up.sql"
       - "internal/migrate/postgres/0022_risk_product_reads.up.sql"
+      - "internal/migrate/postgres/0023_drop_reconciliation_state.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
