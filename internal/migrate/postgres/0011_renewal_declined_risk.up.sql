@@ -35,6 +35,9 @@ COMMENT ON FUNCTION billing.subscription_risk(s billing.subscriptions, p_level b
 ALTER TABLE billing.subscription_mrr DROP CONSTRAINT subscription_mrr_risk_check;
 ALTER TABLE billing.subscription_mrr ADD CONSTRAINT subscription_mrr_risk_check
     CHECK (risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified', 'renewal_declined']::text[] AND (risk = '{}' OR mrr > 0));
+ALTER TABLE billing.subscription_mrr DROP CONSTRAINT subscription_mrr_recorded_risk_check;
+ALTER TABLE billing.subscription_mrr ADD CONSTRAINT subscription_mrr_recorded_risk_check
+    CHECK (recorded_risk <@ ARRAY['past_due', 'needs_payment_method', 'unverified', 'renewal_declined']::text[] AND (recorded_risk = '{}' OR recorded_mrr > 0));
 ALTER TABLE billing.mrr_risk_cases DROP CONSTRAINT mrr_risk_cases_entry_reason_check;
 ALTER TABLE billing.mrr_risk_cases ADD CONSTRAINT mrr_risk_cases_entry_reason_check
     CHECK (entry_reason IN ('past_due', 'needs_payment_method', 'unverified', 'card_expiring', 'delinquent', 'renewal_declined'));
