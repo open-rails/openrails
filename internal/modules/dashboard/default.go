@@ -70,7 +70,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 				wide(CustomersGained()),
 			}
 		}
-		l.section("members", "Members", []Widget{Members()}, members...)
+		l.section("members", "Members", nil, members...)
 	}
 
 	var charts []Widget
@@ -238,13 +238,6 @@ var ForecastMeasures = []string{"expected_renewal_revenue", "renewals_due", "sch
 func CustomersGained() Widget {
 	return chart("customers-gained-by-day", "New and reactivated customers by day", "bar", metrics.Query{Measures: []string{"subscriber_movements"},
 		By: []string{"time", "movement"}, Grain: "day", Filters: map[string][]string{"movement": {"new", "reactivation"}}})
-}
-
-// Members is the members breakdown: everyone holding access now, then how
-// many are in each state; the states sum to it, as Members now is.
-func Members() Widget {
-	return Widget{ID: "members-by-state", Title: "Members by state", Viz: Breakdown, FixedRange: true, Grid: Grid{W: 2 * tileW},
-		Query: metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}}
 }
 
 // VoluntaryCancels is what the voluntary churn tile draws each day: the

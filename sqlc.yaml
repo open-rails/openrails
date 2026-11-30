@@ -18,6 +18,7 @@ sql:
       - "internal/migrate/postgres/0014_renewal_declined_risk.up.sql"
       - "internal/migrate/postgres/0015_import_invents_nothing.up.sql"
       - "internal/migrate/postgres/0016_churn_tile_charts.up.sql"
+      - "internal/migrate/postgres/0017_returning_is_reactivation.up.sql"
       - "internal/migrate/postgres/0019_drop_payment_credit_snapshot.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"

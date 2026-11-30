@@ -153,7 +153,7 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       value: "no_subscription",
       label: "No subscription",
       tip: "Access from a grant, a comp or a one-off purchase.",
-      color: "var(--chart-4)",
+      color: "var(--chart-3)",
     },
   ],
 }

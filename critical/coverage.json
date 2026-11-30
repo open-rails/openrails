@@ -5418,6 +5418,11 @@
       "name": "A card expiring before a renewal its source only claims (an unverified provider-run subscription's paid-through) puts nothing at risk: no card_expiring, member unconfirmed, not at_risk"
     },
     {
+      "id": "OR-J59-S12",
+      "journey": "J59",
+      "name": "A customer's MRR from none is a reactivation when it paid for an earlier subscription, whatever that subscription's end: the approved checkout its source logged at its start or an approved renewal reported on it, on the import path and on a live subscription; a first-ever customer, or one whose earlier subscription never paid (a declined checkout only), is new; the earlier subscription's unknown end stays unknown and moves no MRR, no churn made up for it"
+    },
+    {
       "id": "OR-J60-S01",
       "journey": "J60",
       "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"
@@ -5461,6 +5466,11 @@
       "id": "OR-J57-S08",
       "journey": "J57",
       "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
+    },
+    {
+      "id": "OR-J57-S09",
+      "journey": "J57",
+      "name": "A book's reported attempts of a customer it declares nothing else of (a card-testing burst of declined checkouts, its only subscription never paid and not declared) are all kept, the customer with them, and counted as kept: never refused for a customer the book did not list"
     },
     {
       "id": "OR-J60-S09",

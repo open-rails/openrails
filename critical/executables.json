@@ -3486,6 +3486,9 @@
     "OR-J59-S11": [
       "TestImportInventsNothing/OR-J59-S11/a-card-expiring-before-a-claimed-renewal-puts-nothing-at-risk"
     ],
+    "OR-J59-S12": [
+      "TestImportInventsNothing/OR-J59-S12/a-return-after-a-paid-subscription-of-unknown-end-is-a-reactivation-and-that-end-stays-unknown"
+    ],
     "OR-J60-S01": [
       "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
     ],
@@ -3512,6 +3515,9 @@
     ],
     "OR-J57-S08": [
       "TestReportedAttempts/OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it"
+    ],
+    "OR-J57-S09": [
+      "TestReportedAttempts/OR-J57-S09/a-book-keeps-every-attempt-of-a-customer-it-names-nowhere-else"
     ],
     "OR-J60-S09": [
       "TestPSPImportReads/OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods"
