@@ -1221,6 +1221,9 @@
     "OR-J22-S59": [
       "TestCreditBooksEdges/OR-J22-S59/packs-sell-and-read-with-the-payment-snapshot-column-dropped-and-an-archive-carrying-it-restores"
     ],
+    "OR-J22-S60": [
+      "TestCreditLotCounters/OR-J22-S60/an-expired-lot-charged-back-reads-refunded"
+    ],
     "OR-J26-S54": [
       "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
     ],

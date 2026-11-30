@@ -29,14 +29,17 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = retired.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id OR retired.account_type = 'units_expired') AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.credit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate') OR retired.account_type = 'units_revoked') AS revoked,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR retired.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts retired ON lt.transfer_type = 'credit_refund_funding' AND retired.merchant_id = lt.merchant_id
+    AND retired.id IN (lt.debit_account_id, lt.credit_account_id) AND retired.account_type IN ('units_expired', 'units_revoked')
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
 `
@@ -472,14 +475,17 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = retired.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id OR retired.account_type = 'units_expired') AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.credit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate') OR retired.account_type = 'units_revoked') AS revoked,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR retired.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts retired ON lt.transfer_type = 'credit_refund_funding' AND retired.merchant_id = lt.merchant_id
+    AND retired.id IN (lt.debit_account_id, lt.credit_account_id) AND retired.account_type IN ('units_expired', 'units_revoked')
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 WHERE g.merchant_id = $1::uuid AND g.id = ANY($2::uuid[])
 ORDER BY g.created_at DESC, g.id DESC
@@ -818,14 +824,17 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate')) AS revoked,
-         sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore')) AS refunded
+         sum(CASE WHEN lt.debit_account_id = retired.id THEN -lt.amount ELSE lt.amount END)
+             FILTER (WHERE lt.transfer_type = 'credit_expire' OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id OR retired.account_type = 'units_expired') AS expired,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.credit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_revoke', 'credit_reinstate') OR retired.account_type = 'units_revoked') AS revoked,
+         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = retired.id THEN lt.amount ELSE -lt.amount END)
+             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR retired.id IS NOT NULL) AS refunded
   FROM billing.ledger_transfers lt
+  LEFT JOIN billing.ledger_accounts retired ON lt.transfer_type = 'credit_refund_funding' AND retired.merchant_id = lt.merchant_id
+    AND retired.id IN (lt.debit_account_id, lt.credit_account_id) AND retired.account_type IN ('units_expired', 'units_revoked')
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type = 'credit_refund_restore')
+    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC
 `
@@ -866,7 +875,8 @@ type ListCustomerCreditGrantsRow struct {
 
 // Customer support reads: the lot, its latest revocation, and what its legs
 // on its balance account did. refunded is net of restores, revoked of
-// reinstatements.
+// reinstatements; a reversal's units taken from expired or revoked value count
+// as refunded, not expired or revoked.
 func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomerCreditGrantsParams) ([]ListCustomerCreditGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerCreditGrants,
 		arg.MerchantID,

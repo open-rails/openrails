@@ -26,6 +26,7 @@ func TestCreditLotCounters(t *testing.T) {
 	t.Run("OR-J40-S04/unposted-deposit-is-not-spendable", unpostedDepositNotSpendable)
 	t.Run("OR-J22-S13/lapsed-lots-expire-only-what-they-hold", lapsedLotsExpireWhatTheyHold)
 	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot", usageInvoiceChangeIsBought)
+	t.Run("OR-J22-S60/an-expired-lot-charged-back-reads-refunded", expiredLotChargedBackReadsRefunded)
 }
 
 // lotMatchesLedger reads a lot and checks its counters against its legs on
@@ -344,4 +345,31 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 		a.alpha.MerchantID().UUID(), invoice.ID.UUID(), change.ID.UUID()).Scan(&payment, &issued))
 	require.Equal(t, "payment:"+payment, issued)
 	booksAudited(t, a.world)
+}
+
+// A chargeback of a pack that has expired takes its units from its expired
+// value: every view of the lot reads them refunded, not expired.
+func expiredLotChargedBackReadsRefunded(t *testing.T) {
+	s := newPostingShop(t)
+	a, w := s.a, s.a.world
+	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 1), 50_000_000, "pack-55")
+	w.clock.Advance(25 * time.Hour)
+	require.False(t, runPass(t, quietFleet(t, w)))
+	expired, err := a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.Equal(t, billing.CreditGrantExpired, expired.State)
+	require.EqualValues(t, 55_000_000, expired.ExpiredAmount)
+
+	s.chargeback(t, payment, "dp_expired", 5_000)
+	byID, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{IDs: []billing.CreditGrantID{lot}})
+	require.NoError(t, err)
+	byCustomer, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: s.customer, Currency: "USD"})
+	require.NoError(t, err)
+	read := lotMatchesLedger(t, w, lot)
+	for _, view := range []billing.CreditGrant{read, byID.Items[0], byCustomer.Items[0]} {
+		require.Equal(t, lot, view.ID)
+		require.Equal(t, billing.CreditGrantRefunded, view.State)
+		require.Zero(t, view.ExpiredAmount)
+		require.EqualValues(t, 55_000_000, view.RefundedAmount)
+	}
 }

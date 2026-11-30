@@ -2368,6 +2368,11 @@
       "name": "With payments.credit_grant_snapshot dropped, a credit pack sells and its payment reads; an archive that still carries the column restores"
     },
     {
+      "id": "OR-J22-S60",
+      "journey": "J22",
+      "name": "A chargeback of an expired credit lot reads refunded, not expired, in every view of the lot"
+    },
+    {
       "id": "OR-J26-S54",
       "journey": "J26",
       "name": "A running charge is billed through the bill date before any daily posting runs"
