@@ -104,6 +104,9 @@ type PSPBilledCard struct {
 type PSPCard struct {
 	PaymentMethodID uuid.UUID
 	Card            models.Card
+	// EventRef names the provider's state of the card: a read that finds it
+	// unchanged changes nothing.
+	EventRef string
 }
 
 // pspReader is the batch reader of a PSP's rail, nil for a rail without one
@@ -422,11 +425,6 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 				return err
 			}
 		}
-		if sub.PaymentMethodID == nil && read.Billed != nil {
-			if err := linkBilledCard(ctx, txdb, sub, *read.Billed, now); err != nil {
-				return fmt.Errorf("link the billed card: %w", err)
-			}
-		}
 		if sub.LastSeenAt != nil {
 			endReason := "the provider records no approved charge of it, nor when it ended"
 			if seen != nil {
@@ -450,6 +448,15 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	if err != nil {
 		return err
 	}
+	// Its card is secondary to its start, terms and charges: one the read
+	// cannot record leaves the rest of its settlement standing.
+	if sub.PaymentMethodID == nil && read.Billed != nil {
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return linkBilledCard(ctx, d.NewWithPgxTx(tx), sub, *read.Billed, now)
+		}); err != nil {
+			d.Log.WarnContext(ctx, "psp reads: the card its provider bills was not linked", "subscription_id", sub.ID, logx.Err(err))
+		}
+	}
 	if !liveStatus(sub.Status) && len(txns) > 0 {
 		// Its charges are its paid cycles; its declines, its attempts. They
 		// wait for its price, as its finding says; a receipt no bill can
@@ -468,7 +475,10 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			}
 		}
 	}
-	return applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now)
+	if err := applyPSPCards(ctx, d, lc, sub.MerchantID, read.Cards, now); err != nil {
+		d.Log.WarnContext(ctx, "psp reads: the provider's card details were not applied", "subscription_id", sub.ID, logx.Err(err))
+	}
+	return nil
 }
 
 // lastApprovedSale is the latest approved sale of txns, nil when none.
@@ -494,7 +504,12 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		for _, c := range cards {
-			ev := paymentmethods.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: paymentmethods.SourceProviderRead, Card: paymentmethods.Card{Card: c.Card}, At: now}
+			ref := c.EventRef
+			if ref == "" {
+				ref = "provider_read:" + now.UTC().Format(time.RFC3339Nano)
+			}
+			ev := paymentmethods.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: paymentmethods.SourceProviderRead, EventRef: ref,
+				Card: paymentmethods.Card{Card: c.Card}, At: now}
 			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
 				return err
 			}
