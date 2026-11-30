@@ -4548,6 +4548,16 @@
       "name": "An unpaid Solana Pay reference is read every few seconds at first and less often as it ages, up to every 30 seconds, and an idle read writes nothing back"
     },
     {
+      "id": "OR-J37-S77",
+      "journey": "J37",
+      "name": "Solana chain reads share the merchant's RPC client: ten wallet requests reuse its connection to the merchant's rpc_url instead of opening one each"
+    },
+    {
+      "id": "OR-J37-S78",
+      "journey": "J37",
+      "name": "A not-found answer from a node that has not finalized a transfer cools no endpoint: the public endpoint answers that one read and the merchant's rpc_url serves the next"
+    },
+    {
       "id": "OR-J38-S86",
       "journey": "J38",
       "name": "A CCBill rebill callback stamped before the windows already read, which no DataLink read lists, raises one high pull.charge.unconfirmed finding with its payment's evidence 36 hours after it was received; the payment is kept and later refreshes do not duplicate it"
