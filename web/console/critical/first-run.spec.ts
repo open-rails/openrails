@@ -182,3 +182,46 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
   await page.reload()
   await expect(page).toHaveURL(/\/admin\/login\?return_to=/)
 })
+
+test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
+  await firstRun(page, info)
+  await expect(page.locator('[data-setup="psp"]')).toBeVisible()
+
+  // 1. One merchant switcher, top-left in the sidebar: no other picker.
+  const switcher = page.getByRole("button", { name: "Merchant" })
+  await expect(switcher).toHaveCount(1)
+  await expect(switcher).toContainText("first-shop")
+  await expect(page.getByRole("combobox", { name: "Merchant" })).toHaveCount(0)
+  await switcher.click()
+  await expect(
+    page.getByRole("menuitem", { name: "New merchant" })
+  ).toBeVisible()
+  await page.keyboard.press("Escape")
+
+  // 2. The profile button is the far right of the top bar; the overview's
+  // period row sits at the right beneath it.
+  const profile = page.getByRole("button", { name: "Account" })
+  const controls = page.locator("[data-page-controls]")
+  await expect(controls.getByLabel("Date range")).toBeVisible()
+  const top = (await profile.boundingBox())!
+  const row = (await controls.boundingBox())!
+  expect(row.y, "the period row is beneath the profile button").toBeGreaterThan(
+    top.y + top.height
+  )
+  expect(
+    Math.abs(row.x + row.width - (top.x + top.width)),
+    "both keep to the right edge"
+  ).toBeLessThan(48)
+  await expect(page.getByRole("button", { name: "Sign out" })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath("shell.png") })
+
+  // 3. Its menu names the person and holds account settings and sign-out.
+  await profile.click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toContainText("owner")
+  await menu.getByRole("menuitem", { name: "Account settings" }).click()
+  await expect(page).toHaveURL(/\/admin\/account$/)
+  await profile.click()
+  await page.getByRole("menuitem", { name: "Sign out" }).click()
+  await expect(page).toHaveURL(/\/admin\/login/)
+})

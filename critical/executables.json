@@ -2242,6 +2242,9 @@
     "OR-J01-S42": [
       "TestConsoleFirstRun/OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it"
     ],
+    "OR-J01-S43": [
+      "TestConsoleFirstRun/OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu"
+    ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
     ],

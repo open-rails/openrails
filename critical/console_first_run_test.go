@@ -38,6 +38,9 @@ func TestConsoleFirstRun(t *testing.T) {
 	t.Run("OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it", func(t *testing.T) {
 		consoleFirstRun(t, "reload-shows-the-frame-while-the-session-restores")
 	})
+	t.Run("OR-J01-S43/the-console-has-one-merchant-switcher-and-signs-out-from-its-profile-menu", func(t *testing.T) {
+		consoleFirstRun(t, "one-merchant-switcher-and-the-profile-menu")
+	})
 }
 
 // consoleFirstRun starts a fresh server and runs browser cases that begin
