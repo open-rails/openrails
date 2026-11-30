@@ -1,5 +1,5 @@
 "use client"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
@@ -14,7 +14,7 @@ function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
 function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
   return (
     <MenuPrimitive.Portal
-      container={useAdminContext().portal}
+      container={usePortal()}
       data-slot="dropdown-menu-portal"
       {...props}
     />
@@ -38,7 +38,7 @@ function DropdownMenuContent({
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
   return (
-    <MenuPrimitive.Portal container={useAdminContext().portal}>
+    <MenuPrimitive.Portal container={usePortal()}>
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
         align={align}

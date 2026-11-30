@@ -1468,6 +1468,11 @@
       "name": "A reload of the console the openrails binary serves shows its frame and the overview's placeholders while the session's token is still on its way, never a restoring page; back, the session fills it with the merchant and its overview, reading the token, the directory, the operator's access and the billing access once each; without a session the frame gives way to sign-in"
     },
     {
+      "id": "OR-J01-S43",
+      "journey": "J01",
+      "name": "The console the openrails binary serves has one merchant switcher, top-left in its sidebar with New merchant for root, and no other merchant picker; the top bar's far right is the profile button, whose menu names the person and opens account settings and signs out, and the overview's period row sits at the right beneath it"
+    },
+    {
       "id": "OR-J22-S05",
       "journey": "J22",
       "name": "Recurring $20 payments grant 25 service credits once per paid cycle with independent expiry and cash-limited refunds"

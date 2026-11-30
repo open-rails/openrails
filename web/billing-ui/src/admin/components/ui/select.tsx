@@ -1,5 +1,5 @@
 "use client"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import * as React from "react"
 import { Select as SelectPrimitive } from "@base-ui/react/select"
@@ -72,7 +72,7 @@ function SelectContent({
     "align" | "alignOffset" | "side" | "sideOffset" | "alignItemWithTrigger"
   >) {
   return (
-    <SelectPrimitive.Portal container={useAdminContext().portal}>
+    <SelectPrimitive.Portal container={usePortal()}>
       <SelectPrimitive.Positioner
         side={side}
         sideOffset={sideOffset}

@@ -1,5 +1,5 @@
 "use client"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
 
@@ -26,7 +26,7 @@ function PopoverContent({
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
   return (
-    <PopoverPrimitive.Portal container={useAdminContext().portal}>
+    <PopoverPrimitive.Portal container={usePortal()}>
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
