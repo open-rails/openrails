@@ -280,52 +280,61 @@ func (n *nmiPSPReader) readEarlierSales(ctx context.Context, reads []*nmiRead, c
 	}
 }
 
-// readCards reads, once per vault, the cards OpenRails stores on each
-// schedule's vault as NMI now holds them.
+// readCards reads each schedule's vault once: for the cards OpenRails
+// stores on it, as NMI now holds them, and for the card a subscription that
+// names none bills (the vault's primary entry). NMI's customer read takes one
+// vault.
 func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *nmiReadCounts) {
-	type vaultCards struct {
-		cards []PSPCard
-		err   error
+	type vaultRead struct {
+		customer nmi.V5Customer
+		found    bool
+		err      error
 	}
-	done := map[string]*vaultCards{}
+	done := map[string]*vaultRead{}
+	read := func(vault string) *vaultRead {
+		if v := done[vault]; v != nil {
+			return v
+		}
+		v := &vaultRead{}
+		done[vault] = v
+		counts.vaultCards++
+		v.customer, v.found, v.err = n.client.GetCustomer(ctx, vault)
+		if v.err != nil {
+			v.err = fmt.Errorf("nmi vault read: %w", v.err)
+		}
+		return v
+	}
 	for _, r := range reads {
 		if r.out.Err != nil || r.vault == "" {
 			continue
 		}
-		v := done[r.vault]
-		if v == nil {
-			v = &vaultCards{}
-			done[r.vault] = v
-			v.cards, v.err = n.vaultCards(ctx, r.sub, r.vault, counts)
+		methods, err := n.db.Gen(ctx).ListVaultPaymentMethods(ctx, gen.ListVaultPaymentMethodsParams{MerchantID: r.sub.MerchantID, PspID: r.sub.PspID, RailCustomerRef: r.vault})
+		if err != nil {
+			r.out.Err = err
+			continue
 		}
+		if len(methods) == 0 && r.sub.PaymentMethodID != nil {
+			continue
+		}
+		v := read(r.vault)
 		if v.err != nil {
 			r.out.Err = v.err
 			continue
 		}
-		r.out.Cards = v.cards
-	}
-}
-
-func (n *nmiPSPReader) vaultCards(ctx context.Context, sub *models.Subscription, vault string, counts *nmiReadCounts) ([]PSPCard, error) {
-	methods, err := n.db.Gen(ctx).ListVaultPaymentMethods(ctx, gen.ListVaultPaymentMethodsParams{MerchantID: sub.MerchantID, PspID: sub.PspID, RailCustomerRef: vault})
-	if err != nil || len(methods) == 0 {
-		return nil, err
-	}
-	counts.vaultCards++
-	customer, found, err := n.client.GetCustomer(ctx, vault)
-	if err != nil {
-		return nil, fmt.Errorf("nmi vault read: %w", err)
-	}
-	if !found {
-		return nil, nil
-	}
-	var out []PSPCard
-	for _, m := range methods {
-		card, err := intents.NMIVaultCard(customer, models.DerefStr(m.RailMethodRef))
-		if err != nil {
-			continue // the vault no longer holds this card as stored
+		if !v.found {
+			continue
 		}
-		out = append(out, PSPCard{PaymentMethodID: m.ID, Card: card})
+		for _, m := range methods {
+			if card, err := intents.NMIVaultCard(v.customer, models.DerefStr(m.RailMethodRef)); err == nil {
+				r.out.Cards = append(r.out.Cards, PSPCard{PaymentMethodID: m.ID, Card: card})
+			}
+		}
+		if r.sub.PaymentMethodID == nil {
+			if primary := v.customer.PrimaryBilling(); primary != nil {
+				if card, err := intents.NMIVaultCard(v.customer, primary.ID); err == nil {
+					r.out.Billed = &PSPBilledCard{CustomerRef: r.vault, MethodRef: strings.TrimSpace(primary.ID), Card: card}
+				}
+			}
+		}
 	}
-	return out, nil
 }

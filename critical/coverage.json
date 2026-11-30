@@ -5543,6 +5543,11 @@
       "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended with its end unknown) with its charges as its payments"
     },
     {
+      "id": "OR-J60-S17",
+      "journey": "J60",
+      "name": "A live imported subscription that names no card or schedule terms takes from its NMI read the card its vault bills (created from the vault read) and NMI's recurring terms as an accepted schedule"
+    },
+    {
       "id": "OR-J60-S14",
       "journey": "J60",
       "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end; the read records NMI's terms, and a price they differ from raises catalog.price.mismatch for an operator (possible misconfiguration), one that agrees none"

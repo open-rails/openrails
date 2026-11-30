@@ -245,3 +245,39 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
 }
+
+// A live imported subscription that names no card and no schedule terms
+// takes both from its NMI read: the vault's card, and NMI's recurring terms.
+func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
+	t.Run("OR-J60-S17/a-live-imported-subscription-takes-its-vaults-card-and-nmis-terms-from-its-read", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start)
+		paid := c.now.Add(2 * claimDay)
+		require.NoError(t, c.p.persist(t.Context()))
+		// The book names the member's schedule and nothing of its card or terms.
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, StartedAt: start, PaidThrough: &paid}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NULL", id))
+		require.Zero(t, c.count(t, "provider_schedules", "subscription_id = $2", id))
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", id) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "the read links the card the schedule bills")
+		require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2 AND rail_customer_ref = $3 AND card_last4 = '4242' AND id = (SELECT payment_method_id FROM "+
+			pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $4)", m.customer.UUID(), m.vault, id), "the vault's card, as NMI holds it")
+		require.Eventually(t, func() bool {
+			return c.count(t, "provider_schedules", "subscription_id = $2", id) == 1
+		}, time.Minute, 100*time.Millisecond, "NMI's recurring terms are accepted")
+		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+}
