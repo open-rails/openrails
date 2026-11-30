@@ -134,9 +134,12 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				return err
 			}
 			defer database.Close()
-			// Raised writes wake what they held in the same commit; the
-			// readonly brake never waits on River.
-			if change.Writes != nil && *change.Writes > controls.ReadOnly {
+			// Raised writes, armed destructive actions and released rebills
+			// wake what they held in the same commit; a brake never waits on
+			// River.
+			lifts := change.Writes != nil && *change.Writes > controls.ReadOnly ||
+				change.DestructiveArmed != nil && *change.DestructiveArmed || change.RebillsHeld != nil && !*change.RebillsHeld
+			if lifts {
 				if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
 					return err
 				}

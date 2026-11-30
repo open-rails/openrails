@@ -152,6 +152,17 @@ func schedulesLive(t *testing.T, p *nmiJournal, schedules []string) {
 	}
 }
 
+// rebillsHeldUntil reports a pending operation of alpha's its held rebills
+// park until at least until.
+func rebillsHeldUntil(t *testing.T, w *world, until time.Time) bool {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND status = 'pending' AND next_attempt_at >= $2 AND last_failure_reason LIKE 'the merchant''s rebills are held%'",
+		w.alpha.MerchantID().UUID(), until).Scan(&n))
+	return n > 0
+}
+
 // schedulesDeleted reports every one of schedules deleted at NMI.
 func schedulesDeleted(p *nmiJournal, schedules []string) bool {
 	for _, schedule := range schedules {
@@ -462,5 +473,36 @@ func TestMerchantControls(t *testing.T) {
 		hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
 		require.Eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 100*time.Millisecond, "arming the book runs the delete the copy held")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
+	})
+	t.Run("OR-J06-S99/a-collection-held-rebills-park-waits-a-day-and-their-release-runs-it", func(t *testing.T) {
+		logs := &capturedLogs{}
+		a, p, customer := usageBillingWorld(t, false, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
+		operator(t, a.world, "rebills", "hold", "alpha", "incident")
+		oneUsage(t, a.alpha, usageInput(customer, "held-usage", 3))
+		a.clock.Advance(time.Second)
+		fleet := startFleet(t, a.world)
+		runUsageDue(t, fleet)
+		heldAt := a.clock.Now()
+		require.Eventually(t, func() bool { return rebillsHeldUntil(t, a.world, heldAt.Add(23*time.Hour)) }, 20*time.Second, 50*time.Millisecond,
+			"the collection waits a day for the release, not a retry")
+		// Woken before the release, it stays held and logs nothing more.
+		wakeJobs(t, fleet, "openrails.provider_operation")
+		settleOperations(t, fleet)
+		p.money(t, 0, 0)
+		parks := 0
+		for _, record := range logged(t, logs, "intent parked (stays pending)") {
+			if reason, _ := record["reason"].(string); strings.HasPrefix(reason, "the merchant's rebills are held") {
+				parks++
+			}
+		}
+		require.Equal(t, 1, parks, "the merchant's held rebills log once: %s", logs.text())
+
+		// The release runs it; nothing else is asked to.
+		operator(t, a.world, "rebills", "release", "alpha", "incident resolved")
+		require.Eventually(t, func() bool {
+			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+		}, 20*time.Second, 20*time.Millisecond, "the release collects it")
+		p.money(t, 1, 3000)
 	})
 }

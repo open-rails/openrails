@@ -4773,6 +4773,11 @@
       "name": "Arming a copy of the billing book runs the operation the copy held"
     },
     {
+      "id": "OR-J06-S99",
+      "journey": "J06",
+      "name": "A collection held rebills park waits a day, logging once per merchant, and releasing the rebills runs it in that commit"
+    },
+    {
       "id": "OR-J08-S72",
       "journey": "J08",
       "name": "A merchant invoice never expires: well past 30 days it is open, has no expiry and its customer pays it"

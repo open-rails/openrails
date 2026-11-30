@@ -104,7 +104,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[wake.A
 		}
 		// One the write posture held runs once the posture admits it: a
 		// change of writes wakes it before its recheck.
-		lifted := wake.After(now) && runner.PostureLifted(ctx, row)
+		lifted := wake.After(now) && runner.HoldLifted(ctx, row)
 		if wake.After(now) && !lifted {
 			delay = wake.Sub(now)
 			return nil

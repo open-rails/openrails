@@ -175,7 +175,11 @@ func (v View) Read(ctx context.Context, merchantID uuid.UUID) (Posture, error) {
 
 // ErrRebillsHeld refuses a merchant-initiated charge of a merchant whose
 // rebills are held: it waits for their release.
-var ErrRebillsHeld = errors.New("the merchant's rebills are held")
+var ErrRebillsHeld = errors.New(RebillsHeldPrefix)
+
+// RebillsHeldPrefix begins the reason held rebills wait with: their release
+// lifts that hold.
+const RebillsHeldPrefix = "the merchant's rebills are held"
 
 // RebillHold is why merchantID's merchant-initiated charges wait: empty when
 // they may run. A customer-initiated charge never asks.
@@ -192,7 +196,7 @@ func (v View) RebillHold(ctx context.Context, merchantID uuid.UUID) string {
 
 // RebillsHeldReason says why held rebills wait.
 func RebillsHeldReason(c Controls) string {
-	reason := "the merchant's rebills are held"
+	reason := RebillsHeldPrefix
 	if c.Reason != "" {
 		reason += " (" + c.Reason + ")"
 	}
@@ -249,7 +253,9 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	}); err != nil {
 		return Controls{}, false, err
 	}
-	if after.Writes > before.Writes {
+	// What the change lifts runs now: raised writes, armed destructive
+	// actions, released rebills.
+	if after.Writes > before.Writes || after.DestructiveArmed && !before.DestructiveArmed || before.RebillsHeld && !after.RebillsHeld {
 		if err := wakeHeld(wake.Merchant(ctx, q, merchantID)); err != nil {
 			return Controls{}, false, err
 		}

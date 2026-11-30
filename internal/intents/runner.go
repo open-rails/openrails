@@ -625,6 +625,14 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 		err = r.Store.Defer(ctx, intent.ID, until)
 	} else {
 		until = now.Add(ParkRetryInterval)
+		if controlHold(outcome.Reason) {
+			// A change of the merchant's controls wakes it; the recheck is a
+			// backstop, and an expiry is kept.
+			until = now.Add(PostureHoldRecheck)
+			if intent.ExpiresAt != nil && intent.ExpiresAt.After(now) && intent.ExpiresAt.Before(until) {
+				until = *intent.ExpiresAt
+			}
+		}
 		err = r.Store.Park(ctx, intent.ID, until, outcome.Reason)
 	}
 	if err != nil {
@@ -747,13 +755,36 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 // holds waits before the gate looks again; a change of writes wakes it first.
 const PostureHoldRecheck = 24 * time.Hour
 
-// PostureLifted reports a pending operation its merchant's write posture held
-// that the posture, read now, admits: its wake runs it now, not at the
+// controlHold is a park reason a change of the merchant's controls lifts:
+// destructive actions not armed, or its rebills held.
+func controlHold(reason string) bool {
+	return strings.HasPrefix(reason, destructive.NotArmedPrefix) || strings.HasPrefix(reason, controls.RebillsHeldPrefix)
+}
+
+// HoldLifted reports a pending operation its merchant's write posture or
+// controls held that, read now, they admit: its wake runs it now, not at the
 // recheck. Unreadable controls lift nothing.
-func (r *Runner) PostureLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
-	if r.Config == nil || in.Status != StatusPending || in.LeaseExpiresAt != nil || in.LastFailureReason == nil || !strings.HasPrefix(*in.LastFailureReason, postureHoldPrefix) {
+func (r *Runner) HoldLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
+	if r.Config == nil || in.Status != StatusPending || in.LeaseExpiresAt != nil || in.LastFailureReason == nil {
 		return false
 	}
+	switch reason := *in.LastFailureReason; {
+	case strings.HasPrefix(reason, postureHoldPrefix):
+		return r.postureLifted(ctx, in)
+	case strings.HasPrefix(reason, destructive.NotArmedPrefix):
+		allowed, _ := r.Destructive.AllowDestructive(ctx, in.MerchantID) // a nil gate refuses
+		return allowed
+	case strings.HasPrefix(reason, controls.RebillsHeldPrefix):
+		holds, ok := r.Config.(interface {
+			RebillHold(context.Context, uuid.UUID) string
+		})
+		return ok && holds.RebillHold(ctx, in.MerchantID) == ""
+	}
+	return false
+}
+
+// postureLifted is HoldLifted for a write-posture hold.
+func (r *Runner) postureLifted(ctx context.Context, in gen.BillingProviderIntent) bool {
 	var p controls.Posture
 	if reader, ok := r.Config.(interface {
 		Read(context.Context, uuid.UUID) (controls.Posture, error)
