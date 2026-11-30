@@ -5356,6 +5356,11 @@
       "id": "OR-J60-S08",
       "journey": "J60",
       "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
+    },
+    {
+      "id": "OR-J57-S08",
+      "journey": "J57",
+      "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
     }
   ]
 }
