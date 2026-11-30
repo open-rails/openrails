@@ -1302,6 +1302,10 @@ export const billingAdminMessages = {
   "Customers lost to a chargeback.": "Customers lost to a chargeback.",
   About: "About",
   "As of": "As of",
+  "From legacy records, not yet confirmed by NMI:":
+    "From legacy records, not yet confirmed by NMI:",
+  "renewals.": "renewals.",
+  of: "of",
   "Window:": "Window:",
   "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).":
     "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).",

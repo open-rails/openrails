@@ -3374,6 +3374,15 @@
     ],
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
+    ],
+    "OR-J57-S04": [
+      "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"
+    ],
+    "OR-J57-S05": [
+      "TestReportedAttempts/OR-J57-S05/a-provider-read-of-a-renewal-replaces-the-id-less-attempts-legacy-logged-on-it"
+    ],
+    "OR-J57-S06": [
+      "TestReportedAttempts/OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr"
     ]
   }
 }

@@ -2082,9 +2082,10 @@ type BillingRebillCycle struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         int64
-	Currency       string
-	CreatedAt      time.Time
+	// What the cycle bills. NULL on a cycle a host's reported attempts make of a subscription with no price or accepted schedule: a run of its attempts closed by an approval or its end, due_at its first attempt, counted in the outcome rates only, never in revenue or MRR and not listed among the renewals.
+	Amount    *int64
+	Currency  string
+	CreatedAt time.Time
 	// When the cycle passed its owner's deadline with no attempt; a later attempt still attaches to the cycle.
 	MissedAt   *time.Time
 	MissReason *string

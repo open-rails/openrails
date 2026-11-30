@@ -61,9 +61,9 @@ func (q *Queries) DeleteRebillCyclesBefore(ctx context.Context, arg DeleteRebill
 
 const listRebillCycles = `-- name: ListRebillCycles :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $12::uuid
+     WHERE c.merchant_id = $12::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -183,7 +183,8 @@ type ListRebillCyclesRow struct {
 // attempt and no recorded miss: nothing says how it ended), lost (closed by
 // now uncollected) or open; a text filter matches any of its values; a page
 // continues after its cursor. A cycle's attempts include those a host
-// reported. The metrics rebill_cycles family derives the same facts.
+// reported; a cycle with no terms (no amount) is not listed. The metrics
+// rebill_cycles family derives the same facts.
 func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesParams) ([]ListRebillCyclesRow, error) {
 	rows, err := q.db.Query(ctx, listRebillCycles,
 		arg.Owners,
@@ -239,9 +240,9 @@ func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesPara
 
 const listRebillCyclesByIDs = `-- name: ListRebillCyclesByIDs :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $1::uuid
+     WHERE c.merchant_id = $1::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.

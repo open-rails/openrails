@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // declaredReported are the book's declared NMI charges and declines of the
@@ -73,6 +74,8 @@ func reportedAttempts(psps *pspResolver, declared []billing.DeclaredReportedAtte
 			return nil, invalid("transaction_id must be NMI's own (digits)")
 		case r.Kind == billing.ReportedCheckout && r.RailSubscriptionID != "":
 			return nil, invalid("a checkout names no subscription")
+		case r.Currency != "" && moneyutil.RequireFiatCurrency(string(r.Currency)) != nil:
+			return nil, invalid("currency must be a fiat currency")
 		}
 		psp, err := psps.resolve(r.PSP, string(models.RailNMI), "reported attempt "+r.SourceID)
 		if err != nil {
@@ -84,7 +87,8 @@ func reportedAttempts(psps *pspResolver, declared []billing.DeclaredReportedAtte
 		}
 		seen[key] = true
 		out = append(out, reconcile.ReportedCharge{PSPID: psp, CustomerID: r.Customer.UUID(), SourceID: r.SourceID, Checkout: r.Kind == billing.ReportedCheckout,
-			RailSubscriptionID: r.RailSubscriptionID, TransactionID: r.TransactionID, Approved: r.Outcome == billing.AttemptApproved, At: r.At.UTC()})
+			RailSubscriptionID: r.RailSubscriptionID, TransactionID: r.TransactionID, Approved: r.Outcome == billing.AttemptApproved, At: r.At.UTC(),
+			Currency: strings.ToUpper(string(r.Currency))})
 	}
 	return out, nil
 }

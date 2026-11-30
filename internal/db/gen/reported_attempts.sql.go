@@ -304,7 +304,7 @@ func (q *Queries) TakeReportedAttempt(ctx context.Context, arg TakeReportedAttem
 
 const upsertReportedCycles = `-- name: UpsertReportedCycles :many
 INSERT INTO billing.rebill_cycles (merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
-SELECT $1::uuid, k.subscription_id, k.customer_id, k.psp_id, k.rail, k.owner, k.due_at, k.amount, k.currency, NULLIF(k.quantity, 0)
+SELECT $1::uuid, k.subscription_id, k.customer_id, k.psp_id, k.rail, k.owner, k.due_at, NULLIF(k.amount, -1), k.currency, NULLIF(k.quantity, 0)
 FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::text[],
             $6::text[], $7::timestamptz[], $8::bigint[], $9::text[],
             $10::int[])
@@ -333,7 +333,8 @@ type UpsertReportedCyclesRow struct {
 }
 
 // The rebill cycles a book's reported attempts tried to collect, one per
-// (subscription, due_at); an existing cycle is kept. A quantity of 0 is none.
+// (subscription, due_at); an existing cycle is kept. A quantity of 0 is none,
+// and an amount of -1: a cycle of a subscription with no terms.
 func (q *Queries) UpsertReportedCycles(ctx context.Context, arg UpsertReportedCyclesParams) ([]UpsertReportedCyclesRow, error) {
 	rows, err := q.db.Query(ctx, upsertReportedCycles,
 		arg.MerchantID,

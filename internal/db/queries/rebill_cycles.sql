@@ -34,11 +34,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- attempt and no recorded miss: nothing says how it ended), lost (closed by
 -- now uncollected) or open; a text filter matches any of its values; a page
 -- continues after its cursor. A cycle's attempts include those a host
--- reported. The metrics rebill_cycles family derives the same facts.
+-- reported; a cycle with no terms (no amount) is not listed. The metrics
+-- rebill_cycles family derives the same facts.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -116,9 +117,9 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListRebillCyclesByIDs :many
 -- The named cycles with ListRebillCycles' facts, latest due first.
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+     WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.amount IS NOT NULL
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.

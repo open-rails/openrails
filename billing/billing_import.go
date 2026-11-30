@@ -339,6 +339,11 @@ type DeclaredReportedAttempt struct {
 	TransactionID string         `json:"transaction_id,omitempty"`
 	Outcome       AttemptOutcome `json:"outcome"`
 	At            time.Time      `json:"at"`
+	// Currency is the currency the source charged in, when it knows it. A
+	// renewal of a subscription with no price needs it: its attempts make
+	// cycles of their own, with no amount or period, counted in the outcome
+	// rates only.
+	Currency catalog.Currency `json:"currency,omitempty"`
 }
 
 // ReportedAttemptKind is what a reported attempt tried to collect.
