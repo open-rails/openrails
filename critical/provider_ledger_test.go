@@ -39,6 +39,7 @@ type providerLedger struct {
 	mu                  sync.Mutex
 	lostResponse        bool
 	lostRefundResponse  bool
+	refundListResponse  func(*http.Request) string
 	refuseRefund        bool
 	refundGate          *wireGate
 	evidenceUnavailable bool
@@ -83,7 +84,15 @@ func (p *providerLedger) serve(w http.ResponseWriter, r *http.Request) {
 	noEvidence := p.evidenceUnavailable && r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/v1/payment_intents") || strings.HasPrefix(r.URL.Path, "/v1/charges"))
 	refuse := p.refuseRefund && r.Method == http.MethodPost && r.URL.Path == "/v1/refunds"
 	refundGate := p.refundGate
+	refundListResponse := p.refundListResponse
 	p.mu.Unlock()
+	if refundListResponse != nil && r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" {
+		if body := refundListResponse(r); body != "" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+			return
+		}
+	}
 	if refundGate != nil && r.Method == http.MethodPost && r.URL.Path == "/v1/refunds" {
 		refundGate.once.Do(func() { close(refundGate.arrived) })
 		select {
