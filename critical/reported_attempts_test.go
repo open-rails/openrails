@@ -286,6 +286,77 @@ func TestReportedAttempts(t *testing.T) {
 		require.Zero(t, c.count(t, "payments", "true"))
 		require.Zero(t, c.count(t, "ledger_transfers", "true"))
 	})
+	t.Run("OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Two weekly members whose renewal is due within the hour; legacy
+		// tried each a little early and logged a decline.
+		paid := c.now.Add(time.Hour)
+		declined := c.now.Add(-time.Hour)
+		a := c.schedule(t, paid.Add(-56*claimDay), paid)
+		b := c.schedule(t, paid.Add(-56*claimDay), paid)
+		// NMI's record of a's attempt: it was approved.
+		sale := c.p.core.AddScheduleSale(a.schedule, declined)
+		res := c.importBook(t, c.reportedBook(a, paid, nil, []billing.DeclaredReportedAttempt{renewal(a, "a", sale.TransactionID, false, declined)}, knownByID(a, sale.TransactionID)))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		bLogs := []billing.DeclaredReportedAttempt{renewal(b, "b", "", false, declined)}
+		res = c.importBook(t, c.reportedBook(b, paid, nil, bLogs))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		now := &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}
+		atRisk := func() (int64, *billing.MetricsReported) {
+			// Read at the clock's instant: state, and a key of its own.
+			at := c.a.clock.Now()
+			rng := &billing.MetricsRange{From: at.Add(-claimDay).Format(time.RFC3339), To: at.Format(time.RFC3339)}
+			res, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: rng,
+				Filters: map[string][]string{"currency": {"USD"}, "risk_reason": {"renewal_declined"}}})
+			require.NoError(t, err)
+			require.Len(t, res.Rows, 1)
+			return whole(t, res.Rows[0][len(res.Rows[0])-1]), res.Columns[len(res.Columns)-1].Reported
+		}
+		mrr := whole(t, c.metricCells(t, now, "mrr")["mrr"])
+		require.Positive(t, mrr)
+		risk, reported := atRisk()
+		require.Equal(t, mrr, risk, "both members' MRR is at risk on legacy's word")
+		require.Equal(t, &billing.MetricsReported{Renewals: 2, All: 2}, reported, "and the tile says so")
+		members, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: now})
+		require.NoError(t, err)
+		states := map[string]int64{}
+		for _, row := range members.Rows {
+			states[row[0].(string)] = whole(t, row[1])
+		}
+		require.EqualValues(t, 2, states["at_risk"], "%v", states)
+		moved := c.metricCells(t, &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}, "net_new_mrr_at_risk")
+		require.Equal(t, mrr, whole(t, moved["net_new_mrr_at_risk"]), "the risk entered when legacy logged the decline")
+		// Display only: nothing acted on it.
+		for _, m := range []claimed{a, b} {
+			require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, c.a.alpha, m.customer).Status)
+			require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+		}
+		require.Zero(t, c.count(t, "provider_intents", "true"))
+
+		// Legacy's later approval of b's renewal settles it.
+		bLogs = append(bLogs, renewal(b, "b2", "", true, c.now.Add(-30*time.Minute)))
+		res = c.importBook(t, c.reportedBook(b, paid, nil, bLogs))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 2}, res.ReportedAttempts, "b's decline again, and its approval")
+		require.Equal(t, 3, c.count(t, "reported_attempts", "true"))
+		require.Equal(t, 1, c.count(t, "renewal_declines", "settled_at IS NULL"), "b's decline is settled by its approval")
+		c.a.clock.Advance(2 * time.Minute) // past the metrics cache
+		risk, reported = atRisk()
+		require.Equal(t, mrr/2, risk, "only a is at risk now")
+		require.Equal(t, &billing.MetricsReported{Renewals: 1, All: 1}, reported)
+
+		// NMI's record of a's renewal settles it too.
+		fleet := quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "renewal_declines", "settled_at IS NULL") == 0
+		}, 30*time.Second, 50*time.Millisecond, "a provider read of the renewal replaces legacy's decline")
+		catchUpsSettled(t, fleet)
+		c.a.clock.Advance(2 * time.Minute)
+		risk, reported = atRisk()
+		require.Zero(t, risk)
+		require.Nil(t, reported)
+	})
 }
 
 // unpricedReportedBook declares an earlier NMI schedule legacy holds no
