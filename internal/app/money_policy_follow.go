@@ -15,7 +15,7 @@ import (
 // move: its customers in grace or delinquent are evaluated again, and its usage
 // accounts the new terms put due to bill are checked. A first load counts as
 // a change, since the settings may have changed while no process served the
-// merchant.
+// merchant. It marks once the cache serves the new settings.
 func (r *Runtime) followMoneyPolicy(mid billing.MerchantID, previous, current merchantdocs.Set) {
 	if r.DB == nil || !current.HasMerchant {
 		return
@@ -27,6 +27,11 @@ func (r *Runtime) followMoneyPolicy(mid billing.MerchantID, previous, current me
 		return
 	}
 	r.Go("money policy follow", func(ctx context.Context) {
+		// The hook runs before the cache serves current; marking first would let a
+		// billing check read the previous settings and put the account off again.
+		if err := r.MerchantConfig.Settled(ctx, mid); err != nil {
+			return
+		}
 		err := r.DB.RunInMerchantScope(ctx, mid, "money policy follow", func(ctx context.Context) error {
 			if err := r.DB.Gen(ctx).MarkDelinquencyDue(ctx, gen.MarkDelinquencyDueParams{MerchantID: mid.UUID(), Now: r.Clock.Now().UTC()}); err != nil {
 				return err
