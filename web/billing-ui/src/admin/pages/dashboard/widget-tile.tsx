@@ -76,6 +76,7 @@ import {
 import { ProgramsView } from "./programs"
 import {
   chartQuery,
+  oneSeries,
   collectedQuery,
   inCurrency,
   rangeLabel,
@@ -237,25 +238,38 @@ function QueryTile({
       registry.measure(m)?.unit === "ratio" ||
       registry.measure(m)?.class === "median"
   )
-  // A tile with a chart of its own draws that each day; any other, its
-  // figure by day.
+  // A tile with a chart of its own draws it opened large, and in its
+  // sparkline when it is one line; any other draws its figure by day.
   const chart = widget.viz === "kpi" ? widget.chart : null
+  const charted = (q: QueryMetricsParams, paged: boolean) =>
+    productNarrowed(
+      chartQuery(
+        chart!,
+        q,
+        registry.dims(chart!.measures),
+        chart!.measures.some((m) => registry.measure(m)?.unit === "ratio")
+      ),
+      view,
+      registry,
+      paged
+    )
   const drawn = (q: QueryMetricsParams, paged: boolean) =>
-    chart
-      ? productNarrowed(
-          chartQuery(chart, q, registry.dims(chart.measures)),
-          view,
-          registry,
-          paged
-        )
-      : sparkQuery(q, rate)
-  const sparkQ = drawn(query, onPage)
+    chart && oneSeries(chart) ? charted(q, paged) : sparkQuery(q, rate)
   const spark = useQuery({
     ...adminQueries.widgetMetrics(drawn(read, onPage), page),
     enabled: !empty && ready && widget.viz === "kpi",
   })
-  const words = rangeWords(view.range, view.compare)
   const [expanded, setExpanded] = React.useState(false)
+  const apart = !!chart && !oneSeries(chart)
+  const bigQ = apart ? charted(query, onPage) : drawn(query, onPage)
+  const big = useQuery({
+    ...adminQueries.widgetMetrics(
+      apart ? charted(read, onPage) : drawn(read, onPage),
+      page
+    ),
+    enabled: !empty && ready && apart && expanded,
+  })
+  const words = rangeWords(view.range, view.compare)
   // A forecast compares with what renewals brought over the page's range.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collected = useQuery({
@@ -411,8 +425,8 @@ function QueryTile({
         <ExpandedTile
           widget={widget}
           data={data}
-          spark={spark.data}
-          sparkQuery={sparkQ}
+          spark={apart ? big.data : spark.data}
+          sparkQuery={bigQ}
           query={query}
           words={words}
           products={products}
@@ -450,13 +464,17 @@ function ExpandedTile({
   onClose: () => void
 }) {
   const { text: adminText } = useAdminUI()
-  const measure = registry.measure(widget.query.measures[0] ?? "")
-  // A chart of its own counts; a figure by day is a flow's bars or a level's
-  // or a rate's line.
-  const flow =
-    !!widget.chart ||
-    measure?.class === "additive" ||
-    measure?.class === "distinct"
+  // Counts by day are bars (a chart of its own, or a flow's figure); a
+  // level's or a rate's are lines.
+  const counted = (name?: string) => {
+    const c = registry.measure(name ?? "")?.class
+    return c === "additive" || c === "distinct"
+  }
+  const flow = widget.chart
+    ? widget.chart.measures.every(
+        (m) => counted(m) && registry.measure(m)?.unit !== "money"
+      )
+    : counted(widget.query.measures[0])
   const dates = resolvedDates(data)
   const per = widget.chart
     ? widget.chart.label
@@ -489,7 +507,11 @@ function ExpandedTile({
               viz={flow ? "bar" : "line"}
               result={spark}
               query={sq}
-              label={widget.chart ? adminText(widget.chart.label) : undefined}
+              label={
+                widget.chart && oneSeries(widget.chart)
+                  ? adminText(widget.chart.label)
+                  : undefined
+              }
               products={products}
               registry={registry}
             />

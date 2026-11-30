@@ -330,24 +330,35 @@ export function sparkQuery(
   }
 }
 
-// chartQuery is a kpi's chart by day over the tile's range: the chart's
-// measures and filters, with the tile's own filters the chart's measures
-// take (the page's currency, a PSP, products) and its split by product.
+// chartQuery is a kpi's chart by day (a rate by week) over the tile's range:
+// the chart's measures, dimensions and filters, with the tile's own filters
+// the chart's measures take (the page's currency, a PSP, products) and its
+// split by product.
 export function chartQuery(
   chart: WidgetChart,
   query: QueryMetricsParams,
-  takes: string[]
+  takes: string[],
+  rate = false
 ): QueryMetricsParams {
   const filters: Record<string, string[]> = { ...chart.filters }
   for (const [dim, values] of Object.entries(query.filters ?? {}))
     if (takes.includes(dim) && !(dim in filters)) filters[dim] = values
   const split = takes.includes(GROUP_DIM) && query.by?.includes(GROUP_DIM)
-  return sparkQuery({
-    measures: chart.measures,
-    filters,
-    range: query.range,
-    ...(split ? { by: [GROUP_DIM] } : {}),
-  })
+  return sparkQuery(
+    {
+      measures: chart.measures,
+      by: [...(split ? [GROUP_DIM] : []), ...(chart.by ?? [])],
+      filters,
+      range: query.range,
+    },
+    rate
+  )
+}
+
+// oneSeries reports whether a tile's chart is one line: one measure, no
+// dimension apart. Only such a chart is also the tile's sparkline.
+export function oneSeries(chart: WidgetChart): boolean {
+  return chart.measures.length === 1 && !chart.by?.length
 }
 
 // queryDays is how many days a query's range spans, near enough to pick a

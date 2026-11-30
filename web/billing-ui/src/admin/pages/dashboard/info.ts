@@ -365,7 +365,7 @@ export function tileInfo(
     )
   if (widget.chart)
     info.notes.push(
-      `${text("Its chart:")} ${text(widget.chart.label).toLowerCase()}.`
+      `${text("Its chart:")} ${lowerFirst(text(widget.chart.label))}.`
     )
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(
@@ -453,4 +453,9 @@ export function productNotes(
       ? `${text("For")} ${picked} ${text("only.")}`
       : `${text("Summed across the selected products:")} ${picked}.`,
   ]
+}
+
+// lowerFirst starts a label mid-sentence, its acronyms kept (MRR).
+function lowerFirst(label: string): string {
+  return label.charAt(0).toLowerCase() + label.slice(1)
 }

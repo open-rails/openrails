@@ -143,8 +143,10 @@ export interface WidgetGrid {
 // its own figure by day: a count beside a rate.
 export interface WidgetChart {
   measures: string[]
+  // by are the dimensions it draws apart, besides time.
+  by: string[] | null
   filters: Record<string, string[]> | null
-  // label says what each day counts.
+  // label says what it draws.
   label: string
 }
 

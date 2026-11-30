@@ -293,13 +293,17 @@ type DashboardWidget struct {
 	FixedRange bool               `json:"fixed_range"`
 }
 
-// DashboardChart is what a kpi tile draws each day of its range, in its
-// sparkline and opened large, when that is not its own figure by day: a
-// count beside a rate (cancellations each day beside voluntary churn).
+// DashboardChart is what a kpi tile draws over its range, by day (a rate by
+// week), when that is not its own figure: a count beside a rate
+// (cancellations each day beside voluntary churn), its figure apart by a
+// dimension (at-risk MRR by reason) or beside a related measure. Opened
+// large the tile draws it; its sparkline draws it when it is one series.
 type DashboardChart struct {
-	Measures []string            `json:"measures"`
-	Filters  map[string][]string `json:"filters"`
-	// Label says what each day counts.
+	Measures []string `json:"measures"`
+	// By are the dimensions it draws apart, besides time.
+	By      []string            `json:"by"`
+	Filters map[string][]string `json:"filters"`
+	// Label says what it draws.
 	Label string `json:"label"`
 }
 
