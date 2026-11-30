@@ -975,6 +975,7 @@ export type DeclaredReportedAttempt = {
   transaction_id?: string
   outcome?: "approved" | "declined" | "error" | "refused"
   at?: string
+  currency?: string
 }
 
 export type DeclaredSettlement = {

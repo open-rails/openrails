@@ -3356,6 +3356,15 @@
     ],
     "OR-J57-S03": [
       "TestReportedAttempts/OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records"
+    ],
+    "OR-J57-S04": [
+      "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"
+    ],
+    "OR-J57-S05": [
+      "TestReportedAttempts/OR-J57-S05/a-provider-read-of-a-renewal-replaces-the-id-less-attempts-legacy-logged-on-it"
+    ],
+    "OR-J57-S06": [
+      "TestReportedAttempts/OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr"
     ]
   }
 }

@@ -19254,6 +19254,9 @@
           "at": {
             "type": "string",
             "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
           }
         }
       },

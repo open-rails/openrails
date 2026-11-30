@@ -5201,6 +5201,21 @@
       "id": "OR-J57-S03",
       "journey": "J57",
       "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary"
+    },
+    {
+      "id": "OR-J57-S04",
+      "journey": "J57",
+      "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"
+    },
+    {
+      "id": "OR-J57-S05",
+      "journey": "J57",
+      "name": "A provider read that records a schedule's charge on a renewal replaces the attempts legacy logged on that renewal without NMI's id: the provider's record of the cycle wins"
+    },
+    {
+      "id": "OR-J57-S06",
+      "journey": "J57",
+      "name": "An earlier subscription legacy declared with no price or terms makes a cycle of each run of its reported attempts (closed by an approval or its end; the signup is none), with no amount: they move rebill_rate and add nothing to revenue, MRR or the ledger"
     }
   ]
 }

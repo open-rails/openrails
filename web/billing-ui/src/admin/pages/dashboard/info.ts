@@ -168,6 +168,13 @@ export function tileInfo(
       if (idx.measures.some((m) => m.name === key))
         info.figures.push({ key, label: text(label), value, tip })
     info.notes.push(text("Expected = due × (1 − cancel rate) × renewals paid."))
+    const reported = idx.measures
+      .map((m) => result.columns[m.index]?.reported)
+      .find(Boolean)
+    if (reported)
+      info.notes.push(
+        `${text("From legacy records, not yet confirmed by NMI:")} ${reported.renewals} ${text("of")} ${reported.all} ${text("renewals.")}`
+      )
     if (paid === null)
       info.notes.push(
         text(

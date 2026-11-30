@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -230,5 +232,42 @@ func TestReportedAttempts(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "NMI's read records its charge on the renewal")
 		require.Zero(t, c.count(t, "reported_attempts", "true"), "and replaces what legacy logged of it without an id")
 		require.Equal(t, map[[2]string]int64{{"provider", "approved"}: 1}, c.rebillsBy(t, from, to), "the provider's record of the cycle wins")
+	})
+
+	t.Run("OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		start := c.now.Add(-200 * claimDay)
+		end := start.Add(95 * claimDay)
+		m := claimed{customer: billing.CustomerID(uuid.New()), schedule: "legacy-earlier-" + uuid.NewString()[:8], start: start}
+		// Legacy holds no amount for this earlier schedule: product only.
+		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Product: price.ProductID, Rail: "nmi",
+				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUnknown}}}}
+		at := func(key string, approved bool, when time.Time) billing.DeclaredReportedAttempt {
+			r := renewal(m, key, "", approved, when)
+			r.Currency = "USD"
+			return r
+		}
+		h := time.Hour
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{
+			at("signup", true, start.Add(h)),
+			at("1", true, start.Add(30*claimDay)),
+			at("2", false, start.Add(60*claimDay)), at("3", true, start.Add(62*claimDay)),
+			at("4", false, start.Add(90*claimDay)), at("5", false, start.Add(93*claimDay)),
+		}
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 5, Unplaced: 1}, res.ReportedAttempts, "the signup is no renewal")
+		require.Equal(t, 3, c.count(t, "rebill_cycles", "amount IS NULL"), "three runs, each a cycle of its own evidence, with no terms")
+
+		require.Equal(t, map[[2]string]int64{{"host_reported", "approved"}: 1, {"host_reported", "recovered"}: 1, {"host_reported", "lost"}: 1},
+			c.rebillsBy(t, start, c.now))
+		rates := c.metricCells(t, &billing.MetricsRange{From: start.Format(time.RFC3339), To: c.now.Format(time.RFC3339)}, "rebill_rate")
+		require.InDelta(t, 2.0/3, fraction(t, rates["rebill_rate"]), 1e-12)
+		require.Zero(t, c.count(t, "mrr_movements", "true"), "no MRR: nothing says what it billed")
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
 	})
 }

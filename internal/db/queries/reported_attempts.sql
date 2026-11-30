@@ -1,8 +1,9 @@
 -- name: UpsertReportedCycles :many
 -- The rebill cycles a book's reported attempts tried to collect, one per
--- (subscription, due_at); an existing cycle is kept. A quantity of 0 is none.
+-- (subscription, due_at); an existing cycle is kept. A quantity of 0 is none,
+-- and an amount of -1: a cycle of a subscription with no terms.
 INSERT INTO billing.rebill_cycles (merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
-SELECT sqlc.arg(merchant_id)::uuid, k.subscription_id, k.customer_id, k.psp_id, k.rail, k.owner, k.due_at, k.amount, k.currency, NULLIF(k.quantity, 0)
+SELECT sqlc.arg(merchant_id)::uuid, k.subscription_id, k.customer_id, k.psp_id, k.rail, k.owner, k.due_at, NULLIF(k.amount, -1), k.currency, NULLIF(k.quantity, 0)
 FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(customer_ids)::uuid[], sqlc.arg(psp_ids)::uuid[], sqlc.arg(rails)::text[],
             sqlc.arg(owners)::text[], sqlc.arg(due_ats)::timestamptz[], sqlc.arg(amounts)::bigint[], sqlc.arg(currencies)::text[],
             sqlc.arg(quantities)::int[])
