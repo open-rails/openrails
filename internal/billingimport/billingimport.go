@@ -483,7 +483,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := reads.attributed(ctx, q, facts, unskipped(attributed)); err != nil {
 			return err
 		}
-		if err := declareTransactionRefs(ctx, q, psps, opts.Book.TransactionRefs, opts.Book.AsOf, reads, &res); err != nil {
+		if err := declareTransactionRefs(ctx, q, psps, opts.Book.TransactionRefs, reads, &res); err != nil {
 			return err
 		}
 		for _, f := range facts {
@@ -571,7 +571,11 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		// The outcomes the book reported decide its renewals' outcomes, after
 		// its MRR history, which an end they explain refines.
 		reported, terms := declaredReported(opts.Book, facts, outcomes, skipped)
-		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, reads.reported...), terms); err != nil {
+		logged, err := reportedAttempts(psps, opts.Book.ReportedAttempts, opts.Book.AsOf)
+		if err != nil {
+			return err
+		}
+		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms); err != nil {
 			return err
 		}
 		sort.Strings(res.Imported)

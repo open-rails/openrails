@@ -879,6 +879,7 @@ export type DeclaredBilling = {
   subscriptions?: DeclaredSubscription[]
   transactions?: DeclaredTransaction[]
   transaction_refs?: DeclaredTransactionRef[]
+  reported_attempts?: DeclaredReportedAttempt[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
   historical_payments?: DeclaredHistoricalPayment[]
@@ -965,6 +966,17 @@ export type DeclaredPurchase = {
   evidence?: unknown
 }
 
+export type DeclaredReportedAttempt = {
+  source_id?: string
+  customer?: string
+  psp?: PSPRef
+  kind?: "checkout" | "renewal"
+  rail_subscription_id?: string
+  transaction_id?: string
+  outcome?: "approved" | "declined" | "error" | "refused"
+  at?: string
+}
+
 export type DeclaredSettlement = {
   asset?: string
   quantity?: string
@@ -1045,7 +1057,6 @@ export type DeclaredTransactionRef = {
   psp?: PSPRef
   transaction_id?: string
   rail_subscription_id?: string
-  reported?: ReportedAttempt
 }
 
 export type DefaultPaymentMethod = {
@@ -2656,16 +2667,12 @@ export type Renewal = {
   attempts: PaymentAttempt[]
 }
 
-export type ReportedAttempt = {
-  outcome?: "approved" | "declined" | "error" | "refused"
-  at?: string
-}
-
 export type ReportedAttemptCounts = {
   placed: number
   confirmed: number
   contradicted: number
   unplaced: number
+  checkouts: number
 }
 
 export type ResolveFindingParams = {

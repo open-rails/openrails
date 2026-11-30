@@ -25,12 +25,19 @@ import (
 // time as the source recorded them, unconfirmed by the provider.
 type ReportedCharge struct {
 	PSPID, CustomerID uuid.UUID
-	// SubscriptionID is the subscription the book attaches it to; nil means
-	// the customer's one subscription on the PSP.
+	// SourceID is the source's record of it, unique per PSP.
+	SourceID string
+	// Checkout is a new signup's charge: kept, never a renewal's.
+	Checkout bool
+	// RailSubscriptionID is the schedule the book names; "" means the
+	// customer's one subscription on the PSP whose life spans At.
+	RailSubscriptionID string
+	// SubscriptionID is the subscription the book attaches it to, when known.
 	SubscriptionID *uuid.UUID
-	TransactionID  string
-	Approved       bool
-	At             time.Time
+	// TransactionID is NMI's id, "" when the source kept none.
+	TransactionID string
+	Approved      bool
+	At            time.Time
 }
 
 // ReportedTerms are a subscription's cycle terms when its price has none: the

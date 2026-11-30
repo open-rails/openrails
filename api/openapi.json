@@ -18937,6 +18937,12 @@
               "$ref": "#/components/schemas/DeclaredTransactionRef"
             }
           },
+          "reported_attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredReportedAttempt"
+            }
+          },
           "admin_grants": {
             "type": "array",
             "items": {
@@ -19211,6 +19217,46 @@
           "evidence": {}
         }
       },
+      "DeclaredReportedAttempt": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "psp": {
+            "$ref": "#/components/schemas/PSPRef"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "checkout",
+              "renewal"
+            ]
+          },
+          "rail_subscription_id": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "declined",
+              "error",
+              "refused"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "DeclaredSettlement": {
         "type": "object",
         "properties": {
@@ -19454,9 +19500,6 @@
           },
           "rail_subscription_id": {
             "type": "string"
-          },
-          "reported": {
-            "$ref": "#/components/schemas/ReportedAttempt"
           }
         }
       },
@@ -28672,24 +28715,6 @@
           "attempts"
         ]
       },
-      "ReportedAttempt": {
-        "type": "object",
-        "properties": {
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "approved",
-              "declined",
-              "error",
-              "refused"
-            ]
-          },
-          "at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
       "ReportedAttemptCounts": {
         "type": "object",
         "properties": {
@@ -28704,13 +28729,17 @@
           },
           "unplaced": {
             "type": "integer"
+          },
+          "checkouts": {
+            "type": "integer"
           }
         },
         "required": [
           "placed",
           "confirmed",
           "contradicted",
-          "unplaced"
+          "unplaced",
+          "checkouts"
         ]
       },
       "ResolveFindingParams": {

@@ -36,6 +36,9 @@ type DeclaredBilling struct {
 	// TransactionRefs are provider transactions known only by id, read from
 	// the provider after the import.
 	TransactionRefs []DeclaredTransactionRef `json:"transaction_refs,omitempty"`
+	// ReportedAttempts are charge attempts the source logged, outcome and
+	// time only: renewal evidence until the provider's record replaces it.
+	ReportedAttempts []DeclaredReportedAttempt `json:"reported_attempts,omitempty"`
 	// AdminGrants are comped access windows with no payment behind them.
 	// Re-declarations reconcile imported grants at AsOf; removal is explicit.
 	AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
@@ -312,19 +315,41 @@ type DeclaredTransactionRef struct {
 	// RailSubscriptionID is the provider subscription the source recorded
 	// the charge on, omitted when it recorded none.
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
-	// Reported is the outcome and time the source recorded for the charge,
-	// unconfirmed by the provider. It counts in the renewal outcome measures
-	// (evidence host_reported) until the provider's record confirms or
-	// corrects it, and never records money.
-	Reported *ReportedAttempt `json:"reported,omitempty"`
 }
 
-// ReportedAttempt is a charge attempt as its source recorded it: approved or
-// declined, and when.
-type ReportedAttempt struct {
-	Outcome AttemptOutcome `json:"outcome"`
-	At      time.Time      `json:"at"`
+// DeclaredReportedAttempt is a charge attempt its source logged: its outcome
+// and time, unconfirmed by the provider, and NMI's transaction id when the
+// source kept one. A renewal attempt counts in the renewal outcome measures
+// (evidence host_reported) on the cycle it tried to collect until the
+// provider's record replaces it: the record of its id, or a read of its
+// cycle. A checkout attempt (a new signup's charge) is kept and counts in no
+// renewal measure. Neither records money. NMI only; a charge known by id is
+// also declared as a DeclaredTransactionRef for its money.
+type DeclaredReportedAttempt struct {
+	// SourceID is the source's own record of the attempt, unique per PSP.
+	SourceID string              `json:"source_id"`
+	Customer CustomerID          `json:"customer"`
+	PSP      PSPRef              `json:"psp,omitzero"`
+	Kind     ReportedAttemptKind `json:"kind"`
+	// RailSubscriptionID is the schedule a renewal attempt was for, omitted
+	// when the source recorded none: it is then the customer's one
+	// subscription on the PSP whose life spans At, or unplaced.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	// TransactionID is NMI's id, omitted when the source kept none.
+	TransactionID string         `json:"transaction_id,omitempty"`
+	Outcome       AttemptOutcome `json:"outcome"`
+	At            time.Time      `json:"at"`
 }
+
+// ReportedAttemptKind is what a reported attempt tried to collect.
+type ReportedAttemptKind string
+
+const (
+	// ReportedRenewal is a subscription's rebill or one of its retries.
+	ReportedRenewal ReportedAttemptKind = "renewal"
+	// ReportedCheckout is a new signup's charge, before any subscription.
+	ReportedCheckout ReportedAttemptKind = "checkout"
+)
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider
 // schedule. FirstDueAt anchors its first renewal; retry dates do not move it.
@@ -367,20 +392,22 @@ type BillingImportResult struct {
 	Skipped  []string          `json:"skipped"`
 	Blocked  []string          `json:"blocked"`
 	Reasons  map[string]string `json:"reasons"`
-	// ReportedAttempts counts the book's charge attempts with a reported
-	// outcome (a ref's reported, a declared transaction's success).
+	// ReportedAttempts counts the book's reported attempts and its declared
+	// NMI charges and declines, as renewal outcomes.
 	ReportedAttempts ReportedAttemptCounts `json:"reported_attempts"`
 }
 
-// ReportedAttemptCounts are a book's reported attempts: placed on the rebill
-// cycle they tried to collect; already answered by the provider, whose record
-// confirmed or contradicted them; or unplaced (no subscription to hold them,
-// no cycle terms, before the first renewal or after the end).
+// ReportedAttemptCounts are a book's reported renewal attempts: placed on
+// the rebill cycle they tried to collect; already answered by the provider,
+// whose record confirmed or contradicted them; or unplaced (no subscription
+// to hold them, no cycle terms, before the first renewal or after the end).
+// Checkouts are the checkout attempts kept.
 type ReportedAttemptCounts struct {
 	Placed       int `json:"placed"`
 	Confirmed    int `json:"confirmed"`
 	Contradicted int `json:"contradicted"`
 	Unplaced     int `json:"unplaced"`
+	Checkouts    int `json:"checkouts"`
 }
 
 // DeclaredStripeInvoice is an operator-verified invoice snapshot. All amounts
