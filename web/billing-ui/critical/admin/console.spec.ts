@@ -356,13 +356,8 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(card).toBeVisible()
     await expect(card.locator("[data-tile-info]")).toBeVisible()
   }
-  // Members: the breakdown's states add up to Members at the range's end.
-  const breakdown = page.locator('[data-widget="members-by-state"]')
-  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
-  const total = await breakdown.locator("[data-headline]").innerText()
-  await expect(
-    page.locator('[data-widget="kpi-members"] .text-2xl').first()
-  ).toHaveText(total)
+  // Members now is the total; no tile repeats it.
+  await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)
   for (const chart of [
     "members-today",
     "members-by-day",
