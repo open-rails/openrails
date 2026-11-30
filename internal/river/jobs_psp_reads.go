@@ -3,7 +3,6 @@ package riverjobs
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/riverqueue/river"
 
@@ -44,9 +43,9 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[reconcile.PSPR
 			return psphold.Park(ctx, w.Verifier.DB.Log, held)
 		}
 	}
-	next, err := w.Verifier.ReadQueued(ctx, mid, psp)
-	if err != nil || next == nil {
+	wait, err := w.Verifier.ReadQueued(ctx, mid, psp)
+	if err != nil || wait == nil {
 		return err
 	}
-	return river.JobSnooze(max(time.Until(*next), 0))
+	return river.JobSnooze(*wait)
 }

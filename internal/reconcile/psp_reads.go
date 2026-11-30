@@ -168,10 +168,11 @@ func QueueImportReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, ids [
 }
 
 // ReadQueued reads up to pspReadsPerRun of the PSP's due rows in its rail's
-// batches and answers when its next row is due, nil when none waits. A row
+// batches and answers how long until its next row is due, on the Verifier's
+// clock, nil when none waits. A row
 // whose read failed is due again after its backoff, its error kept on it; a
 // PSP that cannot be read leaves its rows waiting an hour.
-func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*time.Time, error) {
+func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) (*time.Duration, error) {
 	v.init()
 	var next *time.Time
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
@@ -225,7 +226,11 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		next = &at
 		return nil
 	})
-	return next, err
+	if err != nil || next == nil {
+		return nil, err
+	}
+	wait := max(next.Sub(v.Clock.Now()), 0)
+	return &wait, nil
 }
 
 // readBatch reads one batch of rows and settles each: a row its read settled
