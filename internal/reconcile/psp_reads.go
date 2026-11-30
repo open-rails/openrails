@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
@@ -39,6 +40,10 @@ const KindPSPReads = "openrails.psp_reads"
 
 // pspReadsPerRun bounds one run of a PSP's job; it continues while rows are due.
 const pspReadsPerRun = 1000
+
+// bootstrapRows is the most rows a run reads as live reads do, a record at a
+// time; a larger run is a bootstrap's.
+const bootstrapRows = 100
 
 // PSPReadsArgs names the PSP whose due rows a job reads.
 type PSPReadsArgs struct {
@@ -82,7 +87,17 @@ type PSPRead struct {
 	// Cards are the provider's current details of the cards OpenRails holds
 	// on its customer.
 	Cards []PSPCard
-	Err   error
+	// Billed is the card the provider bills it on, read for a subscription
+	// that names none.
+	Billed *PSPBilledCard
+	Err    error
+}
+
+// PSPBilledCard is the provider's card a subscription bills: its customer
+// and method references there, and its details.
+type PSPBilledCard struct {
+	CustomerRef, MethodRef string
+	Card                   models.Card
 }
 
 // PSPCard is a stored card as its provider now holds it.
@@ -93,11 +108,9 @@ type PSPCard struct {
 
 // pspReader is the batch reader of a PSP's rail, nil for a rail without one
 // yet: its rows wait.
-func pspReader(d *db.DB, provider Provider, armed MerchantPullClients) PSPReader {
+func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap bool) PSPReader {
 	if provider == ProviderNMI {
-		if client, _ := NMIReader(armed); client != nil {
-			return &nmiPSPReader{client: client, db: d}
-		}
+		return v.nmiReader(armed, merchantID, psp, bootstrap)
 	}
 	return nil
 }
@@ -167,25 +180,38 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		if arming == PSPArmingUnavailable {
 			return fmt.Errorf("psp reads %s: %w", psp, ErrPSPConfigUnavailable)
 		}
-		reader := pspReader(v.DB, provider, armed)
+		q := v.DB.Gen(ctx)
+		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
+		if err != nil {
+			return err
+		}
+		// A run of many rows is a bootstrap's: its reader may read the
+		// provider's rosters whole, once, rather than a record at a time.
+		reader := v.pspReader(provider, armed, mid.UUID(), psp, len(due) > bootstrapRows)
 		if arming != PSPArmed || reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP cannot be read; its rows wait", "psp_id", psp, "rail", provider, "armed", arming == PSPArmed)
 			at := now.Add(time.Hour)
 			next = &at
 			return nil
 		}
-		q := v.DB.Gen(ctx)
-		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
-		if err != nil {
-			return err
-		}
 		lc := v.lifecycle()
+		var roster []RemoteSubscription
 		for len(due) > 0 {
 			n := min(len(due), reader.Batch())
-			if err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now); err != nil {
+			read, err := v.readBatch(ctx, lc, reader, provider, psp, due[:n], now)
+			if err != nil {
 				return err
 			}
+			roster = append(roster, read...)
 			due = due[n:]
+		}
+		// The recurring terms the run read are accepted as a pull's are,
+		// once a run: its live subscriptions bill on them.
+		if len(roster) > 0 {
+			w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
+			if _, err := w.AcceptProviderSchedules(ctx, psp, &RemoteSnapshot{Provider: provider, FetchedAt: now, Subscriptions: roster}, false, nil); err != nil {
+				v.Log.WarnContext(ctx, "psp reads: provider schedules not accepted", "psp_id", psp, logx.Err(err))
+			}
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -204,12 +230,14 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 
 // readBatch reads one batch of rows and settles each: a row its read settled
 // is deleted, one whose read failed is deferred.
-func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, reader PSPReader, provider Provider, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time) error {
+// It answers the live records the batch read, the terms a run accepts.
+func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, reader PSPReader, provider Provider, psp uuid.UUID, due []gen.ListDuePSPReadsRow, now time.Time) ([]RemoteSubscription, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	q := v.DB.Gen(ctx)
+	var roster []RemoteSubscription
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	var subs []*models.Subscription
 	var gone []gen.ListDuePSPReadsRow
@@ -219,7 +247,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			gone = append(gone, row)
 			continue
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		subs = append(subs, sub)
 	}
@@ -246,6 +274,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		settled[sub.ID] = true
 		if read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status) {
 			live, snaps[sub.ID] = append(live, sub), read.Snapshot
+			if read.Terms != nil && read.Terms.NextBillingAt != nil {
+				roster = append(roster, *read.Terms)
+			}
 		}
 	}
 	// A live subscription is decided from its read as the verifier decides
@@ -276,18 +307,18 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: cause,
 			MerchantID: mid.UUID(), Ids: []uuid.UUID{row.SubscriptionID}}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if len(done) > 0 {
 		if err := q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: done}); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := failed.Err(); err != nil {
 		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", psp, logx.Err(err))
 	}
-	return nil
+	return roster, nil
 }
 
 // settleHistory records the terms each settled row's provider states and
@@ -386,6 +417,11 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 				return err
 			}
 		}
+		if sub.PaymentMethodID == nil && read.Billed != nil {
+			if err := linkBilledCard(ctx, txdb, sub, *read.Billed, now); err != nil {
+				return fmt.Errorf("link the billed card: %w", err)
+			}
+		}
 		if sub.LastSeenAt != nil {
 			endReason := "the provider records no approved charge of it, nor when it ended"
 			if seen != nil {
@@ -460,4 +496,30 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 		}
 		return nil
 	})
+}
+
+// linkBilledCard gives a subscription that names no card the one its
+// provider bills: the customer's stored card of those references, recorded
+// from the provider's read when OpenRails stores none. A card another
+// customer holds is not linked.
+func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, billed PSPBilledCard, now time.Time) error {
+	q := d.Gen(ctx)
+	psp := sub.PspID
+	existing, err := q.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{MerchantID: sub.MerchantID, PspID: psp, RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef})
+	id := existing.ID
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		id = uuidutil.NewV7()
+		brand, last4, month, year := billed.Card.Columns()
+		if _, err := q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{ID: id, MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, Rail: string(sub.Rail),
+			RailCustomerRef: billed.CustomerRef, RailMethodRef: billed.MethodRef, PspID: &psp, Custodian: models.CustodianPSP,
+			CardBrand: brand, CardLast4: last4, CardExpMonth: month, CardExpYear: year, CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case existing.CustomerID != sub.CustomerID:
+		return nil
+	}
+	return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
 }
