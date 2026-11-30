@@ -189,7 +189,10 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			// Its subscriptions read, the PSP's history is read next.
+			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return queuePSPHistory(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
+			})
 		} else if err != nil {
 			return err
 		}

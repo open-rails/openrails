@@ -5520,6 +5520,11 @@
     {
       "id": "OR-J60-S14",
       "journey": "J60",
+      "name": "The PSP's history is read back in date windows after its subscriptions: a charge no subscription spans is its customer's payment with a finding, one on a vault no customer holds is a finding recorded nowhere"
+    },
+    {
+      "id": "OR-J60-S14",
+      "journey": "J60",
       "name": "When a read of NMI settles an imported subscription, its MRR history is written again from what NMI recorded, the same writer for every rail: from its start at what each paid cycle charged ($12.00 a week, not its $10.00 price) to its end; the read records NMI's terms, and a price they differ from raises catalog.price.mismatch for an operator (possible misconfiguration), one that agrees none"
     }
   ]

@@ -187,6 +187,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, recovery); err != nil {
 		return fmt.Errorf("add import recovery worker: %w", err)
 	}
+	// One PSP's transaction history, read back once after its subscriptions.
+	if err := addWorker(workers, &riverjobs.PSPHistoryWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
+		return fmt.Errorf("add psp history worker: %w", err)
+	}
 	// One PSP's queued subscription reads, in its rail's batches.
 	if err := addWorker(workers, &riverjobs.PSPReadsWorker{Verifier: r.Verifier, NMIResolver: r.CollectionResolver}); err != nil {
 		return fmt.Errorf("add psp reads worker: %w", err)
