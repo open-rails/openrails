@@ -264,7 +264,7 @@ func reportedTxn(c ReportedCharge) RemoteTransaction {
 // cycle takes; with none or several they are skipped.
 func evidenceRuns(sub *models.Subscription, list []ReportedCharge) (runs [][]ReportedCharge, skipped int, currency string) {
 	i := 0
-	if !sub.StartUnknown {
+	if sub.StartedAt != nil {
 		for i < len(list) && list[i].At.Before(sub.StartedAt.Add(renewalAlignmentSlack)) {
 			i++
 		}
@@ -284,7 +284,7 @@ func evidenceRuns(sub *models.Subscription, list []ReportedCharge) (runs [][]Rep
 		currency = c.Currency
 	}
 	for _, c := range list[i:] {
-		if sub.EndedAt != nil && !sub.EndUnknown && c.At.After(sub.EndedAt.Add(reportedWindow+renewalAlignmentSlack)) {
+		if sub.EndedAt != nil && c.At.After(sub.EndedAt.Add(reportedWindow+renewalAlignmentSlack)) {
 			skipped++
 			continue
 		}
