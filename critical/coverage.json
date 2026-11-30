@@ -3585,12 +3585,12 @@
     {
       "id": "OR-J53-S40",
       "journey": "J53",
-      "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -25% of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; by product the lines sum to it; by day each day has its own base; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
+      "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; by product the lines sum to it; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
     },
     {
       "id": "OR-J53-S41",
       "journey": "J53",
-      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole"
+      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole; the membership of unknown start is in no plan's base for the plan movement matrix"
     },
     {
       "id": "OR-J43-S01",
@@ -4690,7 +4690,7 @@
     {
       "id": "OR-J38-S140",
       "journey": "J38",
-      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, each tile saying what it counts; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
+      "name": "Alice pays for Basic from before the last 30 days and upgrades to Pro in them: the console's Plans section reads her $15 as net expansion from nothing before, in one change line with no period phrase, and 150% of what she paid as they began, each tile saying what it counts, and its matrix all of Basic moving to Pro; a one-plan merchant's overview (OR-J38-S41's) has no Plans section"
     },
     {
       "id": "OR-J24-S76",

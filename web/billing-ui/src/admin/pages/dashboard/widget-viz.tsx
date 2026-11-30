@@ -60,6 +60,7 @@ import {
   changeOf,
   changeLine,
   collectedRevenue,
+  dimValueLabel,
   donutSlices,
   type DonutSlice,
   chartColor,
@@ -209,6 +210,8 @@ function WidgetVizBody({
       return <TableViz result={result} currency={currency} />
     case "cohort":
       return <CohortViz result={result} currency={currency} />
+    case "matrix":
+      return <MatrixViz result={result} currency={currency} />
     case "funnel":
       return <FunnelViz result={result} query={query} registry={registry} />
     case "heading":
@@ -1587,5 +1590,109 @@ function CohortGrid({
         </table>
       </div>
     </section>
+  )
+}
+
+// MatrixViz is a measure by two dimensions: a row per value of the first, a
+// column per value of the second, each cell its first measure shaded by it
+// (a ratio by its share, anything else against the largest) and the other
+// measures in its title. A pair with no row is empty.
+function MatrixViz({
+  result,
+  currency,
+}: {
+  result: MetricsResult
+  currency?: string
+}) {
+  const { text: adminText } = useAdminUI()
+  const units = useUnits()
+  const idx = indexColumns(result.columns)
+  const [rowDim, colDim] = idx.dims.filter((d) => d.name !== "currency")
+  const primary = idx.measures[0]
+  if (!primary || !rowDim || !colDim)
+    return <Empty label={adminText("group by two dimensions")} />
+  if (result.rows.length === 0)
+    return <Empty label={adminText("no data in range")} />
+  const label = (r: MetricsResult["rows"][number], at: number) =>
+    String(r[at] ?? "")
+  const rows = [...new Set(result.rows.map((r) => label(r, rowDim.index)))]
+  const cols = [...new Set(result.rows.map((r) => label(r, colDim.index)))]
+  rows.sort()
+  cols.sort()
+  const cells = new Map(
+    result.rows.map((r) => [
+      `${label(r, rowDim.index)}\u0000${label(r, colDim.index)}`,
+      r,
+    ])
+  )
+  const top = Math.max(
+    ...result.rows.map((r) => Math.abs(Number(r[primary.index] ?? 0))),
+    0
+  )
+  const format = (
+    r: MetricsResult["rows"][number],
+    m: { index: number; unit?: string }
+  ) => formatMeasure(r[m.index], m.unit, rowCurrency(r, idx, currency), units)
+  return (
+    <div className="h-full overflow-auto">
+      <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] tabular-nums">
+        <thead>
+          <tr>
+            <th className="pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
+              {humanizeColumn(rowDim.name)} → {humanizeColumn(colDim.name)}
+            </th>
+            {cols.map((c) => (
+              <th
+                key={c}
+                className="min-w-14 px-1 text-center font-medium whitespace-nowrap text-muted-foreground"
+              >
+                {dimValueLabel(colDim.name, c)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r}>
+              <th className="pr-2 text-left font-medium whitespace-nowrap">
+                {dimValueLabel(rowDim.name, r)}
+              </th>
+              {cols.map((c) => {
+                const row = cells.get(`${r}\u0000${c}`)
+                const v = row ? row[primary.index] : null
+                if (!row || v === null || v === undefined)
+                  return <td key={c} data-matrix-cell={`${r} ${c}`} />
+                const share =
+                  primary.unit === "ratio"
+                    ? Number(v)
+                    : top > 0
+                      ? Math.abs(Number(v)) / top
+                      : 0
+                // The shade deepens with the value; past the middle the text
+                // takes the page's background to stay legible in either theme.
+                const shade = Math.round(Math.max(0, Math.min(1, share)) * 85)
+                return (
+                  <td
+                    key={c}
+                    data-matrix-cell={`${r} ${c}`}
+                    title={idx.measures
+                      .map((m) => `${measureLabel(m.name)}: ${format(row, m)}`)
+                      .join("\n")}
+                    className="rounded-sm px-1 py-1 text-center"
+                    style={{
+                      background: `color-mix(in oklch, var(--chart-1) ${shade}%, var(--muted))`,
+                      color:
+                        shade > 45 ? "var(--background)" : "var(--foreground)",
+                    }}
+                  >
+                    {format(row, primary)}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }

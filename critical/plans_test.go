@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -63,16 +64,17 @@ func sumOf(t *testing.T, rows []map[string]any, measure string) int64 {
 }
 
 // Basic is $10 a month and Pro $25, two products of one tier group. Alice
-// (Basic), Bob and Carol (Pro) pay from day 0 and Dave (Basic) until the
-// merchant ends him on day 1. From day 5: Alice upgrades to Pro on day 10;
-// the merchant moves Bob and Carol down to Basic at their renewal, day 30;
-// Erin is new on day 12 and upgrades on day 13; Dave comes back on day 14
-// and upgrades on day 15. To day 20 net expansion is Alice's $15; to day 30
-// it is her $15 less Bob's and Carol's, -$15: of the opening base's $60,
-// -25%, nrr less its churn. Erin's and Dave's upgrades are none of it (by
-// day each day has its own base, and they were paying as theirs began). By
-// product the lines sum to it. The Plans section shows once a second plan
-// exists, its tiles reading the same.
+// (Basic), Bob, Carol and Fay (Pro) pay from day 0 and Dave (Basic) until
+// the merchant ends him on day 1. From day 5: Alice upgrades to Pro on day
+// 10; the merchant moves Bob and Carol down to Basic at their renewal, day
+// 30; Erin is new on day 12 and upgrades on day 13; Dave comes back on day
+// 14 and upgrades on day 15. To day 20 net expansion is Alice's $15; to day
+// 30 it is her $15 less Bob's and Carol's, -$15: of the opening base's $85,
+// nrr less its churn. Erin's and Dave's upgrades are none of it (by day each
+// day has its own base, and they were paying as theirs began). By product
+// the lines sum to it. The plan movement matrix reads Basic to Pro for all
+// of Basic's one and Pro to Basic for two of Pro's three. The Plans section
+// shows once a second plan exists, its tiles reading the same.
 func netExpansion(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-45 * day) })
@@ -83,7 +85,7 @@ func netExpansion(t *testing.T) {
 		require.NoError(t, err)
 		var ids []string
 		for _, w := range board.Widgets {
-			if w.ID == "section-plans" || w.ID == "kpi-net-expansion" || w.ID == "kpi-net-expansion-rate" || w.ID == "net-expansion" {
+			if w.ID == "section-plans" || w.ID == "kpi-net-expansion" || w.ID == "kpi-net-expansion-rate" || w.ID == "plan-moves" || w.ID == "net-expansion" {
 				ids = append(ids, w.ID)
 			}
 		}
@@ -99,13 +101,14 @@ func netExpansion(t *testing.T) {
 	require.Empty(t, plans(), "one recurring plan and a one-off price: no Plans section")
 
 	basic, pro := tierPlans(t, a, 720)
-	require.Equal(t, []string{"section-plans", "kpi-net-expansion", "kpi-net-expansion-rate", "net-expansion"}, plans())
+	require.Equal(t, []string{"section-plans", "kpi-net-expansion", "kpi-net-expansion-rate", "plan-moves", "net-expansion"}, plans())
 	token := func() string { return signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken }
-	carolToken, daveToken, erinToken := token(), token(), token()
+	carolToken, daveToken, erinToken, fayToken := token(), token(), token(), token()
 	alice := buyAs(t, a, p, a.aliceToken, basic, 10_000_000, "plans-alice")
 	bob := buyAs(t, a, p, a.bobToken, pro, 25_000_000, "plans-bob")
 	carol := buyAs(t, a, p, carolToken, pro, 25_000_000, "plans-carol")
 	dave := buyAs(t, a, p, daveToken, basic, 10_000_000, "plans-dave")
+	buyAs(t, a, p, fayToken, pro, 25_000_000, "plans-fay")
 	at := func(n time.Duration) { a.clock.Advance(t0.Add(n).Sub(a.clock.Now())) }
 
 	at(day)
@@ -162,9 +165,31 @@ func netExpansion(t *testing.T) {
 	require.Equal(t, map[string]int64{"expansion": 15_000_000, "contraction": -30_000_000}, byMovement(late), "downgrades win")
 	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate", "nrr", "grr"}, Range: late, Filters: usd}))
 	require.EqualValues(t, -15_000_000, whole(t, row["net_expansion_mrr"]))
-	require.InDelta(t, -0.25, row["net_expansion_rate"], 1e-9, "of the opening base's $60")
+	require.InDelta(t, -15.0/85, row["net_expansion_rate"], 1e-9, "of the opening base's $85")
 	require.InDelta(t, 1+row["net_expansion_rate"].(float64), row["nrr"], 1e-9, "no one in the base churned: nrr is one and net expansion")
-	require.InDelta(t, 0.5, row["grr"], 1e-9, "the base kept $30 of $60 before Alice's upgrade")
+	require.InDelta(t, 55.0/85, row["grr"], 1e-9, "the base kept $55 of $85 before Alice's upgrade")
+
+	// The plan movement matrix: of each plan's subscriptions as day 5 began,
+	// the share that moved to the other. Erin's and Dave's subscriptions
+	// were not yet on a plan; Fay stayed.
+	matrix := map[string]string{}
+	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate", "plan_moves"}, By: []string{"from_plan", "to_plan"}, Range: late}) {
+		matrix[r["from_plan"].(string)+" > "+r["to_plan"].(string)] = fmt.Sprintf("%d %.4f", whole(t, r["plan_moves"]), r["plan_move_rate"])
+	}
+	require.Equal(t, map[string]string{"basic:basic-plan > pro:pro-plan": "1 1.0000", "pro:pro-plan > basic:basic-plan": "2 0.6667"}, matrix)
+	holders := map[string]int64{}
+	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: late}) {
+		holders[r["from_plan"].(string)] = whole(t, r["plan_holders"])
+	}
+	require.Equal(t, map[string]int64{"basic:basic-plan": 1, "pro:pro-plan": 3}, holders)
+	kinds := map[string]int64{}
+	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_moves"}, By: []string{"plan_move"}, Range: late}) {
+		kinds[r["plan_move"].(string)] = whole(t, r["plan_moves"])
+	}
+	require.Equal(t, map[string]int64{"upgrade": 1, "downgrade": 2}, kinds)
+	basicUp := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate"}, Range: early,
+		Filters: map[string][]string{"from_plan": {"basic:basic-plan"}, "plan_move": {"upgrade"}}}))
+	require.InDelta(t, 1, basicUp["plan_move_rate"], 1e-9, "Basic's upgrade rate to day 20")
 
 	// Each product's lines of those movements sum to the whole: Alice left
 	// Basic for Pro, Bob and Carol left Pro for Basic.
@@ -192,6 +217,9 @@ func netExpansion(t *testing.T) {
 		}
 		require.InDelta(t, want, now[measure], 1e-9, id)
 	}
+	moves := widget(t, board.Widgets, "plan-moves")
+	require.Equal(t, "matrix", moves.Viz)
+	require.Equal(t, []string{"from_plan", "to_plan"}, moves.Query.By)
 	chart := widget(t, board.Widgets, "net-expansion").Query
 	require.Equal(t, []string{"net_expansion_mrr"}, chart.Measures)
 	require.Equal(t, []string{"time", "movement"}, chart.By)
@@ -212,7 +240,8 @@ func netExpansion(t *testing.T) {
 // A legacy CCBill member paying since 25 days ago holds a second membership
 // whose start the book did not record, first paid 10 days ago. Over the last
 // 15 days its MRR opens, which is no expansion: net expansion is none and
-// the customer's revenue is retained whole.
+// the customer's revenue is retained whole. The membership of unknown start
+// is in no plan's base for the plan movement matrix.
 func openingIsNoExpansion(t *testing.T) {
 	day := 24 * time.Hour
 	iw := bootImportWorld(t, "ccbill")
@@ -239,6 +268,14 @@ func openingIsNoExpansion(t *testing.T) {
 	row := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_rate", "nrr"}, Range: window, Filters: usdOnly}))
 	require.InDelta(t, 0, row["net_expansion_rate"], 1e-9)
 	require.InDelta(t, 1, row["nrr"], 1e-9)
+
+	// Its plan holds two subscriptions now, the one of unknown start in no
+	// plan's base.
+	since := &billing.MetricsRange{From: now.Add(-5 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
+	require.EqualValues(t, 2, whole(t, only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, By: []string{"product_id"}, Range: since}))["subscribers"]))
+	held := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: since}))
+	require.Equal(t, "ccbill-member:ccbill-monthly", held["from_plan"])
+	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
 }
 
 // Alice pays for Basic from 40 days ago, billed yearly, and upgrades to Pro

@@ -53,6 +53,7 @@ const VIZ_LABELS: Record<WidgetViz, string> = {
   donut: "Donut chart",
   table: "Table",
   cohort: "Cohort heatmap",
+  matrix: "Matrix (a measure by two dimensions)",
   funnel: "Funnel (a count by ordered steps)",
   heading: "Section heading",
   programs: "Dispute programs",
