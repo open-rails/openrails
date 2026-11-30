@@ -1438,7 +1438,7 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
 		Dims:        webhookDims},
 	{Name: "entitled_customers", Class: ClassSnapshot, Family: FamEntitlSnapshot, Unit: "count", Group: GroupOps, Direction: UpIsGood,
-		Description: "distinct customers holding a live entitlement at t: a key of a product they hold (includes timed/comped access, not just subscribers)",
+		Description: "distinct customers holding a live entitlement at t: a key of a product they hold (includes timed/comped access, not just subscribers); an imported comp whose start its source did not record counts from when it was recorded",
 		Formula:     "COUNT(DISTINCT customers) with an entitlement at t",
 		Expr:        `COUNT(DISTINCT e.customer_id)`,
 		Dims:        []string{"entitlement", "product_id"}},

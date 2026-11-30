@@ -425,7 +425,7 @@ func (q *Queries) ListLiveProductsBySource(ctx context.Context, arg ListLiveProd
 }
 
 const listProductAccessPage = `-- name: ListProductAccessPage :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -475,6 +475,7 @@ type ListProductAccessPageRow struct {
 	GrantReason         *string
 	Actor               *string
 	Note                *string
+	StartKnown          bool
 }
 
 // One keyset page of windows, newest first, of the named customers and
@@ -521,6 +522,7 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 			&i.GrantReason,
 			&i.Actor,
 			&i.Note,
+			&i.StartKnown,
 		); err != nil {
 			return nil, err
 		}
@@ -533,7 +535,7 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 }
 
 const listProductAccessViews = `-- name: ListProductAccessViews :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -569,6 +571,7 @@ type ListProductAccessViewsRow struct {
 	GrantReason         *string
 	Actor               *string
 	Note                *string
+	StartKnown          bool
 }
 
 func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAccessViewsParams) ([]ListProductAccessViewsRow, error) {
@@ -604,6 +607,7 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 			&i.GrantReason,
 			&i.Actor,
 			&i.Note,
+			&i.StartKnown,
 		); err != nil {
 			return nil, err
 		}

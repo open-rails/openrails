@@ -695,18 +695,23 @@ func importAdminGrants(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	declared = slices.Clone(declared)
 	slices.SortFunc(declared, func(a, b DeclaredAdminGrant) int { return strings.Compare(a.SourceID, b.SourceID) })
 	for i, g := range declared {
-		if g.Customer.IsZero() || g.Product.IsZero() || strings.TrimSpace(g.SourceID) == "" || len(g.SourceID) > 255 || (!g.Removed && g.StartsAt.IsZero()) {
-			return apperr.Invalidf("declared admin grant requires customer, product, source_id and starts_at")
+		if g.Customer.IsZero() || g.Product.IsZero() || strings.TrimSpace(g.SourceID) == "" || len(g.SourceID) > 255 {
+			return apperr.Invalidf("declared admin grant requires customer, product and source_id")
 		}
 		if i > 0 && declared[i-1].SourceID == g.SourceID {
 			return apperr.Invalidf("declared admin grant source_id must be unique in the book")
 		}
-		start := g.StartsAt.UTC().Truncate(time.Microsecond)
+		// No start: the source did not record one; it stays unknown.
+		var start *time.Time
+		if !g.StartsAt.IsZero() {
+			value := g.StartsAt.UTC().Truncate(time.Microsecond)
+			start = &value
+		}
 		var end *time.Time
 		if !g.Removed && g.EndsAt != nil {
 			value := g.EndsAt.UTC().Truncate(time.Microsecond)
 			end = &value
-			if !end.After(start) {
+			if start != nil && !end.After(*start) {
 				return apperr.Invalidf("declared admin grant ends_at must be after starts_at")
 			}
 		}

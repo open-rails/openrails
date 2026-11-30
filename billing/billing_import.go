@@ -327,7 +327,11 @@ type DeclaredAdminGrant struct {
 	Customer CustomerID `json:"customer"`
 	Product  ProductID  `json:"product"`
 	SourceID string     `json:"source_id"`
-	StartsAt time.Time  `json:"starts_at"`
+	// StartsAt is when the comp began, zero when the source did not record
+	// it: the grant then runs from when OpenRails first records it (the
+	// book's AsOf), reads show no start and access tenure through it is
+	// unknown. Nothing fills it in; EndsAt must then be after that AsOf.
+	StartsAt time.Time  `json:"starts_at,omitzero"`
 	EndsAt   *time.Time `json:"ends_at,omitempty"`
 	// Removed ends an imported grant at AsOf. StartsAt and EndsAt are ignored.
 	Removed bool `json:"removed,omitempty"`

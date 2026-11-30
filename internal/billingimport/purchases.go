@@ -403,7 +403,7 @@ func recordUnpricedPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID,
 	ledger := grants.New(q, merchantID)
 	ledger.SetClock(func() time.Time { return now.UTC() })
 	for _, w := range purchaseWindows(p) {
-		_, refused, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), w.start, w.end, false, now)
+		_, refused, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), &w.start, w.end, false, now)
 		if err != nil {
 			return false, err
 		}
@@ -431,7 +431,7 @@ func priceUnpricedPurchase(ctx context.Context, q *gen.Queries, merchantID uuid.
 	for _, w := range purchaseWindows(p) {
 		// A book at the first one's horizon cannot end its grant; the
 		// windows agree, so access is the same either way.
-		if _, _, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), w.start, w.end, true, now); err != nil {
+		if _, _, err := ledger.ReconcileImportedProduct(ctx, p.decl.Customer.UUID(), w.product, unpricedGrantSource(row.ID, w.product), &w.start, w.end, true, now); err != nil {
 			return err
 		}
 	}

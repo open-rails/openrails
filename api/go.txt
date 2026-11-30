@@ -1470,7 +1470,7 @@ pkg openrails/billing, type AccessReportTotals struct, Verdicts []AccessVerdictT
 pkg openrails/billing, type AccessSource string
 pkg openrails/billing, type AccessTenure struct
 pkg openrails/billing, type AccessTenure struct, AsOf time.Time `json:"as_of"`
-pkg openrails/billing, type AccessTenure struct, Seconds map[string]int64 `json:"seconds"`
+pkg openrails/billing, type AccessTenure struct, Seconds map[string]*int64 `json:"seconds"`
 pkg openrails/billing, type AccessVerdict string
 pkg openrails/billing, type AccessVerdictTotal struct
 pkg openrails/billing, type AccessVerdictTotal struct, Count int `json:"count"`
@@ -2083,7 +2083,7 @@ pkg openrails/billing, type DeclaredAdminGrant struct, EndsAt *time.Time `json:"
 pkg openrails/billing, type DeclaredAdminGrant struct, Product ProductID `json:"product"`
 pkg openrails/billing, type DeclaredAdminGrant struct, Removed bool `json:"removed,omitempty"`
 pkg openrails/billing, type DeclaredAdminGrant struct, SourceID string `json:"source_id"`
-pkg openrails/billing, type DeclaredAdminGrant struct, StartsAt time.Time `json:"starts_at"`
+pkg openrails/billing, type DeclaredAdminGrant struct, StartsAt time.Time `json:"starts_at,omitzero"`
 pkg openrails/billing, type DeclaredBilling struct
 pkg openrails/billing, type DeclaredBilling struct, AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, AsOf time.Time `json:"as_of"`
@@ -3887,7 +3887,7 @@ pkg openrails/billing, type ProductAccessGrant struct, RevokeReason *string `jso
 pkg openrails/billing, type ProductAccessGrant struct, RevokedAt *time.Time `json:"revoked_at"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type ProductAccessGrant struct, SourceType ProductAccessSourceType `json:"source_type"`
-pkg openrails/billing, type ProductAccessGrant struct, StartsAt time.Time `json:"starts_at"`
+pkg openrails/billing, type ProductAccessGrant struct, StartsAt *time.Time `json:"starts_at"`
 pkg openrails/billing, type ProductAccessGrant struct, Status string `json:"status"`
 pkg openrails/billing, type ProductAccessGrant struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type ProductAccessID [16]byte

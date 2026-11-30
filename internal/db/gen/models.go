@@ -684,6 +684,8 @@ type BillingGrant struct {
 	ImportAsOf *time.Time
 	// Original imported admin grant for a replacement window. Replacements take effect no earlier than import_as_of; the root retains the permanent source key.
 	ImportRootID *uuid.UUID
+	// false: the import that declared this comp recorded no start. starts_at is then when OpenRails first recorded it (its first import's as_of): access runs from there, reads show no start and access tenure through it is unknown. Nothing fills it in.
+	StartKnown bool
 }
 
 // Internal typed financial emission and deduplication journal; the public feed is eventlog_events, read through GET /v1/app/events. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
