@@ -3,15 +3,20 @@ import type {
   DashboardProfile,
   DisputeStanding,
   ListPage,
+  MetricsBatchAnswer,
   MetricsSchema,
   PSPKnownThrough,
+  QueryMetricsBatchParams,
 } from "#orck/client/generated/wire"
 import type { AdminClient } from "./client"
 
 export type {
   DashboardProfile,
   DisputeStanding,
+  MetricsBatchAnswer,
   MetricsMeasure,
+  MetricsPage,
+  MetricsPageAnswer,
   MetricsSchema,
   MetricsThreshold,
   PSPKnownThrough,
@@ -145,7 +150,18 @@ export interface Dashboard {
 }
 
 export function createMetrics(client: AdminClient) {
-  const { api } = client
+  const { api, lines } = client
+  // A page's queries in one request, each answer passed on as it arrives.
+  const metricsBatch = (
+    params: QueryMetricsBatchParams,
+    answer: (line: MetricsBatchAnswer) => void,
+    signal?: AbortSignal
+  ) =>
+    lines<MetricsBatchAnswer>(
+      "/metrics/batch",
+      { method: "POST", body: params, signal },
+      answer
+    )
   const metricsQuery = (query: QueryMetricsParams, signal?: AbortSignal) =>
     api<MetricsResult>("/metrics/query", {
       method: "POST",
@@ -172,6 +188,7 @@ export function createMetrics(client: AdminClient) {
 
   return {
     metricsQuery,
+    metricsBatch,
     getDashboard,
     getMetricsSchema,
     putDashboard,
