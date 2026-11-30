@@ -57,7 +57,8 @@ type endedRow struct {
 	PriceID                       *uuid.UUID `json:"price_id"`
 	AccessDurationHoursSnapshot   *int32     `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
-	StartedAt                     time.Time  `json:"started_at"`
+	StartedAt                     *time.Time `json:"started_at"`
+	FirstSeenAt                   *time.Time `json:"first_seen_at"`
 	EndedAt                       *time.Time `json:"ended_at"`
 	CurrentPeriodStartsAt         *time.Time `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt           *time.Time `json:"current_period_ends_at"`
@@ -71,7 +72,7 @@ type endedRow struct {
 	PspID                         uuid.UUID  `json:"psp_id"`
 	CollectionPolicy              string     `json:"collection_policy"`
 	FactsAuthority                string     `json:"facts_authority"`
-	EndKnown                      bool       `json:"end_known"`
+	LastSeenAt                    *time.Time `json:"last_seen_at"`
 }
 
 // micros is t as the database stores it: whole microseconds.
@@ -88,11 +89,11 @@ func microsPtr(t *time.Time) *time.Time {
 func endedRowOf(ord int, p gen.CreateSubscriptionParams) endedRow {
 	return endedRow{Ord: ord, ID: p.ID, CustomerID: p.CustomerID, ProductID: p.ProductID, PriceID: p.PriceID,
 		AccessDurationHoursSnapshot: p.AccessDurationHoursSnapshot, ProviderAccessDefaultSnapshot: p.ProviderAccessDefaultSnapshot,
-		StartedAt: micros(p.StartedAt), EndedAt: microsPtr(p.EndedAt), CurrentPeriodStartsAt: microsPtr(p.CurrentPeriodStartsAt),
+		StartedAt: microsPtr(p.StartedAt), FirstSeenAt: microsPtr(p.FirstSeenAt), EndedAt: microsPtr(p.EndedAt), LastSeenAt: microsPtr(p.LastSeenAt), CurrentPeriodStartsAt: microsPtr(p.CurrentPeriodStartsAt),
 		CurrentPeriodEndsAt: microsPtr(p.CurrentPeriodEndsAt), Rail: p.Rail, RailSubscriptionID: p.RailSubscriptionID,
 		CancelFeedback: p.CancelFeedback, CancelType: p.CancelType, CanceledAt: microsPtr(p.CanceledAt),
 		CreatedAt: micros(p.CreatedAt), UpdatedAt: micros(p.UpdatedAt), PspID: p.PspID, CollectionPolicy: p.CollectionPolicy,
-		FactsAuthority: p.FactsAuthority, EndKnown: !p.EndUnknown}
+		FactsAuthority: p.FactsAuthority}
 }
 
 // land writes the lane's rows and what each takes, and returns the facts it
@@ -113,28 +114,16 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 	if err != nil {
 		return nil, err
 	}
-	// The rows and their unknown starts land in one savepoint, as each does
-	// alone; a refused statement gives every fact back.
+	// The rows land in one savepoint, as each does alone; a refused
+	// statement gives every fact back.
 	landed := map[uuid.UUID]bool{}
 	err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txq := db.NewWithPgxTx(logger, tx).Gen(ctx)
 		ids, err := txq.ImportEndedSubscriptions(ctx, gen.ImportEndedSubscriptionsParams{MerchantID: merchantID, Rows: raw})
-		if err != nil {
-			return err
-		}
-		var unknown []uuid.UUID
 		for _, id := range ids {
 			landed[id] = true
 		}
-		for _, e := range l.facts {
-			if landed[e.row.ID] && e.f.StartUnknown {
-				unknown = append(unknown, e.row.ID)
-			}
-		}
-		if len(unknown) == 0 {
-			return nil
-		}
-		return txq.MarkSubscriptionsStartUnknown(ctx, gen.MarkSubscriptionsStartUnknownParams{MerchantID: merchantID, Ids: unknown})
+		return err
 	})
 	if err != nil {
 		var pgErr interface{ SQLState() string }
@@ -145,8 +134,7 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 	}
 	var retry []int
 	var evidence []stampRow
-	var linked, methods, derived []uuid.UUID
-	var derivedAt []time.Time
+	var linked, methods []uuid.UUID
 	var ids []uuid.UUID
 	for _, e := range l.facts {
 		if !landed[e.row.ID] {
@@ -164,9 +152,6 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 		}
 		if pm := e.f.PaymentMethodID; pm != nil && *pm != uuid.Nil {
 			linked, methods = append(linked, e.row.ID), append(methods, *pm)
-		}
-		if e.periodStart != nil {
-			derived, derivedAt = append(derived, e.row.ID), append(derivedAt, *e.periodStart)
 		}
 	}
 	if len(ids) == 0 {
@@ -205,7 +190,7 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 			return nil, fmt.Errorf("declared import: load %s: %w", e.row.ID, pgx.ErrNoRows)
 		}
 		book.create(sub)
-		if !e.priced || f.StartUnknown || f.EndUnknown {
+		if f.HasUnknowns() {
 			unknowns, err := importUnknownFindings(sub, f, txns)
 			if err != nil {
 				return nil, fmt.Errorf("declared import: record what %s does not know: %w", f.SourceID, err)
@@ -219,7 +204,7 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 			claimed.EndedAts = append(claimed.EndedAts, f.End.At.UTC())
 		}
 		o := DeclaredOutcome{Code: DeclaredImported, SubscriptionID: sub.ID}
-		if !f.EndUnknown {
+		if !f.endUnknown() {
 			end := f.End.At.UTC()
 			o.ServiceEndedAt = &end
 		}
@@ -240,11 +225,6 @@ func (l *endedLane) land(ctx context.Context, logger *slog.Logger, database *db.
 	if len(claimed.SubscriptionIds) > 0 {
 		if err := q.RecordEndClaims(ctx, claimed); err != nil {
 			return nil, fmt.Errorf("declared import: record the ended subscriptions' end claims: %w", err)
-		}
-	}
-	if len(derived) > 0 {
-		if err := q.MarkSubscriptionsPeriodStartDerived(ctx, gen.MarkSubscriptionsPeriodStartDerivedParams{MerchantID: merchantID, Ids: derived, PeriodStartsAts: derivedAt}); err != nil {
-			return nil, fmt.Errorf("declared import: mark the ended subscriptions' derived periods: %w", err)
 		}
 	}
 	return retry, nil

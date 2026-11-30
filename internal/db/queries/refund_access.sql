@@ -19,7 +19,8 @@ ORDER BY s.id FOR UPDATE;
 
 -- name: ListPaymentAccessGrants :many
 -- Checkout lines bind the initial membership; subscription bills bind later
--- periods. Both retain accepted terms, without consulting today's price.
+-- periods; a period grant whose start no source recorded binds the bill
+-- ending where it ends. Both retain accepted terms, without consulting today's price.
 WITH periods AS (
 SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
        s.id AS subscription_id, l.product_id, l.quantity, o.subscription_bill_kind,
@@ -45,7 +46,7 @@ WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.i
   AND g.kind='access' AND g.event='grant'
   AND (g.payment_id=p.id OR EXISTS (
     SELECT 1 FROM periods w WHERE g.source_id=w.subscription_id::text AND g.product_id=w.product_id
-      AND ((g.source_type='subscription' AND g.starts_at=w.starts_at AND g.ends_at IS NOT DISTINCT FROM w.ends_at)
+      AND ((g.source_type='subscription' AND (g.starts_at=w.starts_at OR g.starts_at IS NULL) AND g.ends_at IS NOT DISTINCT FROM w.ends_at)
         OR (g.source_type='grace' AND g.starts_at=w.ends_at))))
 ORDER BY g.id;
 
@@ -80,9 +81,9 @@ SELECT EXISTS (SELECT 1 WHERE EXISTS (
  SELECT 1 FROM periods w
  WHERE w.customer_id=sqlc.arg(customer_id)::uuid AND w.subscription_id::text=sqlc.arg(source_id)::text
    AND w.product_id=sqlc.arg(product_id)::uuid
-   AND ((sqlc.arg(source_type)::text='subscription' AND w.starts_at=sqlc.arg(starts_at)::timestamptz
+   AND ((sqlc.arg(source_type)::text='subscription' AND (w.starts_at=sqlc.narg(starts_at)::timestamptz OR sqlc.narg(starts_at)::timestamptz IS NULL)
      AND w.ends_at IS NOT DISTINCT FROM sqlc.narg(ends_at)::timestamptz)
-     OR (sqlc.arg(source_type)::text='grace' AND w.ends_at=sqlc.arg(starts_at)::timestamptz))
+     OR (sqlc.arg(source_type)::text='grace' AND w.ends_at=sqlc.narg(starts_at)::timestamptz))
 ));
 
 -- name: RefundAccessNeedsReview :one
@@ -117,7 +118,7 @@ SELECT EXISTS (SELECT 1 WHERE NOT EXISTS (
    AND g.customer_id=w.customer_id AND g.source_id=w.subscription_id::text AND g.product_id=w.product_id
  WHERE g.source_type='subscription' AND g.kind='access' AND g.event='grant'
    AND NOT EXISTS (SELECT 1 FROM billing.grants t WHERE t.merchant_id=g.merchant_id AND t.supersedes_id=g.id)
-   AND ((g.starts_at=w.starts_at AND (g.ends_at IS DISTINCT FROM w.ends_at OR coalesce(g.quantity, 1) <> coalesce(w.quantity, 1)))
+   AND (((g.starts_at=w.starts_at OR g.starts_at IS NULL AND g.ends_at IS NOT DISTINCT FROM w.ends_at) AND (g.ends_at IS DISTINCT FROM w.ends_at OR coalesce(g.quantity, 1) <> coalesce(w.quantity, 1)))
      OR (g.starts_at>w.starts_at AND g.ends_at IS NOT DISTINCT FROM w.ends_at))
  ) OR EXISTS (
  SELECT 1 FROM billing.payments p WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid

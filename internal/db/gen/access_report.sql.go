@@ -171,7 +171,7 @@ WHERE merchant_id = $4::uuid AND id = $5::uuid AND deleted_at IS NULL
 `
 
 type CorrectPaidThroughParams struct {
-	PeriodStartsAt time.Time
+	PeriodStartsAt *time.Time
 	PeriodEndsAt   time.Time
 	EndsAt         time.Time
 	MerchantID     uuid.UUID

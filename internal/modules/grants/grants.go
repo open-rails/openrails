@@ -86,9 +86,12 @@ type GrantInput struct {
 	Source   SourceType
 	SourceID string
 	Payment  *uuid.UUID
-	StartsAt time.Time // zero => now
-	EndsAt   *time.Time
-	Reason   *string // free-text provenance
+	StartsAt time.Time // zero => now, unless FirstSeenAt is set
+	// FirstSeenAt, set with a zero StartsAt, records a start no source
+	// recorded: the earliest evidence the access was held bounds it.
+	FirstSeenAt time.Time
+	EndsAt      *time.Time
+	Reason      *string // free-text provenance
 	// Actor and GrantReason attribute a free product grant (Source Granted).
 	Actor       string
 	GrantReason GrantReason
@@ -109,13 +112,36 @@ func seats(quantity *int) (*int32, error) {
 	return &q, nil
 }
 
+// start is a grant's start, or nil with its bound when no source recorded
+// it; a zero start without a bound means now.
+func (l *Ledger) start(in GrantInput) (starts, firstSeen *time.Time) {
+	if in.StartsAt.IsZero() && !in.FirstSeenAt.IsZero() {
+		seen := in.FirstSeenAt.UTC()
+		return nil, &seen
+	}
+	at := in.StartsAt
+	if at.IsZero() {
+		at = l.now()
+	}
+	return &at, nil
+}
+
+// HeldFrom is when a grant is known held from: its start, else the earliest
+// evidence it was held. It is never the start.
+func HeldFrom(g gen.BillingGrant) time.Time {
+	if g.StartsAt != nil {
+		return *g.StartsAt
+	}
+	if g.FirstSeenAt != nil {
+		return *g.FirstSeenAt
+	}
+	return time.Time{}
+}
+
 // Grant appends a 'grant' event (derive-1) and projects it (derive-2) on the
 // same queries, so the caller's transaction commits both or neither.
 func (l *Ledger) Grant(ctx context.Context, in GrantInput) (gen.BillingGrant, error) {
-	starts := in.StartsAt
-	if starts.IsZero() {
-		starts = l.now()
-	}
+	starts, firstSeen := l.start(in)
 	var actor, reason *string
 	if in.Actor != "" {
 		actor = &in.Actor
@@ -133,7 +159,7 @@ func (l *Ledger) Grant(ctx context.Context, in GrantInput) (gen.BillingGrant, er
 		MerchantID: l.merchant, CustomerID: in.Customer, ProductID: in.Product,
 		Kind: string(in.Kind), SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
 		Event: "grant", SupersedesID: nil,
-		StartsAt: starts, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
+		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
 	})
 	if err != nil {
 		return g, err
@@ -148,10 +174,7 @@ func (l *Ledger) GrantAccessOnce(ctx context.Context, in GrantInput) (g gen.Bill
 	if in.Product == nil {
 		return g, false, fmt.Errorf("grants: an access grant needs its product")
 	}
-	starts := in.StartsAt
-	if starts.IsZero() {
-		starts = l.now()
-	}
+	starts, firstSeen := l.start(in)
 	var actor, reason *string
 	if in.Actor != "" {
 		actor = &in.Actor
@@ -168,7 +191,7 @@ func (l *Ledger) GrantAccessOnce(ctx context.Context, in GrantInput) (g gen.Bill
 		Quantity:   quantity,
 		MerchantID: l.merchant, CustomerID: in.Customer, ProductID: *in.Product,
 		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
-		StartsAt: starts, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
+		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
 	})
 	if err == nil {
 		return g, true, nil
@@ -240,7 +263,7 @@ func (l *Ledger) terminate(ctx context.Context, grantID uuid.UUID, event, reason
 		MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: g.ProductID,
 		Kind: g.Kind, SourceType: g.SourceType, SourceID: sourceIDOf(g), PaymentID: g.PaymentID,
 		Event: event, SupersedesID: &sup, SpecSnapshot: g.SpecSnapshot,
-		StartsAt: effective, EndsAt: nil, Reason: &r, Actor: by,
+		StartsAt: &effective, EndsAt: nil, Reason: &r, Actor: by,
 	})
 }
 
@@ -258,7 +281,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 
 	switch Kind(g.Kind) {
 	case Access:
-		start := g.StartsAt
+		start := HeldFrom(g)
 		if g.ImportRootID != nil && g.ImportAsOf != nil && g.ImportAsOf.After(start) {
 			start = *g.ImportAsOf
 		}
@@ -275,9 +298,9 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 				importTermination = &t
 			}
 		}
-		if importTermination != nil && !importTermination.StartsAt.After(start) {
+		if importTermination != nil && !HeldFrom(*importTermination).After(start) {
 			return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, AsOf: importTermination.StartsAt,
+				MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
 			})
 		}
 		if terminated && importTermination == nil {
@@ -314,7 +337,7 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		}
 		if importTermination != nil {
 			return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, AsOf: importTermination.StartsAt,
+				MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
 			})
 		}
 		return nil
@@ -431,7 +454,14 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 	if !ok {
 		return nil
 	}
-	_, err := l.deriveAccessWindow(ctx, customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: Subscription, SourceID: sub.ID.String(), Start: start, End: end})
+	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: Subscription, SourceID: sub.ID.String(), End: end}
+	if start != nil {
+		w.Start = *start
+	} else {
+		// No source recorded when the period began: held from its record.
+		w.FirstSeen = l.now()
+	}
+	_, err := l.deriveAccessWindow(ctx, w)
 	return err
 }
 
@@ -490,12 +520,17 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 	if err == nil && root.ImportAsOf != nil {
 		recorded = *root.ImportAsOf
 	}
-	starts, startKnown := recorded, start != nil
-	if startKnown {
-		starts = *start
+	// A start the source did not record stays NULL; when OpenRails first
+	// recorded the source bounds it.
+	var starts, firstSeen *time.Time
+	if start != nil {
+		at := start.UTC()
+		starts = &at
+	} else {
+		firstSeen = &recorded
 	}
 	const endsUnrecorded = "admin grant without starts_at must end after it was first recorded"
-	unrecordedEnd := !removed && !startKnown && end != nil && !end.After(starts)
+	unrecordedEnd := !removed && starts == nil && end != nil && !end.After(recorded)
 	if err == nil {
 		if root.Actor == nil || *root.Actor != "import" || root.GrantReason == nil || *root.GrantReason != string(ReasonImport) {
 			return false, "admin grant source_id is already owned by a non-import grant", nil
@@ -512,14 +547,14 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, "", err
 		}
-		sameStart := current.StartKnown == startKnown && (!startKnown || current.StartsAt.Equal(starts))
+		sameStart := (current.StartsAt == nil) == (starts == nil) && (starts == nil || current.StartsAt.Equal(*starts))
 		sameWindow := sameStart && ((current.EndsAt == nil && end == nil) || (current.EndsAt != nil && end != nil && current.EndsAt.Equal(*end)))
 		if (removed && terminated) || (!removed && !terminated && sameWindow) {
 			return false, "", nil
 		}
 		horizon := current.ImportAsOf
-		if terminated && (horizon == nil || termination.StartsAt.After(*horizon)) {
-			horizon = &termination.StartsAt
+		if terminated && (horizon == nil || HeldFrom(termination).After(*horizon)) {
+			horizon = termination.StartsAt
 		}
 		if horizon != nil && !asOf.After(*horizon) {
 			return false, "changed admin grant requires as_of later than its last change", nil
@@ -552,7 +587,7 @@ func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product
 	}
 	g, err := l.q.InsertImportedGrant(ctx, gen.InsertImportedGrantParams{
 		MerchantID: l.merchant, CustomerID: customer, ProductID: product, SourceID: source,
-		StartsAt: starts, StartKnown: startKnown, EndsAt: end, ImportAsOf: asOf, ImportRootID: rootID,
+		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: end, ImportAsOf: asOf, ImportRootID: rootID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) && rootID == nil {
 		return false, "admin grant source_id is already in use", nil
@@ -575,8 +610,10 @@ type customerWindow struct {
 	SourceID string
 	Payment  *uuid.UUID
 	Start    time.Time
-	End      *time.Time
-	Quantity *int
+	// FirstSeen, with a zero Start, bounds a start no source recorded.
+	FirstSeen time.Time
+	End       *time.Time
+	Quantity  *int
 }
 
 // deriveAccessWindow records the source's access grant and asks derive-2 to
@@ -584,9 +621,13 @@ type customerWindow struct {
 // MaterializeGrant decides whether a window materializes. Replay is keyed by
 // the exact interval.
 func (l *Ledger) deriveAccessWindow(ctx context.Context, w customerWindow) (bool, error) {
+	var start *time.Time
+	if !w.Start.IsZero() {
+		start = &w.Start
+	}
 	exists, err := l.q.AccessGrantWindowExists(ctx, gen.AccessGrantWindowExistsParams{
 		MerchantID: l.merchant, CustomerID: w.Customer, ProductID: w.Product, SourceType: string(w.Source), SourceID: w.SourceID,
-		StartsAt: w.Start, EndsAt: w.End,
+		StartsAt: start, EndsAt: w.End,
 	})
 	if err != nil {
 		return false, fmt.Errorf("grants: derive-1 replay check: %w", err)
@@ -597,7 +638,7 @@ func (l *Ledger) deriveAccessWindow(ctx context.Context, w customerWindow) (bool
 	product := w.Product
 	g, created, err := l.GrantAccessOnce(ctx, GrantInput{
 		Customer: w.Customer, Product: &product, Kind: Access, Source: w.Source, SourceID: w.SourceID, Payment: w.Payment,
-		StartsAt: w.Start, EndsAt: w.End, Quantity: w.Quantity,
+		StartsAt: w.Start, FirstSeenAt: w.FirstSeen, EndsAt: w.End, Quantity: w.Quantity,
 	})
 	if err != nil {
 		return false, fmt.Errorf("grants: derive-1 grant %s: %w", w.SourceID, err)
@@ -612,32 +653,46 @@ func (l *Ledger) deriveAccessWindow(ctx context.Context, w customerWindow) (bool
 }
 
 // subscriptionWindow uses the accepted access duration independently of
-// billing; a provider default ends at the verified paid period end.
-func subscriptionWindow(startedAt time.Time, periodStart, periodEnd *time.Time, hours *int32, providerDefault bool) (time.Time, *time.Time, bool) {
-	start := startedAt
-	if periodStart != nil && !periodStart.IsZero() {
-		start = *periodStart
+// billing; a provider default ends at the verified paid period end. A period
+// whose start no source recorded has no start (nil): it never falls back to
+// the subscription's, and an explicit duration, which needs one, runs to the
+// period's end.
+func subscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int32, providerDefault bool) (*time.Time, *time.Time, bool) {
+	var start *time.Time
+	switch {
+	case periodStart != nil && !periodStart.IsZero():
+		at := periodStart.UTC()
+		start = &at
+	case periodEnd == nil && startedAt != nil && !startedAt.IsZero():
+		at := startedAt.UTC()
+		start = &at
 	}
-	if start.IsZero() {
-		return time.Time{}, nil, false
+	var end *time.Time
+	if periodEnd != nil {
+		at := periodEnd.UTC()
+		end = &at
 	}
-	start = start.UTC()
 	if providerDefault {
 		// Never indefinite: no verified service end, no window.
-		if periodEnd == nil || !periodEnd.After(start) {
-			return time.Time{}, nil, false
+		if end == nil || start != nil && !end.After(*start) {
+			return nil, nil, false
 		}
-		end := periodEnd.UTC()
-		return start, &end, true
+		return start, end, true
 	}
 	if hours == nil {
+		if start == nil && end == nil {
+			return nil, nil, false
+		}
 		return start, nil, true
 	}
 	if *hours <= 0 {
-		return time.Time{}, nil, false
+		return nil, nil, false
 	}
-	end := start.Add(time.Duration(*hours) * time.Hour)
-	return start, &end, true
+	if start == nil {
+		return nil, end, end != nil
+	}
+	at := start.Add(time.Duration(*hours) * time.Hour)
+	return start, &at, true
 }
 
 // sourceIDOf is a grant's source id; "" when it has none (NULL).

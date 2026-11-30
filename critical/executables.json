@@ -3161,7 +3161,7 @@
       "TestImportUnknownAmounts/OR-J15-S94/a-subscription-whose-price-the-source-did-not-record-lands-unverified-without-mrr-until-nmi-states-it"
     ],
     "OR-J15-S95": [
-      "TestImportUnknownAmounts/OR-J15-S95/a-start-the-source-did-not-record-counts-from-the-earliest-evidence-until-nmi-states-it"
+      "TestImportUnknownAmounts/OR-J15-S95/a-start-the-source-did-not-record-stays-unknown-until-nmi-states-it"
     ],
     "OR-J15-S96": [
       "TestImportUnknownAmounts/OR-J15-S96/a-sale-the-source-recorded-no-amount-for-grants-its-access-and-no-money-until-a-later-book-states-it"
@@ -3356,6 +3356,24 @@
     ],
     "OR-J57-S03": [
       "TestReportedAttempts/OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records"
+    ],
+    "OR-J58-S01": [
+      "TestUnknownStarts/OR-J58-S01/a-book-without-starts-stores-them-unknown-and-access-runs-to-the-paid-through"
+    ],
+    "OR-J58-S02": [
+      "TestUnknownStarts/OR-J58-S02/an-unknown-start-enters-mrr-as-opening-never-as-new"
+    ],
+    "OR-J58-S03": [
+      "TestUnknownStarts/OR-J58-S03/nmis-start-date-restates-the-opening-as-new-at-the-real-start"
+    ],
+    "OR-J58-S04": [
+      "TestUnknownStarts/OR-J58-S04/a-provider-start-after-a-charge-the-record-holds-is-not-its-start"
+    ],
+    "OR-J58-S05": [
+      "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-churns-when-nmi-dates-it"
+    ],
+    "OR-J58-S06": [
+      "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
     ]
   }
 }

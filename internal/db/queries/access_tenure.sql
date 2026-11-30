@@ -9,7 +9,7 @@ WITH windows AS (
     SELECT pe.entitlement,
            greatest(pa.starts_at, pe.added_at) AS starts_at,
            least(pa.ends_at, pa.revoked_at, pe.removed_at, sqlc.arg(at_time)::timestamptz) AS ends_at,
-           NOT g.start_known AND pa.starts_at > pe.added_at AS start_unknown
+           g.starts_at IS NULL AND pa.starts_at > pe.added_at AS start_unknown
     FROM billing.product_access pa
     JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
     JOIN billing.product_entitlements pe ON pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id

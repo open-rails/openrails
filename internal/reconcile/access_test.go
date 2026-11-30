@@ -13,7 +13,7 @@ func TestConcludeProvider(t *testing.T) {
 	day := 24 * time.Hour
 	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
 	sub := func(status models.SubscriptionStatus, access time.Duration) *AccessSubject {
-		s := &models.Subscription{Status: status, Rail: models.RailNMI, RailSubscriptionID: "sched", StartedAt: now.Add(-60 * day)}
+		s := &models.Subscription{Status: status, Rail: models.RailNMI, RailSubscriptionID: "sched", StartedAt: at(-60 * day)}
 		if status == models.StatusCanceled {
 			s.EndedAt = at(access)
 		} else {

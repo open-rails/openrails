@@ -85,7 +85,7 @@ type ccbillRecovered struct {
 func ccbillSubscription(t *testing.T, w *world, ref string) ccbillRecovered {
 	t.Helper()
 	var r ccbillRecovered
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.id, p.public_id, COALESCE(s.cancel_type, ''), s.canceled_at, s.start_known, s.started_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.id, p.public_id, COALESCE(s.cancel_type, ''), s.canceled_at, s.started_at IS NOT NULL, COALESCE(s.started_at, s.first_seen_at) FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
 		" s LEFT JOIN "+pgx.Identifier{w.schema, "prices"}.Sanitize()+" p ON p.merchant_id = s.merchant_id AND p.id = s.price_id"+
 		" WHERE s.merchant_id = $1 AND s.rail = 'ccbill' AND s.rail_subscription_key = ltrim($2, '0')", w.alpha.MerchantID().UUID(), ref).
 		Scan(&r.id, &r.price, &r.cancelType, &r.canceledAt, &r.startKnown, &r.startedAt))
@@ -610,7 +610,7 @@ func TestCCBillRecovery(t *testing.T) {
 		}, 3*time.Minute, 100*time.Millisecond, "DataLink's history is read back")
 
 		found := ccbillSubscription(t, w, "0223344556600000901")
-		require.True(t, found.startKnown, "its signup, before the import's placeholder, is found")
+		require.True(t, found.startKnown, "its signup, before the import's evidence, is found")
 		require.True(t, found.startedAt.Equal(signed), "started %s", found.startedAt)
 		require.NotNil(t, found.price)
 		require.Equal(t, prices["option-19"].String(), *found.price)

@@ -33,7 +33,7 @@ const MEASURE_INFO: Record<string, string> = {
   unconfirmed_mrr:
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
   mrr_movements:
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
   recognized_revenue: "Revenue earned in the window.",
   cash: "Cash collected in the window, less refunds, chargebacks and fees.",
@@ -54,9 +54,9 @@ const MEASURE_INFO: Record<string, string> = {
 }
 
 const MOVEMENT_INFO: Record<string, string> = {
-  new: "Customers whose first subscription began in the window. What an import brought never counts, an unrecorded start above all.",
+  new: "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
   reactivation:
-    "Customers who came back: a subscription began after a time with none. What an import brought never counts.",
+    "Customers who came back: a subscription began after a time with none.",
 }
 
 const CHURN_INFO: Record<string, string> = {

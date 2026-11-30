@@ -96,14 +96,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 
 -- The start of the customer's earliest live subscription to a product that
 -- gives the limit capacity: what a subscription-anchored window tiles from.
+-- A start no source recorded anchors at its period's end, on its own cycle.
 -- name: GetLimitSubscriptionAnchor :one
-SELECT s.started_at
+SELECT COALESCE(s.started_at, s.current_period_ends_at, s.first_seen_at)::timestamptz AS anchor_at
 FROM billing.subscriptions s
 JOIN billing.catalog_product_limits pl
   ON pl.merchant_id = s.merchant_id AND pl.product_id = s.product_id AND pl.limit_key = sqlc.arg(limit_key)::text
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid
-  AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-ORDER BY s.started_at
+  AND s.ended_at IS NULL AND s.last_seen_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
+ORDER BY anchor_at
 LIMIT 1;
 
 -- Each limit's newest window of the customer.

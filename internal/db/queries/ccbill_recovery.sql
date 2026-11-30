@@ -22,21 +22,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: ListCCBillUnknowns :many
 -- The named CCBill subscriptions with a fact their source did not record:
 -- their price, start or end, or why they ended.
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND rail = 'ccbill' AND deleted_at IS NULL
   AND rail_subscription_id IS NOT NULL
-  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown')
 ORDER BY id;
 
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
 -- with a fact their source did not record.
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, start_known, started_at, end_known, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, first_seen_at, ended_at, last_seen_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known OR started_at IS NULL OR NOT end_known OR status = 'canceled' AND cancel_type = 'unknown');
+  AND (price_id IS NULL OR started_at IS NULL OR last_seen_at IS NOT NULL OR status = 'canceled' AND cancel_type = 'unknown');
 
 -- name: CCBillHistoryFloor :one
 -- The earliest known start among the PSP's subscriptions still waiting for
@@ -44,7 +44,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 SELECT started_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND deleted_at IS NULL AND price_id IS NULL AND start_known AND started_at IS NOT NULL
+  AND deleted_at IS NULL AND price_id IS NULL AND started_at IS NOT NULL
 ORDER BY started_at
 LIMIT 1;
 
@@ -54,7 +54,7 @@ LIMIT 1;
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-      AND deleted_at IS NULL AND (NOT start_known OR started_at IS NULL)
+      AND deleted_at IS NULL AND started_at IS NULL
 ) AS waits;
 
 -- name: GetPSPHistoryMark :one

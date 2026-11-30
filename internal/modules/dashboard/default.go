@@ -252,10 +252,10 @@ func now(id, title, measure string, filters map[string][]string) Widget {
 }
 
 // lastDay is the customers whose MRR began (movement new: their first ever;
-// reactivation: again after none) in the last 24 hours, live: what an import
-// brought, a start it did not record above all, is never a new customer.
+// reactivation: again after none) in the last 24 hours; a start no source
+// recorded is an opening, never new.
 func lastDay(id, title, movement string) Widget {
-	w := fixedKPI(id, title, "subscriber_movements", map[string][]string{"movement": {movement}, "recorded": {"live"}})
+	w := fixedKPI(id, title, "subscriber_movements", map[string][]string{"movement": {movement}})
 	w.Query.Range = &metrics.QueryRange{Last: "24h"}
 	return w
 }

@@ -2898,7 +2898,7 @@ export type SubscriptionAccess = {
   source_id?: string
   subscription_id?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  starts_at: string
+  starts_at: string | null
   ends_at?: string
 }
 

@@ -32,7 +32,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: ListCustomersPSPSubscriptions :many
 -- The named customers' subscriptions on one PSP's rail, with their lives.
-SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.start_known, s.ended_at, s.end_known
+SELECT s.id, s.customer_id, s.rail_subscription_id, s.started_at, s.ended_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.rail = sqlc.arg(rail)::text
   AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND s.deleted_at IS NULL;

@@ -114,6 +114,8 @@ export function dailyRows(result: MetricsResult): DailyRow[] {
     }
     const n = count(row[value])
     const kind = String(row[movement])
+    // An opening is a subscription whose start no source recorded: no start.
+    if (kind === "opening") continue
     if (kind === "new" || kind === "reactivation") day.started += n
     if (kind === "churn") day.canceled -= n
     day.net += n

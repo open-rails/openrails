@@ -156,7 +156,7 @@ func sameGrantTerms(recorded gen.BillingGrant, g Grant) bool {
 	}
 	switch {
 	case g.Hours != nil:
-		return recorded.EndsAt != nil && recorded.EndsAt.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
+		return recorded.StartsAt != nil && recorded.EndsAt != nil && recorded.EndsAt.Sub(*recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
 	case g.EndsAt != nil:
 		return recorded.EndsAt != nil && recorded.EndsAt.Equal(g.EndsAt.Truncate(time.Microsecond))
 	default:

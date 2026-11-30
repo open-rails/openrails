@@ -1405,12 +1405,14 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		// Restore the paid access promise independently of its billing cadence;
 		// a provider default without its verified service end grants nothing.
 		if sub.IsLive() && (!sub.ProviderAccessDefaultSnapshot || sub.CurrentPeriodEndsAt != nil) {
-			start := sub.StartedAt
-			if start.IsZero() {
-				start = t.OccurredAt
-			}
-			if sub.CurrentPeriodStartsAt != nil {
+			// From the period's start; a period of unknown start, from the
+			// charge that paid it, never from the subscription's start.
+			start := t.OccurredAt
+			switch {
+			case sub.CurrentPeriodStartsAt != nil:
 				start = *sub.CurrentPeriodStartsAt
+			case sub.CurrentPeriodEndsAt == nil && sub.StartedAt != nil:
+				start = *sub.StartedAt
 			}
 			var accessEnd *time.Time
 			if sub.ProviderAccessDefaultSnapshot {

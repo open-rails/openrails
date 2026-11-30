@@ -111,19 +111,18 @@ type Subscription struct {
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
 	Status SubscriptionStatus `json:"status"`
-	// StartedAt is when it began; while StartUnknown, the earliest evidence
-	// that it had begun (its source recorded no start).
-	StartedAt    time.Time `json:"started_at"`
-	StartUnknown bool      `json:"start_unknown,omitempty"`
-	// EndedAt is when it ended; while EndUnknown, the latest evidence that
-	// it was live (its source recorded the end, not when).
+	// StartedAt is when it began; nil when no source recorded it, and
+	// FirstSeenAt, the earliest evidence that it had begun, bounds it.
+	StartedAt   *time.Time `json:"started_at"`
+	FirstSeenAt *time.Time `json:"first_seen_at,omitempty"`
+	// EndedAt is when it ended; nil on a canceled row whose source recorded
+	// that it ended, not when: LastSeenAt, the latest evidence that it was
+	// live, bounds it.
 	EndedAt    *time.Time `json:"ended_at"`
-	EndUnknown bool       `json:"end_unknown,omitempty"`
-	// CurrentPeriodStartsAt is an import's derivation, not a receipt's, while
-	// PeriodStartUnknown: access runs from it, and no reader takes it for a
-	// paid cycle's start.
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// CurrentPeriodStartsAt is nil with CurrentPeriodEndsAt set when no source
+	// recorded when the period began: its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
-	PeriodStartUnknown    bool       `json:"period_start_unknown,omitempty"`
 	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
 	// Payment rail information
@@ -324,4 +323,16 @@ func (s *Subscription) HistoryDecision() string {
 		return s.decision
 	}
 	return s.historyDecision
+}
+
+// KnownFrom is when the subscription is known to exist from: its start, else
+// the earliest evidence that it had begun. It is never its start.
+func (s *Subscription) KnownFrom() time.Time {
+	if s.StartedAt != nil {
+		return *s.StartedAt
+	}
+	if s.FirstSeenAt != nil {
+		return *s.FirstSeenAt
+	}
+	return time.Time{}
 }

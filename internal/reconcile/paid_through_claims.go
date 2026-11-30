@@ -193,12 +193,12 @@ func planPaidThroughClaims(ctx context.Context, database *db.DB, provider Provid
 			errs = errors.Join(errs, err)
 			continue
 		}
-		if !paid.After(sub.StartedAt) {
+		if sub.StartedAt != nil && !paid.After(*sub.StartedAt) {
 			// No covered period to place: the claim stands for a later read.
 			continue
 		}
 		start := addCycle(paid, -hours, -months)
-		if start.Before(sub.StartedAt) {
+		if sub.StartedAt != nil && start.Before(*sub.StartedAt) {
 			start = sub.StartedAt.UTC()
 		}
 		refuted = append(refuted, refutedClaim{sub: sub, claim: claim, start: start, end: paid, readAt: snap.FetchedAt})
@@ -232,7 +232,7 @@ func correctRefutedClaims(ctx context.Context, database *db.DB, lc *subscription
 			if err != nil || cur.Status != models.StatusUnverified {
 				return err
 			}
-			corrected, err := lc.CorrectPaidThrough(ctx, txdb, sub.ID, start, end, now)
+			corrected, err := lc.CorrectPaidThrough(ctx, txdb, sub.ID, &start, end, now)
 			if err != nil || corrected == nil {
 				return err
 			}

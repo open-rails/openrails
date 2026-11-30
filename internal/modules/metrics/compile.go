@@ -163,6 +163,7 @@ var merchantCols = map[Family]string{
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",
 	FamMembers:        "pa.merchant_id",
+	FamMemberMoves:    "mm.merchant_id",
 	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
 	FamRenewalsDue:    "s.merchant_id",

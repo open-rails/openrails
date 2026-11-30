@@ -442,7 +442,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		existingPendingSub.CurrentPeriodEndsAt = &periodEndsAt
 		// The pending membership already accepted its benefits. An empty
 		// snapshot is not permission to adopt today's product declaration.
-		existingPendingSub.StartedAt = periodStartsAt
+		existingPendingSub.StartedAt = &periodStartsAt
 		existingPendingSub.CanceledAt = nil
 		existingPendingSub.CancelType = nil
 		existingPendingSub.CancelFeedback = nil
@@ -472,7 +472,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			}(),
 			CurrentPeriodStartsAt: &periodStartsAt,
 			CurrentPeriodEndsAt:   &periodEndsAt,
-			StartedAt:             periodStartsAt,
+			StartedAt:             &periodStartsAt,
 		}
 		// OpenRails' cranker collects every Solana membership.
 		if params.Rail == models.RailSolana {
@@ -554,7 +554,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// A membership created with an ALREADY-elapsed period (stale import /
 		// backfill shapes) grants no access window — the period is over.
 		elapsed := false
-		if end := subscriptionAccessEnd(subscription, periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now().UTC()) {
+		if end := subscriptionAccessEnd(subscription, &periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now().UTC()) {
 			s.Log.WarnContext(ctx, "Membership period already elapsed; creating lifecycle records without granting access", "subscription_id", subscription.ID, "period_end", periodEndsAt)
 			elapsed = true
 		}
@@ -576,7 +576,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			if params.Prepared != nil && params.Prepared.AwaitingMethod {
 				graceErr = s.dunningAccess(ctx, dbb, entitlementService, subscription, now)
 			} else {
-				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, periodStartsAt, periodEndsAt)
+				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, &periodStartsAt, periodEndsAt)
 			}
 			if graceErr != nil {
 				return nil, nil, graceErr
@@ -1221,8 +1221,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			}
 		}
 		entSvc := s.newLifecycleEntitlementService(txdb)
-		if subscription.CurrentPeriodStartsAt != nil && subscription.CurrentPeriodEndsAt != nil {
-			if err := pushRenewalGrace(ctx, txdb, entSvc, subscription, *subscription.CurrentPeriodStartsAt, *subscription.CurrentPeriodEndsAt); err != nil {
+		if subscription.CurrentPeriodEndsAt != nil {
+			if err := pushRenewalGrace(ctx, txdb, entSvc, subscription, subscription.CurrentPeriodStartsAt, *subscription.CurrentPeriodEndsAt); err != nil {
 				return fmt.Errorf("resume membership: %w", err)
 			}
 		}
@@ -2434,7 +2434,7 @@ func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceSer
 // dunningAccess applies the merchant's policy through an explicit grace grant.
 // It never changes the expiry of purchased access.
 func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
-	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
+	if sub.CurrentPeriodEndsAt == nil || !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
 		return nil
 	}
 	policy, err := CasePolicy(ctx, d, sub)
@@ -2447,7 +2447,7 @@ func (s *SubscriptionLifecycleService) dunningAccess(ctx context.Context, d *db.
 		}
 		return nil
 	}
-	start := *subscriptionAccessEnd(sub, *sub.CurrentPeriodStartsAt)
+	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)
 	if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}); err != nil {
 		return fmt.Errorf("keep access through dunning for %s: %w", sub.ID, err)
 	}

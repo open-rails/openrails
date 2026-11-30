@@ -42,7 +42,8 @@ import (
 // source's claim: the row stays unverified until its provider's read settles
 // it. A provider-run row whose price the source did not know lands unverified
 // with no price, adding no MRR, and waits for its price (RecoverUnknowns); a
-// start it did not record is the earliest evidence the book holds.
+// start or end it did not record stays NULL, bounded by the evidence the book
+// holds (first_seen_at, last_seen_at).
 
 // DeclaredSubscriptionFact is one subscription's host-declared facts.
 type DeclaredSubscriptionFact struct {
@@ -59,18 +60,18 @@ type DeclaredSubscriptionFact struct {
 	// PspID is the PSP that owns the declared row. Required: the import must
 	// state which of the merchant's accounts the legacy book came from.
 	PspID uuid.UUID
-	// StartedAt is zero when the source did not record the start: the import
-	// takes the earliest evidence it holds and marks the start unknown.
-	StartedAt time.Time
-	// StartUnknown: the source recorded no start; StartedAt is then the
-	// earliest evidence the book holds.
-	StartUnknown bool
-	PaidThrough  *time.Time // the source's paid-through: a claim unless a declared payment covers it
-	// End is the source's end of the subscription, nil while it is live.
-	End *billing.DeclaredEnd
-	// EndUnknown: the source recorded the end, not when; End.At is then the
-	// latest evidence the book holds that it was live.
-	EndUnknown         bool
+	// StartedAt is zero when the source did not record the start: it lands
+	// NULL, and FirstSeenAt, the earliest evidence the book holds that it had
+	// begun, bounds it.
+	StartedAt   time.Time
+	FirstSeenAt time.Time
+	PaidThrough *time.Time // the source's paid-through: a claim unless a declared payment covers it
+	// End is the source's end of the subscription, nil while it is live. A
+	// zero End.At is an end the source did not date: it lands NULL, and
+	// LastSeenAt, the latest evidence the book holds that it was live,
+	// bounds it.
+	End                *billing.DeclaredEnd
+	LastSeenAt         time.Time
 	DunningLive        bool // legacy dunning schedule still live at AsOf
 	DunningRetries     int  // legacy retry count → retry_attempts (forensics)
 	DunningLastRetryAt *time.Time
@@ -327,18 +328,16 @@ func ImportDeclaredSubscriptions(
 			priceCache[f.PriceID] = p
 		}
 		if f.StartedAt.IsZero() {
-			f.StartUnknown, f.StartedAt = true, earliestEvidence(f, price, txns, asOf)
+			f.FirstSeenAt = earliestEvidence(f, txns, asOf)
 		}
 		if reason := invalidEnd(f.End, f.StartedAt, asOf); reason != "" {
 			block(reason)
 			return nil
 		}
-		if f.End != nil && f.End.At.IsZero() {
-			// An end its source did not date counts to the latest evidence
-			// the book holds that it was live, until its provider dates it.
-			end := *f.End
-			end.At = lastEvidence(f, txns)
-			f.End, f.EndUnknown = &end, true
+		if f.endUnknown() {
+			// An end its source did not date stays unknown, bounded by the
+			// latest evidence the book holds that it was live.
+			f.LastSeenAt = lastEvidence(f, txns)
 		}
 		// A provider-run subscription bills a provider price of its own PSP.
 		if priced && models.ProviderRunRail(models.Rail(f.Rail)) {
@@ -375,31 +374,26 @@ func ImportDeclaredSubscriptions(
 			}
 		}
 
-		// Period pair from facts + catalog: the paid period is one billing cycle
-		// wide, its start clamped to signup. This derivation lives HERE (next to
-		// the catalog), not in each host's importer. A period the source holds
-		// the member in at AsOf starts by then, however far ahead it ends (a
-		// canceled member's runway): its access runs now.
+		// The paid period ends at the paid-through. Its start is recorded only
+		// when it is the subscription's first period (its own start, a cycle
+		// of a known price before the paid-through, or later); any other start
+		// is unknown, never derived: access runs from the record to the end.
 		var periodStart, periodEnd *time.Time
 		if f.PaidThrough != nil && !f.PaidThrough.IsZero() {
 			end := f.PaidThrough.UTC()
-			start := f.StartedAt.UTC()
-			cycleStart := end
-			switch {
-			case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
-				cycleStart = end.AddDate(0, -int(*price.BillingIntervalMonths), 0)
-			case price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0:
-				cycleStart = end.Add(-time.Duration(*price.BillingIntervalHours) * time.Hour)
+			if !f.StartedAt.IsZero() && end.After(f.StartedAt) {
+				cycleStart, known := end, false
+				switch {
+				case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
+					cycleStart, known = end.AddDate(0, -int(*price.BillingIntervalMonths), 0), true
+				case price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0:
+					cycleStart, known = end.Add(-time.Duration(*price.BillingIntervalHours)*time.Hour), true
+				}
+				if start := f.StartedAt.UTC(); known && !cycleStart.After(start) {
+					periodStart = &start
+				}
 			}
-			if cycleStart.Before(end) && cycleStart.After(start) {
-				start = cycleStart
-			}
-			if at := asOf.UTC(); end.After(at) && start.After(at) {
-				start = maxTime(f.StartedAt.UTC(), at)
-			}
-			if end.After(start) {
-				periodStart, periodEnd = &start, &end
-			}
+			periodEnd = &end
 		}
 
 		// An end on a rail that deletes remotely is the source's claim, a read
@@ -409,7 +403,7 @@ func ImportDeclaredSubscriptions(
 		// and for a runway past as_of, which the provider's payments must
 		// cover. A member's own cancel stands. An undated end waits for its
 		// provider to date it instead.
-		claimed := f.End != nil && !f.EndUnknown && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail)) &&
+		claimed := f.End != nil && !f.endUnknown() && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail)) &&
 			(f.End.ScheduleLive || f.End.Reason == billing.EndUnknown || f.End.Reason == billing.EndPaymentFailed || f.End.At.After(asOf))
 		held := claimed && f.End.ScheduleLive
 		// A paid-through no declared payment covers is the source's claim.
@@ -495,9 +489,6 @@ func ImportDeclaredSubscriptions(
 				default:
 					subID, err = materializeDeclaredUnknown(ctx, txq, merchantID, f, periodStart, periodEnd, authority)
 				}
-				if err == nil && f.StartUnknown {
-					err = txq.MarkSubscriptionStartUnknown(ctx, gen.MarkSubscriptionStartUnknownParams{MerchantID: merchantID, ID: subID})
-				}
 				if err != nil || !held {
 					return err
 				}
@@ -559,7 +550,7 @@ func ImportDeclaredSubscriptions(
 				return fmt.Errorf("declared import: retain unresolved schedule %s: %w", f.SourceID, err)
 			}
 		}
-		if outcome == DeclaredImported && (!priced || f.StartUnknown || f.EndUnknown) {
+		if outcome == DeclaredImported && f.HasUnknowns() {
 			if err := recordImportUnknowns(ctx, database.Gen(ctx), sub, f, txns); err != nil {
 				return fmt.Errorf("declared import: record what %s does not know: %w", f.SourceID, err)
 			}
@@ -662,14 +653,8 @@ func ImportDeclaredSubscriptions(
 				}
 			}
 		}
-		if outcome == DeclaredImported && periodStart != nil {
-			// The period's start is the import's derivation, not a receipt's.
-			if err := q.MarkSubscriptionPeriodStartDerived(ctx, gen.MarkSubscriptionPeriodStartDerivedParams{MerchantID: merchantID, ID: subID, PeriodStartsAt: *periodStart}); err != nil {
-				return fmt.Errorf("declared import: mark the derived period of %s: %w", f.SourceID, err)
-			}
-		}
 		out[f.SourceID] = DeclaredOutcome{Code: outcome, SubscriptionID: subID}
-		if outcome == DeclaredImported && f.End != nil && !f.EndUnknown {
+		if outcome == DeclaredImported && f.End != nil && !f.endUnknown() {
 			end := f.End.At.UTC()
 			o := out[f.SourceID]
 			o.ServiceEndedAt = &end
@@ -723,17 +708,18 @@ func insertDeclaredCanceled(
 // declaredCanceledRow is the row a declared end writes, its id new.
 func declaredCanceledRow(merchantID uuid.UUID, f *DeclaredSubscriptionFact, price gen.BillingPrice, periodStart, periodEnd *time.Time, authority FactsAuthority, asOf time.Time) gen.CreateSubscriptionParams {
 	cancelType := string(declaredCancelType(f.End.Reason, authority))
-	endedAt := f.End.At.UTC()
+	endedAt, lastSeen := f.end()
 	priceID := declaredPriceID(f)
 	var canceledAt *time.Time
 	if f.End.CanceledAt != nil {
 		at := f.End.CanceledAt.UTC()
 		canceledAt = &at
 	}
-	updatedAt := endedAt
-	if asOf.Before(updatedAt) {
-		updatedAt = asOf
+	updatedAt := asOf
+	if endedAt != nil && endedAt.Before(updatedAt) {
+		updatedAt = *endedAt
 	}
+	started, firstSeen := f.start()
 	feedback := "imported: declared " + string(f.End.Reason)
 	return gen.CreateSubscriptionParams{
 		CollectionPolicy:            string(f.CollectionPolicy),
@@ -744,8 +730,10 @@ func declaredCanceledRow(merchantID uuid.UUID, f *DeclaredSubscriptionFact, pric
 		PriceID:                     priceID,
 		AccessDurationHoursSnapshot: price.AccessDurationHours, ProviderAccessDefaultSnapshot: price.ProviderAccessDefault,
 		Status:                string(models.StatusCanceled),
-		StartedAt:             f.StartedAt.UTC(),
-		EndedAt:               &endedAt,
+		StartedAt:             started,
+		FirstSeenAt:           firstSeen,
+		EndedAt:               endedAt,
+		LastSeenAt:            lastSeen,
 		CurrentPeriodStartsAt: periodStart,
 		CurrentPeriodEndsAt:   periodEnd,
 		Rail:                  f.Rail,
@@ -753,11 +741,10 @@ func declaredCanceledRow(merchantID uuid.UUID, f *DeclaredSubscriptionFact, pric
 		CancelFeedback:        &feedback,
 		CancelType:            &cancelType,
 		CanceledAt:            canceledAt,
-		CreatedAt:             f.StartedAt.UTC(),
+		CreatedAt:             f.createdAt(asOf),
 		UpdatedAt:             updatedAt,
 		PspID:                 f.PspID,
 		FactsAuthority:        string(authority),
-		EndUnknown:            f.EndUnknown,
 	}
 }
 
@@ -776,6 +763,7 @@ func insertDeclaredUnpriced(
 	asOf time.Time,
 ) (uuid.UUID, error) {
 	id := uuidutil.NewV7()
+	started, firstSeen := f.start()
 	if _, err := q.CreateSubscription(ctx, gen.CreateSubscriptionParams{
 		CollectionPolicy:              string(f.CollectionPolicy),
 		ID:                            id,
@@ -784,12 +772,13 @@ func insertDeclaredUnpriced(
 		ProductID:                     price.ProductID,
 		ProviderAccessDefaultSnapshot: price.ProviderAccessDefault,
 		Status:                        string(models.StatusUnverified),
-		StartedAt:                     f.StartedAt.UTC(),
+		StartedAt:                     started,
+		FirstSeenAt:                   firstSeen,
 		CurrentPeriodStartsAt:         periodStart,
 		CurrentPeriodEndsAt:           periodEnd,
 		Rail:                          f.Rail,
 		RailSubscriptionID:            f.RailSubscriptionID,
-		CreatedAt:                     f.StartedAt.UTC(),
+		CreatedAt:                     f.createdAt(asOf),
 		UpdatedAt:                     asOf,
 		PspID:                         f.PspID,
 		FactsAuthority:                string(authority),
@@ -797,6 +786,57 @@ func insertDeclaredUnpriced(
 		return uuid.Nil, fmt.Errorf("insert unpriced subscription: %w", err)
 	}
 	return id, nil
+}
+
+// start is the fact's start, or nil with its bound when the source recorded
+// none.
+func (f *DeclaredSubscriptionFact) start() (*time.Time, *time.Time) {
+	if f.StartedAt.IsZero() {
+		seen := f.FirstSeenAt.UTC()
+		return nil, &seen
+	}
+	at := f.StartedAt.UTC()
+	return &at, nil
+}
+
+// HasUnknowns is a fact its source left incomplete: no price, no start or an
+// undated end, which the provider's record may fill in.
+func (f *DeclaredSubscriptionFact) HasUnknowns() bool {
+	return f.PriceID == uuid.Nil || f.StartedAt.IsZero() || f.endUnknown()
+}
+
+// endUnknown is an end its source recorded without its date.
+func (f *DeclaredSubscriptionFact) endUnknown() bool {
+	return f.End != nil && f.End.At.IsZero()
+}
+
+// end is the fact's end, or nil with its bound when the source did not date
+// it.
+func (f *DeclaredSubscriptionFact) end() (*time.Time, *time.Time) {
+	if f.endUnknown() {
+		seen := f.LastSeenAt.UTC()
+		return nil, &seen
+	}
+	at := f.End.At.UTC()
+	return &at, nil
+}
+
+// knownFrom is when the fact is known to exist from: its start, else its
+// bound.
+func (f *DeclaredSubscriptionFact) knownFrom() time.Time {
+	if f.StartedAt.IsZero() {
+		return f.FirstSeenAt.UTC()
+	}
+	return f.StartedAt.UTC()
+}
+
+// createdAt is the row's creation instant: its start, else when the import
+// recorded it.
+func (f *DeclaredSubscriptionFact) createdAt(asOf time.Time) time.Time {
+	if f.StartedAt.IsZero() {
+		return asOf.UTC()
+	}
+	return f.StartedAt.UTC()
 }
 
 // declaredPriceID is the fact's price, nil when its source did not know it.
@@ -809,10 +849,10 @@ func declaredPriceID(f *DeclaredSubscriptionFact) *uuid.UUID {
 }
 
 // earliestEvidence is the earliest instant the book shows a subscription
-// whose start it did not record had begun: a transaction of it, the cycle its
-// paid-through ends (a known price's), its cancel, its end, else the book's
-// horizon.
-func earliestEvidence(f *DeclaredSubscriptionFact, price gen.BillingPrice, txns []RemoteTransaction, asOf time.Time) time.Time {
+// whose start it did not record had begun: a transaction of it, its cancel,
+// its end, else the book's horizon. Its paid-through is the source's claim,
+// and the cycle before it an inference: neither is evidence.
+func earliestEvidence(f *DeclaredSubscriptionFact, txns []RemoteTransaction, asOf time.Time) time.Time {
 	at := asOf.UTC()
 	seen := func(t time.Time) {
 		if !t.IsZero() && t.Before(at) {
@@ -822,15 +862,6 @@ func earliestEvidence(f *DeclaredSubscriptionFact, price gen.BillingPrice, txns 
 	for _, t := range txns {
 		if t.SubscriptionID == f.RailSubscriptionID {
 			seen(t.OccurredAt)
-		}
-	}
-	if f.PaidThrough != nil && !f.PaidThrough.IsZero() {
-		end := f.PaidThrough.UTC()
-		switch {
-		case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
-			seen(end.AddDate(0, -int(*price.BillingIntervalMonths), 0))
-		case price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0:
-			seen(end.Add(-time.Duration(*price.BillingIntervalHours) * time.Hour))
 		}
 	}
 	if f.End != nil {
@@ -844,9 +875,10 @@ func earliestEvidence(f *DeclaredSubscriptionFact, price gen.BillingPrice, txns 
 
 // lastEvidence is the latest instant the book shows a subscription whose
 // end it did not date was live: a charge attempt of it or its cancel, else
-// its start. Its paid-through is the source's claim, no evidence.
+// when it is known to exist from. Its paid-through is the source's claim, no
+// evidence.
 func lastEvidence(f *DeclaredSubscriptionFact, txns []RemoteTransaction) time.Time {
-	at := f.StartedAt.UTC()
+	at := f.knownFrom()
 	seen := func(t time.Time) {
 		if t.After(at) {
 			at = t.UTC()
@@ -879,12 +911,16 @@ func redateDeclaredEnd(ctx context.Context, database *db.DB, lc *subscriptions.S
 		at := f.End.CanceledAt.UTC()
 		canceledAt = &at
 	}
-	end := f.End.At.UTC()
-	if _, err := database.Gen(ctx).RedateDeclaredEnd(ctx, gen.RedateDeclaredEndParams{MerchantID: sub.MerchantID, ID: sub.ID, EndedAt: end, CanceledAt: canceledAt,
-		CancelType: string(declaredCancelType(f.End.Reason, authority)), EndUnknown: f.EndUnknown, Now: asOf}); err != nil {
+	end, lastSeen := f.end()
+	if _, err := database.Gen(ctx).RedateDeclaredEnd(ctx, gen.RedateDeclaredEndParams{MerchantID: sub.MerchantID, ID: sub.ID, EndedAt: end, LastSeenAt: lastSeen, CanceledAt: canceledAt,
+		CancelType: string(declaredCancelType(f.End.Reason, authority)), Now: asOf}); err != nil {
 		return err
 	}
-	cut := maxTime(end, asOf.UTC())
+	// An undated end ended by the book's horizon.
+	cut := asOf.UTC()
+	if end != nil {
+		cut = maxTime(*end, cut)
+	}
 	if sub.EndedAt != nil && !sub.EndedAt.After(cut) {
 		return nil
 	}
@@ -902,7 +938,7 @@ func materializeDeclaredUnknown(
 	periodStart, periodEnd *time.Time,
 	authority FactsAuthority,
 ) (uuid.UUID, error) {
-	started := f.StartedAt.UTC()
+	started, firstSeen := f.start()
 	rows, err := q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
 		CollectionPolicy:   string(f.CollectionPolicy),
 		MerchantID:         merchantID,
@@ -911,7 +947,8 @@ func materializeDeclaredUnknown(
 		RailSubscriptionID: f.RailSubscriptionID,
 		PeriodStartsAt:     periodStart,
 		PeriodEndsAt:       periodEnd,
-		StartedAt:          &started,
+		StartedAt:          started,
+		FirstSeenAt:        firstSeen,
 		CustomerID:         f.Customer,
 		PspID:              f.PspID,
 		PriceID:            f.PriceID,

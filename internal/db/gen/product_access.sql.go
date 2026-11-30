@@ -49,7 +49,7 @@ func (q *Queries) BoundImportedProductAccessByGrant(ctx context.Context, arg Bou
 
 const boundProductAccessToGrant = `-- name: BoundProductAccessToGrant :execrows
 UPDATE billing.product_access pa SET
-    starts_at = GREATEST(pa.starts_at, g.starts_at),
+    starts_at = GREATEST(pa.starts_at, COALESCE(g.starts_at, g.first_seen_at)),
     ends_at = CASE WHEN g.ends_at IS NULL THEN pa.ends_at
                    WHEN pa.ends_at IS NULL THEN g.ends_at
                    ELSE LEAST(pa.ends_at, g.ends_at) END,
@@ -58,8 +58,8 @@ FROM billing.grants g
 WHERE pa.merchant_id = $2::uuid AND pa.id = $3::uuid
   AND g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
-  AND (g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at)
+  AND (pa.starts_at < COALESCE(g.starts_at, g.first_seen_at) OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
+  AND (g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR COALESCE(g.starts_at, g.first_seen_at) < pa.ends_at)
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -334,7 +334,8 @@ func (q *Queries) HasPermanentProductAccess(ctx context.Context, arg HasPermanen
 }
 
 const listLiveAccessBySubscriptions = `-- name: ListLiveAccessBySubscriptions :many
-SELECT id, merchant_id, customer_id, product_id, grant_id, source_type, source_id, payment_id, starts_at, ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity FROM billing.product_access pa
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, g.starts_at AS grant_starts_at FROM billing.product_access pa
+JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pa.merchant_id = $1::uuid
   AND pa.source_type IN ('subscription', 'grace') AND pa.source_id = ANY($2::text[])
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
@@ -349,16 +350,39 @@ type ListLiveAccessBySubscriptionsParams struct {
 	AtTime     time.Time
 }
 
-// The live windows the listed subscriptions give at at_time.
-func (q *Queries) ListLiveAccessBySubscriptions(ctx context.Context, arg ListLiveAccessBySubscriptionsParams) ([]BillingProductAccess, error) {
+type ListLiveAccessBySubscriptionsRow struct {
+	ID                  uuid.UUID
+	MerchantID          uuid.UUID
+	CustomerID          uuid.UUID
+	ProductID           uuid.UUID
+	GrantID             uuid.UUID
+	SourceType          string
+	SourceID            string
+	PaymentID           *uuid.UUID
+	StartsAt            time.Time
+	EndsAt              *time.Time
+	RevokedAt           *time.Time
+	RevokeReason        *string
+	DeletedAt           *time.Time
+	DestructiveRunID    *uuid.UUID
+	DestructiveRunClass *string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Quantity            *int32
+	GrantStartsAt       *time.Time
+}
+
+// The live windows the listed subscriptions give at at_time, with their
+// grants' starts (NULL: no source recorded it).
+func (q *Queries) ListLiveAccessBySubscriptions(ctx context.Context, arg ListLiveAccessBySubscriptionsParams) ([]ListLiveAccessBySubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listLiveAccessBySubscriptions, arg.MerchantID, arg.SourceIds, arg.AtTime)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProductAccess
+	var items []ListLiveAccessBySubscriptionsRow
 	for rows.Next() {
-		var i BillingProductAccess
+		var i ListLiveAccessBySubscriptionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -378,6 +402,7 @@ func (q *Queries) ListLiveAccessBySubscriptions(ctx context.Context, arg ListLiv
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Quantity,
+			&i.GrantStartsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -425,7 +450,7 @@ func (q *Queries) ListLiveProductsBySource(ctx context.Context, arg ListLiveProd
 }
 
 const listProductAccessPage = `-- name: ListProductAccessPage :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.starts_at AS grant_starts_at
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -475,7 +500,7 @@ type ListProductAccessPageRow struct {
 	GrantReason         *string
 	Actor               *string
 	Note                *string
-	StartKnown          bool
+	GrantStartsAt       *time.Time
 }
 
 // One keyset page of windows, newest first, of the named customers and
@@ -522,7 +547,7 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 			&i.GrantReason,
 			&i.Actor,
 			&i.Note,
-			&i.StartKnown,
+			&i.GrantStartsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -535,7 +560,7 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 }
 
 const listProductAccessViews = `-- name: ListProductAccessViews :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.start_known
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.grant_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.destructive_run_id, pa.destructive_run_class, pa.created_at, pa.updated_at, pa.quantity, p.key AS product_key, p.display_name AS product_name, g.grant_reason, g.actor, g.reason AS note, g.starts_at AS grant_starts_at
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
@@ -571,7 +596,7 @@ type ListProductAccessViewsRow struct {
 	GrantReason         *string
 	Actor               *string
 	Note                *string
-	StartKnown          bool
+	GrantStartsAt       *time.Time
 }
 
 func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAccessViewsParams) ([]ListProductAccessViewsRow, error) {
@@ -607,7 +632,7 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 			&i.GrantReason,
 			&i.Actor,
 			&i.Note,
-			&i.StartKnown,
+			&i.GrantStartsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -906,7 +931,7 @@ SELECT g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.sour
 FROM billing.grants g
 WHERE g.merchant_id = $2::uuid AND g.kind = 'access' AND g.event = 'grant'
   AND g.source_type = 'subscription' AND g.source_id = $3::text
-  AND (g.id IN (SELECT grant_id FROM retracted) OR g.starts_at >= $1::timestamptz)
+  AND (g.id IN (SELECT grant_id FROM retracted) OR COALESCE(g.starts_at, g.first_seen_at) >= $1::timestamptz)
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')

@@ -36,7 +36,9 @@ func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing
 		EndsAt: row.EndsAt, RevokedAt: row.RevokedAt, RevokeReason: row.RevokeReason,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Quantity: models.DerefIntPtr(row.Quantity),
 	}
-	if row.StartKnown {
+	// A window whose grant no source dated has no start on the wire: its
+	// starts_at is only when it is known held from.
+	if row.GrantStartsAt != nil {
 		start := row.StartsAt
 		out.StartsAt = &start
 	}

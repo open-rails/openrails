@@ -18,8 +18,11 @@ usage costs is [usage billing](usage-billing.md).
   (`product_access`) from a `purchase`, `subscription`, `grace` or free `grant`,
   each projected from one access grant in the append-only `grants` ledger. It is
   live when `starts_at <= T < ends_at` (or no end), not revoked and not deleted;
-  windows may overlap and reads take their union. A **held key** is one some live
-  window's product grants at T.
+  windows may overlap and reads take their union. A window's `starts_at` is when
+  it is known held from: its grant's start, or, for a grant whose start no source
+  recorded (`grants.starts_at` NULL), the grant's `first_seen_at`. Readers of the
+  start itself read the grant. A **held key** is one some live window's product
+  grants at T.
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested
   answer, null when none.
@@ -85,8 +88,8 @@ grant a requested key.
   `CreateProductAccess` (`GET`/`POST /v1/admin/product-access`),
   `RevokeProductAccess` (`POST /v1/admin/product-access/{id}/revoke`),
   `GetAccessTenure` (`GET /v1/admin/customers/{customer_id}/access-tenure`:
-  a key's seconds are null when a span of its access opens on an imported grant
-  of unknown start, whose window reads `starts_at` null);
+  a key's seconds are null when a span of its access opens on a grant of
+  unknown start (`grants.starts_at` NULL), whose window reads `starts_at` null);
   `UpdateCustomer` (`limits`, `credit_limits`, `billing_policy`);
   `AdjustCustomerLimit` (`POST /v1/admin/customers/{customer_id}/limit-adjustments`).
 - **Customer**: `GET /v1/me/entitlements`, `/v1/me/access-tenure`, `/v1/me/limits`.
