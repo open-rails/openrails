@@ -327,9 +327,13 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.keyboard.press("Escape")
   // A churn tile reads its rate and draws what it is made of each day: the
   // cancel decisions, the ends for a failed payment.
+  // At-risk MRR opens on its reasons, first-try approval on the renewals
+  // paid at the first try and after retries.
   for (const [tile, label] of [
     ["kpi-voluntary-churn", "Cancellations each day"],
     ["kpi-involuntary-churn", "Ended for failed payment each day"],
+    ["kpi-at-risk", "At-risk MRR by reason"],
+    ["kpi-first-try-rebill", "Renewals paid: first try and after retries"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-expand]`).click()
     const opened = page.locator(`[data-expanded-widget="${tile}"]`)
@@ -366,15 +370,25 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     "members-today",
     "members-by-day",
     "customers-gained-by-day",
-    "mrr",
+    "scheduled-mrr",
   ])
     await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
   await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
+  // A series apart by a dimension names its value, even when it is the
+  // only one.
   await expect(
-    page
-      .locator('[data-widget="cash-by-psp"]')
-      .getByText("stripe", { exact: true })
+    page.locator('[data-widget="members-by-day"] .recharts-legend-wrapper')
   ).toBeVisible()
+  // Revenue is the churn already scheduled: no MRR, revenue or cash charts.
+  for (const gone of [
+    "mrr",
+    "revenue-vs-cash",
+    "cash-by-psp",
+    "mrr-movements",
+    "at-risk-by-reason",
+    "rebill-rate",
+  ])
+    await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
   const health = page
     .locator('[data-widget="attempts-by-psp"]')
     .getByRole("table")
