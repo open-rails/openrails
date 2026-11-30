@@ -972,6 +972,9 @@
     "OR-J06-S09": [
       "TestPSPControls/OR-J06-S09/a-live-stripe-key-of-another-account-is-mismatched-and-never-armed"
     ],
+    "OR-J06-S10": [
+      "TestStripeProviderPSPIdentity/OR-J06-S10/live-and-test-psps-on-one-stripe-account-settle-and-refresh-independently"
+    ],
     "OR-J06-S30": [
       "TestPSPControls/OR-J06-S30/a-declared-stripe-psp-registers-its-webhook-endpoint"
     ],

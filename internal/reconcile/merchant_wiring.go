@@ -227,6 +227,14 @@ func (b MerchantFetcherBuilder) resolveScopeCoverage(ctx context.Context, mid bi
 	if !ok {
 		return scope, false
 	}
+	binding := PSPBinding{ID: scope.ID, Rail: scope.Rail, AccountID: scope.AccountID}
+	out.Coverage[provider] = b.RailCoverage(ctx, mid, binding)
+	return scope, true
+}
+
+// RailCoverage bounds what a pull of one bound PSP can prove about a rail.
+func (b MerchantFetcherBuilder) RailCoverage(ctx context.Context, mid billing.MerchantID, binding PSPBinding) PSPCoverage {
+	provider := Provider(binding.Rail)
 	declared := 1
 	if b.Merchants != nil {
 		if n, err := b.Merchants.CountActivePSPsForRail(ctx, mid, string(provider)); err != nil {
@@ -239,12 +247,11 @@ func (b MerchantFetcherBuilder) resolveScopeCoverage(ctx context.Context, mid bi
 	if declared > 1 {
 		b.warnOnce(ctx, pullKey{"siblings", mid, string(provider)}, strconv.Itoa(declared), "provider pull: rail has multiple active PSPs but a pull arms from ONE — its roster cannot prove absence for the siblings it did not read", "merchant_id", mid.String(), "rail", string(provider), "active_psps", declared)
 	}
-	out.Coverage[provider] = PSPCoverage{
+	return PSPCoverage{
 		Declared: declared,
 		Pulled:   1,
-		Binding:  PSPBinding{ID: scope.ID, Rail: scope.Rail, AccountID: scope.AccountID},
+		Binding:  binding,
 	}
-	return scope, true
 }
 
 func (b MerchantFetcherBuilder) resolveScopeInner(ctx context.Context, mid billing.MerchantID, provider Provider) (merchants.PSPScope, bool, error) {

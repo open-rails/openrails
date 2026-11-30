@@ -1708,6 +1708,11 @@
       "name": "A live Stripe key of the declared account passes the production write gate; one of another account is Mismatched and writes nothing"
     },
     {
+      "id": "OR-J06-S10",
+      "journey": "J06",
+      "name": "Live and test Stripe PSPs on one account each settle their own webhook endpoint and refresh from their own credentials"
+    },
+    {
       "id": "OR-J12-S08",
       "journey": "J12",
       "name": "Expired vault card is updated at its Account Updater, as a new token or a new expiry, and its renewal retries on it"

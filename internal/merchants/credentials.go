@@ -250,10 +250,9 @@ func (s *Service) ActivePSPScopesForRail(ctx context.Context, id billing.Merchan
 	return j.live(normalizeProviderSecretType(rail)), nil
 }
 
-// PSPDocumentVersion is the revision and environment of the live document
-// declaring account on rail, read from the configuration's source rather than
-// the cache; ok is false when no live document declares it.
-func (s *Service) PSPDocumentVersion(ctx context.Context, id billing.MerchantID, rail, account string) (revision int64, environment string, ok bool, err error) {
+// StripeWebhookDocumentVersion reads the active PSP's document from the
+// configuration source. key is the label of the PSP row the caller locked.
+func (s *Service) StripeWebhookDocumentVersion(ctx context.Context, id billing.MerchantID, pspID uuid.UUID, key string) (revision int64, environment string, ok bool, err error) {
 	if s == nil || s.config == nil {
 		return 0, "", false, nil
 	}
@@ -261,10 +260,8 @@ func (s *Service) PSPDocumentVersion(ctx context.Context, id billing.MerchantID,
 	if err != nil {
 		return 0, "", false, err
 	}
-	for _, doc := range set.PSPs {
-		if doc.Value.Rail == rail && doc.Value.AccountID == account && !doc.Value.Archived {
-			return doc.Revision, doc.Value.Environment, true, nil
-		}
+	if doc, ok := set.PSPs[strings.ToLower(key)]; ok && !doc.Value.Archived && PspID(doc.Value.Rail, doc.Value.Environment, doc.Value.AccountID) == pspID {
+		return doc.Revision, doc.Value.Environment, true, nil
 	}
 	return 0, "", false, nil
 }

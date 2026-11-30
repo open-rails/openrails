@@ -2126,7 +2126,7 @@
       "type PacedProviderRefreshArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PassReport struct {\n\tOverdue []string `json:\"overdue\"`\n}",
       "type ProviderRefreshRequestArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n}",
-      "type StripeWebhookReconcileArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitempty\"`\n\tAccountID  string    `json:\"account_id,omitempty\"`\n}",
+      "type StripeWebhookReconcileArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitempty\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n}",
       "type accountUpdaterPayload struct {\n\tPaymentMethodID uuid.UUID `json:\"payment_method_id\"`\n\tRailMethodRef   string    `json:\"rail_method_ref\"`\n}"
     ],
     "internal/scim": [
