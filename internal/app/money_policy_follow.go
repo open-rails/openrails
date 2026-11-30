@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // followMoneyPolicy marks the due work a change to a merchant's settings may
@@ -33,7 +34,13 @@ func (r *Runtime) followMoneyPolicy(mid billing.MerchantID, previous, current me
 			if r.MoneyService == nil {
 				return nil
 			}
-			return r.MoneyService.MarkUsageAccountsDue(ctx)
+			// The cache serves current only after this hook returns: the
+			// settings come from it, not from the cache.
+			settings, err := merchantconfig.Normalize(current.Merchant.Value.DisplayName, current.Merchant.Value.MerchantSettings)
+			if err != nil {
+				return err
+			}
+			return r.MoneyService.MarkUsageAccountsDue(ctx, settings)
 		})
 		if err != nil && ctx.Err() == nil {
 			r.Log.WarnContext(ctx, "money policy: cannot mark the merchant's due work", logx.Err(err), "merchant_id", mid.String())
