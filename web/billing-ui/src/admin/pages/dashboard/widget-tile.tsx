@@ -9,6 +9,7 @@ import {
   ArrowUpRight01Icon,
   Delete02Icon,
   DragDropVerticalIcon,
+  InformationCircleIcon,
   MoreVerticalIcon,
   PencilIcon,
 } from "@hugeicons/core-free-icons"
@@ -23,6 +24,11 @@ import {
   DropdownMenuTrigger,
 } from "#orck/admin/components/ui/dropdown-menu"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "#orck/admin/components/ui/popover"
 import {
   Select,
   SelectContent,
@@ -43,6 +49,7 @@ import { cn } from "#orck/admin/lib/utils"
 import {
   churnSplitQuery,
   deepLinkFor,
+  filteredCurrency,
   formatMeasure,
   otherChurn,
   pspNarrowable,
@@ -54,9 +61,10 @@ import {
   widgetQuery,
   type DashboardView,
 } from "./range"
+import { tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
-import { Figures, WidgetVizView } from "./widget-viz"
+import { WidgetVizView } from "./widget-viz"
 
 // PSPChoice is a PSP a widget's picker narrows to.
 export interface PSPChoice {
@@ -225,19 +233,31 @@ function QueryTile({
       />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
-          <span
-            className={cn(
-              "line-clamp-2",
-              isTile(widget) ||
-                widget.viz === "forecast" ||
-                widget.viz === "breakdown"
-                ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
-                : "text-sm font-medium"
+          <div className="flex min-w-0 items-start gap-1">
+            <span
+              className={cn(
+                "line-clamp-2",
+                isTile(widget) ||
+                  widget.viz === "forecast" ||
+                  widget.viz === "breakdown"
+                  ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
+                  : "text-sm font-medium"
+              )}
+              title={title}
+            >
+              {widget.title}
+            </span>
+            {empty ? null : (
+              <InfoButton
+                widget={widget}
+                data={data}
+                registry={registry}
+                currency={filteredCurrency(query)}
+                extra={churn}
+                asOf={data ? staleAsOf(data) : null}
+              />
             )}
-            title={title}
-          >
-            {widget.title}
-          </span>
+          </div>
           {!empty && narrowable && psps.length > 1 ? (
             <Select
               items={[
@@ -285,13 +305,84 @@ function QueryTile({
             />
           )}
         </div>
-        {churn.length > 0 ? (
-          <div data-churn-other>
-            <Figures items={churn} />
-          </div>
-        ) : null}
       </CardContent>
     </Card>
+  )
+}
+
+// InfoButton says what a tile's number is, its window, what it assumes and
+// why a value it cannot know reads "—": on hover, focus or a tap.
+function InfoButton({
+  widget,
+  data,
+  registry,
+  currency,
+  extra = [],
+  asOf,
+}: {
+  widget: Widget
+  data?: MetricsResult
+  registry: Registry
+  currency?: string
+  // extra are figures the tile reads beside its query (a churn tile's other
+  // causes).
+  extra?: TileInfo["figures"]
+  asOf: string | null
+}) {
+  const { text: adminText } = useAdminUI()
+  const info = tileInfo(widget, data, registry, adminText, currency)
+  const figures = [...info.figures, ...extra]
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={150}
+        aria-label={`${adminText("About")} ${widget.title}`}
+        className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        data-tile-info
+      >
+        <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent data-tile-info-content>
+        <p>{info.what}</p>
+        {info.window ? (
+          <p className="mt-1.5 text-muted-foreground">{info.window}</p>
+        ) : null}
+        {figures.length > 0 ? (
+          <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
+            {figures.map((f) => (
+              <div key={f.key} className="contents" data-figure={f.key}>
+                <dt className="text-muted-foreground">
+                  {f.label}
+                  {f.tip ? (
+                    <span className="block text-[0.6875rem] opacity-80">
+                      {f.tip}
+                    </span>
+                  ) : null}
+                </dt>
+                <dd className="text-right font-medium">{f.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {asOf ? (
+          <p className="mt-1.5 text-muted-foreground">
+            <AdminMessage id={"Its provider's record runs to "} />
+            {new Date(asOf).toLocaleDateString(undefined, {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })}
+            <AdminMessage id={": this is the figure as of then."} />
+          </p>
+        ) : null}
+        {info.notes.map((note) => (
+          <p key={note} className="mt-1.5">
+            {note}
+          </p>
+        ))}
+      </PopoverContent>
+    </Popover>
   )
 }
 

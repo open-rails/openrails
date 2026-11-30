@@ -24,16 +24,20 @@ const (
 )
 
 // DefaultWidgets is the health overview served while a merchant has saved no
-// layout, in sections, each its tiles then its charts. A subscription
-// business's Revenue leads with the renewals it expects in the next 30 days,
-// and its Members follow: who holds access now, in which state, and churn.
-// Then a section of trend charts for each thing the profile shows it sells.
-// Sections without data are left out; an empty merchant gets the tiles of a
-// subscription business and no charts. Every widget follows the range the
-// viewer picks (its saved range, the last 30 days, is the default) at a grain
-// that fits it, but those that say now or a fixed window. basis picks the
-// revenue tile and which view of revenue leads its charts: recognised
-// revenue (accrual) or cash collected; the section shows both.
+// layout. A subscription business's leads with the tiles its owner reads
+// first: the renewals it expects in the next 30 days, MRR, who holds access
+// now, who joined and came back in the last 24 hours, churn by its two
+// causes, and what is at risk beside what no provider has confirmed. Then
+// sections, each its tiles then its charts: Members (who holds access, in
+// which state, today and each day of the range), Revenue (led by MRR over the
+// range), Retention, Payment
+// health and what else the profile shows it sells. Sections without data are
+// left out; an empty merchant gets the tiles of a subscription business and
+// no charts. A widget follows the range the viewer picks (its saved range,
+// the last 30 days, is the default) at a grain that fits it, but those that
+// say now or a window of their own. basis picks which view of revenue leads
+// the Revenue charts: recognised revenue (accrual) or cash collected; the
+// section shows both.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	empty := Empty(p)
 	revenue := []string{"recognized_revenue", "cash"}
@@ -43,19 +47,29 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	subscriptions, cards := p.Subscriptions || empty, p.CardPayments || empty
 	var l layout
 
-	var tiles, charts []Widget
 	if subscriptions {
-		tiles = append(tiles, ExpectedRenewals(),
+		l.row(ExpectedRenewals(),
+			kpi("kpi-mrr", "MRR", "mrr", nil),
+			now("kpi-members", "Members now", "members", nil),
+			lastDay("kpi-new-customers", "New customers, last 24 h", "new"),
+			lastDay("kpi-reactivated-customers", "Reactivated customers, last 24 h", "reactivation"),
+			fixedKPI("kpi-voluntary-churn", "Voluntary churn, 30 days", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}),
+			fixedKPI("kpi-involuntary-churn", "Involuntary churn, 30 days", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
+			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
 			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
-			kpi("kpi-unconfirmed-mrr", "Unconfirmed MRR", "unconfirmed_mrr", nil),
-			kpi("kpi-net-new-mrr", "Net new MRR", "mrr_movements", nil),
-			kpi("kpi-nrr", "Net revenue retention", "nrr", nil))
+			now("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}),
+			kpi("kpi-unconfirmed-mrr", "Unconfirmed MRR", "unconfirmed_mrr", nil))
+		var members []Widget
+		if !empty {
+			members = []Widget{
+				fixed("members-today", "Members by state today", "donut", metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}),
+				chart("members-by-day", "Members by state over time", "area", series([]string{"members"}, "member_state")),
+			}
+		}
+		l.section("members", "Members", []Widget{Members()}, members...)
 	}
-	if revenue[0] == "cash" {
-		tiles = append(tiles, kpi("kpi-cash", "Cash collected", "cash", nil))
-	} else {
-		tiles = append(tiles, kpi("kpi-revenue", "Recognised revenue", "recognized_revenue", nil))
-	}
+
+	var charts []Widget
 	if !empty {
 		accrual := []Widget{
 			chart("revenue-by-account", "Recognised revenue by account", "area", series([]string{"recognized_revenue"}, "account")),
@@ -69,10 +83,12 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		if revenue[0] == "cash" {
 			accrual, cash = cash, accrual
 		}
-		charts = append(append([]Widget{wide(fixed("revenue-vs-cash", "Recognised revenue against cash by month", "line", monthly(revenue)))}, accrual...), cash...)
+		if p.Subscriptions {
+			charts = append(charts, wide(chart("mrr", "MRR over time", "line", series([]string{"mrr"}))))
+		}
+		charts = append(append(append(charts, wide(fixed("revenue-vs-cash", "Recognised revenue against cash by month", "line", monthly(revenue)))), accrual...), cash...)
 		if p.Subscriptions {
 			charts = append(charts,
-				chart("mrr", "MRR", "line", series([]string{"mrr"})),
 				fixed("mrr-movements", "MRR movements by month", "bar", monthly([]string{"mrr_movements"}, "movement")),
 				fixed("scheduled-mrr", "Scheduled churn and contraction by effective week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
 					By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}),
@@ -80,22 +96,9 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			)
 		}
 	}
-	l.section("revenue", "Revenue", tiles, charts...)
+	l.section("revenue", "Revenue", nil, charts...)
 
 	if subscriptions {
-		var members []Widget
-		if !empty {
-			members = []Widget{
-				fixed("members-today", "Members by state today", "donut", metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}),
-				fixed("members-by-day", "Members by state, each day of the last year", "area", metrics.Query{Measures: []string{"members"},
-					By: []string{"time", "member_state"}, Grain: "day", Range: &metrics.QueryRange{Last: "12m"}}),
-			}
-		}
-		l.section("members", "Members", []Widget{
-			Members(),
-			kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}),
-			kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}),
-		}, members...)
 		if !empty {
 			l.section("retention", "Retention", nil,
 				wide(fixed("cohort-retention", "Retention by cohort", Cohort, metrics.Query{Measures: []string{"cohort_retention"},
@@ -106,7 +109,8 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		}
 	}
 
-	tiles, charts = nil, nil
+	var tiles []Widget
+	charts = nil
 	if subscriptions {
 		tiles = append(tiles, kpi("kpi-first-try-rebill", "First-try rebill approval", "first_try_rebill_approval_rate", nil))
 	}
@@ -218,16 +222,42 @@ func ExpectedRenewals() Widget {
 			Range: &metrics.QueryRange{Next: "30d"}}}
 }
 
-// Members is the members tile: everyone holding access now, then how many
-// are in each state; the states sum to it.
+// Members is the members breakdown: everyone holding access now, then how
+// many are in each state; the states sum to it, as Members now is.
 func Members() Widget {
-	return Widget{ID: "kpi-members", Title: "Premium members now", Viz: Breakdown, FixedRange: true, Grid: Grid{W: 2 * tileW},
+	return Widget{ID: "members-by-state", Title: "Members by state", Viz: Breakdown, FixedRange: true, Grid: Grid{W: 2 * tileW},
 		Query: metrics.Query{Measures: []string{"members"}, By: []string{"member_state"}, Range: today()}}
 }
 
+// kpi is a tile following the page's range, compared with the period
+// before.
 func kpi(id, title, measure string, filters map[string][]string) Widget {
 	return Widget{ID: id, Title: title, Viz: "kpi", Grid: Grid{W: tileW},
 		Query: metrics.Query{Measures: []string{measure}, Filters: filters, Range: saved(), Compare: "previous_period"}}
+}
+
+// fixedKPI is a kpi over the last 30 days whatever the page's range.
+func fixedKPI(id, title, measure string, filters map[string][]string) Widget {
+	w := kpi(id, title, measure, filters)
+	w.FixedRange = true
+	return w
+}
+
+// now is a kpi of a measure today, compared with yesterday; its sparkline
+// reads the last 30 days by day.
+func now(id, title, measure string, filters map[string][]string) Widget {
+	w := fixedKPI(id, title, measure, filters)
+	w.Query.Range = today()
+	return w
+}
+
+// lastDay is the customers whose MRR began (movement new: their first ever;
+// reactivation: again after none) in the last 24 hours, live: what an import
+// brought, a start it did not record above all, is never a new customer.
+func lastDay(id, title, movement string) Widget {
+	w := fixedKPI(id, title, "subscriber_movements", map[string][]string{"movement": {movement}, "recorded": {"live"}})
+	w.Query.Range = &metrics.QueryRange{Last: "24h"}
+	return w
 }
 
 // layout places widgets row by row.
@@ -235,6 +265,13 @@ type layout struct {
 	widgets []Widget
 	y       int
 	tiles   int // tile slots taken in the current row of tiles
+}
+
+// row places tiles in rows of four, under no heading.
+func (l *layout) row(tiles ...Widget) {
+	for _, t := range tiles {
+		l.place(t)
+	}
 }
 
 // place puts w in the row of tiles, as wide as its grid says.

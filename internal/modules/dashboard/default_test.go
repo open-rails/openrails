@@ -16,11 +16,14 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 				t.Errorf("%+v %s: %v", p, basis, verr)
 			}
 			first := map[billing.AccountingBasis]string{billing.AccountingAccrual: "recognized_revenue", billing.AccountingCash: "cash"}[basis]
+			lead := widgets[0]
 			if p.Subscriptions || Empty(p) {
 				first = "expected_renewal_revenue"
+			} else {
+				lead = widgets[1]
 			}
-			if widgets[0].Viz != Heading || widgets[1].Query.Measures[0] != first {
-				t.Errorf("%+v %s: the overview starts with %s, %s", p, basis, widgets[0].ID, widgets[1].ID)
+			if len(lead.Query.Measures) == 0 || lead.Query.Measures[0] != first {
+				t.Errorf("%+v %s: the overview leads with %s", p, basis, lead.ID)
 			}
 			for i, w := range widgets[1:] {
 				if prev := widgets[i]; w.Grid.Y < prev.Grid.Y || (w.Grid.Y == prev.Grid.Y && w.Grid.X < prev.Grid.X+prev.Grid.W && prev.Viz != Heading) {

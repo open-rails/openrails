@@ -64,10 +64,10 @@ function useMeasuredWidth() {
 
 // A tile's label is uppercase 12px medium text at 0.05em tracking, clamped
 // to two lines; it needs its best two-line break (the split whose longer
-// line is shortest) plus the tile's 16px padding on each side. The saved
-// grid is kept wherever every tile has that room; narrower, the dashboard
-// reflows instead of cutting labels.
-const TILE_PADDING = 32
+// line is shortest), its info icon beside it and the tile's 16px padding on
+// each side. The saved grid is kept wherever every tile has that room;
+// narrower, the dashboard reflows instead of cutting labels.
+const TILE_PADDING = 32 + 20
 const MARGIN = 12
 let measuring: CanvasRenderingContext2D | null | undefined
 function labelRoom(widgets: Widget[], font: string): number {
@@ -182,7 +182,7 @@ function firstArea(access: AdminAccess): string {
   return "/settings"
 }
 
-// useCurrencies lists the currencies with activity in the range (cash,
+// useCurrencies lists the currencies with activity in the range (cash, MRR,
 // usage, credits sold, or credit held in a merchant's own unit), the one
 // with the most cash (in major units) first, read beside the layout. Its
 // read reports each PSP's known-through as the widgets' reads beside it do:
@@ -197,7 +197,7 @@ function useCurrencies(range: DashboardRange): {
   const { adminQueries } = useAdminServices()
   const { data, isPending } = useQuery(
     adminQueries.widgetMetrics({
-      measures: ["cash", "usage_charged", "credits_sold"],
+      measures: ["cash", "usage_charged", "credits_sold", "mrr"],
       by: ["currency"],
       range: metricsRange(range),
     })

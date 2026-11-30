@@ -289,11 +289,10 @@ func healthOverview(t *testing.T) {
 			sections[w.Title] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"Revenue": true, "Members": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
+	require.Equal(t, map[string]bool{"Members": true, "Revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
-	require.Equal(t, "Revenue", board.Widgets[0].Title)
-	require.Equal(t, dashboard.Forecast, board.Widgets[1].Viz)
-	require.Equal(t, "expected_renewal_revenue", board.Widgets[1].Query.Measures[0], "a subscription business leads with the renewals it expects")
+	require.Equal(t, dashboard.Forecast, board.Widgets[0].Viz)
+	require.Equal(t, "expected_renewal_revenue", board.Widgets[0].Query.Measures[0], "a subscription business leads with the renewals it expects")
 
 	// The currency switch lists each currency with cash, apart, and filters
 	// every widget to one: no widget's money ever adds the other currency.

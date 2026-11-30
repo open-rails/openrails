@@ -62,8 +62,6 @@ import {
   donutSlices,
   type DonutSlice,
   chartColor,
-  dimValue,
-  dimValueLabel,
   exactKey,
   filteredCurrency,
   groupSeries,
@@ -142,7 +140,7 @@ function WidgetVizBody({
     case "forecast":
       return <ForecastViz result={result} currency={currency} />
     case "breakdown":
-      return <BreakdownViz result={result} registry={registry} />
+      return <BreakdownViz result={result} />
     case "stat":
       return <StatViz result={result} currency={currency} registry={registry} />
     case "line":
@@ -324,7 +322,8 @@ function KpiViz({
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
   const value =
-    !row && primary.unit === "money" && !currency
+    !row &&
+    ((primary.unit === "money" && !currency) || primary.unit === "ratio")
       ? "—"
       : formatMeasure(
           row ? row[primary.index] : 0,
@@ -417,53 +416,12 @@ function KpiViz({
   )
 }
 
-// Figure is one short-labelled number of a tile's row, its definition on
-// hover.
-export interface Figure {
-  key: string
-  label: string
-  value: string
-  tip?: string
-}
-
-// Figures is a tile's row of short-labelled numbers beneath its headline.
-export function Figures({ items }: { items: Figure[] }) {
-  if (items.length === 0) return null
-  return (
-    <dl
-      className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs tabular-nums"
-      data-figures
-    >
-      {items.map((f) => (
-        <div
-          key={f.key}
-          className="flex items-baseline gap-1.5"
-          title={f.tip}
-          data-figure={f.key}
-        >
-          <dt className="text-muted-foreground">{f.label}</dt>
-          <dd className="font-medium">{f.value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-// Headline is a tile's figure, its definition on hover.
-function Headline({
-  value,
-  tip,
-  more = 0,
-}: {
-  value: string
-  tip?: string
-  more?: number
-}) {
+// Headline is a tile's figure; the tile's info says what it is.
+function Headline({ value, more = 0 }: { value: string; more?: number }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span
         className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl"
-        title={tip}
         data-headline
       >
         {value}
@@ -478,10 +436,9 @@ function Headline({
   )
 }
 
-// ForecastViz is the first measure's figure over the result's range, then
-// the money that reaches it, each as the result gives it: MRR, committed
-// MRR, due in the range. The rates it assumes are in the figure's tooltip
-// with the months they read; a figure without them is unknown ("—").
+// ForecastViz is the first measure's figure over the result's range, alone:
+// the money that reaches it and the rates it assumes are in the tile's
+// info. A figure without its rates is unknown ("—"), with what it needs.
 function ForecastViz({
   result,
   currency: fallback,
@@ -492,7 +449,7 @@ function ForecastViz({
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
-  const [figure, ...steps] = idx.measures
+  const figure = idx.measures[0]
   if (!figure) return <Empty label={adminText("no measure")} />
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
@@ -500,102 +457,47 @@ function ForecastViz({
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
-  const day = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      timeZone: result.timezone ?? "UTC",
-    })
-  const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
-  const range = `${day(result.range.from)} – ${day(last(result.range.to))}`
-  const period = idx.measures
-    .map((m) => result.columns[m.index]?.period)
-    .find(Boolean)
-  const months = period
-    ? `${day(period.from)} – ${day(last(period.to))}`
-    : undefined
-  const words: Record<string, [string, string]> = {
-    mrr: ["MRR", "Monthly recurring revenue now."],
-    cmrr: [
-      "Committed MRR",
-      "MRR less the cancels and downgrades already scheduled.",
-    ],
-    renewals_due: [
-      "Due",
-      `${adminText("Renewals due")} ${range}, ${adminText("before cancels and failed payments.")}`,
-    ],
-  }
-  const figures: Figure[] = steps
-    .filter((m) => m.unit === "money")
-    .map((m) => ({
-      key: m.name,
-      label: adminText(words[m.name]?.[0] ?? measureLabel(m.name)),
-      value: formatMeasure(cell(m.name), m.unit, currency, units),
-      tip: words[m.name] ? adminText(words[m.name][1]) : undefined,
-    }))
-  const cancels = cell("expected_cancel_rate")
-  const paid = cell("expected_rebill_rate")
   const value = cell(figure.name)
-  const tip = [
-    value === null
-      ? adminText("Unknown: no observed history for a rate it assumes.")
-      : `${adminText("Renewals due")} ${range}, ${adminText("less expected cancels and failed payments.")}`,
-    `${adminText("Cancel rate")} ${formatMeasure(cancels, "ratio")}${adminText(" a month")}${months ? `, ${months} ${adminText("average")}` : ""}`,
-    `${adminText("Renewals paid")} ${formatMeasure(paid, "ratio")}, ${adminText("same period")}`,
-  ].join("\n")
+  const needs =
+    value !== null
+      ? null
+      : idx.measures.some((m) => m.name === "expected_rebill_rate") &&
+          cell("expected_rebill_rate") === null
+        ? "Needs renewal history"
+        : idx.measures.some((m) => m.name === "expected_cancel_rate") &&
+            cell("expected_cancel_rate") === null
+          ? "Needs subscriber history"
+          : null
   return (
-    <div className="flex h-full flex-col justify-between gap-1">
+    <div className="flex h-full flex-col gap-1">
       <Headline
         value={formatMeasure(value, figure.unit, currency, units)}
-        tip={tip}
         more={result.rows.length - 1}
       />
-      <Figures items={figures} />
+      {needs ? (
+        <span className="text-xs text-muted-foreground" data-unknown-reason>
+          {adminText(needs)}
+        </span>
+      ) : null}
     </div>
   )
 }
 
-// BreakdownViz is a count's total, then its count at each value of its one
-// dimension, in the dimension's order; values with none are left out.
-function BreakdownViz({
-  result,
-  registry,
-}: {
-  result: MetricsResult
-  registry: Registry
-}) {
+// BreakdownViz is a count's total; its count at each value of its one
+// dimension is in the tile's info.
+function BreakdownViz({ result }: { result: MetricsResult }) {
   const { text: adminText } = useAdminUI()
   const idx = indexColumns(result.columns)
   const measure = idx.measures[0]
-  const dim = idx.dims[0]
-  if (!measure || !dim) return <Empty label={adminText("no measure")} />
-  const counts = new Map<string, number>()
-  for (const row of result.rows) {
-    const key = String(row[dim.index] ?? "")
-    counts.set(key, (counts.get(key) ?? 0) + Number(row[measure.index] ?? 0))
-  }
-  const order = registry.values([measure.name], dim.name) ?? [...counts.keys()]
-  const total = [...counts.values()].reduce((a, b) => a + b, 0)
-  const figures: Figure[] = order
-    .filter((v) => (counts.get(v) ?? 0) > 0)
-    .map((v) => ({
-      key: v,
-      label: adminText(dimValueLabel(dim.name, v)),
-      value: formatMeasure(counts.get(v) ?? 0, measure.unit),
-      tip: dimValue(dim.name, v)?.tip
-        ? adminText(dimValue(dim.name, v)!.tip)
-        : undefined,
-    }))
+  if (!measure) return <Empty label={adminText("no measure")} />
+  const total = result.rows.reduce(
+    (sum, row) => sum + Number(row[measure.index] ?? 0),
+    0
+  )
   return (
-    <div className="flex h-full flex-col justify-between gap-1">
-      <Headline
-        value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
-        tip={adminText(
-          "Everyone holding access; the states below add up to it."
-        )}
-      />
-      <Figures items={figures} />
-    </div>
+    <Headline
+      value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
+    />
   )
 }
 

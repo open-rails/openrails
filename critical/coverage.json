@@ -3485,7 +3485,7 @@
     {
       "id": "OR-J53-S12",
       "journey": "J53",
-      "name": "accounting.basis cash leads the overview with cash collected and the accrual default with recognised revenue, both bases answering on either; a balance read across accounts is refused with dimension_required; the migration drops saved widgets naming outstanding_credit_liability, outstanding_owed, stream or credits_sold by customer, and deletes a layout it empties"
+      "name": "accounting.basis cash leads the revenue charts with cash collected and the accrual default with recognised revenue, with no revenue tile, both bases answering on either; a balance read across accounts is refused with dimension_required; the migration drops saved widgets naming outstanding_credit_liability, outstanding_owed, stream or credits_sold by customer, and deletes a layout it empties"
     },
     {
       "id": "OR-J53-S13",
@@ -3530,7 +3530,12 @@
     {
       "id": "OR-J53-S22",
       "journey": "J53",
-      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one each of at risk, canceling, established, returning, new and no subscription, adding up to six; the morning after they subscribed read two new, one canceling and one at risk; the overview's Revenue then Members sections lead with the breakdown, today's and each day's, and no subscribers tile"
+      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one each of at risk, canceling, established, returning, new and no subscription, adding up to six; the morning after they subscribed read two new, one canceling and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members and Revenue, with no subscribers tile"
+    },
+    {
+      "id": "OR-J53-S23",
+      "journey": "J53",
+      "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's first month reads tenure unknown"
     },
     {
       "id": "OR-J43-S01",

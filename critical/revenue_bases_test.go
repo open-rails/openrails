@@ -203,9 +203,10 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 	})
 }
 
-// A merchant keeping its books on the cash basis leads with cash collected,
-// one on the accrual basis (the default) with recognised revenue; both show
-// both. A balance read across accounts is refused.
+// A merchant keeping its books on the cash basis leads its revenue charts
+// with cash collected, one on the accrual basis (the default) with recognised
+// revenue; both show both, and neither has a revenue tile. A balance read
+// across accounts is refused.
 func accountingBasis(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
@@ -214,30 +215,22 @@ func accountingBasis(t *testing.T) {
 	})
 	sellOnce(t, a, p, "bases-basis", "USD", 10_000_000)
 
-	leads := func(board *billing.Dashboard) (string, []string) {
-		var tile string
+	leads := func(board *billing.Dashboard) []string {
 		var chart []string
 		for _, w := range board.Widgets {
-			if w.ID == "kpi-cash" || w.ID == "kpi-revenue" {
-				require.Empty(t, tile, "one revenue tile")
-				tile = w.Query.Measures[0]
-			}
+			require.NotContains(t, []string{"kpi-cash", "kpi-revenue"}, w.ID, "no revenue tile")
 			if w.ID == "revenue-vs-cash" {
 				chart = w.Query.Measures
 			}
 		}
-		return tile, chart
+		return chart
 	}
 	cash, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
-	tile, chart := leads(cash)
-	require.Equal(t, "cash", tile)
-	require.Equal(t, []string{"cash", "recognized_revenue"}, chart)
+	require.Equal(t, []string{"cash", "recognized_revenue"}, leads(cash))
 	require.Equal(t, len(dashboard.DefaultWidgets(*cash.Profile, billing.AccountingCash)), len(cash.Widgets))
-	accrual, err := a.beta.GetDashboard(t.Context())
-	require.NoError(t, err)
-	tile, _ = leads(accrual)
-	require.Equal(t, "recognized_revenue", tile, "accrual is the default")
+	accrual := dashboard.DefaultWidgets(*cash.Profile, billing.AccountingAccrual)
+	require.Equal(t, []string{"recognized_revenue", "cash"}, leads(&billing.Dashboard{Widgets: accrual}), "accrual is the default")
 
 	// Both bases answer on either merchant.
 	both := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"recognized_revenue", "cash"}, Range: &billing.MetricsRange{Last: "1d"},

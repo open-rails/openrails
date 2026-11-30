@@ -29,6 +29,7 @@ func TestOverviewObserved(t *testing.T) {
 	t.Run("OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once", atRiskOnce)
 	t.Run("OR-J53-S21/unconfirmed-mrr-is-what-no-provider-has-confirmed-and-no-risk", unconfirmedMRR)
 	t.Run("OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day", membersByState)
+	t.Run("OR-J53-S23/a-start-an-import-did-not-record-is-no-new-customer-and-no-first-month", unknownStartNoNewCustomer)
 }
 
 // overviewRisk are the reasons the overview's at-risk tile counts.
@@ -322,8 +323,9 @@ func membersByState(t *testing.T) {
 	require.Equal(t, map[string]int64{"first_month_new": 2, "cancel_scheduled": 1, "at_risk": 1}, daily[morning], "the day after they subscribed")
 	require.Empty(t, daily[start.Truncate(day).Format(time.RFC3339)], "nobody held access as the first day began")
 
-	// The overview: Revenue, then Members led by everyone holding access now
-	// and each state's count, today's breakdown and each day's.
+	// The overview leads with the owner's tiles in his order, then Members
+	// (the breakdown, today's and each day's), then Revenue. In the last 24
+	// hours Frank is a new customer and Carol came back.
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	var sections, ids []string
@@ -333,15 +335,47 @@ func membersByState(t *testing.T) {
 			sections = append(sections, w.Title)
 		}
 	}
-	require.Equal(t, "Revenue", sections[0])
-	require.Equal(t, "Members", sections[1])
-	require.NotContains(t, ids, "kpi-subscribers", "the member breakdown replaces the subscribers tile")
+	require.Equal(t, []string{"kpi-expected-renewals", "kpi-mrr", "kpi-members", "kpi-new-customers", "kpi-reactivated-customers",
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk", "kpi-members-at-risk", "kpi-unconfirmed-mrr"}, ids[:11])
+	require.Equal(t, []string{"Members", "Revenue"}, sections[:2])
+	require.NotContains(t, ids, "kpi-subscribers", "Members now replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
-	require.Equal(t, want, byState(answers["kpi-members"]))
+	require.EqualValues(t, 6, whole(t, only(t, answers["kpi-members"])["members"]), "the breakdown's sum")
+	require.Equal(t, want, byState(answers["members-by-state"]))
 	require.Equal(t, want, byState(answers["members-today"]))
-	for _, id := range []string{"kpi-at-risk", "kpi-unconfirmed-mrr", "kpi-voluntary-churn", "kpi-involuntary-churn", "members-by-day"} {
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-members-at-risk"])["members"]), "Dave")
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]), "Frank")
+	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-reactivated-customers"])["subscriber_movements"]), "Carol")
+	for _, id := range []string{"kpi-at-risk", "kpi-unconfirmed-mrr", "kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "members-by-day", "mrr"} {
 		require.Contains(t, answers, id)
 	}
+}
+
+// Quinn's legacy membership records no start: its earliest evidence is its
+// paid cycle and the sale that opened it two hours ago, where it now begins. The import brought her, so she is
+// no new customer in the last 24 hours, though her MRR is new there, and her
+// first month cannot be told.
+func unknownStartNoNewCustomer(t *testing.T) {
+	iw := bootImportWorld(t, "ccbill")
+	price := ccbillMemberPrice(t, iw.alpha)
+	now := iw.clock.Now().UTC().Truncate(time.Second)
+	quinn := billing.CustomerID(uuid.New())
+	// Its paid cycle and its sale both began two hours ago.
+	sub, sale := legacyCCBillMember(quinn, price, "910000000000000951", "0810000000000000951", now.Add(718*time.Hour))
+	sub.StartedAt = time.Time{}
+	importLegacyCCBill(t, iw.alpha, now)(sub, sale)
+
+	day := &billing.MetricsRange{Last: "24h"}
+	gained := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, By: []string{"movement", "recorded"}, Range: day}), "movement", "subscriber_movements")
+	require.EqualValues(t, 1, gained["new"], "the import dates her MRR at its earliest evidence")
+	live := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, Range: day,
+		Filters: map[string][]string{"movement": {"new"}, "recorded": {"live"}}})
+	for _, row := range live {
+		require.Zero(t, whole(t, row["subscriber_movements"]), "no customer OpenRails saw begin")
+	}
+	members := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: &billing.MetricsRange{Last: "1d"}}), "member_state", "members")
+	require.EqualValues(t, 1, members["tenure_unknown"], "her first month cannot be told")
+	require.Zero(t, members["first_month_new"])
 }
 
 // statusHistory is a subscription's recorded status changes, to say what a

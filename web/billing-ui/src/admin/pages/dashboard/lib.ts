@@ -498,10 +498,10 @@ export function ownRange(range: MetricsRange | undefined): string {
   if (!range) return "its saved range"
   if (range.from && range.to) return `${range.from} to ${range.to}`
   const ahead = !range.last && !!range.next
-  const m = /^(\d+)([dwmy])$/.exec((ahead ? range.next : range.last) ?? "")
+  const m = /^(\d+)([hdwmy])$/.exec((ahead ? range.next : range.last) ?? "")
   if (!m) return "its saved range"
   if (m[1] === "1" && m[2] === "d") return "today"
-  const unit = { d: "day", w: "week", m: "month", y: "year" }[m[2]]!
+  const unit = { h: "hour", d: "day", w: "week", m: "month", y: "year" }[m[2]]!
   return `the ${ahead ? "next" : "last"} ${m[1]} ${unit}${m[1] === "1" ? "" : "s"}`
 }
 

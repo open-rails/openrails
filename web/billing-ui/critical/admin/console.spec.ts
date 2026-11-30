@@ -220,50 +220,66 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of ["Revenue", "Members", "Retention", "Payment health"])
+  for (const section of ["Members", "Revenue", "Retention", "Payment health"])
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
-  // Revenue leads with the renewals it expects: the figure, then MRR,
-  // committed MRR and what is due as short-labelled numbers, each defined on
-  // hover; the rates it assumes only in the figure's tooltip, named with
-  // their window. No sentence, no arrow.
+  // The overview leads with the owner's tiles, each one headline number with
+  // its info: the renewals it expects alone on its tile, and in its info
+  // how it is reached (MRR, committed MRR, what is due, the rates) with
+  // their window, or what it needs when unknown.
   const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
-  await expect(forecast.locator("[data-figures] [data-figure] dt")).toHaveText([
+  await expect(forecast.locator("[data-headline]")).toBeVisible()
+  await expect(forecast.locator("[data-figure]")).toHaveCount(0)
+  await expect(forecast).not.toContainText("→")
+  await expect(forecast).not.toContainText("%")
+  await forecast.locator("[data-tile-info]").hover()
+  const info = page.locator("[data-tile-info-content]")
+  await expect(info).toContainText("Renewals due")
+  await expect(info.locator("[data-figure] dt")).toContainText([
     "MRR",
     "Committed MRR",
     "Due",
+    "Cancel rate",
+    "Renewals paid",
   ])
-  await expect(forecast.locator('[data-figure="cmrr"]')).toHaveAttribute(
-    "title",
-    /scheduled/
+  await page.mouse.move(0, 0)
+  await expect(info).toHaveCount(0)
+  // Every tile carries its info, reachable by keyboard and by a tap.
+  const mrr = page.locator('[data-widget="kpi-mrr"]')
+  await mrr.locator("[data-tile-info]").focus()
+  await page.keyboard.press("Enter")
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    "Monthly recurring revenue"
   )
-  await expect(forecast.locator("[data-headline]")).toHaveAttribute(
-    "title",
-    /Cancel rate .+ average\nRenewals paid .+, same period/
-  )
-  await expect(forecast).not.toContainText("→")
-  await expect(forecast).not.toContainText("%")
-  // Members: everyone holding access now and each state's count, beside
-  // churn by its two causes.
-  const members = page.locator('[data-widget="kpi-members"]')
-  await expect(members.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
-  await expect(members.locator("[data-figure]").first()).toHaveAttribute(
-    "title",
-    /.+/
-  )
+  await page.keyboard.press("Escape")
   for (const tile of [
-    "kpi-at-risk",
-    "kpi-unconfirmed-mrr",
+    "kpi-mrr",
+    "kpi-members",
+    "kpi-new-customers",
+    "kpi-reactivated-customers",
     "kpi-voluntary-churn",
     "kpi-involuntary-churn",
-    "members-today",
-    "members-by-day",
-  ])
-    await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
-  for (const gone of ["kpi-mrr", "kpi-subscribers"])
-    await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
+    "kpi-nrr",
+    "kpi-at-risk",
+    "kpi-members-at-risk",
+    "kpi-unconfirmed-mrr",
+  ]) {
+    const card = page.locator(`[data-widget="${tile}"]`)
+    await expect(card).toBeVisible()
+    await expect(card.locator("[data-tile-info]")).toBeVisible()
+  }
+  // Members: the breakdown's states add up to Members now.
+  const breakdown = page.locator('[data-widget="members-by-state"]')
+  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
+  const total = await breakdown.locator("[data-headline]").innerText()
+  await expect(
+    page.locator('[data-widget="kpi-members"] .text-2xl').first()
+  ).toHaveText(total)
+  for (const chart of ["members-today", "members-by-day", "mrr"])
+    await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
+  await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   await expect(
     page
       .locator('[data-widget="cash-by-psp"]')
