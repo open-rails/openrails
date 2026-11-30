@@ -3578,6 +3578,11 @@
       "name": "A legacy book holds memberships ended on a failed payment, on the customer's cancel and for no recorded reason: the involuntary churn tile's chart draws only the failed payment's customer, on the day their MRR went to none"
     },
     {
+      "id": "OR-J53-S30",
+      "journey": "J53",
+      "name": "A merchant selling two products: the page lists them for the overview's product picker, MRR sums the products asked, and each product's members and their change stand alone, a customer holding both counted in each and a leave of one product a leave of that product alone"
+    },
+    {
       "id": "OR-J43-S01",
       "journey": "J43",
       "name": "A catalog edit and its history entry commit together, and a refused edit rolls both back"
