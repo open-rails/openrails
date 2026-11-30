@@ -5288,6 +5288,7 @@
       "logx": "github.com/open-rails/openrails/internal/logx",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
