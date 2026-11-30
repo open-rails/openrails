@@ -59,9 +59,10 @@ const reportedWindow = 15 * 24 * time.Hour
 // charge when the start is unknown); the first charge at or after a due date,
 // less the alignment slack, is its rebill and later ones its retries; an
 // approved one, or a charge in the next cycle's opening, moves the due date on.
-// Nothing reaches the ledger and nothing is decided from them. An id the
-// provider already answered is compared, never reported. An unknown end whose
-// last cycle its reported declines lost is a failed payment.
+// Nothing reaches the ledger and nothing is decided from them: an unknown
+// end's reason stays unknown however its reported declines run, until a
+// provider's read or a source records one. An id the provider already
+// answered is compared, never reported.
 func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms, now time.Time) (ReportedResult, error) {
 	var res ReportedResult
 	if len(charges) == 0 {
@@ -130,7 +131,6 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		due    time.Time
 	}
 	var placed []pending
-	lost := map[uuid.UUID][]RemoteTransaction{}
 	cycles.MerchantID = merchant
 	for _, sub := range subs {
 		list := bySub[sub.ID]
@@ -153,10 +153,8 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 				cycles.Amounts = append(cycles.Amounts, -1)
 				cycles.Currencies = append(cycles.Currencies, currency)
 				cycles.Quantities = append(cycles.Quantities, 0)
-				lost[sub.ID] = nil
 				for _, c := range run {
 					placed = append(placed, pending{charge: c, sub: sub, due: due})
-					lost[sub.ID] = append(lost[sub.ID], reportedTxn(c))
 				}
 			}
 			continue
@@ -205,10 +203,8 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 				cycles.Amounts = append(cycles.Amounts, amount)
 				cycles.Currencies = append(cycles.Currencies, currency)
 				cycles.Quantities = append(cycles.Quantities, quantity)
-				lost[sub.ID] = nil
 			}
 			placed = append(placed, pending{charge: c, sub: sub, due: due})
-			lost[sub.ID] = append(lost[sub.ID], reportedTxn(c))
 			if c.Approved {
 				due = addCycle(due, hours, months)
 			}
@@ -246,21 +242,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	if err := q.RecordRenewalDeclines(ctx, gen.RecordRenewalDeclinesParams{MerchantID: merchant, SubscriptionIds: touched, Now: now}); err != nil {
 		return res, fmt.Errorf("reported charges: renewal declines: %w", err)
 	}
-	for _, sub := range subs {
-		if err := reportedFailedEnd(ctx, d, sub, lost[sub.ID], terms[sub.ID]); err != nil {
-			return res, err
-		}
-	}
 	return res, nil
-}
-
-// reportedTxn is a reported charge as the decline rules read one.
-func reportedTxn(c ReportedCharge) RemoteTransaction {
-	kind := TransactionTypeDecline
-	if c.Approved {
-		kind = TransactionTypeSale
-	}
-	return RemoteTransaction{Type: kind, Success: c.Approved, OccurredAt: c.At}
 }
 
 // evidenceRuns groups the reported attempts of a subscription with no terms
@@ -325,26 +307,6 @@ func reportedCycle(sub *models.Subscription, accepted *ReportedTerms) (hours, mo
 		return accepted.IntervalHours, accepted.IntervalMonths, accepted.Amount, string(accepted.Currency), quantity
 	}
 	return 0, 0, 0, "", quantity
-}
-
-// reportedFailedEnd gives an end of unknown reason the failed payment its
-// reported declines show: the last attempts of its last cycle, more than one,
-// with no approval after them.
-func reportedFailedEnd(ctx context.Context, d *db.DB, sub *models.Subscription, txns []RemoteTransaction, accepted *ReportedTerms) error {
-	if len(txns) == 0 || sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUnknown || sub.EndedAt == nil {
-		return nil
-	}
-	hours, months, _, _, _ := reportedCycle(sub, accepted)
-	cycle := cycleSpan(hours, months)
-	if cycle == 0 {
-		// A cycle of its own evidence spans its attempts.
-		cycle = max(0, sub.EndedAt.Sub(txns[0].OccurredAt)) + renewalAlignmentSlack
-	}
-	if !failedBeforeEnd(txns, *sub.EndedAt, cycle, reportedWindow) {
-		return nil
-	}
-	_, err := recoverEndReason(ctx, d.Gen(ctx), sub, models.CancelTypeExpired, nil, recoveredFromReported)
-	return err
 }
 
 // appendReported adds one attempt to the insert: a renewal on its cycle, a

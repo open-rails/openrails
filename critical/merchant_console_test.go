@@ -213,11 +213,12 @@ func settleJobs(ctx context.Context, fleet *river.Client[pgx.Tx], kinds ...strin
 	}
 }
 
-// writes are the requests that were not reads: a metrics query is a read.
+// writes are the requests that were not reads: a metrics query or batch is
+// a read.
 func writes(counts map[string]int) map[string]int {
 	out := map[string]int{}
 	for k, n := range counts {
-		if !strings.HasPrefix(k, "GET ") && k != "POST /v1/metrics/query" {
+		if !strings.HasPrefix(k, "GET ") && k != "POST /v1/metrics/query" && k != "POST /v1/metrics/batch" {
 			out[k] = n
 		}
 	}

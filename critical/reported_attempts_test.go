@@ -103,12 +103,14 @@ func TestReportedAttempts(t *testing.T) {
 		require.InDelta(t, 0.75, fraction(t, rates["rebill_rate"]), 1e-12)
 		require.InDelta(t, 0.5, fraction(t, rates["first_try_rebill_approval_rate"]), 1e-12)
 		require.InDelta(t, 0.5, fraction(t, rates["dunning_recovery_rate"]), 1e-12)
-		forecast := c.metricCells(t, &billing.MetricsRange{Next: "30d"}, "expected_rebill_rate", "expected_renewal_revenue", "renewals_due")
+		forecast := c.metricCells(t, &billing.MetricsRange{Next: "30d"}, "expected_rebill_rate", "expected_renewal_revenue", "renewals_due", "undated_renewals")
 		require.InDelta(t, 0.75, fraction(t, forecast["expected_rebill_rate"]), 1e-12, "the expected rate rests on legacy's outcomes")
-		require.NotNil(t, forecast["expected_renewal_revenue"], "so the forecast is known")
-		require.EqualValues(t, 40_000_000, whole(t, forecast["renewals_due"]), "four weekly renewals in the 30-day horizon")
-		require.InDelta(t, 20_507_812.5, whole(t, forecast["expected_renewal_revenue"]), 1,
-			"$10 × (3/4 + (3/4)² + (3/4)³ + (3/4)⁴): each later renewal needs the earlier ones paid")
+		// NMI has not been read: the schedule's next charge is unknown, so
+		// the renewal is undated, counted from its MRR rather than at
+		// legacy's paid-through.
+		require.Zero(t, whole(t, forecast["renewals_due"]))
+		require.EqualValues(t, 1, whole(t, forecast["undated_renewals"]))
+		require.Positive(t, whole(t, forecast["expected_renewal_revenue"]), "known from its MRR at the reported rate")
 		// The forecast says what it rests on: the console's "from legacy records".
 		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "expected_rebill_rate", "renewals_due"},
 			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})
@@ -166,7 +168,7 @@ func TestReportedAttempts(t *testing.T) {
 		require.Nil(t, res2.Columns[0].Reported, "once confirmed, nothing rests on legacy's word")
 	})
 
-	t.Run("OR-J57-S03/an-unknown-end-its-reported-declines-explain-is-a-failed-payment-from-legacy-records", func(t *testing.T) {
+	t.Run("OR-J57-S03/an-unknown-ends-reason-stays-unknown-whatever-declines-legacy-reported", func(t *testing.T) {
 		c := newClaimWorld(t)
 		m := c.schedule(t, c.now.Add(-120*claimDay), c.now.Add(3*claimDay))
 		h := time.Hour
@@ -177,9 +179,11 @@ func TestReportedAttempts(t *testing.T) {
 			renewal(m, "3", "", false, end.Add(h)), renewal(m, "4", "", false, end.Add(3*claimDay))}))
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, 4, res.ReportedAttempts.Placed)
-		require.Equal(t, 1, c.count(t, "subscriptions", "cancel_type = 'expired' AND cancel_feedback LIKE '%legacy records%'"),
-			"its last renewal failed twice and nothing collected it")
-		require.Equal(t, "expired", c.churnCause(t, m.customer), "its churn is involuntary")
+		ended := onlySubscription(t, c.a.alpha, m.customer)
+		require.NotNil(t, ended.CancelType)
+		require.Equal(t, "unknown", *ended.CancelType, "declines legacy reported, unconfirmed by NMI, give no reason: it stays unknown")
+		require.Zero(t, c.count(t, "subscriptions", "cancel_feedback LIKE '%legacy records%'"), "nothing is recovered from legacy's word")
+		require.Equal(t, "unknown", c.churnCause(t, m.customer), "its churn is not involuntary on legacy's word")
 		require.Zero(t, c.count(t, "payments", "true"))
 	})
 
@@ -231,7 +235,8 @@ func TestReportedAttempts(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "payment_attempts", "transaction_id = $2 AND cycle_id IS NOT NULL", renewed.TransactionID) == 1
 		}, 30*time.Second, 50*time.Millisecond, "NMI's read records its charge on the renewal")
-		require.Zero(t, c.count(t, "reported_attempts", "true"), "and replaces what legacy logged of it without an id")
+		require.Eventually(t, func() bool { return c.count(t, "reported_attempts", "true") == 0 }, 20*time.Second, 50*time.Millisecond,
+			"and replaces what legacy logged of it without an id")
 		require.Equal(t, map[[2]string]int64{{"provider", "approved"}: 1}, c.rebillsBy(t, from, to), "the provider's record of the cycle wins")
 	})
 

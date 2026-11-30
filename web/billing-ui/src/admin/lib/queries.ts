@@ -19,9 +19,11 @@ import {
 } from "#orck/admin/lib/api/endpoints"
 import {
   type MetricsCell,
+  type MetricsPage,
   type QueryMetricsParams,
   type MetricsResult,
 } from "#orck/admin/lib/api/metrics"
+import { createMetricsBatcher } from "#orck/admin/lib/metrics-batch"
 
 import type { FindingsGauges } from "#orck/admin/lib/api/types"
 
@@ -120,8 +122,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getDashboard,
     getMetricsSchema,
     metricsQuery,
+    metricsBatch,
     listDisputePrograms,
   } = api
+  // A page's metrics reads asked together go in one batch.
+  const metricsBatcher = createMetricsBatcher((params, answer) =>
+    metricsBatch(params, answer)
+  )
 
   const currentMerchantRoot = queryRoot
 
@@ -623,11 +630,26 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled,
         meta: { errorAction: "Load the metrics schema" },
       }),
-    widgetMetrics: (query?: QueryMetricsParams) =>
+    // A read shown on page, batched with the reads asked beside it: the
+    // page's currency applies where its measures take one and it names none.
+    widgetMetrics: (query?: QueryMetricsParams, page?: MetricsPage) =>
       queryOptions({
-        queryKey: [...queryKeys.dashboard(), "metrics", query ?? "unselected"],
-        queryFn: ({ signal }) => metricsQuery(query!, signal),
+        queryKey: [
+          ...queryKeys.dashboard(),
+          "metrics",
+          query ?? "unselected",
+          page ?? null,
+        ],
+        queryFn: () => metricsBatcher.query(query!, page),
         enabled: Boolean(query),
+      }),
+    // page as the server settles it: its range, currencies and the PSPs'
+    // known-through, read in the batch of the reads shown on it.
+    metricsPage: (page: MetricsPage, enabled = true) =>
+      queryOptions({
+        queryKey: [...queryKeys.dashboard(), "page", page],
+        queryFn: () => metricsBatcher.page(page),
+        enabled,
       }),
     disputePrograms: (at?: string) =>
       queryOptions({

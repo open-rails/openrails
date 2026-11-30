@@ -205,9 +205,9 @@ func stripeSubscription(sub reconcile.RemoteSubscription, raw json.RawMessage) (
 	case "unpaid":
 		// Stripe states no end: its last paid invoice does (the lander's).
 		data.Ended, data.EndKind = true, string(billing.EndPaymentFailed)
-	case "paused":
-		data.Ended = true
 	}
+	// A paused subscription is not ended: a payment method resumes it. It
+	// lands live until Stripe says otherwise.
 	return staged{kind: billing.PSPImportSubscription, ref: sub.RailSubscriptionID, customerRef: sub.CustomerID, occurredAt: data.StartedAt, facts: f, data: data}, nil
 }
 
