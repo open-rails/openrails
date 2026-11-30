@@ -55,6 +55,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final", disputeOtherScheduleFinal)
 	t.Run("OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable", disputeStripeChargebackFinal)
 	t.Run("OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding", disputeUnbookableOnce)
+	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest", disputeNMIClosest)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1392,6 +1393,59 @@ func disputeNMIAttach(t *testing.T) {
 	require.Equal(t, findings, afterFindings)
 	untouched(otherPayment, otherSubscription, otherCustomer)
 	require.NotContains(t, cardStatuses(t, a, otherCustomer), "disputed")
+}
+
+func disputeNMIClosest(t *testing.T) {
+	a, p, sub := nmiEngineMembership(t)
+	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+	require.NoError(t, err)
+	require.Len(t, paid.Items, 1)
+	payment := paid.Items[0]
+	a.clock.Advance(2 * 24 * time.Hour)
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-other-purchase", DisplayName: "NMI other purchase"})
+	require.NoError(t, err)
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-other-purchase", UnitAmount: 10_000_000, Currency: "USD"})
+	require.NoError(t, err)
+	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-other-purchase"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var invoice billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &invoice))
+	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.NotNil(t, invoice.Payment.PaymentID)
+	otherPayment := *invoice.Payment.PaymentID
+	require.NotEqual(t, payment.ID, otherPayment)
+	startFleet(t, a.world)
+	status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "closest-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+		"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+		"chargebacks": []map[string]string{{"id": "cb-closest", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "closest-chargeback")
+	require.Equal(t, http.StatusOK, status, body)
+	waitDisputeJobs(t, a)
+	cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+	require.NoError(t, err)
+	require.Len(t, cases.Items, 1)
+	dispute := cases.Items[0]
+	require.NotNil(t, dispute.PaymentID)
+	require.Equal(t, payment.ID, *dispute.PaymentID)
+	require.NotNil(t, dispute.ReversalPaymentID)
+	read, err := a.alpha.GetPayment(t.Context(), payment.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 10_000_000, read.AmountRefunded)
+	require.Len(t, read.Refunds, 1)
+	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
+	require.Equal(t, *dispute.ReversalPaymentID, read.Refunds[0].ID)
+	canceled := subscriptionState(t, a, sub.ID, "canceled")
+	require.Equal(t, "chargeback", *canceled.CancelType)
+	require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
+	other, err := a.alpha.GetPayment(t.Context(), otherPayment)
+	require.NoError(t, err)
+	require.Zero(t, other.AmountRefunded)
+	require.Empty(t, other.Refunds)
+	findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	require.NoError(t, err)
+	require.Empty(t, findings.Items)
 }
 
 func disputeNMIRefunded(t *testing.T) {

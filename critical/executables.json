@@ -2062,6 +2062,9 @@
     "OR-J46-S21": [
       "TestDisputes/OR-J46-S21/every-notice-of-an-unbookable-stripe-chargeback-is-one-finding"
     ],
+    "OR-J46-S22": [
+      "TestDisputes/OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest"
+    ],
     "OR-J46-S18": [
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it",
       "TestDisputes/OR-J46-S18/a-chargeback-of-a-refunded-charge-says-to-contest-it/already-refunded",

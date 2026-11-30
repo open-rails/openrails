@@ -1335,43 +1335,50 @@ func (q *Queries) MarkPaymentFailed(ctx context.Context, arg MarkPaymentFailedPa
 }
 
 const matchChargebackPayments = `-- name: MatchChargebackPayments :many
-SELECT p.id AS payment_id,
-       p.transaction_id AS payment_transaction_id,
-       p.subscription_id AS subscription_id,
-       COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
-       p.customer_id::text AS user_id,
-       p.amount AS amount,
-       p.currency AS currency,
-       p.purchased_at AS purchased_at,
-       COALESCE(pm.card_last4, '')::text AS card_last4
-FROM billing.payments p
-LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
-  AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
-  AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
-LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
-  AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
-LEFT JOIN LATERAL (
-  SELECT cpm.id FROM billing.payment_methods cpm
-  WHERE p.subscription_id IS NULL
-    AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
-    AND cpm.card_last4 = $1::text
-  LIMIT 1) customer_card ON true
-WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
-  AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
-  AND p.refunded_payment_id IS NULL
-  AND p.deleted_at IS NULL
-  AND p.rail = $4::text
-  AND p.amount > 0
-  AND (p.currency, p.amount) IN (
-    SELECT reading.currency, reading.amount
-    FROM unnest($5::text[], $6::bigint[]) AS reading(currency, amount))
-  AND (pm.card_last4 = $1::text
-    OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $1::text
-    OR customer_card.id IS NOT NULL)
-  AND p.purchased_at >= $7::timestamptz
-  AND p.purchased_at <= $8::timestamptz
-ORDER BY ABS(EXTRACT(EPOCH FROM (p.purchased_at - $9::timestamptz))) ASC,
-         p.purchased_at DESC
+SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
+       user_id, amount, currency, purchased_at, card_last4
+FROM (
+  SELECT DISTINCT ON (p.customer_id) p.id AS payment_id,
+         p.transaction_id AS payment_transaction_id,
+         p.subscription_id AS subscription_id,
+         COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
+         p.customer_id::text AS user_id,
+         p.amount AS amount,
+         p.currency AS currency,
+         p.purchased_at AS purchased_at,
+         COALESCE(pm.card_last4, '')::text AS card_last4
+  FROM billing.payments p
+  LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
+    AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
+    AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
+  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
+    AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
+  -- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
+  LEFT JOIN LATERAL (
+    SELECT cpm.id FROM billing.payment_methods cpm
+    WHERE p.subscription_id IS NULL
+      AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
+      AND cpm.card_last4 = $1::text
+    LIMIT 1) customer_card ON true
+  WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
+    AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
+    AND p.refunded_payment_id IS NULL
+    AND p.deleted_at IS NULL
+    AND p.rail = $4::text
+    AND p.amount > 0
+    AND (p.currency, p.amount) IN (
+      SELECT reading.currency, reading.amount
+      FROM unnest($5::text[], $6::bigint[]) AS reading(currency, amount))
+    AND (pm.card_last4 = $1::text
+      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $1::text
+      OR customer_card.id IS NOT NULL)
+    AND p.purchased_at >= $7::timestamptz
+    AND p.purchased_at <= $8::timestamptz
+  ORDER BY p.customer_id, ABS(EXTRACT(EPOCH FROM (p.purchased_at - $9::timestamptz))) ASC,
+           p.purchased_at DESC
+) closest
+ORDER BY ABS(EXTRACT(EPOCH FROM (closest.purchased_at - $9::timestamptz))) ASC,
+         closest.purchased_at DESC
 LIMIT 2
 `
 
@@ -1401,10 +1408,10 @@ type MatchChargebackPaymentsRow struct {
 
 // NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 // (subscription or one-time) matched by amount + card last4 within ±7d of the
-// chargeback date, closest-in-time first. LIMIT 2 so the caller can detect ambiguity.
+// chargeback date, one closest charge per customer. LIMIT 2 returns two rows
+// only when candidates belong to different customers.
 // The batch names no currency: (currencies, amounts) is every registered
 // reading of its amount, and a charge matches in its own currency.
-// A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
 func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargebackPaymentsParams) ([]MatchChargebackPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, matchChargebackPayments,
 		arg.Last4,
