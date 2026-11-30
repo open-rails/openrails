@@ -455,10 +455,10 @@ FROM ` + from
 }
 
 // cohortKnown leaves out a customer whose MRR in the currency includes an
-// opening: a subscription whose start no source recorded may have begun
-// before any other, so its cohort is unknown.
-const cohortKnown = `NOT EXISTS (SELECT 1 FROM billing.mrr_movements o WHERE o.merchant_id = m.merchant_id AND o.customer_id = m.customer_id
-	    AND o.currency = m.currency AND o.kind = 'opening')`
+// opening by the as-of instant (op, read once by its instant): a
+// subscription whose start no source recorded may have begun before any
+// other, so its cohort is unknown.
+const cohortKnown = `NOT EXISTS (SELECT 1 FROM op WHERE op.customer_id = m.customer_id AND op.currency = m.currency)`
 
 // compileCohort reads the movements by the cohort month (their cohort_at)
 // and the months since it, in the merchant's zone: a cohort's value at the
@@ -506,7 +506,11 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
 		}
 	}
-	sql := `WITH f AS (
+	sql := `WITH op AS MATERIALIZED (
+	SELECT DISTINCT o.customer_id, o.currency
+	FROM billing.mrr_movements o
+	WHERE o.merchant_id = ` + merchant + ` AND o.occurred_at <= ` + asOf + ` AND o.kind = 'opening'
+), f AS (
 	SELECT m.currency, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, date_trunc('month', m.occurred_at, ` + zone + `) AS month,
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
 	FROM billing.mrr_movements m
