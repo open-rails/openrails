@@ -132,6 +132,10 @@ type RemoteSubscription struct {
 	// says it was made, zero when unknown.
 	BookID    string    `json:"book_id,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
+	// StartedAt is the subscription's own start as the provider states it
+	// (Stripe's start_date); nil when it states none. NMI's start_date is
+	// its schedule's, which a signup before it precedes: it is CreatedAt.
+	StartedAt *time.Time `json:"started_at,omitempty"`
 	// CanceledAt and CancelKind are the cancel the provider states for a
 	// subscription it ended: when, and why in OpenRails' cancel vocabulary
 	// (user, expired, chargeback). Nil and empty when it states none or the

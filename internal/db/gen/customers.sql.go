@@ -56,7 +56,7 @@ INSERT INTO billing.customers (id, merchant_id)
 VALUES ($1, $2)
 ON CONFLICT (merchant_id, id) DO UPDATE SET
   last_seen_at = now()
-RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy
+RETURNING id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at
 `
 
 type EnsureCustomerParams struct {
@@ -79,6 +79,7 @@ func (q *Queries) EnsureCustomer(ctx context.Context, arg EnsureCustomerParams) 
 		&i.CreatedAt,
 		&i.LastSeenAt,
 		&i.BillingPolicy,
+		&i.SignedInAt,
 	)
 	return i, err
 }
@@ -120,7 +121,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -139,12 +140,13 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.CreatedAt,
 		&i.LastSeenAt,
 		&i.BillingPolicy,
+		&i.SignedInAt,
 	)
 	return i, err
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers c
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -181,6 +183,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.CreatedAt,
 			&i.LastSeenAt,
 			&i.BillingPolicy,
+			&i.SignedInAt,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +196,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy FROM billing.customers
+SELECT id, merchant_id, issuer, created_at, last_seen_at, billing_policy, signed_in_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -219,6 +222,7 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.CreatedAt,
 			&i.LastSeenAt,
 			&i.BillingPolicy,
+			&i.SignedInAt,
 		); err != nil {
 			return nil, err
 		}
@@ -265,4 +269,21 @@ func (q *Queries) ListMerchantsForCustomerSubject(ctx context.Context, subject u
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordCustomerSignIn = `-- name: RecordCustomerSignIn :exec
+UPDATE billing.customers SET signed_in_at = now()
+WHERE merchant_id = $1 AND id = $2 AND signed_in_at IS NULL
+`
+
+type RecordCustomerSignInParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// The customer's first sign-in here with its own credential; a later one
+// writes nothing.
+func (q *Queries) RecordCustomerSignIn(ctx context.Context, arg RecordCustomerSignInParams) error {
+	_, err := q.db.Exec(ctx, recordCustomerSignIn, arg.MerchantID, arg.ID)
+	return err
 }

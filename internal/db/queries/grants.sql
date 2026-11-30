@@ -247,6 +247,13 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
   AND s.last_seen_at IS NULL
+  -- A period of unknown start that ended by held_at with no paid bill of it
+  -- grants nothing: derive declines it, so it is no finding.
+  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
+       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
+                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
+                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
        COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
@@ -273,6 +280,13 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
   AND s.last_seen_at IS NULL
+  -- A period of unknown start that ended by held_at with no paid bill of it
+  -- grants nothing: derive declines it, so it is no finding.
+  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
+       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
+                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
+                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
        COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
@@ -378,3 +392,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND source_type = sqlc.arg(source_type)::text AND source_id = sqlc.arg(source_id)::text
   AND starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
 ORDER BY id;
+
+-- name: GetSubscriptionPeriodBill :one
+-- The start of a paid bill of the subscription's period ending at
+-- period_ends_at: evidence that period was held. No row without one.
+SELECT b.period_starts_at::timestamptz AS period_starts_at
+FROM billing.invoices b
+WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND b.origin = 'subscription' AND b.status = 'complete'
+  AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
+ORDER BY b.period_starts_at DESC
+LIMIT 1;

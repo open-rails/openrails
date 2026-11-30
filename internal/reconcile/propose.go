@@ -158,8 +158,10 @@ type CorrectSubscriptionAction struct {
 	CancelType *string    `json:"cancel_type,omitempty"`
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
 	// PaidThrough is what the provider's record covers: the paid period (an
-	// ended row's end) moves to it and access beyond it ends.
+	// ended row's end) moves to it and access beyond it ends. PaidFrom is the
+	// charge that paid it, the period's start; nil leaves the start unknown.
 	PaidThrough *time.Time `json:"paid_through,omitempty"`
+	PaidFrom    *time.Time `json:"paid_from,omitempty"`
 	// End is the decider's end of a live row its provider ended, applied
 	// once its paid period has moved.
 	End *Decision `json:"end,omitempty"`
@@ -176,8 +178,9 @@ func (c *CorrectSubscriptionAction) adopted() any {
 		CancelType  *string    `json:"cancel_type,omitempty"`
 		CanceledAt  *time.Time `json:"canceled_at,omitempty"`
 		PaidThrough *time.Time `json:"paid_through,omitempty"`
+		PaidFrom    *time.Time `json:"paid_from,omitempty"`
 		Ends        bool       `json:"ends,omitempty"`
-	}{PriceID: c.PriceID, StartedAt: c.StartedAt, CancelType: c.CancelType, CanceledAt: c.CanceledAt, PaidThrough: c.PaidThrough, Ends: c.End != nil}
+	}{PriceID: c.PriceID, StartedAt: c.StartedAt, CancelType: c.CancelType, CanceledAt: c.CanceledAt, PaidThrough: c.PaidThrough, PaidFrom: c.PaidFrom, Ends: c.End != nil}
 	if r := c.Schedule; r != nil {
 		out.Schedule = []any{r.RailSubscriptionID, r.PlanID, r.Amount, r.IntervalDays, r.IntervalMonths}
 	}
@@ -231,10 +234,13 @@ func compareFacts(provider Provider, snap *RemoteSnapshot, idx *localIndex, plan
 		to["schedule"] = map[string]any{"source": providerScheduleSource(models.Rail(s.Rail), s.RailSubscriptionID), "amount": r.Amount,
 			"interval_days": r.IntervalDays, "interval_months": r.IntervalMonths, "first_due_at": timeOrNil(r.NextBillingAt)}
 	}
-	if !r.CreatedAt.IsZero() && (s.StartedAt == nil || !sameDay(r.CreatedAt, *s.StartedAt)) {
-		started := r.CreatedAt.UTC()
+	// Only a start no source recorded is filled, and only from the
+	// subscription's own start as its provider states it; a recorded start
+	// stands.
+	if s.StartedAt == nil && r.StartedAt != nil {
+		started := r.StartedAt.UTC()
 		act.StartedAt = &started
-		from["started_at"], to["started_at"] = timeOrNil(s.StartedAt), started.Format(time.RFC3339)
+		from["started_at"], to["started_at"] = nil, started.Format(time.RFC3339)
 	}
 	// A chargeback's kind and date decide when its access is retracted, and
 	// OpenRails' dispute handling owns them: no correction moves a row into
@@ -257,8 +263,8 @@ func compareFacts(provider Provider, snap *RemoteSnapshot, idx *localIndex, plan
 	}
 	remote := remoteSubEvidence(r)
 	remote["amount"], remote["interval_days"], remote["interval_months"] = r.Amount, r.IntervalDays, r.IntervalMonths
-	if !r.CreatedAt.IsZero() {
-		remote["started_at"] = r.CreatedAt.UTC().Format(time.RFC3339)
+	if r.StartedAt != nil {
+		remote["started_at"] = r.StartedAt.UTC().Format(time.RFC3339)
 	}
 	if r.CanceledAt != nil {
 		remote["canceled_at"] = r.CanceledAt.UTC().Format(time.RFC3339)

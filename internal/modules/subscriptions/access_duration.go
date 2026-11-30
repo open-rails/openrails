@@ -81,6 +81,23 @@ func subscriptionAccessForPeriod(sub *models.Subscription, start time.Time, peri
 	}
 }
 
+// subscriptionAccessFrom is subscriptionAccessForPeriod for a period whose
+// start may be unknown (nil): it is held from when it is granted, an explicit
+// duration, which needs a start, running to the period's end.
+func subscriptionAccessFrom(sub *models.Subscription, start, periodEnd *time.Time) entitlements.PushAccessParams {
+	if start != nil {
+		return subscriptionAccessForPeriod(sub, *start, periodEnd)
+	}
+	p := entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, StartUnknown: true,
+		SourceType: models.AccessSourceSubscription, SourceID: sub.ID.String(), Quantity: sub.Quantity}
+	if sub.ProviderAccessDefaultSnapshot || sub.AccessDurationHoursSnapshot != nil {
+		p.EndsAt = periodEnd
+	} else {
+		p.Indefinite = true
+	}
+	return p
+}
+
 // paidPeriodAccess is the access a change inside a paid period opens at start
 // without paying for a new period: an explicit duration never runs past the
 // period's end. Provider-default and indefinite access keep their meaning.

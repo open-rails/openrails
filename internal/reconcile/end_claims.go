@@ -82,7 +82,7 @@ func (c *EndClaims) ScheduleProviderCancel(ctx context.Context, sub *models.Subs
 	if err := c.db.Gen(ctx).MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at}); err != nil {
 		return fmt.Errorf("hold slot for end claim: %w", err)
 	}
-	return c.Record(ctx, sub, endClaimKind(sub), endOf(sub, now))
+	return c.recordEnd(ctx, sub)
 }
 
 // ScheduleNMIDelete records the claim of the ended subscription's end.
@@ -91,7 +91,16 @@ func (c *EndClaims) ScheduleNMIDelete(ctx context.Context, _ string, subscriptio
 	if err != nil {
 		return fmt.Errorf("load subscription for end claim: %w", err)
 	}
-	return c.Record(ctx, sub, endClaimKind(sub), endOf(sub, c.asOf))
+	return c.recordEnd(ctx, sub)
+}
+
+// recordEnd claims sub's end as its row dates it. An end no source dated is
+// no claim a read can settle: its provider's record dates it instead.
+func (c *EndClaims) recordEnd(ctx context.Context, sub *models.Subscription) error {
+	if sub.EndedAt == nil {
+		return nil
+	}
+	return c.Record(ctx, sub, endClaimKind(sub), sub.EndedAt.UTC())
 }
 
 // CancelNMIDelete withdraws the claim: the subscription is live again.
@@ -127,16 +136,6 @@ func endClaimKind(sub *models.Subscription) string {
 		}
 	}
 	return EndClaimDunningExhausted
-}
-
-func endOf(sub *models.Subscription, fallback time.Time) time.Time {
-	if sub.EndedAt != nil {
-		return sub.EndedAt.UTC()
-	}
-	if sub.CanceledAt != nil {
-		return sub.CanceledAt.UTC()
-	}
-	return fallback.UTC()
 }
 
 // settleEndClaims reads the PSP's claims due by now, NMI's batch at a time,
@@ -223,16 +222,14 @@ func settleClaimPage(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 	if snaps == nil {
 		return errs
 	}
+	covers, err := runwayCovers(ctx, database, client, subs, claims, snaps, now)
+	errs = errors.Join(errs, err)
 	// A runway the read refutes ends access: the page's corrections pass
 	// the cancel gate together.
 	refuted := 0
 	for _, sub := range subs {
-		if snap := snaps[sub.ID]; snap != nil {
-			if _, ok, err := refutedRunway(ctx, database, sub, claims[sub.ID], snap, now); err != nil {
-				return errors.Join(errs, err)
-			} else if ok {
-				refuted++
-			}
+		if _, ok := refutedRunway(claims[sub.ID], covers[sub.ID], now); ok {
+			refuted++
 		}
 	}
 	ctx = GateCancelPass(ctx, database, billing.MerchantID(mid), ProviderNMI, psp, refuted)
@@ -241,11 +238,51 @@ func settleClaimPage(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		if snap == nil {
 			continue
 		}
-		if err := settleClaim(ctx, database, lc, sub, claims[sub.ID], snap, now); err != nil {
+		if err := settleClaim(ctx, database, lc, sub, claims[sub.ID], snap, covers[sub.ID], now); err != nil {
 			errs = errors.Join(errs, fmt.Errorf("end claim of %s: %w", billing.SubscriptionID(sub.ID), err))
 		}
 	}
 	return errs
+}
+
+// runwayCovers is what NMI's payments cover of each runway claim still
+// ahead, read back to the schedule's start when the page's read holds no
+// approved charge of it.
+func runwayCovers(ctx context.Context, database *db.DB, client *nmi.NMIClient, subs []*models.Subscription, claims map[uuid.UUID]gen.ListDueEndClaimsRow, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]paidCover, error) {
+	out := map[uuid.UUID]paidCover{}
+	cycles := map[uuid.UUID][2]int{}
+	var back []*models.Subscription
+	for _, sub := range subs {
+		snap, claim := snaps[sub.ID], claims[sub.ID]
+		if snap == nil || !runway(claim) || !claim.EndedAt.After(now) {
+			continue
+		}
+		hours, months, err := cycleOf(ctx, database, sub)
+		if err != nil {
+			return out, err
+		}
+		cycles[sub.ID] = [2]int{hours, months}
+		cover, known := providerCover(ProviderNMI, snap, hours, months)
+		switch {
+		case !known:
+		case cover.none:
+			back = append(back, sub)
+		default:
+			out[sub.ID] = cover
+		}
+	}
+	if len(back) == 0 {
+		return out, nil
+	}
+	older, _, err := readBack(ctx, database, client, back, now)
+	for _, sub := range back {
+		if snap := older[sub.ID]; snap != nil {
+			if cover, known := providerCover(ProviderNMI, snap, cycles[sub.ID][0], cycles[sub.ID][1]); known && !cover.none {
+				out[sub.ID] = cover
+			}
+		}
+	}
+	return out, err
 }
 
 // runway reports a claim whose end its source put past the book's horizon:
@@ -254,22 +291,15 @@ func runway(claim gen.ListDueEndClaimsRow) bool {
 	return claim.EndedAt.After(claim.ClaimedAt)
 }
 
-// refutedRunway is what the provider's payments cover of a runway claim,
-// when the read positively shows they cover less than its end; ok is false
-// when they cover it, or the read cannot tell.
-func refutedRunway(ctx context.Context, database *db.DB, sub *models.Subscription, claim gen.ListDueEndClaimsRow, snap *RemoteSnapshot, now time.Time) (time.Time, bool, error) {
-	if !runway(claim) || !claim.EndedAt.After(now) {
-		return time.Time{}, false, nil
+// refutedRunway is what the provider's payments cover of a runway claim
+// still ahead, when they positively cover less than its end; ok is false when
+// they cover it, or the read cannot tell (no cover: none read, or no approved
+// charge in the schedule's whole record).
+func refutedRunway(claim gen.ListDueEndClaimsRow, cover paidCover, now time.Time) (paidCover, bool) {
+	if !runway(claim) || !claim.EndedAt.After(now) || cover.end.IsZero() || !cover.end.Before(claim.EndedAt.Add(-claimSlack)) {
+		return paidCover{}, false
 	}
-	hours, months, err := cycleOf(ctx, database, sub)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	paid, known := providerPaidThrough(ProviderNMI, snap, hours, months, claimReadSince(claim.EndedAt, cycleSpan(hours, months), now))
-	if !known || !paid.Before(claim.EndedAt.Add(-claimSlack)) {
-		return time.Time{}, false, nil
-	}
-	return paid, true, nil
+	return cover, true
 }
 
 // FindingRunwayRefuted is an ended subscription whose source said it was
@@ -281,18 +311,19 @@ const FindingRunwayRefuted = "life.import.runway_refuted"
 // access kept); either way a finding says so. It reports whether the claim
 // still has its end to read: a runway the read confirms, or one corrected,
 // leaves only what comes after the end.
-func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, claim *gen.ListDueEndClaimsRow, snap *RemoteSnapshot, now time.Time) error {
-	paid, ok, err := refutedRunway(ctx, database, sub, *claim, snap, now)
-	if err != nil || !ok {
-		return err
+func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, claim *gen.ListDueEndClaimsRow, snap *RemoteSnapshot, cover paidCover, now time.Time) error {
+	cover, ok := refutedRunway(*claim, cover, now)
+	if !ok {
+		return nil
 	}
+	paid := cover.end
 	held, err := cancelHeld(subscriptions.WithProviderRead(ctx, sub.PspID, snap.FetchedAt), database, sub, Decision{Kind: TransitionCancel, Reason: "runway_refuted"}, now)
 	if err != nil {
 		return err
 	}
 	q := database.Gen(ctx)
 	if !held {
-		corrected, err := CorrectPaidThrough(ctx, database, lc, sub, paid, now)
+		corrected, err := CorrectPaidThrough(ctx, database, lc, sub, cover.startPtr(), paid, now)
 		if errors.Is(err, ErrNothingPaid) {
 			// Nothing paid since its start: it ends now.
 			corrected, err = lc.CorrectPaidThrough(ctx, database, sub.ID, sub.StartedAt, now, now)
@@ -327,7 +358,7 @@ func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.Subscr
 }
 
 // settleClaim decides one claim from the read of its schedule.
-func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, claim gen.ListDueEndClaimsRow, snap *RemoteSnapshot, now time.Time) error {
+func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, claim gen.ListDueEndClaimsRow, snap *RemoteSnapshot, cover paidCover, now time.Time) error {
 	q := database.Gen(ctx)
 	var paid []RemoteTransaction
 	for _, t := range snap.Transactions {
@@ -345,7 +376,7 @@ func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 		// nothing. It is read again a day on.
 		return q.DeferEndClaim(ctx, gen.DeferEndClaimParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: now.Add(24 * time.Hour), ReadAt: now})
 	}
-	if err := settleRunway(ctx, database, lc, sub, &claim, snap, now); err != nil {
+	if err := settleRunway(ctx, database, lc, sub, &claim, snap, cover, now); err != nil {
 		return err
 	}
 	if claim.Kind == EndClaimUnknown && len(paid) == 0 && !present {
@@ -361,16 +392,16 @@ func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 		if err := chargedAfterMemberCancel(ctx, database, sub, paid, now); err != nil {
 			return err
 		}
-		if err := recordEndContradicted(ctx, q, sub, claim, paid, false); err != nil {
+		if err := recordEndContradicted(ctx, q, sub, claim, paid, false, present); err != nil {
 			return err
 		}
 		return settle()
 	case len(paid) > 0:
-		revived, err := reviveClaimed(ctx, database, lc, sub, snap, paid, present, now)
+		revived, err := reviveClaimed(ctx, database, lc, sub, snap, paid, present)
 		if err != nil {
 			return err
 		}
-		if err := recordEndContradicted(ctx, q, sub, claim, paid, revived); err != nil {
+		if err := recordEndContradicted(ctx, q, sub, claim, paid, revived, present); err != nil {
 			return err
 		}
 		if !revived {
@@ -403,33 +434,23 @@ func settleClaim(ctx context.Context, database *db.DB, lc *subscriptions.Subscri
 }
 
 // reviveClaimed makes the subscription live again with the period NMI's
-// charges paid: from the latest approved charge to the schedule's next
-// charge, else one cycle on. A schedule NMI ended whose paid period is over
-// stays ended. Reports whether it revived.
-func reviveClaimed(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, paid []RemoteTransaction, present bool, now time.Time) (bool, error) {
-	last := paid[0]
-	for _, t := range paid[1:] {
-		if t.OccurredAt.After(last.OccurredAt) {
-			last = t
-		}
-	}
-	start := last.OccurredAt.UTC()
-	var end time.Time
-	if present && snap.Subscriptions[0].NextBillingAt != nil && snap.Subscriptions[0].NextBillingAt.After(start) {
-		end = snap.Subscriptions[0].NextBillingAt.UTC()
-	} else {
-		hours, err := cycleHours(ctx, database, sub)
-		if err != nil {
-			return false, err
-		}
-		if hours <= 0 {
-			return false, nil
-		}
-		end = start.Add(time.Duration(hours) * time.Hour)
-	}
-	if !present && !end.After(now) {
+// charges paid, as a paid-through claim's cover reads it: from the latest
+// approved charge through its price's cycle, or NMI's next charge date when
+// that charge paid the cycle ending there. A schedule NMI's record shows
+// deleted is not revived: nothing bills it. Reports whether it revived.
+func reviveClaimed(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, paid []RemoteTransaction, present bool) (bool, error) {
+	if !present {
 		return false, nil
 	}
+	hours, months, err := cycleOf(ctx, database, sub)
+	if err != nil {
+		return false, err
+	}
+	cover, known := providerCover(ProviderNMI, &RemoteSnapshot{Subscriptions: snap.Subscriptions, Transactions: paid}, hours, months)
+	if !known || cover.none {
+		return false, nil
+	}
+	start, end := cover.start, cover.end
 	revived, err := lc.Decide(ctx, database, sub.ID, lifecycle.Reinstate{PeriodStart: start, PeriodEnd: end}, subscriptions.EffectOptions{},
 		func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
 			return locked.Status == models.StatusCanceled, nil
@@ -499,7 +520,7 @@ func cycleHours(ctx context.Context, database *db.DB, sub *models.Subscription) 
 }
 
 // recordEndContradicted tells the merchant the source was wrong.
-func recordEndContradicted(ctx context.Context, q *gen.Queries, sub *models.Subscription, claim gen.ListDueEndClaimsRow, paid []RemoteTransaction, revived bool) error {
+func recordEndContradicted(ctx context.Context, q *gen.Queries, sub *models.Subscription, claim gen.ListDueEndClaimsRow, paid []RemoteTransaction, revived, present bool) error {
 	charges := make([]map[string]any, 0, len(paid))
 	for _, t := range paid {
 		charges = append(charges, map[string]any{"transaction_id": t.TransactionID, "amount": t.formatAmount(), "at": t.OccurredAt.UTC().Format(time.RFC3339)})
@@ -512,10 +533,13 @@ func recordEndContradicted(ctx context.Context, q *gen.Queries, sub *models.Subs
 	}
 	action := fmt.Sprintf("the import said subscription %s ended (%s) at %s, but its provider charged it %d time(s) since; ", billing.SubscriptionID(sub.ID), claim.Kind,
 		claim.EndedAt.UTC().Format(time.RFC3339), len(paid))
-	if revived {
+	switch {
+	case revived:
 		action += "it is live again with the period those charges paid. Correct the source."
-	} else {
-		action += "its schedule is gone and that period is over, so it stays ended. Correct the source."
+	case !present:
+		action += "its schedule is deleted at the provider, so it stays ended: restore the period those charges paid, or refund them. Correct the source."
+	default:
+		action += "it stays ended. Correct the source."
 	}
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
 		FindingType: FindingEndContradicted, SubjectKey: "subscription:" + sub.ID.String(),

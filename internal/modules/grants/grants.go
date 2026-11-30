@@ -430,7 +430,7 @@ func (l *Ledger) RefundedSourceGrants(ctx context.Context, customer *uuid.UUID, 
 // customer nil = merchant-wide sweep.
 func (l *Ledger) UngrantedSubscriptions(ctx context.Context, customer *uuid.UUID, scanSince time.Time, limit int32) ([]gen.ListUngrantedSubscriptionsRow, error) {
 	return l.q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{
-		MerchantID: l.merchant, CustomerID: customer, ScanSince: scanSince, RowLimit: limit,
+		MerchantID: l.merchant, CustomerID: customer, ScanSince: scanSince, HeldAt: l.now(), RowLimit: limit,
 	})
 }
 
@@ -450,16 +450,28 @@ func (l *Ledger) UngrantedWalletPayments(ctx context.Context, customer *uuid.UUI
 // in the detection query. Re-runnable: once a grant exists the detection
 // excludes the subscription.
 func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngrantedSubscriptionsRow) error {
-	start, end, ok := subscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot)
+	start, end, ok := SubscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot)
 	if !ok {
 		return nil
 	}
 	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: Subscription, SourceID: sub.ID.String(), End: end}
-	if start != nil {
+	switch now := l.now(); {
+	case start != nil:
 		w.Start = *start
-	} else {
+	case end == nil || end.After(now):
 		// No source recorded when the period began: held from its record.
-		w.FirstSeen = l.now()
+		w.FirstSeen = now
+	default:
+		// A period that ended before its record was held only where a paid
+		// bill of it says so, from that bill's start; else it grants nothing.
+		billed, err := l.q.GetSubscriptionPeriodBill(ctx, gen.GetSubscriptionPeriodBillParams{MerchantID: l.merchant, SubscriptionID: sub.ID, PeriodEndsAt: *end})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("grants: derive-1 period bill %s: %w", sub.ID, err)
+		}
+		w.Start = billed.UTC()
 	}
 	_, err := l.deriveAccessWindow(ctx, w)
 	return err
@@ -467,9 +479,16 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 
 // GrantSubscriptionWindow records a subscription's access grant for one
 // window of its product and projects it, skipping a window already on the
-// ledger. It reports whether it materialized one.
-func (l *Ledger) GrantSubscriptionWindow(ctx context.Context, customer, subscription, product uuid.UUID, source SourceType, start time.Time, end *time.Time, quantity *int) (bool, error) {
-	return l.deriveAccessWindow(ctx, customerWindow{Customer: customer, Product: product, Source: source, SourceID: subscription.String(), Start: start.UTC(), End: end, Quantity: quantity})
+// ledger. A nil start is one no source recorded: the window is held from when
+// it is recorded. It reports whether it materialized one.
+func (l *Ledger) GrantSubscriptionWindow(ctx context.Context, customer, subscription, product uuid.UUID, source SourceType, start, end *time.Time, quantity *int) (bool, error) {
+	w := customerWindow{Customer: customer, Product: product, Source: source, SourceID: subscription.String(), End: end, Quantity: quantity}
+	if start != nil {
+		w.Start = start.UTC()
+	} else {
+		w.FirstSeen = l.now()
+	}
+	return l.deriveAccessWindow(ctx, w)
 }
 
 // DeriveWalletGrant creates the access grant and window for a solana wallet
@@ -652,12 +671,12 @@ func (l *Ledger) deriveAccessWindow(ctx context.Context, w customerWindow) (bool
 	return true, nil
 }
 
-// subscriptionWindow uses the accepted access duration independently of
+// SubscriptionWindow uses the accepted access duration independently of
 // billing; a provider default ends at the verified paid period end. A period
 // whose start no source recorded has no start (nil): it never falls back to
 // the subscription's, and an explicit duration, which needs one, runs to the
 // period's end.
-func subscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int32, providerDefault bool) (*time.Time, *time.Time, bool) {
+func SubscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int32, providerDefault bool) (*time.Time, *time.Time, bool) {
 	var start *time.Time
 	switch {
 	case periodStart != nil && !periodStart.IsZero():

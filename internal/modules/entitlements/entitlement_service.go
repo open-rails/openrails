@@ -157,6 +157,9 @@ type PushAccessParams struct {
 	// NotBefore, the end of the customer's live windows of the product and
 	// now; fixed-end and indefinite windows start at NotBefore when supplied.
 	NotBefore *time.Time
+	// StartUnknown is a subscription window whose start no source recorded:
+	// its grant is held from when it is recorded, never from NotBefore.
+	StartUnknown bool
 
 	// Exactly one of Indefinite, Duration and EndsAt.
 	Indefinite bool
@@ -274,7 +277,11 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			if err != nil {
 				return fmt.Errorf("subscription source: %w", err)
 			}
-			if _, err := l.GrantSubscriptionWindow(ctx, p.CustomerID, subscription, p.ProductID, grants.Subscription, start, p.EndsAt, p.Quantity); err != nil {
+			from := &start
+			if p.StartUnknown {
+				from = nil
+			}
+			if _, err := l.GrantSubscriptionWindow(ctx, p.CustomerID, subscription, p.ProductID, grants.Subscription, from, p.EndsAt, p.Quantity); err != nil {
 				return err
 			}
 			row, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
