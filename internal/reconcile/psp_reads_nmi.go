@@ -54,6 +54,8 @@ func (r *nmiRead) schedule() string { return strings.TrimSpace(r.sub.RailSubscri
 type nmiReadCounts struct{ records, searches, alone, vaultSales, vaultCards int }
 
 func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead {
+	// A bootstrap's reads yield to the account's live ones.
+	ctx = nmi.Bulk(ctx)
 	out := make(map[uuid.UUID]*PSPRead, len(subs))
 	if len(subs) == 0 {
 		return out

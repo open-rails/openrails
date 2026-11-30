@@ -75,6 +75,43 @@ func TestAccountReadsArePaced(t *testing.T) {
 	}
 }
 
+// A bootstrap's bulk reads yield: a live read made while they queue is sent
+// at the account's next instant, ahead of every bulk read still waiting.
+func TestBulkReadsYieldToLiveReads(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	client := pacedClient(t, gateway, uuid.New())
+	var mu sync.Mutex
+	var done []string
+	finish := func(who string, err error) {
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		done = append(done, who)
+		mu.Unlock()
+	}
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() { finish("bulk", client.ProbeCredentials(nmi.Bulk(t.Context()))) })
+	}
+	time.Sleep(450 * time.Millisecond)
+	start := time.Now()
+	finish("live", client.ProbeCredentials(t.Context()))
+	if waited := time.Since(start); waited > 700*time.Millisecond {
+		t.Fatalf("the live read waited %s behind the bulk reads", waited)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	after := 0
+	for i := len(done) - 1; i >= 0 && done[i] == "bulk"; i-- {
+		after++
+	}
+	if after < 3 {
+		t.Fatalf("bulk reads sent after the live read: %d of 6 (%v)", after, done)
+	}
+}
+
 // A sale NMI answers with its rate limit was not processed: never a decline,
 // and the account waits before its next request.
 func TestRateLimitedSaleIsNotDispatched(t *testing.T) {
