@@ -41,6 +41,10 @@ const KindPSPReads = "openrails.psp_reads"
 // pspReadsPerRun bounds one run of a PSP's job; it continues while rows are due.
 const pspReadsPerRun = 1000
 
+// bootstrapRows is the most rows a run reads as live reads do, a record at a
+// time; a larger run is a bootstrap's.
+const bootstrapRows = 100
+
 // PSPReadsArgs names the PSP whose due rows a job reads.
 type PSPReadsArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
@@ -104,11 +108,9 @@ type PSPCard struct {
 
 // pspReader is the batch reader of a PSP's rail, nil for a rail without one
 // yet: its rows wait.
-func pspReader(d *db.DB, provider Provider, armed MerchantPullClients) PSPReader {
+func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, psp uuid.UUID, bootstrap bool) PSPReader {
 	if provider == ProviderNMI {
-		if client, _ := NMIReader(armed); client != nil {
-			return &nmiPSPReader{client: client, db: d}
-		}
+		return v.nmiReader(armed, psp, bootstrap)
 	}
 	return nil
 }
@@ -178,17 +180,19 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		if arming == PSPArmingUnavailable {
 			return fmt.Errorf("psp reads %s: %w", psp, ErrPSPConfigUnavailable)
 		}
-		reader := pspReader(v.DB, provider, armed)
+		q := v.DB.Gen(ctx)
+		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
+		if err != nil {
+			return err
+		}
+		// A run of many rows is a bootstrap's: its reader may read the
+		// provider's rosters whole, once, rather than a record at a time.
+		reader := v.pspReader(provider, armed, psp, len(due) > bootstrapRows)
 		if arming != PSPArmed || reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP cannot be read; its rows wait", "psp_id", psp, "rail", provider, "armed", arming == PSPArmed)
 			at := now.Add(time.Hour)
 			next = &at
 			return nil
-		}
-		q := v.DB.Gen(ctx)
-		due, err := q.ListDuePSPReads(ctx, gen.ListDuePSPReadsParams{MerchantID: mid.UUID(), PspID: psp, Now: now, RowLimit: pspReadsPerRun})
-		if err != nil {
-			return err
 		}
 		lc := v.lifecycle()
 		var roster []RemoteSubscription

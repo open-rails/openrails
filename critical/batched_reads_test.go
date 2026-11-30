@@ -21,7 +21,7 @@ import (
 func TestBatchedProviderReads(t *testing.T) {
 	t.Run("OR-J60-S13/an-imports-nmi-schedules-are-read-fifty-a-search-and-nothing-is-written-to-nmi", func(t *testing.T) {
 		c := newClaimWorld(t)
-		const members = 60
+		const members = 120
 		start := c.now.Add(-60 * claimDay)
 		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 		last := map[string]time.Time{}
@@ -80,10 +80,14 @@ func TestBatchedProviderReads(t *testing.T) {
 				batched++
 			}
 		}
-		require.Equal(t, 2, batched, "60 schedules are two searches")
+		require.Equal(t, 3, batched, "120 schedules are three searches")
 		after := c.p.core.Reads()
 		require.Equal(t, members, after["v5:subscriptions/{id}"]-reads["v5:subscriptions/{id}"], "each schedule's record is read once")
-		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault holds a card OpenRails stores")
+		require.Zero(t, after["v5:customers/{id}"]-reads["v5:customers/{id}"], "no vault is read alone: the bootstrap pages the vault roster")
+		pages := after["v5:customers"] - reads["v5:customers"]
+		require.True(t, pages >= 2 && pages <= 3, "the roster is paged once, 100 vaults a page: %d pages", pages)
+		require.Equal(t, members, c.count(t, "subscriptions", "payment_method_id IS NOT NULL"), "each subscription takes the card its vault bills")
+		require.Equal(t, members, c.count(t, "payment_methods", "card_exp_month IS NOT NULL AND card_exp_year IS NOT NULL"), "with its expiry, as NMI holds it")
 
 		// Read-only: nothing reached NMI but reads, and nothing waits to.
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")

@@ -5530,7 +5530,7 @@
     {
       "id": "OR-J60-S13",
       "journey": "J60",
-      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, and nothing is written to NMI while the merchant is read-only"
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, each card its vault bills linked with its expiry from the vault roster paged once, and nothing is written to NMI while the merchant is read-only"
     },
     {
       "id": "OR-J60-S18",

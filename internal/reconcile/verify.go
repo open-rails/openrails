@@ -59,9 +59,11 @@ type Verifier struct {
 	// are then read in batches.
 	bulking map[billing.MerchantID]map[uuid.UUID]struct{}
 	sem     chan struct{}
-	ctx     context.Context
-	stop    context.CancelFunc
-	Log     *slog.Logger
+	// vaults are providers' vault rosters a bootstrap read pages once.
+	vaults vaultRosters
+	ctx    context.Context
+	stop   context.CancelFunc
+	Log    *slog.Logger
 }
 
 const (

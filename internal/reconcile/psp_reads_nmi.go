@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,10 +24,13 @@ import (
 //     plan, amount, vault, and whether NMI deleted it. The recurring report
 //     omits a deleted schedule and states no start or vault, and no NMI read
 //     lists deleted ones.
-//   - a vault's sales and cards (transaction search by customer_vault_id,
-//     v5 GET /customers/{id}): each takes one vault. Sales are read only for
-//     a schedule whose start is unknown, cards only for a vault OpenRails
-//     stores a card on.
+//   - a vault's sales (transaction search by customer_vault_id), read only
+//     for a schedule whose start is unknown: the search takes one vault.
+//   - a vault's cards (v5 GET /customers/{id}), for a vault OpenRails stores
+//     a card on or whose subscription names none, in a live read. A
+//     bootstrap's run pages NMI's vault roster whole instead (100 a page,
+//     NMI's most), kept for vaultRosterTTL, and reads alone only a vault the
+//     roster lacks.
 //   - a schedule's transactions alone when a batch cannot tell whose a
 //     transaction is: NMI names no schedule on one, so a batch holds
 //     schedules whose vaults differ and a transaction is the one's whose
@@ -36,6 +40,9 @@ import (
 type nmiPSPReader struct {
 	client *nmi.NMIClient
 	db     *db.DB
+	// vaults is NMI's vault roster, for a bootstrap's run: nil reads each
+	// vault alone.
+	vaults func(context.Context) (map[string]nmi.V5Customer, error)
 }
 
 func (*nmiPSPReader) Batch() int { return nmi.MaxQueryIDs }
@@ -121,7 +128,7 @@ func (n *nmiPSPReader) Read(ctx context.Context, subs []*models.Subscription, no
 	n.readEarlierSales(ctx, held, &counts)
 	n.readCards(ctx, held, &counts)
 	n.db.Log.InfoContext(ctx, "psp reads: NMI batch", "schedules", len(subs), "records_read_alone", counts.records,
-		"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vault_sale_searches", counts.vaultSales, "vault_card_reads", counts.vaultCards)
+		"schedule_searches", counts.searches, "schedules_searched_alone", counts.alone, "vault_sale_searches", counts.vaultSales, "vaults_read_alone", counts.vaultCards)
 	return out
 }
 
@@ -291,12 +298,29 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		err      error
 	}
 	done := map[string]*vaultRead{}
+	var roster map[string]nmi.V5Customer
+	if n.vaults != nil {
+		var err error
+		if roster, err = n.vaults(ctx); err != nil {
+			for _, r := range reads {
+				if r.out.Err == nil && r.vault != "" {
+					r.out.Err = err
+				}
+			}
+			return
+		}
+	}
 	read := func(vault string) *vaultRead {
 		if v := done[vault]; v != nil {
 			return v
 		}
 		v := &vaultRead{}
 		done[vault] = v
+		if c, ok := roster[vault]; ok {
+			v.customer, v.found = c, true
+			return v
+		}
+		// Not in the roster, or none was paged: the vault is read alone.
 		counts.vaultCards++
 		v.customer, v.found, v.err = n.client.GetCustomer(ctx, vault)
 		if v.err != nil {
@@ -337,4 +361,70 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 			}
 		}
 	}
+}
+
+// nmiReader is the PSP's NMI reader; a bootstrap's reads vaults from NMI's
+// roster.
+func (v *Verifier) nmiReader(armed MerchantPullClients, psp uuid.UUID, bootstrap bool) PSPReader {
+	client, _ := NMIReader(armed)
+	if client == nil {
+		return nil
+	}
+	r := &nmiPSPReader{client: client, db: v.DB}
+	if bootstrap {
+		r.vaults = func(ctx context.Context) (map[string]nmi.V5Customer, error) {
+			return v.vaults.nmi(ctx, client, psp, v.Clock.Now())
+		}
+	}
+	return r
+}
+
+// vaultRosterTTL is how long a paged vault roster serves a bootstrap: its
+// runs follow each other, and a vault NMI adds later is read alone.
+const vaultRosterTTL = 6 * time.Hour
+
+// vaultRosters keeps, per PSP, the vault roster a bootstrap paged: each
+// vault's billing records only.
+type vaultRosters struct {
+	mu   sync.Mutex
+	byID map[uuid.UUID]*vaultRoster
+}
+
+type vaultRoster struct {
+	at        time.Time
+	customers map[string]nmi.V5Customer
+}
+
+// nmi is the PSP's NMI vault roster, paged whole (GET /v5/customers, 100 a
+// page, NMI's most) when none younger than vaultRosterTTL is kept.
+func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, psp uuid.UUID, now time.Time) (map[string]nmi.V5Customer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if kept := r.byID[psp]; kept != nil && now.Sub(kept.at) < vaultRosterTTL {
+		return kept.customers, nil
+	}
+	customers := map[string]nmi.V5Customer{}
+	cursor, seen := "", map[string]bool{}
+	for {
+		page, err := client.ListCustomersPage(nmi.Bulk(ctx), cursor, nmiV5PageLimit, "")
+		if err != nil {
+			return nil, fmt.Errorf("nmi vault roster: %w", err)
+		}
+		for _, c := range page.Customers {
+			customers[strings.TrimSpace(c.ID)] = nmi.V5Customer{ID: c.ID, Billing: c.Billing}
+		}
+		next := string(page.NextCursor)
+		if !page.HasMore {
+			break
+		}
+		if next == "" || seen[next] {
+			return nil, fmt.Errorf("nmi vault roster: pagination stopped at cursor %q", next)
+		}
+		seen[next], cursor = true, next
+	}
+	if r.byID == nil {
+		r.byID = map[uuid.UUID]*vaultRoster{}
+	}
+	r.byID[psp] = &vaultRoster{at: now, customers: customers}
+	return customers, nil
 }
