@@ -5288,6 +5288,16 @@
       "name": "Over a week spanning an import, MRR's and members' change counts only the member who began in it: subscriptions whose starts the book did not record open at the import's evidence, and their MRR and access are no growth (net_new_mrr, net_new_members), though the levels hold them"
     },
     {
+      "id": "OR-J58-S07",
+      "journey": "J58",
+      "name": "A member canceled at a period end the book's horizon had not reached lands with its start unknown: its MRR opens at the evidence, its grant has no start, its churn waits as a scheduled movement. Once the end has passed, a later book stating the start writes the history again: new at the real start, the churn once at the end, no level below none"
+    },
+    {
+      "id": "OR-J58-S08",
+      "journey": "J58",
+      "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
+    },
+    {
       "id": "OR-J57-S04",
       "journey": "J57",
       "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"

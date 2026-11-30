@@ -694,7 +694,7 @@ func deriveImportedAccess(ctx context.Context, q *gen.Queries, merchantID billin
 	now := timeutil.FirstClock(clock).Now().UTC()
 	// Customer by customer, in id order: one read finds what each lacks.
 	subs, err := q.ListUngrantedSubscriptionsOfCustomers(ctx, gen.ListUngrantedSubscriptionsOfCustomersParams{
-		MerchantID: merchantID.UUID(), CustomerIds: ids, ScanSince: now.Add(-3 * 365 * 24 * time.Hour)})
+		MerchantID: merchantID.UUID(), CustomerIds: ids, ScanSince: now.Add(-3 * 365 * 24 * time.Hour), HeldAt: asOf.UTC()})
 	if err != nil {
 		return err
 	}

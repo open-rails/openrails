@@ -14,6 +14,7 @@ sql:
       - "internal/migrate/postgres/0009_reported_cycle_terms.up.sql"
       - "internal/migrate/postgres/0010_overview_range_tiles.up.sql"
       - "internal/migrate/postgres/0012_customer_signed_in.up.sql"
+      - "internal/migrate/postgres/0013_restate_passed_end.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
