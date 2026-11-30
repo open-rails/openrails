@@ -5126,6 +5126,31 @@
       "id": "OR-J55-S14",
       "journey": "J55",
       "name": "A schedule the whole NMI roster omits ends only on its deletion tombstone; one NMI holds no record of keeps its claim and access, and the merchant is told"
+    },
+    {
+      "id": "OR-J56-S01",
+      "journey": "J56",
+      "name": "CCBill's renewal of an imported subscription of unknown price names the one CCBill price of its product on the PSP billing the renewal's amount, currency and cycle: the renewal bills that price, its MRR is written, the price's finding is resolved with the renewal as its evidence, and CCBill's next renewal bills the schedule the first one stated"
+    },
+    {
+      "id": "OR-J56-S02",
+      "journey": "J56",
+      "name": "A CCBill renewal whose amount, currency and cycle two prices of the product bill, or none does, names no price: the price stays unknown, the renewal is the customer's payment at CCBill's amount and extends access, no schedule is inferred, and the price's finding names the prices it matched or the terms none bills"
+    },
+    {
+      "id": "OR-J56-S03",
+      "journey": "J56",
+      "name": "CCBill's status read fills in only what an imported CCBill subscription's source did not record: its signup dates an unknown start; a chargeback, or the member's cancel (status 1, or a cancel dated before the paid time ran out) is the end's reason, with its decision date and churn cause; a cancel on the expiry day, one beside a refund, or none leaves it unknown; a recorded reason and decision are kept, no access changes and nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J56-S04",
+      "journey": "J56",
+      "name": "A CCBill PSP's DataLink history is read back from now a day at a time to a day before the earliest start still waiting for its price: a rebill's amount one option bills, or a signup's terms, name the price, a rebill's amount two options bill names neither, a chargeback dates the end's reason and a cancel before the paid time ran out is the member's; nothing is written to CCBill"
+    },
+    {
+      "id": "OR-J56-S05",
+      "journey": "J56",
+      "name": "A live CCBill account's DataLink history waits while the refresh is a day behind, then reads one day an hour, newest first, each day once across a restart, and ends once no subscription whose start it has not passed waits for its price"
     }
   ]
 }

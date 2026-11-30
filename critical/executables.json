@@ -3311,6 +3311,21 @@
     ],
     "OR-J55-S14": [
       "TestNMIRoster/OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found"
+    ],
+    "OR-J56-S01": [
+      "TestCCBillRecovery/OR-J56-S01/a-ccbill-renewal-names-the-one-price-billing-its-amount-currency-and-cycle"
+    ],
+    "OR-J56-S02": [
+      "TestCCBillRecovery/OR-J56-S02/a-ccbill-renewal-two-prices-bill-or-none-does-names-no-price"
+    ],
+    "OR-J56-S03": [
+      "TestCCBillRecovery/OR-J56-S03/a-ccbill-status-read-states-the-start-and-why-it-ended-only-where-ccbill-says"
+    ],
+    "OR-J56-S04": [
+      "TestCCBillRecovery/OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting"
+    ],
+    "OR-J56-S05": [
+      "TestCCBillRecovery/OR-J56-S05/a-live-ccbill-accounts-history-is-read-a-day-an-hour-after-current-state-and-resumes"
     ]
   }
 }
