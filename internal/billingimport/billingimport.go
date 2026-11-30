@@ -575,6 +575,17 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err != nil {
 			return err
 		}
+		// A customer the book names only in its attempts is its customer too.
+		if len(logged) > 0 {
+			customers := make([]uuid.UUID, 0, len(logged))
+			for _, c := range logged {
+				customers = append(customers, c.CustomerID)
+			}
+			slices.SortFunc(customers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+			if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: merchantID.UUID(), Ids: slices.Compact(customers)}); err != nil {
+				return fmt.Errorf("ensure reported attempts' customers: %w", err)
+			}
+		}
 		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms, now); err != nil {
 			return err
 		}

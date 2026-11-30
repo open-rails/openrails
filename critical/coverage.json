@@ -5453,6 +5453,11 @@
       "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
     },
     {
+      "id": "OR-J57-S09",
+      "journey": "J57",
+      "name": "A book's reported attempts of a customer it declares nothing else of (a card-testing burst of declined checkouts, its only subscription never paid and not declared) are all kept, the customer with them, and counted as kept: never refused for a customer the book did not list"
+    },
+    {
       "id": "OR-J60-S09",
       "journey": "J60",
       "name": "Reconcile's create-subscription takes Stripe's start for a subscription Stripe began months before, never its current period's start"
