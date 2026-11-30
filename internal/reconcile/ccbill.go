@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -350,6 +351,28 @@ func CCBillRemoteTransaction(row ccbill.DataLinkExportRow) RemoteTransaction {
 		txn.OccurredAt = ts
 	}
 	return txn
+}
+
+// ccbillSnapshotRows are the DataLink export rows a CCBill read holds.
+func ccbillSnapshotRows(snap *RemoteSnapshot) []ccbill.DataLinkExportRow {
+	var out []ccbill.DataLinkExportRow
+	add := func(raw []byte) {
+		var r struct {
+			Source string   `json:"source"`
+			Type   string   `json:"type"`
+			Fields []string `json:"fields"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Source == "ccbill_datalink_export" && len(r.Fields) > 0 {
+			out = append(out, ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnType(r.Type), Fields: r.Fields})
+		}
+	}
+	for _, t := range snap.Transactions {
+		add(t.Raw)
+	}
+	for _, s := range snap.Subscriptions {
+		add(s.Raw)
+	}
+	return out
 }
 
 func ccbillRowRaw(row ccbill.DataLinkExportRow) []byte {

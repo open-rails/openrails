@@ -807,6 +807,17 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		rep.AutoResolved++
 	}
 
+	// What the read's DataLink rows state of subscriptions an import left
+	// without a price, a start or an end's reason, once the pass applied.
+	if provider == ProviderCCBill && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && !params.Reversals && e.Local != nil {
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return rep, records, planned, appliedChanges, err
+		}
+		if err := ApplyCCBillHistory(ctx, e.Local.DB, mid.UUID(), binding.ID, ccbillSnapshotRows(snap), now); err != nil {
+			return rep, records, planned, appliedChanges, fmt.Errorf("recover from ccbill rows: %w", err)
+		}
+	}
 	return rep, records, planned, appliedChanges, nil
 }
 
