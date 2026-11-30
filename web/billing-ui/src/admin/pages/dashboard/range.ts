@@ -227,16 +227,81 @@ export function collectedQuery(
   }
 }
 
-// sparkQuery is a kpi's query by time, at the grain that fits its range; a
-// tile of a day or less draws its last 30 days by day.
-export function sparkQuery(query: QueryMetricsParams): QueryMetricsParams {
+// RangeWords say a page's comparison in words: previous for a flow or a
+// rate ("in the previous 30 days"), ago for a level ("30 days ago"), last
+// for what the range itself held ("in the last 30 days").
+export interface RangeWords {
+  previous: string
+  ago: string
+  last: string
+}
+
+// rangeWords names range and its comparison in words.
+export function rangeWords(
+  range: DashboardRange,
+  compare?: Compare
+): RangeWords {
+  const span = !("from" in range)
+    ? ({
+        "7d": "7 days",
+        "30d": "30 days",
+        "90d": "3 months",
+        "6m": "6 months",
+        "1y": "year",
+      }[range.preset] ?? `${rangeDays(range)} days`)
+    : `${rangeDays(range)} days`
+  const last = span === "year" ? "in the last year" : `in the last ${span}`
+  if (compare === "previous_year")
+    return { previous: "a year before", ago: "a year before", last }
+  return {
+    previous:
+      span === "year" ? "in the previous year" : `in the previous ${span}`,
+    ago: span === "year" ? "a year ago" : `${span} ago`,
+    last,
+  }
+}
+
+// sparkQuery is a kpi's query by time: a level at each day, a flow each
+// day's, a rate each week's (each day's over a week or less, each month's
+// past half a year); a tile of a day or less draws its last 30 days by day.
+export function sparkQuery(
+  query: QueryMetricsParams,
+  rate = false
+): QueryMetricsParams {
   const last = query.range?.last ?? ""
   const short = /^\d+h$/.test(last) || last === "1d"
+  const days = short ? 30 : queryDays(query)
+  const grain = rate
+    ? days <= 7
+      ? "day"
+      : days <= 183
+        ? "week"
+        : "month"
+    : days > MAX_BUCKETS - 2
+      ? "week"
+      : "day"
   return {
     ...query,
     by: ["time", ...(query.by ?? [])],
-    grain: short ? "day" : "auto",
+    grain,
     range: short ? { last: "30d" } : query.range,
     compare: undefined,
   }
+}
+
+// queryDays is how many days a query's range spans, near enough to pick a
+// grain.
+function queryDays(query: QueryMetricsParams): number {
+  const r = query.range
+  if (!r) return 30
+  const rel = /^(\d+)([hdwmy])$/.exec(r.last ?? r.next ?? "")
+  if (rel) {
+    const n = Number(rel[1])
+    return { h: n / 24, d: n, w: 7 * n, m: 31 * n, y: 366 * n }[
+      rel[2] as "h" | "d" | "w" | "m" | "y"
+    ]
+  }
+  if (r.from && r.to)
+    return Math.round((Date.parse(r.to) - Date.parse(r.from)) / dayMs) + 1
+  return 30
 }
