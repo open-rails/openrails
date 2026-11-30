@@ -171,15 +171,15 @@ func netExpansion(t *testing.T) {
 	require.Equal(t, map[string]int64{"expansion": 15_000_000, "contraction": -30_000_000}, byMovement(late), "downgrades win")
 	row := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate", "nrr"}, Range: late, Filters: usd}))
 	require.EqualValues(t, -15_000_000, whole(t, row["net_expansion_mrr"]))
-	require.InDelta(t, -15.0/85, row["net_expansion_rate"], 1e-9, "of the opening base's $85")
-	require.InDelta(t, 1+row["net_expansion_rate"].(float64), row["nrr"], 1e-9, "no one in the base churned: nrr is one and net expansion")
+	require.InDelta(t, -15.0/85, fraction(t, row["net_expansion_rate"]), 1e-9, "of the opening base's $85")
+	require.InDelta(t, 1+fraction(t, row["net_expansion_rate"]), fraction(t, row["nrr"]), 1e-9, "no one in the base churned: nrr is one and net expansion")
 
 	// The plan movement matrix: of each plan's subscriptions as day 5 began,
 	// the share that moved to the other. Erin's and Dave's subscriptions
 	// were not yet on a plan; Fay stayed.
 	matrix := map[string]string{}
 	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate", "plan_moves"}, By: []string{"from_plan", "to_plan"}, Range: late}) {
-		matrix[r["from_plan"].(string)+" > "+r["to_plan"].(string)] = fmt.Sprintf("%d %.4f", whole(t, r["plan_moves"]), r["plan_move_rate"])
+		matrix[r["from_plan"].(string)+" > "+r["to_plan"].(string)] = fmt.Sprintf("%d %.4f", whole(t, r["plan_moves"]), fraction(t, r["plan_move_rate"]))
 	}
 	require.Equal(t, map[string]string{"basic:basic-plan > pro:pro-plan": "1 1.0000", "pro:pro-plan > basic:basic-plan": "2 0.6667"}, matrix)
 	holders := map[string]int64{}
@@ -200,13 +200,13 @@ func netExpansion(t *testing.T) {
 	require.EqualValues(t, 10_000_000, whole(t, entry["entry_mrr"]))
 	require.EqualValues(t, 10_000_000, whole(t, entry["entry_arpa"]))
 	upgraded := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late}))
-	require.InDelta(t, 10, upgraded["first_upgrade_days"], 1e-6, "of Alice's 10, Erin's 1 and Dave's 15 days since they first paid")
+	require.InDelta(t, 10, fraction(t, upgraded["first_upgrade_days"]), 1e-6, "of Alice's 10, Erin's 1 and Dave's 15 days since they first paid")
 	none := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"},
 		Range: &billing.MetricsRange{From: t0.Add(20 * day).Format(time.RFC3339), To: a.clock.Now().Format(time.RFC3339)}}))
 	require.Nil(t, none["first_upgrade_days"], "no first upgrade from day 20: unknown, never zero")
 	basicUp := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"plan_move_rate"}, Range: early,
 		Filters: map[string][]string{"from_plan": {"basic:basic-plan"}, "plan_move": {"upgrade"}}}))
-	require.InDelta(t, 1, basicUp["plan_move_rate"], 1e-9, "Basic's upgrade rate to day 20")
+	require.InDelta(t, 1, fraction(t, basicUp["plan_move_rate"]), 1e-9, "Basic's upgrade rate to day 20")
 
 	// As nrr reads products: Basic and Pro are one tier group, one product
 	// to the picker, whose figures are the whole; by product_id each
@@ -217,12 +217,12 @@ func netExpansion(t *testing.T) {
 		By: []string{"product_group"}, Range: late, Filters: usd}))
 	require.Equal(t, "tier_group:level", grouped["product_group"])
 	require.EqualValues(t, -15_000_000, whole(t, grouped["net_expansion_mrr"]))
-	require.InDelta(t, -15.0/85, grouped["net_expansion_rate"], 1e-9)
-	require.InDelta(t, 1+grouped["net_expansion_rate"].(float64), grouped["nrr"], 1e-9)
+	require.InDelta(t, -15.0/85, fraction(t, grouped["net_expansion_rate"]), 1e-9)
+	require.InDelta(t, 1+fraction(t, grouped["net_expansion_rate"]), fraction(t, grouped["nrr"]), 1e-9)
 	require.EqualValues(t, 1, whole(t, grouped["entries"]), "Erin; Dave came back to the group")
 	require.EqualValues(t, 10_000_000, whole(t, grouped["entry_arpa"]))
-	require.InDelta(t, 10, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late,
-		Filters: map[string][]string{"product_group": {"tier_group:level"}}}))["first_upgrade_days"], 1e-6)
+	require.InDelta(t, 10, fraction(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late,
+		Filters: map[string][]string{"product_group": {"tier_group:level"}}}))["first_upgrade_days"]), 1e-6)
 	require.EqualValues(t, -15_000_000, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Range: late, Filters: level}), "net_expansion_mrr"))
 	require.Zero(t, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"product_id"}, Range: late, Filters: usd}), "net_expansion_mrr"),
 		"each product apart: the moves between them are churn and new")
@@ -245,7 +245,7 @@ func netExpansion(t *testing.T) {
 		case "net_expansion_mrr", "entry_arpa":
 			require.EqualValues(t, want, whole(t, now[measure]), id)
 		default:
-			require.InDelta(t, want, now[measure], 1e-6, id)
+			require.InDelta(t, want, fraction(t, now[measure]), 1e-6, id)
 		}
 		if measure == "net_expansion_mrr" {
 			require.Empty(t, before, "%s: nothing moved before day 5", id)
@@ -282,9 +282,14 @@ func openingIsNoExpansion(t *testing.T) {
 	iw := bootImportWorld(t, "ccbill")
 	price := ccbillMemberPrice(t, iw.alpha)
 	now := iw.clock.Now().UTC().Truncate(time.Second)
+	product, err := iw.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-extra", DisplayName: "CCBill extra", Entitlements: []string{"ccbill:extra"}})
+	require.NoError(t, err)
+	extra, err := iw.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-extra-monthly", PSP: "ccbill", FlexID: "critical-flex-extra",
+		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
 	known, knownSale := legacyCCBillMember(customer, price, "910000000000004001", "081000000000004001", now.Add(5*day))
-	opened, openedSale := legacyCCBillMember(customer, price, "910000000000004002", "081000000000004002", now.Add(20*day))
+	opened, openedSale := legacyCCBillMember(customer, extra.ID, "910000000000004002", "081000000000004002", now.Add(20*day))
 	opened.StartedAt = time.Time{}
 	res, err := iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
 		Customers:     []billing.DeclaredCustomer{{Customer: customer}},
@@ -301,8 +306,8 @@ func openingIsNoExpansion(t *testing.T) {
 	rows := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"movement"}, Range: window, Filters: usdOnly})
 	require.Zero(t, sumOf(t, rows, "net_expansion_mrr"), "an opening is never expansion: %v", rows)
 	row := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_rate", "nrr"}, Range: window, Filters: usdOnly}))
-	require.InDelta(t, 0, row["net_expansion_rate"], 1e-9)
-	require.InDelta(t, 1, row["nrr"], 1e-9)
+	require.InDelta(t, 0, fraction(t, row["net_expansion_rate"]), 1e-9)
+	require.InDelta(t, 1, fraction(t, row["nrr"]), 1e-9)
 
 	// Both memberships add MRR now; the one of unknown start is in no
 	// plan's base.
