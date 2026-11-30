@@ -3050,6 +3050,12 @@
     "OR-J14-S15": [
       "TestRenewal/OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff"
     ],
+    "OR-J14-S16": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S16/a-vanished-vault-raises-one-finding-and-keeps-retrying"
+    ],
+    "OR-J14-S17": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S17/an-unconfirmed-vault-read-raises-no-finding"
+    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],

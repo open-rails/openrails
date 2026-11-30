@@ -22,6 +22,9 @@ import (
 // Stripe resend cap is spent. Active subscriptions keep the renewal allowance.
 const FindingSubmissionUnresolved = "life.submission.unresolved"
 
+// FindingRenewalVaultMissing marks a renewal whose saved NMI card no longer exists.
+const FindingRenewalVaultMissing = "life.renewal.vault_missing"
+
 const unresolvedRenewalGraceKey = "unresolved_renewal_grace_at"
 
 // keepUnresolvedRenewalAccess opens an active member's grace once a sent NMI

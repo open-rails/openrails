@@ -43,7 +43,10 @@ scheduled change; opens the renewal invoice (`invoices.OpenRenewal`); and enqueu
 the operation keyed by `SubscriptionCollectionKey`. The
 `openrails.provider_operation` job charges; payment, invoice and `RenewMembership`
 commit with its terminal outcome (`CommitsTerminalOutcome`). An unchargeable
-card leaves the invoice to the customer (`awaiting_method`). A renewal past grace
+card leaves the invoice to the customer (`awaiting_method`). A saved NMI card whose
+vault NMI answers missing (`E_NOT_FOUND`) before the charge keeps the renewal
+retrying and raises `life.renewal.vault_missing` for the operator to ask the customer
+for a new card; it closes when the renewal completes. A renewal past grace
 with nothing sent is held, access kept by default (`access_while_renewal_held`),
 and reported as `life.renewal.held`. With `suspend`, access ends at the allowance
 while nothing is sent. An NMI charge sent but still unresolved keeps access

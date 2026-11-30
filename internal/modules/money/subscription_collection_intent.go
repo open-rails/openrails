@@ -2,7 +2,9 @@ package money
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -93,6 +96,16 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.HyperSwitch)
 	if err != nil {
+		if errors.Is(err, nmi.ErrV5Missing) {
+			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
+			action := fmt.Sprintf("the saved card %s of subscription %s no longer exists at NMI, so its renewal cannot be charged and keeps retrying; ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
+			if _, err := h.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String(),
+				Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			}); err != nil {
+				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)
+			}
+		}
 		return intents.Parked("arm accepted recurring charge: " + err.Error())
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
@@ -514,6 +527,9 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 			}
 		}
 		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: FindingSubmissionUnresolved, SubjectKey: in.ID.String()}); err != nil {
+			return err
+		}
+		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, SubjectKey: in.ID.String()}); err != nil {
 			return err
 		}
 		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())
