@@ -2,7 +2,6 @@ package metrics
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -107,20 +106,19 @@ GROUP BY ` + strings.Join(group, ", ")
 	return stmt{family: FamMembers, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
-// memberSegments is the CTEs through st: each customer's stretches between
-// the edges' first and last instant (an edge after the query's instant reads
-// it) over which its member_state holds, its rank (memberRanks' order, from
-// 1), and opening: the windows beginning at its start all have no recorded
-// start. sc scopes the windows read to its products and, by product, makes
-// each customer's holding of each product a member of its own: its state
-// from that product's windows and subscriptions.
-func memberSegments(edges, asOf string, sc productScope) string {
+// memberWindows is the CTEs through w: the edges (an edge after the query's
+// instant reads it), their first and last instant, and each live access
+// window of a product granting a key overlapping them, of sc's products.
+// opens: its start is none of the member's: no source recorded it, or it is
+// a renewal grace, which continues a paid period.
+func memberWindows(edges, asOf string, sc productScope) string {
 	return `WITH e AS (
   SELECT u.k, least(u.edge, ` + asOf + `) AS at FROM unnest(` + edges + `::timestamptz[]) WITH ORDINALITY AS u(edge, k)
 ), g AS (
   SELECT array_agg(DISTINCT e.at ORDER BY e.at) AS edges, min(e.at) AS lo, max(e.at) AS hi FROM e
 ), w AS MATERIALIZED (
-  SELECT x.customer_id` + sc.unit("x") + `, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown
+  SELECT x.customer_id` + sc.unit("x") + `, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews, x.start_unknown,
+         COALESCE(x.start_unknown, false) OR x.source_type = 'grace' AS opens
   FROM (
     SELECT pa.customer_id, pa.product_id, pa.source_type, pa.starts_at, pa.ends_at,
            CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
@@ -138,7 +136,17 @@ func memberSegments(edges, asOf string, sc productScope) string {
   ) x
   WHERE x.starts_at < x.closes_at
     AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
-), s AS MATERIALIZED (
+)`
+}
+
+// memberSegments is the CTEs through st, after memberWindows: each member's
+// stretches between the edges' first and last instant over which its
+// member_state holds, its rank (memberRanks' order, from 1), and opening:
+// every window beginning at its start opens. By product (sc), each
+// customer's holding of each product is a member of its own: its state from
+// that product's windows and subscriptions.
+func memberSegments(edges, asOf string, sc productScope) string {
+	return memberWindows(edges, asOf, sc) + `, s AS MATERIALIZED (
   SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
   FROM billing.subscriptions x
@@ -181,7 +189,7 @@ func memberSegments(edges, asOf string, sc productScope) string {
   SELECT pts.customer_id` + sc.unit("pts") + `, pts.at AS p, COALESCE(lead(pts.at) OVER (PARTITION BY pts.customer_id` + sc.unit("pts") + ` ORDER BY pts.at), 'infinity') AS q FROM pts
 ), st AS (
   SELECT seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q,
-         COALESCE(bool_and(w.start_unknown) FILTER (WHERE w.a = seg.p), false) AS opening,
+         COALESCE(bool_and(w.opens) FILTER (WHERE w.a = seg.p), false) AS opening,
          least(min(CASE
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
@@ -205,14 +213,15 @@ func memberSegments(edges, asOf string, sc productScope) string {
 )`
 }
 
-// compileMemberStateMoves is net_new_members by member_state: each
-// customer's entries into a state less its leaves of it in the range, from
-// its stretches. A run of access beginning is an entry into its first state,
-// unless it opens on windows of unrecorded start (an opening, no entry); a
-// change of state within a run is a leave of one and an entry into the next;
-// a run ending is a leave. The stretches start a microsecond before the
-// range, so its first instant's changes are its own.
-func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+// compileMemberMoves is net_new_members: each member's runs of access
+// (memberWindows, joined where they meet) in the range, a join at a run's
+// start less a leave at its end; by product, each customer's runs of each
+// product. A run whose windows at its start all open is an opening, no join.
+// By member_state it reads the stretches: a run's start is an entry into its
+// first state, a change of state within a run a leave of one and an entry
+// into the next. The windows start a microsecond before the range, so its
+// first instant's moves are its own.
+func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "net_new_members" {
 		return stmt{}, fmt.Errorf("metrics: member moves compile net_new_members alone (registry bug)")
 	}
@@ -236,13 +245,31 @@ func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure
 		}
 		group = append(group, fmt.Sprint(len(sel)))
 	}
+	byState := slices.Contains(plan.Dims, "member_state")
 	if f := plan.Filters["member_state"]; f != nil {
+		byState = true
 		where = append(where, "x.rank = ANY("+b.arg(memberStateRanks(f))+"::int[])")
 	}
 	sel = append(sel, "COALESCE(sum(x.d), 0)::bigint AS m_net_new_members")
 	where = append(where, "x.at >= "+from, "x.at < "+to, "x.at <= "+asOf)
-	unit := "st.customer_id" + sc.unit("st")
-	sql := memberSegments(edges, asOf, sc) + `, run AS (
+	unit := "w.customer_id" + sc.unit("w")
+	sql := memberWindows(edges, asOf, sc) + `, o AS (
+  SELECT w.customer_id` + sc.unit("w") + `, w.a, w.b,
+         max(w.b) OVER (PARTITION BY ` + unit + ` ORDER BY w.a, w.b ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
+  FROM w
+), r AS (
+  SELECT o.*, count(*) FILTER (WHERE o.reach IS NULL OR o.reach < o.a) OVER (PARTITION BY o.customer_id` + sc.unit("o") + ` ORDER BY o.a, o.b) AS run FROM o
+), runs AS (
+  SELECT r.customer_id` + sc.unit("r") + `, min(r.a) AS a, max(r.b) AS b FROM r GROUP BY r.customer_id` + sc.unit("r") + `, r.run
+), x AS (
+  SELECT runs.a AS at, 1 AS d` + sc.unit("runs") + ` FROM runs, g
+   WHERE runs.a > g.lo AND EXISTS (SELECT 1 FROM w WHERE w.customer_id = runs.customer_id` + sc.same("w", "runs") + ` AND w.a = runs.a AND NOT w.opens)
+  UNION ALL
+  SELECT runs.b, -1` + sc.unit("runs") + ` FROM runs WHERE runs.b <> 'infinity'
+)`
+	if byState {
+		unit = "st.customer_id" + sc.unit("st")
+		sql = memberSegments(edges, asOf, sc) + `, run AS (
   SELECT st.p, st.q, st.rank, st.opening, g.lo` + sc.unit("st") + `,
          lag(st.q) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_q,
          lag(st.rank) OVER (PARTITION BY ` + unit + ` ORDER BY st.p) AS prev_rank,
@@ -255,7 +282,9 @@ func compileMemberStateMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure
   SELECT run.p, run.prev_rank, -1` + sc.unit("run") + ` FROM run WHERE run.p > run.lo AND run.prev_q = run.p AND run.prev_rank <> run.rank
   UNION ALL
   SELECT run.q, run.rank, -1` + sc.unit("run") + ` FROM run WHERE run.q <> 'infinity' AND run.next_p IS DISTINCT FROM run.q
-)
+)`
+	}
+	sql += `
 SELECT ` + strings.Join(sel, ", ") + `
 FROM x
 WHERE ` + strings.Join(where, " AND ")
@@ -312,35 +341,6 @@ FROM ` + from
 	return stmt{family: FamUnconfirmed, sql: strings.ReplaceAll(sql, "@m", m), args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
-// memberMovesSQL is each customer's joins and leaves of holding access: the
-// runs of the union of its live windows of products granting a key. A run's
-// start is an opening when no window of a recorded start begins there.
-var memberMovesSQL = memberMoves(productScope{})
-
-// memberMoves is memberMovesSQL scoped by sc: by product, each customer's
-// runs of holding each product; filtered, of holding any of its products
-// (sc.only, a placeholder bound by the caller).
-func memberMoves(sc productScope) string {
-	return `SELECT r.merchant_id, r.customer_id` + sc.unit("r") + `, x.at, x.delta, x.opening
-  FROM (
-    SELECT pa.merchant_id, pa.customer_id` + sc.unit("pa") + `,
-           range_agg(tstzrange(pa.starts_at, least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')), '[)')) AS held
-    FROM billing.product_access pa
-    WHERE pa.deleted_at IS NULL` + sc.in("pa") + `
-      AND pa.starts_at < least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity'))
-      AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = pa.merchant_id AND pe.product_id = pa.product_id)
-    GROUP BY pa.merchant_id, pa.customer_id` + sc.unit("pa") + `
-  ) r
-  CROSS JOIN LATERAL unnest(r.held) AS run(span)
-  CROSS JOIN LATERAL (VALUES
-    (lower(run.span), 1, NOT EXISTS (SELECT 1 FROM billing.product_access k
-       JOIN billing.grants g ON g.merchant_id = k.merchant_id AND g.customer_id = k.customer_id AND g.id = k.grant_id
-       WHERE k.merchant_id = r.merchant_id AND k.customer_id = r.customer_id AND k.deleted_at IS NULL` + sc.same("k", "r") + sc.in("k") + `
-         AND k.starts_at = lower(run.span) AND g.starts_at IS NOT NULL)),
-    (upper(run.span), -1, false)) AS x(at, delta, opening)
-  WHERE x.at < 'infinity'`
-}
-
 // productScope is how a query reads products: by product_id (by) each
 // customer's holding of each product counts apart; a product_id filter
 // (only, the bound placeholder of its ids) keeps those products' facts alone.
@@ -395,26 +395,4 @@ func (sc productScope) in(alias string) string {
 		return ""
 	}
 	return " AND " + alias + ".product_id = ANY(" + sc.only + "::uuid[])"
-}
-
-// compileMemberMoves is net_new_members scoped by product: the member runs
-// of each product or of the filtered ones, as a flow.
-func compileMemberMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
-	scoped := *plan
-	scoped.Filters = maps.Clone(plan.Filters)
-	delete(scoped.Filters, "product_id")
-	sc, ids := productScope{by: slices.Contains(plan.Dims, "product_id")}, filteredProducts(plan)
-	if ids != nil {
-		sc.only = "@products"
-	}
-	spec := families[FamMemberMoves]
-	spec.From = "(" + memberMoves(sc) + ") mm"
-	spec.DimExprs = map[string]string{"product_id": `'prod_' || mm.product_id::text`}
-	st, err := compileFlow(&scoped, merchantID, FamMemberMoves, spec, leaves)
-	if err != nil || ids == nil {
-		return st, err
-	}
-	st.args = append(st.args, ids)
-	st.sql = strings.ReplaceAll(st.sql, "@products", fmt.Sprintf("$%d", len(st.args)))
-	return st, nil
 }

@@ -128,13 +128,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "members":
 			st, err = compileMembers(plan, merchantID, leaves)
 		case "member_moves":
-			if slices.Contains(plan.Dims, "member_state") || plan.Filters["member_state"] != nil {
-				st, err = compileMemberStateMoves(plan, merchantID, leaves)
-			} else if byDim(plan, "product_id") {
-				st, err = compileMemberMoves(plan, merchantID, leaves)
-			} else {
-				st, err = compileFlow(plan, merchantID, fam, spec, leaves)
-			}
+			st, err = compileMemberMoves(plan, merchantID, leaves)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":

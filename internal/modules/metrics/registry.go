@@ -521,17 +521,9 @@ var families = map[Family]familySpec{
 		Kind:     "unconfirmed",
 		DimExprs: map[string]string{"currency": `x.currency`},
 	},
-	// Each customer's runs of holding access (the union of its windows of
-	// products granting a key): a join at a run's start, a leave at its end.
-	// A run that opens on windows whose start no source recorded opens at
-	// their evidence: an opening, no join. By member_state it reads the
-	// members' stretches instead (compileMemberStateMoves).
+	// Each member's joins and leaves of holding access (compileMemberMoves).
 	FamMemberMoves: {
-		Kind:      "member_moves",
-		From:      `(` + memberMovesSQL + `) mm`,
-		TimeExpr:  `mm.at`,
-		BaseWhere: `true`,
-		AsOf:      true,
+		Kind: "member_moves",
 	},
 	FamMembers: {
 		Kind:      "members",
@@ -1655,9 +1647,8 @@ var declared = []Measure{
 		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
 		Dims:        webhookDims},
 	{Name: "net_new_members", Class: ClassAdditive, Family: FamMemberMoves, Unit: "count", Direction: UpIsGood,
-		Description: "members' change in the bucket: customers who began holding access less those who stopped; by product_id, each product's (a move from one product to another is a leave of the first and a join of the second), filtered to products, holding any of them. A customer whose access opens on a window whose start no source recorded opens at its evidence, no join: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next, an opening enters no state",
+		Description: "members' change in the bucket: customers who began holding access less those who stopped; by product_id, each product's (a move from one product to another is a leave of the first and a join of the second), filtered to products, holding any of them. A customer whose access opens on windows that are none of their own start (one whose start no source recorded, at its evidence, or a renewal grace, which continues a paid period the record does not hold) opens there, no join: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next, an opening enters no state",
 		Formula:     "COUNT(runs of holding access starting in the bucket, openings left out) - COUNT(runs ending in it); by member_state, entries into the state less leaves of it",
-		Expr:        `COALESCE(SUM(mm.delta) FILTER (WHERE NOT mm.opening), 0)::bigint`,
 		Dims:        []string{"member_state", "product_id"}, PerProduct: true},
 	{Name: "members", Class: ClassSnapshot, Family: FamMembers, Unit: "count", Direction: UpIsGood, Change: "net_new_members",
 		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once; by product_id, each product's holders apart (a customer holding two products counts in each, its state from that product's windows and subscriptions), filtered to products, those holding any of them; by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period (not one unverified on its provider's schedule: that end is its source's claim) or whose renewal legacy records report declined, or the customer delinquent); leaving (access running on a subscription whose cancel is decided); unknown (a subscription unverified: not yet read from its provider, or a read could not confirm it; or a first period that cannot be told, or may not be first: its subscription's start or period start, or an earlier one's start, was not recorded); new (the first period of a subscription, their first or after earlier access); stable (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
