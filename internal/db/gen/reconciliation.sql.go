@@ -1328,13 +1328,12 @@ WHERE f.merchant_id = $1::uuid
   AND ($3::uuid IS NULL OR f.psp_id = $3::uuid)
   AND ($4::text IS NULL OR f.change->>'kind' = $4::text)
   AND ($5::text IS NULL OR f.source = $5::text)
-  AND ($6::uuid IS NULL OR f.import_id = $6::uuid)
-  AND ($7::int IS NULL
+  AND ($6::int IS NULL
        OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
-          > ($7::int, $8::timestamptz, $9::uuid))
+          > ($6::int, $7::timestamptz, $8::uuid))
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
          f.created_at, f.id
-LIMIT $10::int
+LIMIT $9::int
 `
 
 type ListProposalsParams struct {
@@ -1343,7 +1342,6 @@ type ListProposalsParams struct {
 	PspID      *uuid.UUID
 	Kind       *string
 	Source     *string
-	ImportID   *uuid.UUID
 	AfterRank  *int32
 	AfterAt    *time.Time
 	AfterID    *uuid.UUID
@@ -1359,7 +1357,6 @@ func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([
 		arg.PspID,
 		arg.Kind,
 		arg.Source,
-		arg.ImportID,
 		arg.AfterRank,
 		arg.AfterAt,
 		arg.AfterID,

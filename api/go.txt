@@ -3770,7 +3770,6 @@ pkg openrails/billing, type ProposalError struct, Code ErrorCode `json:"code"`
 pkg openrails/billing, type ProposalError struct, Message string `json:"message"`
 pkg openrails/billing, type ProposalListParams struct
 pkg openrails/billing, type ProposalListParams struct, IDs []FindingID `form:"ids,comma"`
-pkg openrails/billing, type ProposalListParams struct, Import PSPImportID `form:"import_id"`
 pkg openrails/billing, type ProposalListParams struct, Kind ChangeKind `form:"kind"`
 pkg openrails/billing, type ProposalListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type ProposalListParams struct, Source ProposalSource `form:"source"`

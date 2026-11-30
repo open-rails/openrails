@@ -166,10 +166,33 @@ COMMENT ON TABLE billing.psp_reads IS 'A subscription waiting for a read of its 
 
 -- A finding names the import that raised it.
 ALTER TABLE billing.reconciliation_findings RENAME COLUMN pull_id TO import_id;
+-- The pulls those findings named are gone with psp_imports.
+UPDATE billing.reconciliation_findings SET import_id = NULL WHERE import_id IS NOT NULL;
+-- Nothing raises or resolves the old import findings any more.
+DELETE FROM billing.reconciliation_findings WHERE finding_type LIKE 'life.import.%';
 ALTER TABLE billing.reconciliation_findings DROP CONSTRAINT reconciliation_findings_pull_id_check,
     DROP CONSTRAINT reconciliation_findings_type_check,
     ADD CONSTRAINT reconciliation_findings_type_check CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|books|mrr|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
     ADD CONSTRAINT reconciliation_findings_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
-    ADD CONSTRAINT reconciliation_findings_import_id_check CHECK (import_id IS NULL OR source = 'pull' OR finding_type LIKE 'import.%');
+    ADD CONSTRAINT reconciliation_findings_import_id_check CHECK (import_id IS NULL OR finding_type LIKE 'import.%');
 ALTER INDEX billing.reconciliation_findings_pull_id_idx RENAME TO reconciliation_findings_import_id_idx;
-COMMENT ON COLUMN billing.reconciliation_findings.import_id IS 'The import that last raised this finding: a roster''s pull.* proposal, or an import.* finding of a record it landed. NULL when none did or the import was deleted.';
+COMMENT ON COLUMN billing.reconciliation_findings.import_id IS 'The import whose record an import.* finding names. NULL for any other finding, or once the import is deleted.';
+
+-- A customer paid before when a payment, a paid bill or an approved charge
+-- says so; a book reports no attempts.
+CREATE OR REPLACE FUNCTION billing.paid_before(p_merchant uuid, p_customer uuid, p_at timestamptz, p_moving uuid[]) RETURNS boolean
+LANGUAGE sql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+     WHERE s.merchant_id = p_merchant AND s.customer_id = p_customer AND s.deleted_at IS NULL
+       AND COALESCE(s.started_at, s.first_seen_at) < p_at AND s.id <> ALL (p_moving)
+       AND (EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.subscription_id = s.id AND b.origin = 'subscription'
+                       AND b.status = 'complete' AND b.total > 0)
+            OR EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = p_merchant AND b.id = s.checkout_invoice_id
+                       AND b.status = 'complete' AND b.total > 0)
+            OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p_merchant AND y.subscription_id = s.id
+                       AND y.status IN ('succeeded', 'refunded') AND y.amount > 0)
+            OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = p_merchant AND a.subscription_id = s.id AND a.outcome = 'approved'))
+)
+$$;
+COMMENT ON FUNCTION billing.paid_before(uuid, uuid, timestamptz, uuid[]) IS 'Whether the customer paid for a subscription begun before p_at other than p_moving (a receipt or an approved charge): a movement from none is then a reactivation, not new.';

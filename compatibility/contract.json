@@ -793,7 +793,7 @@
       "type CustomerTokenParams struct {\n\tCustomerID CustomerID\n\n\tEmail string\n\n\tEmailVerified bool\n}",
       "type CustomerType string",
       "type Dashboard struct {\n\tWidgets []DashboardWidget `json:\"widgets\"`\n\n\tIsDefault bool              `json:\"is_default\"`\n\tProfile   *DashboardProfile `json:\"profile\"`\n\tUpdatedAt *time.Time        `json:\"updated_at\"`\n\tUpdatedBy *string           `json:\"updated_by\"`\n}",
-      "type DashboardChart struct {\n\tMeasures []string            `json:\"measures\"`\n\tFilters  map[string][]string `json:\"filters\"`\n\n\tLabel string `json:\"label\"`\n}",
+      "type DashboardChart struct {\n\tMeasures []string `json:\"measures\"`\n\n\tBy      []string            `json:\"by\"`\n\tFilters map[string][]string `json:\"filters\"`\n\n\tLabel string `json:\"label\"`\n}",
       "type DashboardGrid struct {\n\tX int `json:\"x\"`\n\tY int `json:\"y\"`\n\tW int `json:\"w\"`\n\tH int `json:\"h\"`\n}",
       "type DashboardProfile struct {\n\tSubscriptions bool `json:\"subscriptions\"`\n\tCardPayments  bool `json:\"card_payments\"`\n\tUsage         bool `json:\"usage\"`\n\tCredits       bool `json:\"credits\"`\n\n\tCheckouts bool `json:\"checkouts\"`\n\n\tPlans bool `json:\"plans\"`\n}",
       "type DashboardWidget struct {\n\tID         string             `json:\"id\"`\n\tTitle      string             `json:\"title\"`\n\tViz        string             `json:\"viz\"`\n\tQuery      QueryMetricsParams `json:\"query\"`\n\tChart      *DashboardChart    `json:\"chart\"`\n\tGrid       DashboardGrid      `json:\"grid\"`\n\tFixedRange bool               `json:\"fixed_range\"`\n}",
@@ -1122,7 +1122,7 @@
       "type ProductListParams struct {\n\tPageRequest\n\tIDs          []ProductID `form:\"ids,comma\"`\n\tKeys         []string    `form:\"keys\"`\n\tArchived     *bool       `form:\"archived\"`\n\tTierGroup    string      `form:\"tier_group\"`\n\tEntitlements []string    `form:\"entitlement\"`\n\tForSale      *bool       `form:\"for_sale\"`\n}",
       "type ProductSummary struct {\n\tID          ProductID `json:\"id\"`\n\tKey         string    `json:\"key\"`\n\tDisplayName string    `json:\"display_name\"`\n\tDescription string    `json:\"description\"`\n\tTierGroup   *string   `json:\"tier_group\"`\n\tTierRank    int       `json:\"tier_rank\"`\n\tArchived    bool      `json:\"archived\"`\n}",
       "type ProposalError struct {\n\tCode    ErrorCode `json:\"code\"`\n\tMessage string    `json:\"message\"`\n}",
-      "type ProposalListParams struct {\n\tPageRequest\n\tIDs    []FindingID    `form:\"ids,comma\"`\n\tPSPID  PSPID          `form:\"psp_id\"`\n\tKind   ChangeKind     `form:\"kind\"`\n\tSource ProposalSource `form:\"source\"`\n\tStatus FindingStatus  `form:\"status\"`\n\n\tImport PSPImportID `form:\"import_id\"`\n}",
+      "type ProposalListParams struct {\n\tPageRequest\n\tIDs    []FindingID    `form:\"ids,comma\"`\n\tPSPID  PSPID          `form:\"psp_id\"`\n\tKind   ChangeKind     `form:\"kind\"`\n\tSource ProposalSource `form:\"source\"`\n\tStatus FindingStatus  `form:\"status\"`\n}",
       "type ProposalOutcome string",
       "type ProposalResult struct {\n\tID        FindingID       `json:\"id\"`\n\tOutcome   ProposalOutcome `json:\"outcome\"`\n\tFinding   *Finding        `json:\"finding\"`\n\tExecution map[string]any  `json:\"execution\"`\n\tError     *ProposalError  `json:\"error\"`\n}",
       "type ProposalResults struct {\n\tRunID *RunID           `json:\"run_id\"`\n\tData  []ProposalResult `json:\"data\"`\n}",
@@ -1688,9 +1688,6 @@
       "type Operation struct {\n\tVersion         int            `json:\"version\"`\n\tKind            string         `json:\"kind,omitempty\"`\n\tAttempt         int32          `json:\"attempt\"`\n\tOrigin          string         `json:\"origin,omitempty\"`\n\tExecutor        string         `json:\"executor,omitempty\"`\n\tIdempotencyKey  string         `json:\"idempotency_key,omitempty\"`\n\tReason          string         `json:\"reason,omitempty\"`\n\tReasonCode      string         `json:\"reason_code,omitempty\"`\n\tEvidence        map[string]any `json:\"evidence,omitempty\"`\n\tEvidenceExcerpt string         `json:\"evidence_excerpt,omitempty\"`\n\tTruncated       bool           `json:\"truncated,omitempty\"`\n}"
     ],
     "internal/hosttools": [
-      "type declineMonth struct {\n\tMonth    string `json:\"month\"`\n\tKind     string `json:\"kind\"`\n\tAttempts int    `json:\"attempts\"`\n\tApproved int    `json:\"approved\"`\n\tRefused  int    `json:\"refused\"`\n\n\tRefusalRate float64 `json:\"refusal_rate\"`\n}",
-      "type declineRefusal struct {\n\tKind   string               `json:\"kind\"`\n\tCause  billing.DeclineCause `json:\"decline_cause\"`\n\tReason string               `json:\"reason\"`\n\tCount  int                  `json:\"count\"`\n}",
-      "type declineReport struct {\n\tPSP      uuid.UUID        `json:\"psp_id\"`\n\tSince    time.Time        `json:\"since\"`\n\tUntil    time.Time        `json:\"until\"`\n\tMonths   []declineMonth   `json:\"months\"`\n\tRefusals []declineRefusal `json:\"refusals\"`\n\n\tUndated int      `json:\"undated,omitempty\"`\n\tNotes   []string `json:\"notes\"`\n}",
       "type pruneConverge struct {\n\tRunID             *uuid.UUID `json:\"run_id\"`\n\tFindings          int        `json:\"findings\"`\n\tAutoFixed         int        `json:\"auto_fixed\"`\n\tReconcileRequired int        `json:\"reconcile_required\"`\n\tRequiresReview    int        `json:\"requires_review\"`\n}"
     ],
     "internal/http/handlers": [
@@ -2043,15 +2040,14 @@
       "type CatchUpArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type Change struct {\n\tbilling.FindingChange\n\tApply ChangeApply `json:\"apply\"`\n}",
       "type ChangeApply struct {\n\tMaterialize        *MaterializeSubscriptionAction `json:\"materialize,omitempty\"`\n\tBackfillPayment    *BackfillPaymentAction         `json:\"backfill_payment,omitempty\"`\n\tRecordRefund       *RecordRefundAction            `json:\"record_refund,omitempty\"`\n\tDecide             *DecideAction                  `json:\"decide,omitempty\"`\n\tAdoptPaymentMethod *AdoptPaymentMethodAction      `json:\"adopt_payment_method,omitempty\"`\n\tRevokeAccess       *RevokeAccessAction            `json:\"revoke_access,omitempty\"`\n\tRefundCharge       *RefundChargeAction            `json:\"refund_charge,omitempty\"`\n\tCancelSchedule     *CancelScheduleAction          `json:\"cancel_schedule,omitempty\"`\n\tCollectRenewal     *CollectRenewalAction          `json:\"collect_renewal,omitempty\"`\n\tCorrect            *CorrectSubscriptionAction     `json:\"correct,omitempty\"`\n}",
-      "type ConvergeRollbackResult struct {\n\tRunID uuid.UUID `json:\"run_id\"`\n\n\tSubscriptionsRestored int64 `json:\"subscriptions_restored\"`\n\n\tSubscriptionsChanged int64 `json:\"subscriptions_changed\"`\n\n\tAccessCaptured int64 `json:\"access_captured\"`\n\n\tAccessInvalidated int64 `json:\"access_invalidated\"`\n\n\tIntentsSuperseded int `json:\"intents_superseded\"`\n\n\tIntentsIrreversible []IntentDivergence `json:\"intents_irreversible,omitempty\"`\n\n\tIntentsAmbiguous []IntentDivergence `json:\"intents_ambiguous,omitempty\"`\n\n\tProvenDomainsReset int64 `json:\"proven_domains_reset\"`\n\n\tEnforcementDisarmed bool `json:\"enforcement_disarmed\"`\n\n\tRecomputed bool `json:\"recomputed\"`\n}",
+      "type ConvergeRollbackResult struct {\n\tRunID uuid.UUID `json:\"run_id\"`\n\n\tSubscriptionsRestored int64 `json:\"subscriptions_restored\"`\n\n\tSubscriptionsChanged int64 `json:\"subscriptions_changed\"`\n\n\tAccessCaptured int64 `json:\"access_captured\"`\n\n\tAccessInvalidated int64 `json:\"access_invalidated\"`\n\n\tIntentsSuperseded int `json:\"intents_superseded\"`\n\n\tIntentsIrreversible []IntentDivergence `json:\"intents_irreversible,omitempty\"`\n\n\tIntentsAmbiguous []IntentDivergence `json:\"intents_ambiguous,omitempty\"`\n\n\tEnforcementDisarmed bool `json:\"enforcement_disarmed\"`\n\n\tRecomputed bool `json:\"recomputed\"`\n}",
       "type CorrectSubscriptionAction struct {\n\tSubscriptionID uuid.UUID  `json:\"subscription_id\"`\n\tPriceID        *uuid.UUID `json:\"price_id,omitempty\"`\n\tStartedAt      *time.Time `json:\"started_at,omitempty\"`\n\n\tSchedule *RemoteSubscription `json:\"schedule,omitempty\"`\n\n\tCancelType *string    `json:\"cancel_type,omitempty\"`\n\tCanceledAt *time.Time `json:\"canceled_at,omitempty\"`\n\n\tPaidThrough *time.Time `json:\"paid_through,omitempty\"`\n\tPaidFrom    *time.Time `json:\"paid_from,omitempty\"`\n\n\tEnd *Decision `json:\"end,omitempty\"`\n}",
-      "type DunningForensics struct {\n\tProvider              Provider `json:\"provider\"`\n\tSubscriptionsExamined int      `json:\"subscriptions_examined\"`\n\n\tNeverAttempted int `json:\"never_attempted\"`\n\n\tAttemptedExhausted int `json:\"attempted_and_exhausted\"`\n\n\tAttemptedInProgress int `json:\"attempted_in_progress\"`\n\n\tNoRemoteDeclines int `json:\"no_remote_declines\"`\n\n\tLastLocalDunningAction *time.Time `json:\"last_local_dunning_action,omitempty\"`\n\n\tLastProviderAttempt *time.Time `json:\"last_provider_attempt,omitempty\"`\n\n\tLastHistoryAttempt *time.Time `json:\"last_history_attempt,omitempty\"`\n\n\tLastDunningActionAnySource *time.Time     `json:\"last_dunning_action_any_source,omitempty\"`\n\tLastDunningActionVia       string         `json:\"last_dunning_action_via,omitempty\"`\n\tDeclineReasons             map[string]int `json:\"decline_reason_histogram,omitempty\"`\n\n\tHistorySource string `json:\"history_source,omitempty\"`\n\n\tDetails        []DunningSubscriptionReport `json:\"details,omitempty\"`\n\tDetailsCovered int                         `json:\"details_covered\"`\n}",
-      "type DunningSubscriptionReport struct {\n\tSubscriptionID     string     `json:\"subscription_id\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id,omitempty\"`\n\tStatus             string     `json:\"status\"`\n\tCancelType         string     `json:\"cancel_type,omitempty\"`\n\tRetryAttempts      int        `json:\"retry_attempts\"`\n\tLastRetryAt        *time.Time `json:\"last_retry_at,omitempty\"`\n\tNextRetryAt        *time.Time `json:\"next_retry_at,omitempty\"`\n\tRemoteDeclines     int        `json:\"remote_declines\"`\n\tRemoteSuccesses    int        `json:\"remote_successes\"`\n\tFirstDeclineAt     *time.Time `json:\"first_decline_at,omitempty\"`\n\tLastDeclineAt      *time.Time `json:\"last_decline_at,omitempty\"`\n\tDeclineReasons     []string   `json:\"decline_reasons,omitempty\"`\n\n\tHistoryEvents    int        `json:\"history_events,omitempty\"`\n\tHistoryFailures  int        `json:\"history_failures,omitempty\"`\n\tHistorySuccesses int        `json:\"history_successes,omitempty\"`\n\tFirstHistoryAt   *time.Time `json:\"first_history_at,omitempty\"`\n\tLastHistoryAt    *time.Time `json:\"last_history_at,omitempty\"`\n\tClassification   string     `json:\"classification\"`\n\n\tTimeline []TimelineEvent `json:\"timeline,omitempty\"`\n}",
       "type Finding struct {\n\tProvider Provider\n\n\tPSPID             uuid.UUID\n\tType              FindingType\n\tSubjectKey        string\n\tSeverity          Severity\n\tStatus            FindingStatus\n\tRequiresAdmin     bool\n\tRecommendedAction string\n\tLocalEvidence     map[string]any\n\tRemoteEvidence    map[string]any\n\n\tIntentEvidence map[string]any\n\n\tProvenance string\n\tQuiet      bool\n\n\tApply *ApplyAction `json:\"-\"`\n\n\tChange   *Change\n\tSource   billing.ProposalSource\n\tImportID uuid.UUID\n}",
       "type FindingRecord struct {\n\tID                uuid.UUID      `json:\"id\"`\n\tMerchantID        uuid.UUID      `json:\"tenant_id\"`\n\tProvider          Provider       `json:\"provider,omitempty\"`\n\tType              FindingType    `json:\"finding_type\"`\n\tSubjectKey        string         `json:\"subject_key\"`\n\tSeverity          Severity       `json:\"severity\"`\n\tStatus            FindingStatus  `json:\"status\"`\n\tRequiresReview    bool           `json:\"requires_review,omitempty\"`\n\tRequiresAdmin     bool           `json:\"-\"`\n\tRecommendedAction string         `json:\"recommended_action,omitempty\"`\n\tEvidence          map[string]any `json:\"evidence,omitempty\"`\n\tLocalEvidence     map[string]any `json:\"-\"`\n\tRemoteEvidence    map[string]any `json:\"-\"`\n\tIntentEvidence    map[string]any `json:\"-\"`\n\tResolutionEvid    map[string]any `json:\"-\"`\n\tFirstSeenRun      *uuid.UUID     `json:\"first_seen_run,omitempty\"`\n\tLastSeenRun       *uuid.UUID     `json:\"last_seen_run,omitempty\"`\n\tLastSeenAt        time.Time      `json:\"last_seen_at\"`\n\tResolvedAt        *time.Time     `json:\"resolved_at,omitempty\"`\n\tResolution        string         `json:\"resolution,omitempty\"`\n\tResolvedBy        string         `json:\"resolved_by,omitempty\"`\n\tNotes             string         `json:\"operator_notes,omitempty\"`\n\tCreatedAt         time.Time      `json:\"created_at\"`\n\tUpdatedAt         time.Time      `json:\"updated_at\"`\n\n\tNotifiedAt       *time.Time `json:\"notified_at,omitempty\"`\n\tNotifiedSeverity string     `json:\"notified_severity,omitempty\"`\n\n\tPSPID *uuid.UUID `json:\"-\"`\n\n\tChange         *Change    `json:\"-\"`\n\tSource         string     `json:\"-\"`\n\tEvidenceDigest string     `json:\"-\"`\n\tApprovalRunID  *uuid.UUID `json:\"-\"`\n\n\tImportID *uuid.UUID `json:\"-\"`\n}",
       "type IntentDivergence struct {\n\tIntentID       uuid.UUID  `json:\"intent_id\"`\n\tIntentType     string     `json:\"intent_type\"`\n\tRail           string     `json:\"rail\"`\n\tSubscriptionID *uuid.UUID `json:\"subscription_id,omitempty\"`\n\tStatus         string     `json:\"status\"`\n\tExecutedAt     *time.Time `json:\"executed_at,omitempty\"`\n\n\tConsequence string `json:\"consequence,omitempty\"`\n}",
       "type MutationRecord struct {\n\tPhase        string         `json:\"phase\"`\n\tProvider     Provider       `json:\"provider\"`\n\tFindingID    uuid.UUID      `json:\"finding_id,omitempty\"`\n\tFindingType  FindingType    `json:\"finding_type,omitempty\"`\n\tSubjectKey   string         `json:\"subject_key,omitempty\"`\n\tTable        string         `json:\"table\"`\n\tOperation    string         `json:\"operation\"`\n\tRowID        string         `json:\"row_id,omitempty\"`\n\tExternalID   string         `json:\"external_id,omitempty\"`\n\tRowsAffected int            `json:\"rows_affected,omitempty\"`\n\tEvidence     map[string]any `json:\"evidence,omitempty\"`\n}",
       "type PSPBinding struct {\n\tID        uuid.UUID `json:\"id\"`\n\tRail      string    `json:\"rail\"`\n\tAccountID string    `json:\"account_id\"`\n}",
+      "type PSPHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PSPReadsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type PSPTransactionsArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id,omitzero\"`\n\tPSPID      uuid.UUID `json:\"psp_id,omitzero\"`\n}",
       "type ProviderReport struct {\n\tProvider Provider `json:\"provider\"`\n\tPspID    string   `json:\"psp_id,omitempty\"`\n\n\tDestructiveRunID     string           `json:\"destructive_run_id,omitempty\"`\n\tAborted              bool             `json:\"aborted,omitempty\"`\n\tError                string           `json:\"error,omitempty\"`\n\tCoverage             SnapshotCoverage `json:\"coverage\"`\n\tRemoteSubscriptions  int              `json:\"remote_subscriptions\"`\n\tRemoteTransactions   int              `json:\"remote_transactions\"`\n\tRemotePaymentMethods int              `json:\"remote_vault_entries\"`\n\tLocalSubscriptions   int              `json:\"local_subscriptions\"`\n\tFindingsByType       map[string]int   `json:\"findings_by_type,omitempty\"`\n\tFindingsBySeverity   map[string]int   `json:\"findings_by_severity,omitempty\"`\n\tNewFindings          int              `json:\"new_findings\"`\n\tUpdatedFindings      int              `json:\"updated_findings\"`\n\tRequiresReview       int              `json:\"requires_review\"`\n\tAdminRequired        int              `json:\"-\"`\n\tAutoResolved         int64            `json:\"auto_resolved\"`\n\tAutoFixed            int              `json:\"auto_fixed\"`\n\tApplySkipped         int              `json:\"apply_skipped,omitempty\"`\n\tWithheldChanges      int              `json:\"withheld_changes,omitempty\"`\n\tApplyErrors          []string         `json:\"apply_errors,omitempty\"`\n}",
@@ -2063,10 +2059,9 @@
       "type RunSummary struct {\n\tMode      Mode                       `json:\"mode\"`\n\tProviders map[string]*ProviderReport `json:\"providers\"`\n\tTotals    SummaryTotals              `json:\"totals\"`\n}",
       "type SnapshotCoverage struct {\n\tSubscriptionsExhaustive       bool       `json:\"subscriptions_exhaustive,omitempty\"`\n\tTransactionsExhaustive        bool       `json:\"transactions_exhaustive,omitempty\"`\n\tTransactionsPaginatedComplete bool       `json:\"transactions_paginated_complete,omitempty\"`\n\tTransactionWindowSince        *time.Time `json:\"transaction_window_since,omitempty\"`\n\tTransactionWindowUntil        *time.Time `json:\"transaction_window_until,omitempty\"`\n}",
       "type SummaryTotals struct {\n\tFindings       int   `json:\"findings\"`\n\tRequiresReview int   `json:\"requires_review\"`\n\tAdminRequired  int   `json:\"-\"`\n\tAutoResolved   int64 `json:\"auto_resolved\"`\n\tAutoFixed      int   `json:\"auto_fixed\"`\n}",
-      "type TimelineEvent struct {\n\tAt     time.Time `json:\"at\"`\n\tSource string    `json:\"source\"`\n\tKind   string    `json:\"kind\"`\n\tDetail string    `json:\"detail,omitempty\"`\n}",
       "type UnattributedRows struct {\n\tSubscriptions   int64 `json:\"subscriptions\"`\n\tPayments        int64 `json:\"payments\"`\n\tInvoiceAttempts int64 `json:\"invoice_attempts\"`\n\tPaymentMethods  int64 `json:\"payment_methods\"`\n\tUnfiredIntents  int64 `json:\"unfired_intents\"`\n}",
       "type UndoPlan struct {\n\tRunID uuid.UUID `json:\"run_id\"`\n\tKind  string    `json:\"kind\"`\n\n\tStatus    string    `json:\"status\"`\n\tActor     string    `json:\"actor\"`\n\tStartedAt time.Time `json:\"started_at\"`\n\tScope     UndoScope `json:\"scope\"`\n\n\tRestorable map[string]int64 `json:\"restorable\"`\n\n\tAccessToInvalidate int64 `json:\"access_to_invalidate\"`\n\n\tSubscriptionsChanged int64 `json:\"subscriptions_changed\"`\n\n\tSubscriptionsTombstoned int64 `json:\"subscriptions_tombstoned\"`\n\n\tIntentsUnfired      int                `json:\"intents_unfired\"`\n\tIntentsIrreversible []IntentDivergence `json:\"intents_irreversible,omitempty\"`\n\tIntentsAmbiguous    []IntentDivergence `json:\"intents_ambiguous,omitempty\"`\n\n\tUnattributed UnattributedRows `json:\"unattributed_rows\"`\n}",
-      "type UndoResult struct {\n\tPlan UndoPlan `json:\"plan\"`\n\n\tRestored            map[string]int64   `json:\"restored\"`\n\tAccessInvalidated   int64              `json:\"access_invalidated\"`\n\tIntentsSuperseded   int                `json:\"intents_superseded\"`\n\tIntentsIrreversible []IntentDivergence `json:\"intents_irreversible,omitempty\"`\n\tIntentsAmbiguous    []IntentDivergence `json:\"intents_ambiguous,omitempty\"`\n\tProvenDomainsReset  int64              `json:\"proven_domains_reset\"`\n\tEnforcementDisarmed bool               `json:\"enforcement_disarmed\"`\n\tRecomputed          bool               `json:\"recomputed\"`\n}",
+      "type UndoResult struct {\n\tPlan UndoPlan `json:\"plan\"`\n\n\tRestored            map[string]int64   `json:\"restored\"`\n\tAccessInvalidated   int64              `json:\"access_invalidated\"`\n\tIntentsSuperseded   int                `json:\"intents_superseded\"`\n\tIntentsIrreversible []IntentDivergence `json:\"intents_irreversible,omitempty\"`\n\tIntentsAmbiguous    []IntentDivergence `json:\"intents_ambiguous,omitempty\"`\n\tEnforcementDisarmed bool               `json:\"enforcement_disarmed\"`\n\tRecomputed          bool               `json:\"recomputed\"`\n}",
       "type UndoScope struct {\n\tMerchantID uuid.UUID  `json:\"merchant_id\"`\n\tPspID      *uuid.UUID `json:\"psp_id,omitempty\"`\n\n\tPspScoped bool `json:\"psp_scoped\"`\n}",
       "type providerRecord struct {\n\tSource             string     `json:\"source\"`\n\tRailSubscriptionID string     `json:\"rail_subscription_id\"`\n\tPlanID             string     `json:\"plan_id,omitempty\"`\n\tAmount             string     `json:\"amount\"`\n\tIntervalDays       int        `json:\"interval_days\"`\n\tIntervalMonths     int        `json:\"interval_months\"`\n\tNextBillingAt      *time.Time `json:\"next_billing_at,omitempty\"`\n\tPaused             bool       `json:\"paused\"`\n}",
       "type queuePosition struct {\n\tRank int32     `json:\"r\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}",
@@ -2965,28 +2960,6 @@
       "bytes": "bytes",
       "fmt": "fmt",
       "json": "encoding/json"
-    },
-    "internal/hosttools/nmi_decline_report.go": {
-      "billing": "github.com/open-rails/openrails/billing",
-      "cmp": "cmp",
-      "context": "context",
-      "errors": "errors",
-      "fmt": "fmt",
-      "http": "net/http",
-      "io": "io",
-      "json": "encoding/json",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
-      "merchantbootstrap": "github.com/open-rails/openrails/internal/merchantbootstrap",
-      "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
-      "pgxpool": "github.com/jackc/pgx/v5/pgxpool",
-      "reconcile": "github.com/open-rails/openrails/internal/reconcile",
-      "slices": "slices",
-      "slog": "log/slog",
-      "strings": "strings",
-      "tabwriter": "text/tabwriter",
-      "time": "time",
-      "uuid": "github.com/google/uuid",
-      "vaultapi": "github.com/hashicorp/vault/api"
     },
     "internal/hosttools/prune.go": {
       "billing": "github.com/open-rails/openrails/billing",
@@ -5085,12 +5058,6 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
-    "internal/reconcile/forensics.go": {
-      "fmt": "fmt",
-      "sort": "sort",
-      "strings": "strings",
-      "time": "time"
-    },
     "internal/reconcile/freshness.go": {
       "alertjob": "github.com/open-rails/openrails/internal/modules/alerting/alertjob",
       "billing": "github.com/open-rails/openrails/billing",
@@ -5146,6 +5113,20 @@
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"
     },
+    "internal/reconcile/psp_history.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "river": "github.com/riverqueue/river",
+      "rivertype": "github.com/riverqueue/river/rivertype",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/reconcile/psp_reads.go": {
       "attempts": "github.com/open-rails/openrails/internal/modules/attempts",
       "billing": "github.com/open-rails/openrails/billing",
@@ -5158,6 +5139,7 @@
       "logx": "github.com/open-rails/openrails/internal/logx",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",

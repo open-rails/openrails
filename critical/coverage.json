@@ -4943,6 +4943,11 @@
       "name": "A CCBill import reads DataLink's amounts as USD accounting amounts: beside a price in another currency a rebill names no price, and a member picked onto that price lands without its rebill booked in that currency"
     },
     {
+      "id": "OR-J59-S12",
+      "journey": "J59",
+      "name": "A customer's MRR from none is a reactivation when a payment of an earlier subscription is recorded (an approved charge its provider's read recorded), whatever that subscription's end; a first-ever customer, or one whose earlier subscription never paid (a declined charge only), is new"
+    },
+    {
       "id": "OR-J60-S03",
       "journey": "J60",
       "name": "A claimed end NMI charged after, on a schedule its record shows deleted, is not made live on a computed period: it stays ended at its own end and the finding says so"

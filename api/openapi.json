@@ -13488,13 +13488,6 @@
             }
           },
           {
-            "name": "import_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "kind",
             "in": "query",
             "schema": {

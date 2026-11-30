@@ -47,7 +47,6 @@ type ProposalsOptions struct {
 type ProposalSet struct {
 	IDs    []string
 	PSP    string // a PSP key
-	Import string // an import id (pim_…)
 	Kind   string
 	Source string
 	Expect int
@@ -218,13 +217,6 @@ func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set Pro
 // whether more remain.
 func selectProposals(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, limit int) ([]billing.Finding, bool, error) {
 	params := billing.ProposalListParams{Kind: billing.ChangeKind(set.Kind), Source: billing.ProposalSource(set.Source)}
-	if set.Import != "" {
-		imp, err := billing.ParsePSPImportID(set.Import)
-		if err != nil {
-			return nil, false, fmt.Errorf("--import: %w", err)
-		}
-		params.Import = imp
-	}
 	if set.PSP != "" {
 		psp, err := pspByKey(ctx, database, set.PSP)
 		if err != nil {

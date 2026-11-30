@@ -3237,6 +3237,9 @@
     "OR-J60-S21": [
       "TestDailyTransactionsRead/OR-J60-S21/the-daily-read-records-a-renewal-nmi-took-since-the-last-read"
     ],
+    "OR-J59-S12": [
+      "TestReturningCustomer/OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation"
+    ],
     "OR-J61-S01": [
       "TestImportBook/OR-J61-S01/a-book-lands-only-what-a-provider-cannot-state"
     ],

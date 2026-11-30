@@ -40,7 +40,7 @@ While a roster import is pulling, or holds a subscription staged, it owns it (`p
 ## Interfaces
 
 - **Go** (`*Client`): `ImportBilling`, `CreatePSPImport`, `ListPSPImports`, `GetPSPImport`, `UpdatePSPImport`, `DeletePSPImport`, `ListPSPImportRecords`, `LinkPSPImport`, `ApplyPSPImport`, `ListProviderCatalog`, `ListParkedSubscriptions`.
-- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`; findings by `GET /v1/merchant/findings` (`import_id`).
+- **HTTP** (`MerchantConfig`): `POST /v1/merchant/billing-import`, `/v1/merchant/psp-imports` and its `records`, `link` and `apply`, `GET /v1/merchant/provider-catalog`; `import.*` findings, each naming its `import_id`, by `GET /v1/merchant/findings`.
 - **Docs**: [imports](../client.md#imports-and-archives).
 
 ## Guarantees

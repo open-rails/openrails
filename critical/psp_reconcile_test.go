@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -19,19 +20,11 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // table is one of the world's tables, schema-qualified.
 func (iw *importWorld) table(name string) string { return pgx.Identifier{iw.schema, name}.Sanitize() }
-
-// proposals are the open proposals one import's pull raised.
-func (iw *importWorld) proposals(t *testing.T, pull billing.PSPImportID) []billing.Finding {
-	t.Helper()
-	page, err := iw.alpha.ListProposals(t.Context(), billing.ProposalListParams{Import: pull, PageRequest: billing.PageRequest{Limit: 100}})
-	require.NoError(t, err)
-	require.Empty(t, page.Next)
-	return page.Items
-}
 
 func subscriptionOf(t *testing.T, iw *importWorld, customer billing.CustomerID, ref string) billing.Subscription {
 	t.Helper()

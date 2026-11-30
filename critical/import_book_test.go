@@ -457,3 +457,51 @@ func onlySubscriptionProduct(t *testing.T, c *claimWorld) billing.ProductID {
 	require.Len(t, products.Items, 1)
 	return products.Items[0].ID
 }
+
+// A returning customer: MRR from none is a reactivation when a payment of an
+// earlier subscription is recorded, else new.
+func TestReturningCustomer(t *testing.T) {
+	t.Run("OR-J59-S12/a-return-after-a-paid-subscription-is-a-reactivation", func(t *testing.T) {
+		c := newClaimWorld(t)
+		earlier, ended := c.now.Add(-200*claimDay).Truncate(time.Second), c.now.Add(-100*claimDay).Truncate(time.Second)
+		// Each subscribes ten days ago; Ann and Cal subscribed before, Ann's
+		// earlier charge approved and Cal's declined; Bea never did.
+		var book billing.DeclaredBilling
+		var settled []claimed
+		subscriber := func(name string, before string) claimed {
+			m := c.schedule(t, c.now.Add(-10*claimDay), c.now.Add(4*claimDay))
+			c.p.core.AddScheduleSale(m.schedule, m.start)
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, name, nil))
+			settled = append(settled, m)
+			if before == "" {
+				return m
+			}
+			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: earlier, NextBilling: earlier.Add(7 * claimDay), Order: "earlier-" + name})
+			sale := c.p.core.AddScheduleSale(id, earlier)
+			if before == "declined" {
+				c.p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined = "200" })
+			}
+			c.p.core.DeleteSchedule(id)
+			prior := claimed{customer: m.customer, schedule: id, vault: vault, start: earlier}
+			book.Subscriptions = append(book.Subscriptions, c.subscription(prior, name+"-earlier", &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeUser}))
+			settled = append(settled, prior)
+			return m
+		}
+		ann, cal, bea := subscriber("ann", "approved"), subscriber("cal", "declined"), subscriber("bea", "")
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.readAll(t, settled...)
+
+		movedAt := func(m claimed, kind string) int {
+			return c.count(t, "mrr_movements", "customer_id = $2 AND kind = $3 AND occurred_at BETWEEN $4::timestamptz - interval '1 second' AND $4::timestamptz + interval '1 second'",
+				m.customer.UUID(), kind, m.start)
+		}
+		require.Eventually(t, func() bool { return movedAt(ann, "reactivation") == 1 }, time.Minute, 100*time.Millisecond,
+			"Ann paid for her earlier subscription: her return is a reactivation")
+		require.Zero(t, movedAt(ann, "new"))
+		require.Equal(t, 1, movedAt(cal, "new"), "Cal's earlier subscription never paid: his MRR is new")
+		require.Equal(t, 1, movedAt(bea, "new"), "Bea never subscribed before")
+	})
+}

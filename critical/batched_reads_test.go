@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -94,11 +93,11 @@ func TestBatchedProviderReads(t *testing.T) {
 			return claimed{customer: billing.CustomerID(uuid.New()), schedule: id, vault: vault, start: start, end: end}
 		}
 		ann, bea := member("12.00"), member("10.00")
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		var book billing.DeclaredBilling
 		for _, m := range []claimed{ann, bea} {
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled, CanceledAt: &canceled}})
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser, CanceledAt: &canceled}})
 		}
 		// Cal and Dan are live on the same price, NMI billing them $12.00 a
 		// week too: one cause.
@@ -111,14 +110,12 @@ func TestBatchedProviderReads(t *testing.T) {
 			customer := billing.CustomerID(uuid.New())
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + who, Customer: customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: id, StartedAt: joined, PaidThrough: &paid, AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "legacy-" + id,
-					Amount: 12_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: paid}})
+				RailSubscriptionID: id})
 		}
-		res := c.importBook(t, book)
+		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 
 		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.import_recovery")
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "true") == 0
@@ -165,12 +162,10 @@ func TestPSPHistoryRead(t *testing.T) {
 		foreign := c.p.core.AddSale(nmimock.Sale{Vault: stranger, Amount: "7.00", Currency: "USD", OrderID: "elsewhere", At: start.Add(-10 * claimDay)})
 		require.NoError(t, c.p.persist(t.Context()))
 		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
-				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
-				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
 		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)

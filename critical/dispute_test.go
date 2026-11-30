@@ -347,25 +347,24 @@ func pulledChargeback(t *testing.T) (*importWorld, string) {
 	since := start.Add(-24 * time.Hour)
 	first := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
 	iw.apply(t, first.ID)
+	iw.converge(t, customerOf(iw.alice), sub)
 	require.True(t, iw.entitled(t, customerOf(iw.alice), "member:paid"))
 
-	chargebackProposals := func(pull billing.PSPImportID) int {
-		n := 0
-		for _, f := range iw.proposals(t, pull) {
-			if f.Type == "pull.dispute.chargeback" {
-				n++
-			}
+	kinds := func() []billing.DisputeKind {
+		recorded, err := iw.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+		require.NoError(t, err)
+		var out []billing.DisputeKind
+		for _, d := range recorded.Items {
+			out = append(out, d.Kind)
 		}
-		return n
+		return out
 	}
 	iw.stripe.Dispute("dp_pulled", sub, "warning_needs_response", "inquiry", "general")
-	require.Zero(t, chargebackProposals(iw.manual(t, "stripe").ID), "an inquiry is no chargeback to propose")
-	recorded, err := iw.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
-	require.NoError(t, err)
-	require.Len(t, recorded.Items, 1, "a missed webhook's inquiry is recorded by the pull")
-	require.Equal(t, billing.DisputeInquiry, recorded.Items[0].Kind)
+	iw.manual(t, "stripe")
+	require.Equal(t, []billing.DisputeKind{billing.DisputeInquiry}, kinds(), "a missed webhook's inquiry is recorded by the pull")
 	iw.stripe.Dispute("dp_pulled", sub, "needs_response", "chargeback", "fraudulent")
-	require.Equal(t, 1, chargebackProposals(iw.manual(t, "stripe").ID), "the escalated inquiry is")
+	iw.manual(t, "stripe")
+	require.Equal(t, []billing.DisputeKind{billing.DisputeChargeback}, kinds(), "and so is its escalation")
 	require.True(t, iw.entitled(t, customerOf(iw.alice), "member:paid"), "a pull lands nothing")
 	return iw, sub
 }
