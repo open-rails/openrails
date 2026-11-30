@@ -3,7 +3,7 @@
 # not edit. Monthly partitions are left out: their names follow the calendar.
 migration 0001_schema.up.sql sha256:35750618b106b4e7130bc691d7926ff600bf7b9681cd85cb867815619707ac0d
 migration 0002_access_report.up.sql sha256:6d2ceeaf487ae430b47ea26f53fa13a8e6a3774fed28f1c43f613f221d9a933b
-migration 0005_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
+migration 0003_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
