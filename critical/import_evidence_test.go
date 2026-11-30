@@ -340,18 +340,20 @@ func TestImportEvidence(t *testing.T) {
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 	})
 
-	t.Run("OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it", func(t *testing.T) {
+	t.Run("OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-and-nmi-dates-only-its-start", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-120 * claimDay)
 		// An earlier schedule of a member, replaced long ago: legacy's logs
-		// name it, not when it began or ended.
+		// name it and its first charge, not when it began or ended.
 		m := c.schedule(t, start, start.Add(7*claimDay))
-		c.p.core.AddScheduleSale(m.schedule, start)
+		first := c.p.core.AddScheduleSale(m.schedule, start)
 		last := c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
 		c.p.core.DeleteSchedule(m.schedule)
 		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "earlier-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: m.schedule,
-				End: &billing.DeclaredEnd{Reason: billing.EndUnknown}}}})
+				End: &billing.DeclaredEnd{Reason: billing.EndUnknown}}},
+			Transactions: []billing.DeclaredTransaction{{RailSubscriptionID: m.schedule, TransactionID: first.TransactionID, Type: "sale", Success: true,
+				Amount: 10_000_000, Currency: "USD", OccurredAt: start}}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, m.customer)
 		require.Equal(t, billing.SubscriptionCanceled, sub.Status)
@@ -360,17 +362,18 @@ func TestImportEvidence(t *testing.T) {
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "an undated end adds no MRR and no churn")
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NULL"))
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND last_seen_at"+near, sub.ID.UUID(), start), "its latest evidence is the charge legacy logged")
 
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.import_recovery")
 		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "id = $2 AND ended_at IS NOT NULL AND started_at IS NOT NULL AND first_seen_at IS NULL AND last_seen_at IS NULL", sub.ID.UUID()) == 1
-		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start and its end")
-		dated := onlySubscription(t, c.a.alpha, m.customer)
-		require.NotNil(t, dated.EndedAt)
-		require.WithinDuration(t, last.At.Add(7*claimDay), *dated.EndedAt, time.Second, "it ended with the cycle its last approved charge paid")
-		require.NotNil(t, dated.StartedAt)
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NOT NULL"))
+			return c.count(t, "subscriptions", "id = $2 AND started_at IS NOT NULL AND first_seen_at IS NULL", sub.ID.UUID()) == 1
+		}, 20*time.Second, 20*time.Millisecond, "NMI dates its start")
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND ended_at IS NULL AND last_seen_at"+near, sub.ID.UUID(), last.At),
+			"NMI records no end of a deleted schedule: its last charge raises the bound, no end is invented from it")
+		require.Nil(t, onlySubscription(t, c.a.alpha, m.customer).EndedAt)
+		require.Zero(t, c.count(t, "mrr_movements", "customer_id = $2", m.customer.UUID()), "it adds no MRR while its end is unknown")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NULL"))
 	})
 
 	t.Run("OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates", func(t *testing.T) {

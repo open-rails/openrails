@@ -166,7 +166,7 @@ func importedCommitted(t *testing.T) {
 	}
 	decisions := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"},
 		Range: &billing.MetricsRange{From: now.Add(-120 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}})
-	require.EqualValues(t, 2, whole(t, only(t, decisions)["cancellations"]), "Ann's and Ben's decisions; Dan's has no date to count")
+	require.EqualValues(t, 1, whole(t, only(t, decisions)["cancellations"]), "Ann's decision; Ben's is undated and Dan's has none: neither is counted on the import's day")
 
 	iw.clock.Advance(end.Add(time.Hour).Sub(iw.clock.Now()))
 	row := at(iw.clock.Now())
