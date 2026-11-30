@@ -339,10 +339,16 @@ func (l *PayLedger) RaiseReview(ctx context.Context, r Receipt, customerID strin
 	if r.LandedAt != nil {
 		meta["landed_at"] = r.LandedAt.UTC().Format(time.RFC3339)
 	}
+	var action string
+	if r.ReviewReason == ReasonClaimedElsewhere {
+		action = fmt.Sprintf("Solana transfer %s already settled another payment reference, which credited it; this reference credited nothing. Do not refund it: that would refund a paid purchase. Check the other reference, then resolve this finding.", r.Signature)
+	} else {
+		action = fmt.Sprintf("Refund what this transfer is owed (for an overpayment, only the excess) or otherwise settle it, then record how with `openrails solana-pay resolve --merchant NAME --signature %s --resolution TEXT`.", r.Signature)
+	}
 	return alerting.RecordLedgerRepair(ctx, l.db, now, alerting.LedgerRepair{
 		Provider:          string(models.RailSolana),
 		Operation:         "solana_pay_" + r.ReviewReason,
-		Action:            fmt.Sprintf("Refund or otherwise settle the transfer, then record how with `openrails solana-pay resolve --merchant NAME --signature %s --resolution TEXT`.", r.Signature),
+		Action:            action,
 		TransactionID:     r.Signature,
 		CustomerID:        customerID,
 		IdempotencyKey:    "solana-pay-review:" + r.Reference + ":" + r.Signature,
@@ -368,6 +374,7 @@ func RecordLateSettlement(ctx context.Context, database *db.DB, landedAt time.Ti
 	if err := alerting.RecordLedgerRepair(ctx, database, landedAt, alerting.LedgerRepair{
 		Provider:       string(models.RailSolana),
 		Operation:      "late_quote_settlement",
+		Action:         fmt.Sprintf("Solana transfer %s landed %s after its quote expired, so it granted nothing. Refund it from the merchant wallet, or grant what it paid for by hand.", signature, landedAt.Sub(late.ExpiresAt).Round(time.Second)),
 		TransactionID:  signature,
 		CustomerID:     late.UserID,
 		IdempotencyKey: "solana-late:" + signature,
@@ -438,6 +445,7 @@ func RecordOrphanedFirstPull(ctx context.Context, database *db.DB, now time.Time
 	return alerting.RecordLedgerRepair(ctx, database, now, alerting.LedgerRepair{
 		Provider:       string(models.RailSolana),
 		Operation:      "solana_subscribe_slot_taken",
+		Action:         fmt.Sprintf("Solana first pull %s landed for a product the customer already subscribes to, so OpenRails created no membership. Refund the pulled amount from the merchant wallet and close the new on-chain subscription.", signature),
 		TransactionID:  signature,
 		CustomerID:     late.UserID,
 		IdempotencyKey: "solana-subscribe-slot-taken:" + signature,
