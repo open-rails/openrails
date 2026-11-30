@@ -651,6 +651,14 @@ func wonDisputeOnReinstatedLot(t *testing.T) {
 	require.Zero(t, glBalance(t, w, "breakage_revenue"), "the reinstated credits' money is deferred again")
 	deferred, released := lotMoney(t, w, lot)
 	require.EqualValues(t, 25_000_000, deferred-released, "27.5 credits on the balance are worth $25")
+	history, err := a.alpha.ListBalanceTransactions(t.Context(), s.customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	require.NoError(t, err)
+	amounts := map[billing.BalanceTransactionType][]int64{}
+	for _, entry := range history.Items {
+		amounts[entry.Type] = append(amounts[entry.Type], entry.Amount)
+	}
+	require.Equal(t, []int64{27_500_000}, amounts[billing.BalanceTransactionReinstate], "only the staff reinstatement reads reinstate")
+	require.Equal(t, []int64{27_500_000}, amounts[billing.BalanceTransactionRefundReversed], "the win reads as a won dispute's restore")
 
 	w.clock.Advance(25 * time.Hour)
 	require.False(t, runPass(t, fleet))

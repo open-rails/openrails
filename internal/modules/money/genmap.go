@@ -3,6 +3,7 @@ package money
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -105,7 +106,11 @@ func balanceTransactionFromTransfer(r gen.BillingLedgerTransfer) billing.Balance
 	case "credit_revoke":
 		txType, amount = billing.BalanceTransactionRevoke, -amount
 	case "credit_reinstate":
+		// A won dispute reinstating what its chargeback took reads as its restore.
 		txType = billing.BalanceTransactionReinstate
+		if strings.HasPrefix(r.Source, "revoked_credit_reinstate:") {
+			txType = billing.BalanceTransactionRefundReversed
+		}
 	case "owed_payment", "owed_writeoff", "owed_repayment":
 		amount = -amount
 	case "usage_reversed":
