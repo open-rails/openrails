@@ -105,12 +105,14 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
   })
 
   // 4. Reloaded, the console reads the billing access once: the read that
-  // chose the Billing tab opens it.
+  // chose the Billing tab opens it. A read is one answered; a request the
+  // server sends back for a fresh proof is the same read.
   let access = 0
-  page.on("request", (request) => {
+  page.on("response", (response) => {
     if (
-      request.method() === "GET" &&
-      new URL(request.url()).pathname === "/v1/admin/access"
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/v1/admin/access" &&
+      response.ok()
     )
       access++
   })
