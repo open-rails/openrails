@@ -281,6 +281,14 @@ export function tileInfo(
         "Subscriptions their provider hasn't confirmed are not counted here."
       )
     )
+  const atRisk =
+    first === "mrr_at_risk"
+      ? idx.measures.map((m) => result.columns[m.index]?.reported).find(Boolean)
+      : undefined
+  if (atRisk)
+    info.notes.push(
+      `${text("From legacy records, not yet confirmed by NMI:")} ${atRisk.renewals} ${text("of")} ${atRisk.all} ${text("at risk, their renewal declined.")}`
+    )
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(
       text(

@@ -272,6 +272,12 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
 		return err
 	}
+	if row.CycleID != nil {
+		// The provider's answer at a renewal settles a decline a host reported.
+		if err := q.SettleRenewalDecline(ctx, gen.SettleRenewalDeclineParams{At: row.AttemptedAt, MerchantID: row.MerchantID, CycleID: *row.CycleID}); err != nil {
+			return err
+		}
+	}
 	return settleReported(ctx, q, row)
 }
 
