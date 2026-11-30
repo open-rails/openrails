@@ -2239,6 +2239,9 @@
     "OR-J01-S41": [
       "TestConsoleFirstRun/OR-J01-S41/the-setup-link-creates-the-owner-then-the-first-merchant-and-asks-for-a-payment-provider"
     ],
+    "OR-J01-S42": [
+      "TestConsoleFirstRun/OR-J01-S42/a-reload-shows-the-console-frame-while-the-session-restores-then-fills-it"
+    ],
     "OR-J24-S42": [
       "TestLeaseSyncs/OR-J24-S42/a-view-request-is-refused-alone-and-the-sync-stands"
     ],

@@ -1,238 +1,106 @@
 import { AdminMessage } from "#orck/admin/ui-context"
-import { lazy, Suspense } from "react"
+import { lazy, Suspense, type ComponentType } from "react"
+import { PageSkeleton } from "./components/page-skeleton"
 import { RouteParams, useLocation } from "./router"
 
+// A page's code loads when it is opened, or earlier when preloaded.
+function page(path: string, load: () => Promise<ComponentType>) {
+  const module = () => load().then((Component) => ({ default: Component }))
+  return { path, load: module, Component: lazy(module) }
+}
+
 const routes = [
-  {
-    path: "/payments/attempts",
-    Component: lazy(() =>
-      import("./pages/payments/attempts").then((m) => ({
-        default: m.AttemptsPage,
-      }))
-    ),
-  },
-  {
-    path: "/catalog/metering",
-    Component: lazy(() =>
-      import("./pages/catalog/metering").then((m) => ({
-        default: m.CatalogMeteringPage,
-      }))
-    ),
-  },
-  {
-    path: "/payments/health",
-    Component: lazy(() =>
-      import("./pages/payments/health").then((m) => ({
-        default: m.PaymentHealthPage,
-      }))
-    ),
-  },
-  {
-    path: "/payments/cycles",
-    Component: lazy(() =>
-      import("./pages/payments/attempts").then((m) => ({
-        default: m.CyclesPage,
-      }))
-    ),
-  },
-  {
-    path: "/catalog/prices",
-    Component: lazy(() =>
-      import("./pages/catalog").then((m) => ({ default: m.CatalogPricesPage }))
-    ),
-  },
-  {
-    path: "/subscriptions",
-    Component: lazy(() =>
-      import("./pages/subscriptions").then((m) => ({
-        default: m.SubscriptionsPage,
-      }))
-    ),
-  },
-  {
-    path: "/customers",
-    Component: lazy(() =>
-      import("./pages/customers").then((m) => ({ default: m.CustomersPage }))
-    ),
-  },
-  {
-    path: "/payments",
-    Component: lazy(() =>
-      import("./pages/payments").then((m) => ({ default: m.PaymentsPage }))
-    ),
-  },
-  {
-    path: "/settings",
-    Component: lazy(() =>
-      import("./pages/settings").then((m) => ({ default: m.SettingsPage }))
-    ),
-  },
-  {
-    path: "/reports",
-    Component: lazy(() =>
-      import("./pages/dashboard/reports").then((m) => ({
-        default: m.ReportsPage,
-      }))
-    ),
-  },
-  {
-    path: "/catalog",
-    Component: lazy(() =>
-      import("./pages/catalog").then((m) => ({
-        default: m.CatalogProductsPage,
-      }))
-    ),
-  },
-  {
-    path: "/invoices",
-    Component: lazy(() =>
-      import("./pages/invoices").then((m) => ({ default: m.InvoicesPage }))
-    ),
-  },
-  {
-    path: "/ops/imports",
-    Component: lazy(() =>
-      import("./pages/imports").then((m) => ({ default: m.ImportsPage }))
-    ),
-  },
-  {
-    path: "/ops/imports/:id",
-    Component: lazy(() =>
-      import("./pages/imports/detail").then((m) => ({
-        default: m.ImportDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/ops/imports/:id/records",
-    Component: lazy(() =>
-      import("./pages/imports/records").then((m) => ({
-        default: m.ImportRecordsPage,
-      }))
-    ),
-  },
-  {
-    path: "/ops/provider-prices",
-    Component: lazy(() =>
-      import("./pages/provider-prices").then((m) => ({
-        default: m.ProviderPricesPage,
-      }))
-    ),
-  },
-  {
-    path: "/ops/proposals",
-    Component: lazy(() =>
-      import("./pages/proposals").then((m) => ({ default: m.ProposalsPage }))
-    ),
-  },
-  {
-    path: "/ops/access-report",
-    Component: lazy(() =>
-      import("./pages/access-report").then((m) => ({
-        default: m.AccessReportPage,
-      }))
-    ),
-  },
-  {
-    path: "/ops/pending-actions",
-    Component: lazy(() =>
-      import("./pages/pending-actions").then((m) => ({
-        default: m.PendingActionsPage,
-      }))
-    ),
-  },
-  {
-    path: "/ops/parked",
-    Component: lazy(() =>
-      import("./pages/parked").then((m) => ({ default: m.ParkedPage }))
-    ),
-  },
-  {
-    path: "/ops/signals",
-    Component: lazy(() =>
-      import("./pages/ops/signals").then((m) => ({ default: m.SignalsPage }))
-    ),
-  },
-  {
-    path: "/ops",
-    Component: lazy(() =>
-      import("./pages/ops").then((m) => ({ default: m.OpsPage }))
-    ),
-  },
-  {
-    path: "/",
-    Component: lazy(() =>
-      import("./pages/dashboard").then((m) => ({ default: m.DashboardPage }))
-    ),
-  },
-  {
-    path: "/customers/:customerId",
-    Component: lazy(() =>
-      import("./pages/customers/detail").then((m) => ({
-        default: m.CustomerDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/payments/attempts/:id",
-    Component: lazy(() =>
-      import("./pages/payments/attempts").then((m) => ({
-        default: m.AttemptDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/catalog/metering/:key",
-    Component: lazy(() =>
-      import("./pages/catalog/metering").then((m) => ({
-        default: m.MeterDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/payments/cycles/:id",
-    Component: lazy(() =>
-      import("./pages/payments/attempts").then((m) => ({
-        default: m.CycleDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/catalog/prices/:id",
-    Component: lazy(() =>
-      import("./pages/catalog/price-detail").then((m) => ({
-        default: m.PriceDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/subscriptions/:id",
-    Component: lazy(() =>
-      import("./pages/subscriptions/detail").then((m) => ({
-        default: m.SubscriptionDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/payments/:id",
-    Component: lazy(() =>
-      import("./pages/payments/detail").then((m) => ({
-        default: m.PaymentDetailPage,
-      }))
-    ),
-  },
-  {
-    path: "/invoices/:id",
-    Component: lazy(() =>
-      import("./pages/invoices/detail").then((m) => ({
-        default: m.InvoiceDetailPage,
-      }))
-    ),
-  },
+  page("/payments/attempts", () =>
+    import("./pages/payments/attempts").then((m) => m.AttemptsPage)
+  ),
+  page("/catalog/metering", () =>
+    import("./pages/catalog/metering").then((m) => m.CatalogMeteringPage)
+  ),
+  page("/payments/health", () =>
+    import("./pages/payments/health").then((m) => m.PaymentHealthPage)
+  ),
+  page("/payments/cycles", () =>
+    import("./pages/payments/attempts").then((m) => m.CyclesPage)
+  ),
+  page("/catalog/prices", () =>
+    import("./pages/catalog").then((m) => m.CatalogPricesPage)
+  ),
+  page("/subscriptions", () =>
+    import("./pages/subscriptions").then((m) => m.SubscriptionsPage)
+  ),
+  page("/customers", () =>
+    import("./pages/customers").then((m) => m.CustomersPage)
+  ),
+  page("/payments", () =>
+    import("./pages/payments").then((m) => m.PaymentsPage)
+  ),
+  page("/settings", () =>
+    import("./pages/settings").then((m) => m.SettingsPage)
+  ),
+  page("/reports", () =>
+    import("./pages/dashboard/reports").then((m) => m.ReportsPage)
+  ),
+  page("/catalog", () =>
+    import("./pages/catalog").then((m) => m.CatalogProductsPage)
+  ),
+  page("/invoices", () =>
+    import("./pages/invoices").then((m) => m.InvoicesPage)
+  ),
+  page("/ops/imports", () =>
+    import("./pages/imports").then((m) => m.ImportsPage)
+  ),
+  page("/ops/imports/:id", () =>
+    import("./pages/imports/detail").then((m) => m.ImportDetailPage)
+  ),
+  page("/ops/imports/:id/records", () =>
+    import("./pages/imports/records").then((m) => m.ImportRecordsPage)
+  ),
+  page("/ops/provider-prices", () =>
+    import("./pages/provider-prices").then((m) => m.ProviderPricesPage)
+  ),
+  page("/ops/proposals", () =>
+    import("./pages/proposals").then((m) => m.ProposalsPage)
+  ),
+  page("/ops/access-report", () =>
+    import("./pages/access-report").then((m) => m.AccessReportPage)
+  ),
+  page("/ops/pending-actions", () =>
+    import("./pages/pending-actions").then((m) => m.PendingActionsPage)
+  ),
+  page("/ops/parked", () => import("./pages/parked").then((m) => m.ParkedPage)),
+  page("/ops/signals", () =>
+    import("./pages/ops/signals").then((m) => m.SignalsPage)
+  ),
+  page("/ops", () => import("./pages/ops").then((m) => m.OpsPage)),
+  page("/", () => import("./pages/dashboard").then((m) => m.DashboardPage)),
+  page("/customers/:customerId", () =>
+    import("./pages/customers/detail").then((m) => m.CustomerDetailPage)
+  ),
+  page("/payments/attempts/:id", () =>
+    import("./pages/payments/attempts").then((m) => m.AttemptDetailPage)
+  ),
+  page("/catalog/metering/:key", () =>
+    import("./pages/catalog/metering").then((m) => m.MeterDetailPage)
+  ),
+  page("/payments/cycles/:id", () =>
+    import("./pages/payments/attempts").then((m) => m.CycleDetailPage)
+  ),
+  page("/catalog/prices/:id", () =>
+    import("./pages/catalog/price-detail").then((m) => m.PriceDetailPage)
+  ),
+  page("/subscriptions/:id", () =>
+    import("./pages/subscriptions/detail").then((m) => m.SubscriptionDetailPage)
+  ),
+  page("/payments/:id", () =>
+    import("./pages/payments/detail").then((m) => m.PaymentDetailPage)
+  ),
+  page("/invoices/:id", () =>
+    import("./pages/invoices/detail").then((m) => m.InvoiceDetailPage)
+  ),
 ]
 
 export function matchAdminRoute(pathname: string) {
-  for (const { path, Component } of routes) {
+  for (const { path, Component, load } of routes) {
     const actual = pathname.replace(/\/$/, "").split("/")
     const expected = path === "/" ? [""] : path.split("/")
     const params: Record<string, string> = {}
@@ -251,11 +119,18 @@ export function matchAdminRoute(pathname: string) {
       })
     )
       continue
-    return { Component, params }
+    return { Component, load, params }
   }
 }
+
+/** Starts loading the code of the page at pathname. */
+export function preloadAdminPage(pathname: string) {
+  void matchAdminRoute(pathname)?.load()
+}
+
 export function AdminPages() {
-  const match = matchAdminRoute(useLocation().pathname)
+  const { pathname } = useLocation()
+  const match = matchAdminRoute(pathname)
   if (!match)
     return (
       <p role="status">
@@ -264,13 +139,7 @@ export function AdminPages() {
     )
   return (
     <RouteParams params={match.params}>
-      <Suspense
-        fallback={
-          <p role="status">
-            <AdminMessage id={"Loading…"} />
-          </p>
-        }
-      >
+      <Suspense fallback={<PageSkeleton path={pathname} />}>
         <match.Component />
       </Suspense>
     </RouteParams>
