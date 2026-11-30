@@ -420,17 +420,35 @@ func compileScheduled(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	}
 	var where []string
 	for _, d := range sortedFilterDims(plan.Filters) {
+		if d == "product_id" || d == "product_group" {
+			continue
+		}
 		where = append(where, spec.DimExprs[d]+" = ANY("+b.arg(plan.Filters[d])+")")
+	}
+	// By product, the lines dated ahead (only a scheduled movement's are)
+	// and each change by its subscription's product.
+	asOf := b.arg(plan.AsOf)
+	ahead := `SELECT m.occurred_at AS at, m.currency, 'churn' AS kind, m.delta AS amount
+  FROM billing.mrr_movements m
+  WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + asOf + ` AND m.scheduled`
+	changes := `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
+  FROM billing.mrr_scheduled_changes(` + m + `) c
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to
+	if byProducts(plan) {
+		sc := bindProducts(plan, b)
+		ahead = `SELECT l.occurred_at AS at, l.currency, 'churn' AS kind, l.delta AS amount` + sc.keyCol("l") + `
+  FROM billing.mrr_movement_lines l
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + to + ` AND l.occurred_at > ` + asOf + sc.in("l")
+		changes = `SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount` + sc.keyCol("sm") + `
+  FROM billing.mrr_scheduled_changes(` + m + `) c
+  JOIN billing.subscription_mrr sm ON sm.merchant_id = ` + m + ` AND sm.subscription_id = c.subscription_id
+  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + sc.in("sm")
 	}
 	sql := "SELECT " + strings.Join(sel, ",\n       ") + `
 FROM (
-  SELECT m.occurred_at AS at, m.currency, 'churn' AS kind, m.delta AS amount
-  FROM billing.mrr_movements m
-  WHERE m.merchant_id = ` + m + ` AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + to + ` AND m.occurred_at > ` + b.arg(plan.AsOf) + ` AND m.scheduled
+  ` + ahead + `
   UNION ALL
-  SELECT c.effective_at, c.currency, CASE WHEN c.amount < 0 THEN 'contraction' ELSE 'expansion' END, c.amount
-  FROM billing.mrr_scheduled_changes(` + m + `) c
-  WHERE c.effective_at >= ` + from + ` AND c.effective_at < ` + to + `
+  ` + changes + `
 ) x`
 	if len(where) > 0 {
 		sql += "\nWHERE " + strings.Join(where, " AND ")
