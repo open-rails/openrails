@@ -58,7 +58,7 @@ func TestCreditExpiry(t *testing.T) {
 		}
 		require.Equal(t, 1, expiredEntries)
 	})
-	t.Run("OR-J22-S50/a-lapsed-lot-counts-until-its-look-expires-it", func(t *testing.T) {
+	t.Run("OR-J22-S50/a-lapsed-lot-stays-in-the-balance-until-its-look-but-no-view-offers-it", func(t *testing.T) {
 		w := newWorld(t)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
@@ -67,12 +67,14 @@ func TestCreditExpiry(t *testing.T) {
 		endsAt := w.clock.Now().Add(time.Hour)
 		_, err = w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &endsAt}})
 		require.NoError(t, err)
-		// No look has run: the lapsed lot is in the balance, and a view
-		// offers it, until its expiry posts.
+		spend(t, w.alpha, customer, "before-the-lapse", 300)
+		// No look has run: the lapsed lot is in the balance until its expiry
+		// posts, but a view offers only the lasting lot. The lapsing lot still
+		// pays the usage from before its lapse.
 		w.clock.Advance(time.Hour + time.Second)
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
-		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		balance(t, w.alpha, customer, 1500, 0, 1500)
+		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
+		balance(t, w.alpha, customer, 1200, 300, 1500)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
 		out = syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
 		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)

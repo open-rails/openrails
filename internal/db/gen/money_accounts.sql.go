@@ -14,7 +14,15 @@ import (
 
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
-    (a.credits_posted - a.debits_posted)::bigint AS balance,
+    (a.credits_posted - a.debits_posted - COALESCE((
+        SELECT GREATEST(l.units - COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
+                 WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency
+                   AND p.lapse_at < l.first_lapse), 0), 0)
+          FROM (SELECT SUM(g.units_credited - g.units_debited) AS units, MIN(g.expires_at) AS first_lapse
+                  FROM billing.credit_grants g
+                 WHERE g.merchant_id = a.merchant_id AND g.customer_id = a.customer_id AND g.unit = a.currency
+                   AND g.revoked_at IS NULL AND g.units_credited > g.units_debited
+                   AND g.expires_at <= $1::timestamptz) l), 0))::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
     COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, LEAST($1::timestamptz, rc.stopped_at)) - rc.posted_amount, 0))
@@ -63,7 +71,12 @@ type GetAdmissionCapacityRow struct {
 
 // Affordability snapshot: customer_units counters, pending usage and
 // running-charge accrual (as GetUnpostedAmounts reads them), money_settings
-// (missing = prepaid, no credit line) and outstanding owed.
+// (missing = prepaid, no credit line) and outstanding owed. The balance leaves
+// out what lots past their expiry hold beyond the pending usage from before
+// the first of their lapses, which they may still pay: no usage after a lapse
+// draws its lot, though the lot stays in the ledger until its expiry posts.
+// Until then it errs low, never high: usage between two lapses and running
+// charges accrued before a lapse, which the later lot pays, still count.
 func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapacityParams) (GetAdmissionCapacityRow, error) {
 	row := q.db.QueryRow(ctx, getAdmissionCapacity,
 		arg.AsOf,
@@ -489,7 +502,15 @@ func (q *Queries) ListMoneyAccountSettingsByCustomer(ctx context.Context, arg Li
 const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
-    COALESCE(a.credits_posted - a.debits_posted, 0)::bigint AS balance,
+    (COALESCE(a.credits_posted - a.debits_posted, 0) - COALESCE((
+        SELECT GREATEST(l.units - COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
+                 WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text
+                   AND p.lapse_at < l.first_lapse), 0), 0)
+          FROM (SELECT SUM(g.units_credited - g.units_debited) AS units, MIN(g.expires_at) AS first_lapse
+                  FROM billing.credit_grants g
+                 WHERE g.merchant_id = $1::uuid AND g.customer_id = c.id AND g.unit = $2::text
+                   AND g.revoked_at IS NULL AND g.units_credited > g.units_debited
+                   AND g.expires_at <= $3::timestamptz) l), 0))::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text), 0)::bigint AS pending,
     COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, LEAST($3::timestamptz, rc.stopped_at)) - rc.posted_amount, 0))
@@ -529,7 +550,8 @@ type ListViewCapacitiesRow struct {
 }
 
 // GetAdmissionCapacity for many customers in one currency, as gates' views
-// start from. A customer with no balance account has none.
+// start from, lapsed lots left out alike. A customer with no balance account
+// has none.
 func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacitiesParams) ([]ListViewCapacitiesRow, error) {
 	rows, err := q.db.Query(ctx, listViewCapacities,
 		arg.MerchantID,
