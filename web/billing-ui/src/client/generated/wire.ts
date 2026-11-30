@@ -854,6 +854,7 @@ export type DashboardProfile = {
   usage: boolean
   credits: boolean
   checkouts: boolean
+  plans: boolean
 }
 
 export type DashboardWidget = {
