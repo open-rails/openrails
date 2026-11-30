@@ -49,6 +49,11 @@ const (
 // until the operator fixes it, so one is critical at once.
 var credentialCodes = []string{"410", "411"}
 
+// renewalRefusalCodes are NMI's refusals of a renewal's request (440, 441
+// processor format, 460 processor feature): the renewal is retried without
+// dunning until the operator fixes it, so any one is raised.
+var renewalRefusalCodes = []string{"440", "441", "460"}
+
 var newCardFilters = map[string][]string{"kind": {"verify", "initial"}, "card_entry": {"new"}}
 
 // paymentHealthFindings evaluates the merchant's payment health at now.
@@ -197,7 +202,7 @@ func spikeFinding(kind string, k healthKey, cur, base share, action string) Conv
 }
 
 // systemErrors: system errors above 2% of the last hour's attempts (at least
-// 20), or any answer about our own credentials, which is critical.
+// 20), any renewal request refusal, or our own credentials (critical).
 func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	from := now.Add(-systemErrorWindow)
 	rows, err := p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "rail", "response_code"}}, from, now, now)
@@ -224,10 +229,21 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 		k := healthKey{str(r["psp"]), str(r["owner"])}
 		credentials[k] = append(credentials[k], str(r["response_code"]))
 	}
+	rows, err = p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"},
+		Filters: map[string][]string{"rail": {"nmi"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry"}}}, from, now, now)
+	if err != nil {
+		return nil, err
+	}
+	renewalRefusals := map[healthKey][]string{}
+	for _, r := range rows {
+		k := healthKey{str(r["psp"]), str(r["owner"])}
+		renewalRefusals[k] = append(renewalRefusals[k], str(r["response_code"]))
+	}
 	var out []ConvergeFinding
 	for _, k := range sortedKeys(errs) {
 		s, codes := errs[k], credentials[k]
-		if len(codes) == 0 && (s.total < systemErrorMin || !s.over(systemErrorPercent)) {
+		refusals := renewalRefusals[k]
+		if len(codes) == 0 && len(refusals) == 0 && (s.total < systemErrorMin || !s.over(systemErrorPercent)) {
 			continue
 		}
 		f := ConvergeFinding{
@@ -244,6 +260,11 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			f.Evidence["credential_codes"] = codes
 			f.RecommendedAction = fmt.Sprintf("%s answered %v in the last hour: our merchant account or credentials are refused, so every charge on it fails. Fix the account with the PSP now.",
 				k.account, codes)
+		} else if len(refusals) > 0 {
+			sort.Strings(refusals)
+			f.Evidence["renewal_refusal_codes"] = refusals
+			f.RecommendedAction = fmt.Sprintf("%s refused renewals with %v in the last hour: NMI rejected our request or a processor feature, so the renewals are retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
+				k.account, refusals)
 		}
 		out = append(out, f)
 	}

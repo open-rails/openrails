@@ -3029,6 +3029,9 @@
     "OR-J14-S08": [
       "TestNMIEngineRenewalRecovery/OR-J14-S08/gateway-refusals-settle-through-dunning"
     ],
+    "OR-J14-S71": [
+      "TestNMIEngineRenewalRecovery/OR-J14-S71/merchant-side-refusals-skip-dunning"
+    ],
     "OR-J14-S09": [
       "TestNMIEngineRenewalRecovery/OR-J14-S09/duplicate-and-ambiguous-renewals-stay-unknown"
     ],
