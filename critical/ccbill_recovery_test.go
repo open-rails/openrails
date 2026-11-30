@@ -580,4 +580,47 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
 	})
+
+	t.Run("OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000901", amount: 19_000_000, days: 30},
+			ccbillOption{key: "option-23", option: "0000000902", amount: 23_000_000, days: 30})
+		now := w.clock.Now().UTC().Truncate(time.Second)
+		member := func(ref string, ended time.Time) billing.DeclaredSubscription {
+			return billing.DeclaredSubscription{SourceID: ref, Customer: billing.CustomerID(uuid.New()), Product: product, Rail: "ccbill", RailSubscriptionID: ref,
+				End: &billing.DeclaredEnd{At: ended, Reason: billing.EndUnknown}}
+		}
+		// Their source recorded neither start nor price: the import counts
+		// each from the latest evidence it holds, its end.
+		importCCBillBook(t, w.alpha, now, member("0223344556600000901", now.Add(-10*ccbillDay)), member("0223344556600000902", now.Add(-5*ccbillDay)))
+		require.False(t, ccbillSubscription(t, w, "0223344556600000901").startKnown)
+		// CCBill's signup of one lies long before that placeholder; DataLink
+		// holds nothing of the other.
+		signed := now.Add(-60 * ccbillDay)
+		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: "0223344556600000901", Username: "member901", Email: "member901@critical.invalid", At: signed,
+			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
+
+		fleet := recoveryFleet(t, w)
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
+			require.NoError(t, err)
+			return len(jobs.Jobs) == 1
+		}, 3*time.Minute, 100*time.Millisecond, "DataLink's history is read back")
+
+		found := ccbillSubscription(t, w, "0223344556600000901")
+		require.True(t, found.startKnown, "its signup, before the import's placeholder, is found")
+		require.True(t, found.startedAt.Equal(signed), "started %s", found.startedAt)
+		require.NotNil(t, found.price)
+		require.Equal(t, prices["option-19"].String(), *found.price)
+		lost := ccbillSubscription(t, w, "0223344556600000902")
+		require.False(t, lost.startKnown, "DataLink holds no signup of it: its start stays unknown")
+		require.Nil(t, lost.price)
+		// The read ends where DataLink's history does: 400 days with no row
+		// before the earliest day it answered with one.
+		requireReadBack(t, historyReads(dataLink), now, signed.Add(-400*ccbillDay))
+		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+		require.Empty(t, dataLink.Unexpected())
+	})
 }

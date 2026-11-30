@@ -5166,6 +5166,11 @@
       "id": "OR-J56-S08",
       "journey": "J56",
       "name": "A CCBill refresh's CANCELLATION or EXPIRE row is the member's cancel only when CCBill dates the cancel before the expire date; a cancel after it or an expiry with no cancel lands of unknown reason, never voluntary or a failed payment"
+    },
+    {
+      "id": "OR-J56-S09",
+      "journey": "J56",
+      "name": "An imported CCBill subscription's unknown start bounds no DataLink history read: the read goes back past the import's placeholder to the signup it finds, and, while a start stays unknown, until DataLink answers no row for 400 days before the earliest day it answered one"
     }
   ]
 }
