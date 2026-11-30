@@ -258,7 +258,7 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 		endReason := ""
 		if !r.EndKnown {
 			if end, endReason, err = nmiScheduleEnd(ctx, client, r, schedule); err != nil {
-				errs = errors.Join(errs, err)
+				failed.Add(id, err)
 				continue
 			}
 		}
@@ -319,7 +319,7 @@ func nmiScheduleEnd(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscr
 	}
 	txns, err := client.ReadCycleTransactions(ctx, nmi.CycleScope{ScheduleID: *r.RailSubscriptionID}, since)
 	if err != nil {
-		return nil, "", fmt.Errorf("nmi charges of schedule %s: %w", *r.RailSubscriptionID, err)
+		return nil, "", fmt.Errorf("nmi charges read: %w", err)
 	}
 	var last time.Time
 	for _, t := range txns {
