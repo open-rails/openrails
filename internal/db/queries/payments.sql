@@ -273,14 +273,15 @@ ORDER BY created_at DESC, id DESC;
 -- name: MatchChargebackPayments :many
 -- NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 -- (subscription or one-time) matched by amount + card last4 within ±7d of the
--- chargeback date, one closest charge per customer. LIMIT 2 returns two rows
--- only when candidates belong to different customers.
+-- chargeback date, preferring unreversed charges nearest its calendar day.
+-- Match only one customer's unique best unreversed charge, or a sole reversed charge.
 -- The batch names no currency: (currencies, amounts) is every registered
 -- reading of its amount, and a charge matches in its own currency.
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
-       user_id, amount, currency, purchased_at, card_last4
+       user_id, amount, currency, purchased_at, card_last4,
+       day_distance, unreversed, candidates, customer_candidates
 FROM (
-  SELECT DISTINCT ON (p.customer_id) p.id AS payment_id,
+  SELECT p.id AS payment_id,
          p.transaction_id AS payment_transaction_id,
          p.subscription_id AS subscription_id,
          COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
@@ -288,7 +289,18 @@ FROM (
          p.amount AS amount,
          p.currency AS currency,
          p.purchased_at AS purchased_at,
-         COALESCE(pm.card_last4, '')::text AS card_last4
+         COALESCE(pm.card_last4, '')::text AS card_last4,
+         CASE WHEN p.purchased_at < sqlc.arg(day_start)::timestamptz
+                THEN EXTRACT(EPOCH FROM (sqlc.arg(day_start)::timestamptz - p.purchased_at))
+              WHEN p.purchased_at >= sqlc.arg(day_end)::timestamptz
+                THEN EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(day_end)::timestamptz))
+              ELSE 0 END::float8 AS day_distance,
+         (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
+                      FROM billing.payments r
+                      WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
+                        AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
+         count(*) OVER () AS candidates,
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
   FROM billing.payments p
   LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
     AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
@@ -316,11 +328,8 @@ FROM (
       OR customer_card.id IS NOT NULL)
     AND p.purchased_at >= sqlc.arg(from_at)::timestamptz
     AND p.purchased_at <= sqlc.arg(to_at)::timestamptz
-  ORDER BY p.customer_id, ABS(EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(target_at)::timestamptz))) ASC,
-           p.purchased_at DESC
-) closest
-ORDER BY ABS(EXTRACT(EPOCH FROM (closest.purchased_at - sqlc.arg(target_at)::timestamptz))) ASC,
-         closest.purchased_at DESC
+) candidates
+ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
 LIMIT 2;
 
 -- name: SnapshotPaymentCards :exec

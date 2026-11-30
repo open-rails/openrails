@@ -3718,6 +3718,11 @@
       "name": "A CCBill chargeback naming no recorded charge books against the newest charge only when it fits"
     },
     {
+      "id": "OR-J46-S24",
+      "journey": "J46",
+      "name": "An NMI chargeback matches its calendar day and a charge it can still reverse"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"

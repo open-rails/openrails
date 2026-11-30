@@ -1336,9 +1336,10 @@ func (q *Queries) MarkPaymentFailed(ctx context.Context, arg MarkPaymentFailedPa
 
 const matchChargebackPayments = `-- name: MatchChargebackPayments :many
 SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
-       user_id, amount, currency, purchased_at, card_last4
+       user_id, amount, currency, purchased_at, card_last4,
+       day_distance, unreversed, candidates, customer_candidates
 FROM (
-  SELECT DISTINCT ON (p.customer_id) p.id AS payment_id,
+  SELECT p.id AS payment_id,
          p.transaction_id AS payment_transaction_id,
          p.subscription_id AS subscription_id,
          COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
@@ -1346,7 +1347,18 @@ FROM (
          p.amount AS amount,
          p.currency AS currency,
          p.purchased_at AS purchased_at,
-         COALESCE(pm.card_last4, '')::text AS card_last4
+         COALESCE(pm.card_last4, '')::text AS card_last4,
+         CASE WHEN p.purchased_at < $1::timestamptz
+                THEN EXTRACT(EPOCH FROM ($1::timestamptz - p.purchased_at))
+              WHEN p.purchased_at >= $2::timestamptz
+                THEN EXTRACT(EPOCH FROM (p.purchased_at - $2::timestamptz))
+              ELSE 0 END::float8 AS day_distance,
+         (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
+                      FROM billing.payments r
+                      WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
+                        AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
+         count(*) OVER () AS candidates,
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
   FROM billing.payments p
   LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
     AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
@@ -1358,31 +1370,30 @@ FROM (
     SELECT cpm.id FROM billing.payment_methods cpm
     WHERE p.subscription_id IS NULL
       AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
-      AND cpm.card_last4 = $1::text
+      AND cpm.card_last4 = $3::text
     LIMIT 1) customer_card ON true
-  WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
+  WHERE p.merchant_id = $4::uuid AND p.psp_id = $5::uuid
     AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
     AND p.refunded_payment_id IS NULL
     AND p.deleted_at IS NULL
-    AND p.rail = $4::text
+    AND p.rail = $6::text
     AND p.amount > 0
     AND (p.currency, p.amount) IN (
       SELECT reading.currency, reading.amount
-      FROM unnest($5::text[], $6::bigint[]) AS reading(currency, amount))
-    AND (pm.card_last4 = $1::text
-      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $1::text
+      FROM unnest($7::text[], $8::bigint[]) AS reading(currency, amount))
+    AND (pm.card_last4 = $3::text
+      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = $3::text
       OR customer_card.id IS NOT NULL)
-    AND p.purchased_at >= $7::timestamptz
-    AND p.purchased_at <= $8::timestamptz
-  ORDER BY p.customer_id, ABS(EXTRACT(EPOCH FROM (p.purchased_at - $9::timestamptz))) ASC,
-           p.purchased_at DESC
-) closest
-ORDER BY ABS(EXTRACT(EPOCH FROM (closest.purchased_at - $9::timestamptz))) ASC,
-         closest.purchased_at DESC
+    AND p.purchased_at >= $9::timestamptz
+    AND p.purchased_at <= $10::timestamptz
+) candidates
+ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
 LIMIT 2
 `
 
 type MatchChargebackPaymentsParams struct {
+	DayStart   time.Time
+	DayEnd     time.Time
 	Last4      string
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
@@ -1391,7 +1402,6 @@ type MatchChargebackPaymentsParams struct {
 	Amounts    []int64
 	FromAt     time.Time
 	ToAt       time.Time
-	TargetAt   time.Time
 }
 
 type MatchChargebackPaymentsRow struct {
@@ -1404,16 +1414,22 @@ type MatchChargebackPaymentsRow struct {
 	Currency             string
 	PurchasedAt          time.Time
 	CardLast4            string
+	DayDistance          float64
+	Unreversed           bool
+	Candidates           int64
+	CustomerCandidates   int64
 }
 
 // NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 // (subscription or one-time) matched by amount + card last4 within ±7d of the
-// chargeback date, one closest charge per customer. LIMIT 2 returns two rows
-// only when candidates belong to different customers.
+// chargeback date, preferring unreversed charges nearest its calendar day.
+// Match only one customer's unique best unreversed charge, or a sole reversed charge.
 // The batch names no currency: (currencies, amounts) is every registered
 // reading of its amount, and a charge matches in its own currency.
 func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargebackPaymentsParams) ([]MatchChargebackPaymentsRow, error) {
 	rows, err := q.db.Query(ctx, matchChargebackPayments,
+		arg.DayStart,
+		arg.DayEnd,
 		arg.Last4,
 		arg.MerchantID,
 		arg.PspID,
@@ -1422,7 +1438,6 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 		arg.Amounts,
 		arg.FromAt,
 		arg.ToAt,
-		arg.TargetAt,
 	)
 	if err != nil {
 		return nil, err
@@ -1441,6 +1456,10 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 			&i.Currency,
 			&i.PurchasedAt,
 			&i.CardLast4,
+			&i.DayDistance,
+			&i.Unreversed,
+			&i.Candidates,
+			&i.CustomerCandidates,
 		); err != nil {
 			return nil, err
 		}
