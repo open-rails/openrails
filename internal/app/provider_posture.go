@@ -365,7 +365,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 }
 
 // heldKinds are the jobs that park on a held PSP (psphold).
-var heldKinds = []string{reconcile.KindImportRecovery, riverjobs.KindSubscriptionConverge}
+var heldKinds = []string{reconcile.KindPSPReads, riverjobs.KindSubscriptionConverge}
 
 // wakeHeld runs the merchant's work a held PSP parked, now that PSPs of it
 // changed, and catches each of them up: what waited for credentials reads

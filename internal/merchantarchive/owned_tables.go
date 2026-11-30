@@ -101,6 +101,7 @@ var ownedTables = []string{
 	"psp_imports",
 	"provisioning_tokens",
 	"psp_freshness",
+	"psp_reads",
 	"psp_refresh_watermarks",
 	"psps",
 	"rebill_cycles",

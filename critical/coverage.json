@@ -5511,6 +5511,11 @@
       "id": "OR-J60-S12",
       "journey": "J60",
       "name": "A paused Stripe subscription lands live with no end or churn until Stripe resumes or ends it"
+    },
+    {
+      "id": "OR-J60-S13",
+      "journey": "J60",
+      "name": "An import's NMI schedules are read fifty to a transaction search, each record by id, their charges and last charge recorded, and nothing is written to NMI while the merchant is read-only"
     }
   ]
 }

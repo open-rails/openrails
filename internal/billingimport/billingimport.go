@@ -532,6 +532,17 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 				return fmt.Errorf("queue the import recovery read: %w", err)
 			}
 		}
+		// Every NMI schedule it declared is read from NMI in batches: what
+		// the book did not know, and its history.
+		var nmiSchedules []uuid.UUID
+		for _, f := range facts {
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && strings.EqualFold(f.Rail, string(models.RailNMI)) && f.RailSubscriptionID != "" && !reconcile.InferredSchedule(f.RailSubscriptionID) {
+				nmiSchedules = append(nmiSchedules, o.SubscriptionID)
+			}
+		}
+		if err := reconcile.QueuePSPReads(ctx, txdb, merchantID.UUID(), reconcile.PSPReadImport, nmiSchedules, now); err != nil {
+			return fmt.Errorf("queue the NMI reads: %w", err)
+		}
 		if declared := reads.declared(); len(declared) > 0 {
 			// One job reads the attributions this import declared.
 			args := reconcile.ChargeAttributionArgs{MerchantID: merchantID.UUID(), Declared: declared}

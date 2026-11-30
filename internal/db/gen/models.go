@@ -2063,6 +2063,21 @@ type BillingPspImportRecord struct {
 	ManualPriceID *uuid.UUID
 }
 
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+type BillingPspRead struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PspID          uuid.UUID
+	Reason         string
+	// When the row is next read: at once, or after a failed read's backoff.
+	DueAt time.Time
+	// Reads that failed; the backoff grows with it.
+	Attempts  int32
+	LastError *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // PSP refresh cursors, per (merchant, PSP, domain): the exclusive lower bound of the next bounded event window, or, for history, the exclusive upper bound of the next window read back. A failed or partial provider read never moves watermark_at.
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID

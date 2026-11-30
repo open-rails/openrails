@@ -233,6 +233,7 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [provisioning_tokens.sql](../internal/db/queries/provisioning_tokens.sql) | 5 | `provisioning_tokens` |
 | [psp_customers.sql](../internal/db/queries/psp_customers.sql) | 2 | `psp_customers` |
 | [psp_imports.sql](../internal/db/queries/psp_imports.sql) | 19 | `psp_import_basis`, `psp_import_mappings`, `psp_import_records`, `psp_imports`, `subscriptions` |
+| [psp_reads.sql](../internal/db/queries/psp_reads.sql) | 3 | `psp_reads` |
 | [psps.sql](../internal/db/queries/psps.sql) | 9 | `psps` |
 | [purchased_credits.sql](../internal/db/queries/purchased_credits.sql) | 1 | `credit_reversal_shares` |
 | [rail_pull_prune.sql](../internal/db/queries/rail_pull_prune.sql) | 11 | `maintenance_runs`, `invoice_attempts`, `payments`, `product_access`, `subscriptions` |
@@ -272,7 +273,7 @@ The migrations declare these 125 billing tables; usage events live in the event 
 - `parked_provider_subscriptions`, `payment_attempts`, `payment_method_versions`, `payment_methods`, `payments`, `periodic_leases`, `price_keys`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `product_entitlements`, `products`, `provider_bills`
 - `provider_catalog_objects`, `provider_charge_attributions`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`, `provider_schedules`, `provisioning_tokens`
-- `psp_customers`, `psp_import_basis`, `psp_import_mappings`, `psp_import_records`, `psp_imports`, `psp_refresh_watermarks`, `psps`
+- `psp_customers`, `psp_import_basis`, `psp_import_mappings`, `psp_import_records`, `psp_imports`, `psp_reads`, `psp_refresh_watermarks`, `psps`
 - `rebill_cycles`, `reconciliation_findings`, `reconciliation_state`, `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`
 - `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`, `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_billing_changes`, `subscription_cancellations`
 - `subscription_mrr`, `subscription_status_transitions`, `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`
