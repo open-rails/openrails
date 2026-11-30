@@ -5266,6 +5266,16 @@
       "id": "OR-J57-S06",
       "journey": "J57",
       "name": "An earlier subscription legacy declared with no price or terms makes a cycle of each run of its reported attempts (closed by an approval or its end; the signup is none), with no amount: they move rebill_rate and add nothing to revenue, MRR or the ledger"
+    },
+    {
+      "id": "OR-J57-S07",
+      "journey": "J57",
+      "name": "A declared receipt and a reported attempt for one unpriced renewal retain the charged currency and count once beside its earlier decline, without booking money"
+    },
+    {
+      "id": "OR-J57-S08",
+      "journey": "J57",
+      "name": "An earlier decline added to previously imported unpriced renewal history regroups the retained approval onto one recovered renewal, including on replay"
     }
   ]
 }

@@ -3395,6 +3395,12 @@
     ],
     "OR-J57-S06": [
       "TestReportedAttempts/OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr"
+    ],
+    "OR-J57-S07": [
+      "TestReportedAttempts/OR-J57-S07/mixed-declared-receipts-and-attempts-retain-currency-on-unpriced-renewals"
+    ],
+    "OR-J57-S08": [
+      "TestReportedAttempts/OR-J57-S08/an-earlier-decline-regroups-existing-unpriced-reports-without-splitting-a-renewal"
     ]
   }
 }

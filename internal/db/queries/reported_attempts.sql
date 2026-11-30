@@ -80,3 +80,43 @@ DELETE FROM billing.rebill_cycles c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(id)::uuid AND c.missed_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
   AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id);
+
+-- name: LockUnpricedReportedCycles :many
+-- Provider attempt writers also lock the cycle before placing a receipt.
+SELECT c.id FROM billing.rebill_cycles c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND c.amount IS NULL
+ORDER BY c.subscription_id, c.due_at
+FOR UPDATE;
+
+-- name: ListUnpricedReportedHistory :many
+-- Existing provisional attempts keep their source facts and IDs. A cycle with
+-- provider evidence is a fixed boundary, even if it has no priced obligation.
+SELECT c.subscription_id, c.id AS cycle_id, c.currency, r.id AS report_id, r.source_id,
+       COALESCE(r.transaction_id, '')::text AS transaction_id, r.outcome, r.reported_at,
+       (c.missed_at IS NOT NULL OR EXISTS (
+         SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+       ))::boolean AS fixed
+FROM billing.rebill_cycles c
+JOIN billing.reported_attempts r ON r.merchant_id = c.merchant_id AND r.cycle_id = c.id
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[])
+  AND c.amount IS NULL
+UNION ALL
+SELECT c.subscription_id, c.id, c.currency, '00000000-0000-0000-0000-000000000000'::uuid, '',
+       COALESCE(a.transaction_id, ''), a.outcome, a.attempted_at, true
+FROM billing.rebill_cycles c
+JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]);
+
+-- name: MoveUnpricedReportedAttempts :execrows
+UPDATE billing.reported_attempts r SET cycle_id = k.to_cycle
+FROM unnest(sqlc.arg(report_ids)::uuid[], sqlc.arg(from_cycles)::uuid[], sqlc.arg(to_cycles)::uuid[])
+  AS k(report_id, from_cycle, to_cycle)
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = k.report_id AND r.cycle_id = k.from_cycle;
+
+-- name: DeleteEmptyUnpricedReportedCycles :exec
+DELETE FROM billing.rebill_cycles c
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = ANY(sqlc.arg(cycle_ids)::uuid[])
+  AND c.amount IS NULL AND c.missed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id);

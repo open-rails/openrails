@@ -45,7 +45,8 @@ func declaredReported(book billing.DeclaredBilling, facts []reconcile.DeclaredSu
 		}
 		id := l.id
 		out = append(out, reconcile.ReportedCharge{PSPID: l.fact.PspID, CustomerID: l.fact.Customer, SourceID: "transaction:" + t.TransactionID,
-			SubscriptionID: &id, TransactionID: t.TransactionID, Approved: t.Success && typ != reconcile.TransactionTypeDecline, At: t.OccurredAt.UTC()})
+			SubscriptionID: &id, TransactionID: t.TransactionID, Approved: t.Success && typ != reconcile.TransactionTypeDecline, At: t.OccurredAt.UTC(),
+			Currency: moneyutil.NormalizeCurrency(string(t.Currency))})
 	}
 	return out, terms
 }

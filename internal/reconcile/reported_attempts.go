@@ -130,37 +130,19 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		due    time.Time
 	}
 	var placed []pending
+	var unpriced []*models.Subscription
 	lost := map[uuid.UUID][]RemoteTransaction{}
 	cycles.MerchantID = merchant
 	for _, sub := range subs {
 		list := bySub[sub.ID]
-		delete(bySub, sub.ID)
 		hours, months, amount, currency, quantity := reportedCycle(sub, terms[sub.ID])
 		owner := attempts.OwnerOf(sub.CollectionPolicy)
-		slices.SortStableFunc(list, func(a, b ReportedCharge) int { return a.At.Compare(b.At) })
 		if hours <= 0 && months <= 0 && owner != attempts.OwnerNone {
-			// No terms: each run of attempts is a cycle of its own.
-			runs, skipped, currency := evidenceRuns(sub, list)
-			res.Unplaced += skipped
-			for _, run := range runs {
-				due := run[0].At.UTC().Truncate(time.Microsecond)
-				cycles.SubscriptionIds = append(cycles.SubscriptionIds, sub.ID)
-				cycles.CustomerIds = append(cycles.CustomerIds, sub.CustomerID)
-				cycles.PspIds = append(cycles.PspIds, sub.PspID)
-				cycles.Rails = append(cycles.Rails, string(sub.Rail))
-				cycles.Owners = append(cycles.Owners, string(owner))
-				cycles.DueAts = append(cycles.DueAts, due)
-				cycles.Amounts = append(cycles.Amounts, -1)
-				cycles.Currencies = append(cycles.Currencies, currency)
-				cycles.Quantities = append(cycles.Quantities, 0)
-				lost[sub.ID] = nil
-				for _, c := range run {
-					placed = append(placed, pending{charge: c, sub: sub, due: due})
-					lost[sub.ID] = append(lost[sub.ID], reportedTxn(c))
-				}
-			}
+			unpriced = append(unpriced, sub)
 			continue
 		}
+		delete(bySub, sub.ID)
+		slices.SortStableFunc(list, func(a, b ReportedCharge) int { return a.At.Compare(b.At) })
 		if hours <= 0 && months <= 0 || owner == attempts.OwnerNone || currency == "" {
 			res.Unplaced += len(list)
 			continue
@@ -214,6 +196,9 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 			}
 		}
 	}
+	if err := placeUnpricedReports(ctx, d, merchant, unpriced, bySub, &res); err != nil {
+		return res, err
+	}
 	for _, list := range bySub {
 		res.Unplaced += len(list)
 	}
@@ -236,7 +221,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	if _, err := q.InsertReportedAttempts(ctx, in); err != nil {
 		return res, fmt.Errorf("reported charges: record attempts: %w", err)
 	}
-	res.Placed = len(placed)
+	res.Placed += len(placed)
 	for _, sub := range subs {
 		if err := reportedFailedEnd(ctx, d, sub, lost[sub.ID], terms[sub.ID]); err != nil {
 			return res, err
@@ -252,50 +237,6 @@ func reportedTxn(c ReportedCharge) RemoteTransaction {
 		kind = TransactionTypeSale
 	}
 	return RemoteTransaction{Type: kind, Success: c.Approved, OccurredAt: c.At}
-}
-
-// evidenceRuns groups the reported attempts of a subscription with no terms
-// into the cycles their own evidence shows: a run of attempts, each within a
-// dunning window of the last, closed by an approval (first-try approved, or
-// recovered after declines) or left by the subscription's end (lost). The
-// initial sale is no renewal: attempts within a day of a known start, else
-// through the first approval, are skipped, as are attempts past the end's
-// dunning window. All the run's attempts must name one currency, which the
-// cycle takes; with none or several they are skipped.
-func evidenceRuns(sub *models.Subscription, list []ReportedCharge) (runs [][]ReportedCharge, skipped int, currency string) {
-	i := 0
-	if sub.StartedAt != nil {
-		for i < len(list) && list[i].At.Before(sub.StartedAt.Add(renewalAlignmentSlack)) {
-			i++
-		}
-	} else {
-		for i < len(list) {
-			i++
-			if list[i-1].Approved {
-				break
-			}
-		}
-	}
-	skipped = i
-	for _, c := range list[i:] {
-		if c.Currency == "" || currency != "" && c.Currency != currency {
-			return nil, len(list), ""
-		}
-		currency = c.Currency
-	}
-	for _, c := range list[i:] {
-		if sub.EndedAt != nil && c.At.After(sub.EndedAt.Add(reportedWindow+renewalAlignmentSlack)) {
-			skipped++
-			continue
-		}
-		n := len(runs)
-		if n == 0 || runs[n-1][len(runs[n-1])-1].Approved || c.At.Sub(runs[n-1][len(runs[n-1])-1].At) > reportedWindow {
-			runs = append(runs, nil)
-			n++
-		}
-		runs[n-1] = append(runs[n-1], c)
-	}
-	return runs, skipped, currency
 }
 
 // reportedCycle is the cadence and amount of the cycles a subscription bills:

@@ -236,15 +236,8 @@ func TestReportedAttempts(t *testing.T) {
 
 	t.Run("OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr", func(t *testing.T) {
 		c := newClaimWorld(t)
-		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
-		require.NoError(t, err)
-		start := c.now.Add(-200 * claimDay)
-		end := start.Add(95 * claimDay)
-		m := claimed{customer: billing.CustomerID(uuid.New()), schedule: "legacy-earlier-" + uuid.NewString()[:8], start: start}
-		// Legacy holds no amount for this earlier schedule: product only.
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Product: price.ProductID, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUnknown}}}}
+		book, m := c.unpricedReportedBook(t)
+		start := m.start
 		at := func(key string, approved bool, when time.Time) billing.DeclaredReportedAttempt {
 			r := renewal(m, key, "", approved, when)
 			r.Currency = "USD"
@@ -270,4 +263,67 @@ func TestReportedAttempts(t *testing.T) {
 		require.Zero(t, c.count(t, "payments", "true"))
 		require.Zero(t, c.count(t, "ledger_transfers", "true"))
 	})
+	t.Run("OR-J57-S07/mixed-declared-receipts-and-attempts-retain-currency-on-unpriced-renewals", func(t *testing.T) {
+		c := newClaimWorld(t)
+		book, m := c.unpricedReportedBook(t)
+		approvedAt := m.start.Add(30 * claimDay)
+		const transaction = "90012302"
+		book.Transactions = []billing.DeclaredTransaction{{RailSubscriptionID: m.schedule, TransactionID: transaction, Type: "sale",
+			Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: approvedAt}}
+		decline := renewal(m, "decline", "", false, approvedAt.Add(-claimDay))
+		decline.Currency = "USD"
+		approval := renewal(m, "approval", transaction, true, approvedAt)
+		approval.Currency = "USD"
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{decline, approval}
+
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 2}, res.ReportedAttempts)
+		require.Equal(t, map[[2]string]int64{{"host_reported", "recovered"}: 1}, c.rebillsBy(t, m.start, c.now))
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
+	})
+
+	t.Run("OR-J57-S08/an-earlier-decline-regroups-existing-unpriced-reports-without-splitting-a-renewal", func(t *testing.T) {
+		c := newClaimWorld(t)
+		book, m := c.unpricedReportedBook(t)
+		approvedAt := m.start.Add(30 * claimDay)
+		approval := renewal(m, "approval", "", true, approvedAt)
+		approval.Currency = "USD"
+		decline := renewal(m, "earlier-decline", "", false, approvedAt.Add(-claimDay))
+		decline.Currency = "USD"
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{approval}
+		res := c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, map[[2]string]int64{{"host_reported", "approved"}: 1}, c.rebillsBy(t, m.start, c.now))
+
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{decline}
+		res = c.importBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, billing.ReportedAttemptCounts{Placed: 1}, res.ReportedAttempts)
+		require.Equal(t, map[[2]string]int64{{"host_reported", "recovered"}: 1}, c.rebillsBy(t, m.start, c.now))
+		require.Equal(t, 1, c.count(t, "rebill_cycles", "amount IS NULL"))
+		require.Equal(t, 2, c.count(t, "reported_attempts", "true"))
+
+		book.ReportedAttempts = []billing.DeclaredReportedAttempt{approval, decline}
+		c.importBook(t, book)
+		require.Equal(t, map[[2]string]int64{{"host_reported", "recovered"}: 1}, c.rebillsBy(t, m.start, c.now))
+		require.Equal(t, 1, c.count(t, "rebill_cycles", "amount IS NULL"))
+		require.Equal(t, 2, c.count(t, "reported_attempts", "true"))
+		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "ledger_transfers", "true"))
+	})
+}
+
+func (c *claimWorld) unpricedReportedBook(t *testing.T) (billing.DeclaredBilling, claimed) {
+	t.Helper()
+	price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+	require.NoError(t, err)
+	start := c.now.Add(-200 * claimDay)
+	end := start.Add(95 * claimDay)
+	m := claimed{customer: billing.CustomerID(uuid.New()), schedule: "legacy-earlier-" + uuid.NewString()[:8], start: start}
+	book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Product: price.ProductID, Rail: "nmi",
+			RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUnknown}}}}
+	return book, m
 }

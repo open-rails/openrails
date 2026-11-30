@@ -12,6 +12,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteEmptyUnpricedReportedCycles = `-- name: DeleteEmptyUnpricedReportedCycles :exec
+DELETE FROM billing.rebill_cycles c
+WHERE c.merchant_id = $1::uuid AND c.id = ANY($2::uuid[])
+  AND c.amount IS NULL AND c.missed_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id)
+`
+
+type DeleteEmptyUnpricedReportedCyclesParams struct {
+	MerchantID uuid.UUID
+	CycleIds   []uuid.UUID
+}
+
+func (q *Queries) DeleteEmptyUnpricedReportedCycles(ctx context.Context, arg DeleteEmptyUnpricedReportedCyclesParams) error {
+	_, err := q.db.Exec(ctx, deleteEmptyUnpricedReportedCycles, arg.MerchantID, arg.CycleIds)
+	return err
+}
+
 const deleteReportedCheckoutsBefore = `-- name: DeleteReportedCheckoutsBefore :execrows
 DELETE FROM billing.reported_attempts
 WHERE id IN (
@@ -244,6 +262,134 @@ func (q *Queries) ListProviderAttemptsByTransaction(ctx context.Context, arg Lis
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUnpricedReportedHistory = `-- name: ListUnpricedReportedHistory :many
+SELECT c.subscription_id, c.id AS cycle_id, c.currency, r.id AS report_id, r.source_id,
+       COALESCE(r.transaction_id, '')::text AS transaction_id, r.outcome, r.reported_at,
+       (c.missed_at IS NOT NULL OR EXISTS (
+         SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+       ))::boolean AS fixed
+FROM billing.rebill_cycles c
+JOIN billing.reported_attempts r ON r.merchant_id = c.merchant_id AND r.cycle_id = c.id
+WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[])
+  AND c.amount IS NULL
+UNION ALL
+SELECT c.subscription_id, c.id, c.currency, '00000000-0000-0000-0000-000000000000'::uuid, '',
+       COALESCE(a.transaction_id, ''), a.outcome, a.attempted_at, true
+FROM billing.rebill_cycles c
+JOIN billing.payment_attempts a ON a.merchant_id = c.merchant_id AND a.cycle_id = c.id
+WHERE c.merchant_id = $1::uuid AND c.subscription_id = ANY($2::uuid[])
+`
+
+type ListUnpricedReportedHistoryParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListUnpricedReportedHistoryRow struct {
+	SubscriptionID uuid.UUID
+	CycleID        uuid.UUID
+	Currency       string
+	ReportID       uuid.UUID
+	SourceID       string
+	TransactionID  string
+	Outcome        string
+	ReportedAt     time.Time
+	Fixed          bool
+}
+
+// Existing provisional attempts keep their source facts and IDs. A cycle with
+// provider evidence is a fixed boundary, even if it has no priced obligation.
+func (q *Queries) ListUnpricedReportedHistory(ctx context.Context, arg ListUnpricedReportedHistoryParams) ([]ListUnpricedReportedHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listUnpricedReportedHistory, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnpricedReportedHistoryRow
+	for rows.Next() {
+		var i ListUnpricedReportedHistoryRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.CycleID,
+			&i.Currency,
+			&i.ReportID,
+			&i.SourceID,
+			&i.TransactionID,
+			&i.Outcome,
+			&i.ReportedAt,
+			&i.Fixed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockUnpricedReportedCycles = `-- name: LockUnpricedReportedCycles :many
+SELECT c.id FROM billing.rebill_cycles c
+WHERE c.merchant_id = $1::uuid
+  AND c.subscription_id = ANY($2::uuid[]) AND c.amount IS NULL
+ORDER BY c.subscription_id, c.due_at
+FOR UPDATE
+`
+
+type LockUnpricedReportedCyclesParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+// Provider attempt writers also lock the cycle before placing a receipt.
+func (q *Queries) LockUnpricedReportedCycles(ctx context.Context, arg LockUnpricedReportedCyclesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockUnpricedReportedCycles, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const moveUnpricedReportedAttempts = `-- name: MoveUnpricedReportedAttempts :execrows
+UPDATE billing.reported_attempts r SET cycle_id = k.to_cycle
+FROM unnest($2::uuid[], $3::uuid[], $4::uuid[])
+  AS k(report_id, from_cycle, to_cycle)
+WHERE r.merchant_id = $1::uuid AND r.id = k.report_id AND r.cycle_id = k.from_cycle
+`
+
+type MoveUnpricedReportedAttemptsParams struct {
+	MerchantID uuid.UUID
+	ReportIds  []uuid.UUID
+	FromCycles []uuid.UUID
+	ToCycles   []uuid.UUID
+}
+
+func (q *Queries) MoveUnpricedReportedAttempts(ctx context.Context, arg MoveUnpricedReportedAttemptsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveUnpricedReportedAttempts,
+		arg.MerchantID,
+		arg.ReportIds,
+		arg.FromCycles,
+		arg.ToCycles,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const supersedeReportedOnCycles = `-- name: SupersedeReportedOnCycles :execrows
