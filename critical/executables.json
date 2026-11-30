@@ -49,9 +49,6 @@
     "OR-J03-S06": [
       "TestHostedCheckout/OR-J03-S06/return-urls-name-only-the-merchants-own-sites"
     ],
-    "OR-J03-S07": [
-      "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
-    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
@@ -3237,9 +3234,6 @@
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
     ],
-    "OR-J42-S50": [
-      "TestConsoleRefresh/OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows"
-    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
@@ -3248,12 +3242,6 @@
     ],
     "OR-J04-S97": [
       "TestInvoicePaymentBrowser/OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait"
-    ],
-    "OR-J04-S98": [
-      "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
-    ],
-    "OR-J04-S99": [
-      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
     ],
     "OR-J54-S01": [
       "TestAccessReport/OR-J54-S01/an-access-report-sorts-nmi-subscriptions-by-nmis-record-changes-nothing-and-its-proposals-apply-through-pending-actions"
@@ -3320,6 +3308,12 @@
     ],
     "OR-J55-S14": [
       "TestNMIRoster/OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found"
+    ],
+    "OR-J55-S25": [
+      "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
+    ],
+    "OR-J40-S63": [
+      "TestImportThroughput/OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg"
     ]
   }
 }

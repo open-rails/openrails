@@ -194,9 +194,12 @@ Nothing pulls on a schedule; only `Importer.Create` queues a pull, and history
 resumes from `history_through`. Charge attributions read only declared rows,
 once due. One pull reads the whole PSP, by design.
 
+A billing book lands by the batch: what its rows name (prices, cards, products, price bindings, the provider ids OpenRails holds, the attributions and payments of its transaction refs, the customers' ungranted subscriptions) is read once, its transaction refs are declared in one statement, and its new ended subscriptions with no charge in the book are written together. Only a live or charged row runs the per-row decider and receipt path. A merchant's books still land one at a time: two would contend on its PSPs' freshness rows and its MRR lock, and their cancels must be weighed against one cancellation cap.
+
 Checks:
 - `internal/river/periodic.go` declares no import job; OR-J38-S06 and S12 pull nothing on load or rotation.
 - OR-J38-S09: a retried pull resumes without re-reading the roster; OR-J21-S60: one attribution read per import.
+- OR-J55-S25: a legacy book costs a bounded number of statements per row, the same at twice the batch; OR-J40-S63: a payment's ledger legs are read without a scan per leg.
 
 ### 8. Abuse protection
 

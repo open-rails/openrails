@@ -73,6 +73,13 @@ UPDATE billing.subscriptions SET period_start_known = false
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND current_period_starts_at = sqlc.arg(period_starts_at)::timestamptz;
 
+-- name: MarkSubscriptionsPeriodStartDerived :exec
+-- MarkSubscriptionPeriodStartDerived for many.
+UPDATE billing.subscriptions s SET period_start_known = false
+FROM unnest(sqlc.arg(ids)::uuid[], sqlc.arg(period_starts_ats)::timestamptz[]) AS d(id, period_starts_at)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = d.id
+  AND s.current_period_starts_at = d.period_starts_at;
+
 -- name: RecoverSubscriptionEnd :execrows
 -- An end its source did not date, as its provider's record dates it: never
 -- before its start or its cancel's decision.

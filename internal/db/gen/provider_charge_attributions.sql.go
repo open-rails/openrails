@@ -12,6 +12,46 @@ import (
 	"github.com/google/uuid"
 )
 
+const declareChargeAttributions = `-- name: DeclareChargeAttributions :exec
+INSERT INTO billing.provider_charge_attributions (merchant_id, psp_id, transaction_id, customer_id, subscription_id,
+    status, attempts, next_attempt_at, created_at, updated_at)
+SELECT $1::uuid, $2::uuid, d.transaction_id, d.customer_id,
+    NULLIF(d.subscription_id, '00000000-0000-0000-0000-000000000000'::uuid), 'pending', 0,
+    $3::timestamptz, $3::timestamptz, $3::timestamptz
+FROM unnest($4::text[], $5::uuid[], $6::uuid[]) AS d(transaction_id, customer_id, subscription_id)
+ORDER BY d.transaction_id
+ON CONFLICT (merchant_id, psp_id, transaction_id) DO UPDATE
+SET subscription_id = COALESCE(provider_charge_attributions.subscription_id, EXCLUDED.subscription_id),
+    status = 'pending', reason = NULL, resolved_at = NULL,
+    next_attempt_at = COALESCE(provider_charge_attributions.next_attempt_at, EXCLUDED.next_attempt_at),
+    updated_at = EXCLUDED.updated_at
+WHERE provider_charge_attributions.status = 'unresolvable'
+   OR provider_charge_attributions.status = 'pending' AND provider_charge_attributions.subscription_id IS NULL AND EXCLUDED.subscription_id IS NOT NULL
+`
+
+type DeclareChargeAttributionsParams struct {
+	MerchantID      uuid.UUID
+	PspID           uuid.UUID
+	Now             time.Time
+	TransactionIds  []string
+	CustomerIds     []uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+// InsertChargeAttribution for many of one PSP's transactions, each of its
+// customer and of a subscription (uuid.Nil for none), in transaction order.
+func (q *Queries) DeclareChargeAttributions(ctx context.Context, arg DeclareChargeAttributionsParams) error {
+	_, err := q.db.Exec(ctx, declareChargeAttributions,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Now,
+		arg.TransactionIds,
+		arg.CustomerIds,
+		arg.SubscriptionIds,
+	)
+	return err
+}
+
 const deferChargeAttribution = `-- name: DeferChargeAttribution :execrows
 UPDATE billing.provider_charge_attributions
 SET attempts = attempts + 1, next_attempt_at = $1::timestamptz, updated_at = $2::timestamptz

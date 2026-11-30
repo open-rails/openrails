@@ -8,6 +8,16 @@ ON CONFLICT (merchant_id, subscription_id) DO UPDATE SET
     psp_id = EXCLUDED.psp_id, kind = EXCLUDED.kind, ended_at = EXCLUDED.ended_at,
     claimed_at = EXCLUDED.claimed_at, due_at = EXCLUDED.due_at, read_at = NULL, updated_at = now();
 
+-- name: RecordEndClaims :exec
+-- RecordEndClaim for many subscriptions, claimed and due at once.
+INSERT INTO billing.subscription_end_claims (merchant_id, subscription_id, psp_id, kind, ended_at, claimed_at, due_at)
+SELECT sqlc.arg(merchant_id)::uuid, c.subscription_id, c.psp_id, c.kind, c.ended_at, sqlc.arg(claimed_at)::timestamptz, sqlc.arg(due_at)::timestamptz
+FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(psp_ids)::uuid[], sqlc.arg(kinds)::text[], sqlc.arg(ended_ats)::timestamptz[])
+    AS c(subscription_id, psp_id, kind, ended_at)
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE SET
+    psp_id = EXCLUDED.psp_id, kind = EXCLUDED.kind, ended_at = EXCLUDED.ended_at,
+    claimed_at = EXCLUDED.claimed_at, due_at = EXCLUDED.due_at, read_at = NULL, updated_at = now();
+
 -- The PSP's claims due by now, a page after the (due, subscription) cursor.
 -- name: ListDueEndClaims :many
 SELECT c.subscription_id, c.kind, c.ended_at, c.claimed_at, c.due_at

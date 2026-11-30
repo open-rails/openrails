@@ -648,6 +648,25 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 	return i, err
 }
 
+const insertNewSubscriptionFindings = `-- name: InsertNewSubscriptionFindings :exec
+INSERT INTO billing.reconciliation_findings (merchant_id, finding_type, subject_key, severity, status, recommended_action, evidence)
+SELECT $1::uuid, f.finding_type, f.subject_key, f.severity, f.status, f.recommended_action, f.evidence
+FROM jsonb_to_recordset($2::jsonb) AS f(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+ORDER BY f.ord
+`
+
+type InsertNewSubscriptionFindingsParams struct {
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// UpsertReconciliationFinding of PSP-less findings about subscriptions this
+// transaction created, which no finding can name yet: each inserts.
+func (q *Queries) InsertNewSubscriptionFindings(ctx context.Context, arg InsertNewSubscriptionFindingsParams) error {
+	_, err := q.db.Exec(ctx, insertNewSubscriptionFindings, arg.MerchantID, arg.Rows)
+	return err
+}
+
 const latestCardVersionID = `-- name: LatestCardVersionID :one
 SELECT COALESCE((SELECT v.id FROM billing.payment_method_versions v
     WHERE v.merchant_id = $1::uuid AND v.payment_method_id = $2::uuid
