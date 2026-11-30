@@ -2227,6 +2227,7 @@ pkg openrails/billing, type DeclaredTransactionRef struct
 pkg openrails/billing, type DeclaredTransactionRef struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredTransactionRef struct, PSP PSPRef `json:"psp,omitzero"`
 pkg openrails/billing, type DeclaredTransactionRef struct, RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+pkg openrails/billing, type DeclaredTransactionRef struct, Reported *ReportedAttempt `json:"reported,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, SourceID string `json:"source_id,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type DeclineCause string
@@ -4109,6 +4110,9 @@ pkg openrails/billing, type RenewalListParams struct, Owner []string `form:"owne
 pkg openrails/billing, type RenewalListParams struct, PSPID PSPID `form:"psp_id"`
 pkg openrails/billing, type RenewalListParams struct, SubscriptionID SubscriptionID `form:"subscription_id"`
 pkg openrails/billing, type RenewalListParams struct, embedded PageRequest
+pkg openrails/billing, type ReportedAttempt struct
+pkg openrails/billing, type ReportedAttempt struct, At time.Time `json:"at"`
+pkg openrails/billing, type ReportedAttempt struct, Outcome AttemptOutcome `json:"outcome"`
 pkg openrails/billing, type ResolveFindingParams struct
 pkg openrails/billing, type ResolveFindingParams struct, Notes string `json:"notes"`
 pkg openrails/billing, type ResolveFindingParams struct, Outcome FindingOutcome `json:"outcome"`

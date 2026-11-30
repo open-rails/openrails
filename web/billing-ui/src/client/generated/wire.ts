@@ -1044,6 +1044,7 @@ export type DeclaredTransactionRef = {
   psp?: PSPRef
   transaction_id?: string
   rail_subscription_id?: string
+  reported?: ReportedAttempt
 }
 
 export type DefaultPaymentMethod = {
@@ -2652,6 +2653,11 @@ export type Renewal = {
   recovered_by: string
   closes_at: string
   attempts: PaymentAttempt[]
+}
+
+export type ReportedAttempt = {
+  outcome?: "approved" | "declined" | "error" | "refused"
+  at?: string
 }
 
 export type ResolveFindingParams = {

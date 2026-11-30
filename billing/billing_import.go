@@ -312,6 +312,18 @@ type DeclaredTransactionRef struct {
 	// RailSubscriptionID is the provider subscription the source recorded
 	// the charge on, omitted when it recorded none.
 	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	// Reported is the outcome and time the source recorded for the charge,
+	// unconfirmed by the provider. It counts in the renewal outcome measures
+	// (evidence host_reported) until the provider's record confirms or
+	// corrects it, and never records money.
+	Reported *ReportedAttempt `json:"reported,omitempty"`
+}
+
+// ReportedAttempt is a charge attempt as its source recorded it: approved or
+// declined, and when.
+type ReportedAttempt struct {
+	Outcome AttemptOutcome `json:"outcome"`
+	At      time.Time      `json:"at"`
 }
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider

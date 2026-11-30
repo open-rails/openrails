@@ -19450,6 +19450,9 @@
           },
           "rail_subscription_id": {
             "type": "string"
+          },
+          "reported": {
+            "$ref": "#/components/schemas/ReportedAttempt"
           }
         }
       },
@@ -28664,6 +28667,24 @@
           "closes_at",
           "attempts"
         ]
+      },
+      "ReportedAttempt": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "declined",
+              "error",
+              "refused"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "ResolveFindingParams": {
         "type": "object",

@@ -483,7 +483,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := reads.attributed(ctx, q, facts, unskipped(attributed)); err != nil {
 			return err
 		}
-		if err := declareTransactionRefs(ctx, q, psps, opts.Book.TransactionRefs, reads, &res); err != nil {
+		if err := declareTransactionRefs(ctx, q, psps, opts.Book.TransactionRefs, opts.Book.AsOf, reads, &res); err != nil {
 			return err
 		}
 		for _, f := range facts {

@@ -123,12 +123,20 @@ const FindingTransactionRefRefused = "life.import.transaction_ref_refused"
 // record ties it to a schedule. A ref of another customer's transaction, or
 // naming a subscription that is not the customer's, is refused alone, under
 // its source_id (its transaction id when it has none); the rest land.
-func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolver, refs []billing.DeclaredTransactionRef, reads *attributionReads, res *Result) error {
+func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolver, refs []billing.DeclaredTransactionRef, asOf time.Time, reads *attributionReads, res *Result) error {
 	seen := map[string]bool{}
 	for _, ref := range refs {
 		id := ref.TransactionID
 		if ref.Customer.IsZero() || !providerTransactionID(string(models.RailNMI), id) {
 			return apperr.Invalidf("transaction ref requires customer and NMI's own transaction id (digits)").WithParam("transaction_refs")
+		}
+		if r := ref.Reported; r != nil {
+			if r.Outcome != billing.AttemptApproved && r.Outcome != billing.AttemptDeclined {
+				return apperr.Invalidf("transaction ref %s: reported outcome must be approved or declined", id).WithParam("transaction_refs")
+			}
+			if r.At.IsZero() || r.At.After(asOf) {
+				return apperr.Invalidf("transaction ref %s: reported at is required and not after as_of", id).WithParam("transaction_refs")
+			}
 		}
 		psp, err := psps.resolve(ref.PSP, string(models.RailNMI), "transaction ref "+id)
 		if err != nil {
