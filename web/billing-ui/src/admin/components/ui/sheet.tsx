@@ -1,5 +1,5 @@
 import { AdminMessage } from "#orck/admin/ui-context"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 import * as React from "react"
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
 
@@ -22,7 +22,7 @@ function SheetClose({ ...props }: SheetPrimitive.Close.Props) {
 function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {
   return (
     <SheetPrimitive.Portal
-      container={useAdminContext().portal}
+      container={usePortal()}
       data-slot="sheet-portal"
       {...props}
     />

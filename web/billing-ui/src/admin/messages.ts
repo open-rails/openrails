@@ -1,5 +1,11 @@
 /** English message keys. Override individual entries with BillingAdmin.messages. */
 export const billingAdminMessages = {
+  Account: "Account",
+  "Account settings": "Account settings",
+  Accounts: "Accounts",
+  "Dark theme": "Dark theme",
+  "Light theme": "Light theme",
+  "Sign out": "Sign out",
   "Sold by OpenRails": "Sold by OpenRails",
   "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
     "OpenRails bills this price through your card vault and charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
@@ -766,8 +772,6 @@ export const billingAdminMessages = {
   "Search customer email, ref, or id…": "Search customer email, ref, or id…",
   "Search email, username, name or id…": "Search email, username, name or id…",
   Seats: "Seats",
-  "Select a merchant to view its billing.":
-    "Select a merchant to view its billing.",
   "Select dimension": "Select dimension",
   "Select product": "Select product",
   "Send alerts to Discord, Slack, or your own endpoint.":

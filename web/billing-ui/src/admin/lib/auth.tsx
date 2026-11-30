@@ -1,11 +1,11 @@
 import { useAdminContext } from "../context"
 
-// BillingAdmin uses its host's session and merchant directory.
+// BillingAdmin's merchant: the host's, or a placeholder for a host whose
+// connection is bound to one.
 export function useAuth() {
-  const { merchants, activeMerchant, selectMerchant } = useAdminContext()
-  return { merchants, activeMerchant, selectMerchant }
+  return { activeMerchant: useAdminContext().activeMerchant }
 }
 
 export function useSelectedMerchant() {
-  return useAdminContext().activeMerchant?.slug
+  return useAdminContext().activeMerchant.slug
 }

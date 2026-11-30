@@ -102,7 +102,7 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
     "This merchant is read-only until its provider writes are turned on"
   )
   await expect(setup.getByRole("button")).toHaveCount(0)
-  await expect(page.locator(".console-header select")).toContainText(
+  await expect(page.getByRole("button", { name: "Merchant" })).toContainText(
     "first-shop"
   )
   await page.screenshot({
@@ -153,7 +153,7 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
     reads.set(read, (reads.get(read) ?? 0) + 1)
   })
   await page.reload()
-  await expect(page.locator(".console-header")).toContainText("OpenRails")
+  await expect(page.locator("[data-admin-shell]")).toBeVisible()
   await expect(page.locator('[data-skeleton="dashboard"]')).toBeVisible()
   await expect(page.getByText("Restoring your session")).toHaveCount(0)
   await page.screenshot({ path: info.outputPath("restoring.png") })
@@ -164,7 +164,7 @@ test("reload-shows-the-frame-while-the-session-restores", async ({
   await expect(setup).toContainText(
     "Connect a payment provider to take payments"
   )
-  await expect(page.locator(".console-header select")).toContainText(
+  await expect(page.getByRole("button", { name: "Merchant" })).toContainText(
     "first-shop"
   )
   await expect(page.locator('[data-skeleton="dashboard"]')).toHaveCount(0)

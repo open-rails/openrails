@@ -1,42 +1,53 @@
 /* eslint-disable react-refresh/only-export-components */
-import type { ReactNode } from "react"
-import { Link, useLocation } from "react-router-dom"
-import { BillingAdminSkeleton } from "@openrails/billing-ui/admin"
+import { useMemo, type ReactNode } from "react"
+import { useLocation, useNavigate } from "react-router-dom"
+import {
+  AdminShell,
+  BillingPageSkeleton,
+  type BillingAdminNavigation,
+} from "@openrails/billing-ui/admin"
+import { useRedirect } from "./lib/redirect"
 
+// Billing takes the console's colours (style.css).
 export const BILLING_APPEARANCE = { theme: "inherit" } as const
 
-// The console's frame: header, tabs and page. It shows at once, before the
-// session is restored; each part fills in when what it shows is known.
-export function ConsoleShell({
+// useShellNavigation is the console's router as the shell and the billing
+// pages follow it: full paths beneath /admin.
+export function useShellNavigation(): BillingAdminNavigation {
+  const location = useLocation(),
+    navigate = useNavigate(),
+    redirect = useRedirect()
+  return useMemo(
+    () => ({
+      pathname: "/admin" + location.pathname,
+      search: location.search,
+      navigate(to: string, options?: { replace?: boolean }) {
+        const path = to.slice("/admin".length) || "/"
+        if (options?.replace) redirect(path)
+        else void navigate(path)
+      },
+    }),
+    [location.pathname, location.search, navigate, redirect]
+  )
+}
+
+// ConsoleFrame holds the console's theme.
+export function ConsoleFrame({
   theme = "light",
-  header,
-  tabs,
   children,
 }: {
   theme?: "light" | "dark"
-  header?: ReactNode
-  tabs?: ReactNode
   children: ReactNode
 }) {
   return (
-    <div
-      className={`console-shell ${theme === "dark" ? "dark" : ""}`}
-      data-theme={theme}
-    >
-      <header className="console-header">
-        <Link to="/">OpenRails</Link>
-        {header}
-      </header>
-      <nav className="console-tabs" aria-label="Console">
-        {tabs}
-      </nav>
+    <div className="console-shell" data-theme={theme}>
       {children}
     </div>
   )
 }
 
 // A page before the session, the merchant and its access are known. Billing
-// (where the console opens) shows its frame with every figure a placeholder.
+// (where the console opens) shows its page's placeholders.
 export function PageLoading() {
   const { pathname } = useLocation()
   const billing =
@@ -47,7 +58,7 @@ export function PageLoading() {
         : null
   if (billing !== null)
     return (
-      <BillingAdminSkeleton path={billing} appearance={BILLING_APPEARANCE} />
+      <BillingPageSkeleton path={billing} appearance={BILLING_APPEARANCE} />
     )
   return (
     <p role="status" className="console-empty">
@@ -56,10 +67,20 @@ export function PageLoading() {
   )
 }
 
+// ConsoleLoading is the console's shell before the session is back: it
+// shows at once and fills in as what it shows is known.
 export function ConsoleLoading() {
+  const navigation = useShellNavigation()
   return (
-    <ConsoleShell>
-      <PageLoading />
-    </ConsoleShell>
+    <ConsoleFrame>
+      <AdminShell
+        navigation={navigation}
+        sections={[]}
+        loading
+        appearance={BILLING_APPEARANCE}
+      >
+        <PageLoading />
+      </AdminShell>
+    </ConsoleFrame>
   )
 }

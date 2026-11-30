@@ -8,7 +8,7 @@ import {
 } from "@openrails/auth-ui/admin"
 import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
 import { billingPermissionHelp } from "@openrails/billing-ui/admin"
-import { Link, Route, Routes } from "react-router-dom"
+import { Route, Routes } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { Redirect } from "@/lib/redirect"
 
@@ -64,13 +64,6 @@ function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   return (
     <section className="console-section">
       <h1>Access</h1>
-      <nav aria-label="Access sections" className="console-tabs">
-        {sections.map((section) => (
-          <Link key={section.key} to={`/access/${section.key}`}>
-            {section.label}
-          </Link>
-        ))}
-      </nav>
       <Routes>
         <Route index element={<Redirect to={sections[0].key} />} />
         <Route

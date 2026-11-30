@@ -365,7 +365,7 @@ function MetricsDashboard() {
       <h1 className="text-2xl font-semibold tracking-tight">
         <AdminMessage id={"Dashboard"} />
       </h1>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3" data-page-controls="">
         {currencies.length > 1 ? (
           <Select
             items={currencies.map((c) => ({ value: c, label: c }))}
