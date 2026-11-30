@@ -187,6 +187,10 @@ type Measure struct {
 	// Per is a dimension a query groups the measure by or filters to one
 	// value of: its sum across that dimension means nothing.
 	Per string
+	// PerProduct marks a measure counting customers: by product_id each
+	// product's figure stands alone (a customer counts in each product it
+	// holds), never summed across products.
+	PerProduct bool
 	// Change is a snapshot's change over a period from the business: the
 	// additive measure whose sum over it is the level's movement, what
 	// opened in the record left out. A figure's comparison reads it

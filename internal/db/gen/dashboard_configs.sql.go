@@ -67,6 +67,42 @@ func (q *Queries) GetDashboardProfile(ctx context.Context, merchantID uuid.UUID)
 	return i, err
 }
 
+const listDashboardProducts = `-- name: ListDashboardProducts :many
+SELECT p.id, p.display_name, p.archived
+FROM billing.products p
+WHERE p.merchant_id = $1::uuid AND p.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.prices pr WHERE pr.merchant_id = p.merchant_id AND pr.product_id = p.id)
+ORDER BY p.archived, p.display_name, p.id
+`
+
+type ListDashboardProductsRow struct {
+	ID          uuid.UUID
+	DisplayName string
+	Archived    bool
+}
+
+// The products a dashboard's product picker offers: each the merchant has
+// priced and not deleted, those on sale first, then the archived, by name.
+func (q *Queries) ListDashboardProducts(ctx context.Context, merchantID uuid.UUID) ([]ListDashboardProductsRow, error) {
+	rows, err := q.db.Query(ctx, listDashboardProducts, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDashboardProductsRow
+	for rows.Next() {
+		var i ListDashboardProductsRow
+		if err := rows.Scan(&i.ID, &i.DisplayName, &i.Archived); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertDashboardConfig = `-- name: UpsertDashboardConfig :one
 INSERT INTO billing.dashboard_configs (merchant_id, layout, updated_by)
 VALUES ($1, $2, $3)
