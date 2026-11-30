@@ -1798,6 +1798,43 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 	return collected, err
 }
 
+// ResumeCollection opens a resumed dunning case on sub's renewal missed while
+// OpenRails was not collecting, which the caller's provider read, newer than
+// the pause, found unpaid on a live NMI schedule. The periods before due are
+// passed over unbilled: the case collects the renewal due at due, under the
+// merchant's current policy, with its first attempt due now. Its window runs
+// from that attempt (CaseStart), so earlier declines spend none of it.
+// Reports whether the case opened.
+func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time) (bool, error) {
+	belief := sub.CurrentPeriodEndsAt
+	if belief == nil {
+		return false, nil
+	}
+	resumed := false
+	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return nil
+		}
+		now := s.now()
+		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: belief.UTC(), Due: due.UTC()}, now)
+		if err != nil || len(effects) == 0 {
+			return err
+		}
+		sub.DunningPolicy = nil // a new case runs under the policy of the moment
+		if err := openCase(ctx, dbb, sub); err != nil {
+			return err
+		}
+		sub.ClearRetrySchedule()
+		sub.NextRetryAt, sub.ResumedAt = &now, &now
+		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
+			return err
+		}
+		resumed = true
+		return NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now)
+	})
+	return resumed, err
+}
+
 // samePeriodEnd reports whether the locked row is still on the period a caller
 // decided on. A caller with no period belief (nil) accepts any.
 func samePeriodEnd(belief, current *time.Time) bool {
@@ -2422,7 +2459,7 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 }
 
 // awaitMethodDeadline is when a membership waiting for a new card is out of
-// time: the dunning window from its paid-through, as if the schedule had run.
+// time: the dunning window from its case's start, as if the schedule had run.
 func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceService, sub *models.Subscription) (time.Time, error) {
 	if sub.CurrentPeriodEndsAt == nil {
 		return time.Time{}, errors.New("awaiting a payment method without a paid-through")
@@ -2443,7 +2480,7 @@ func awaitMethodDeadline(ctx context.Context, d *db.DB, prices *catalog.PriceSer
 	if err != nil {
 		return time.Time{}, err
 	}
-	return sub.CurrentPeriodEndsAt.UTC().Add(window), nil
+	return CaseStart(sub, sub.CurrentPeriodEndsAt.UTC()).Add(window), nil
 }
 
 // dunningAccess applies the merchant's policy through an explicit grace grant.

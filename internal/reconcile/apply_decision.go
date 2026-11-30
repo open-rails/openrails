@@ -40,7 +40,7 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if !d.ReadAt.IsZero() {
 		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
 	}
-	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionCancel && !d.RemoteGone) {
+	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionResume || d.Kind == TransitionCancel && !d.RemoteGone) {
 		// Without its price OpenRails duns nothing: only the provider's own
 		// renewal or end moves the row.
 		return false, nil
@@ -110,6 +110,12 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 
 	case TransitionAwaitMethod:
 		return applyAdvisedCard(ctx, lc, sub, d)
+
+	case TransitionResume:
+		if d.ResumeDue == nil || sub.Status != models.StatusActive && sub.Status != models.StatusUnverified {
+			return false, nil
+		}
+		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue)
 
 	case TransitionCancel:
 		if book := declaredBookOf(ctx); book != nil {
@@ -337,6 +343,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		}
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
 			feedback := "provider-confirmed: " + d.Reason
+			if d.Certainty == collection.CertaintyResumeCutoff {
+				feedback = subscriptions.CancelResumeCutoff
+			}
 			cur.CancelFeedback = &feedback
 			// The cancel was decided when the provider says, not when it was read.
 			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {

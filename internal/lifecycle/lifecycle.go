@@ -6,8 +6,9 @@
 //
 // Rules the table encodes:
 //   - only a payment fact extends the paid period or restores an unpaid one;
-//   - only a decline fact, or proof that NMI's schedule skipped the period,
-//     opens dunning;
+//   - only a decline fact, proof that NMI's schedule skipped the period, or
+//     a provider read finding a renewal missed during a pause unpaid, opens
+//     dunning;
 //   - a clock reading alone moves a row to unverified, never further;
 //   - access is kept through dunning and verification (the default policy);
 //     only a confirmed outcome ends it.
@@ -121,6 +122,12 @@ type RenewalDeclined struct {
 // period instead.
 type RenewalSkipped struct{ PeriodStart time.Time }
 
+// CollectionResumed is a renewal missed while OpenRails was not collecting,
+// which a provider read newer than the pause found unpaid on a live
+// schedule: the periods from PeriodStart to Due are passed over unbilled,
+// and OpenRails collects the renewal due at Due.
+type CollectionResumed struct{ PeriodStart, Due time.Time }
+
 // Reinstate reactivates a canceled subscription with a paid period on an
 // explicit decision (an operator override, a won dispute).
 type Reinstate struct{ PeriodStart, PeriodEnd time.Time }
@@ -194,6 +201,8 @@ func (Cancel) event() string           { return "cancel" }
 func (Resume) event() string           { return "resume" }
 
 func (RecurringAgreementRestored) event() string { return "recurring_agreement_restored" }
+
+func (CollectionResumed) event() string { return "collection_resumed" }
 
 // Name is the event's stable name for the transition log.
 func Name(e Event) string { return e.event() }
@@ -377,6 +386,15 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		s.Status = PastDue
 		return s, []Effect{OpenDunning{ev.PeriodStart}}, nil
+
+	case CollectionResumed:
+		// Nothing was charged for the passed-over periods: the paid-through
+		// moves to the renewal collected, with no paid period granted.
+		if s.Owner == Provider || (s.Status != Active && s.Status != Unverified) || !ev.PeriodStart.Equal(s.PaidThrough) || ev.Due.Before(s.PaidThrough) {
+			return s, nil, nil
+		}
+		s.Status, s.PaidThrough = PastDue, ev.Due
+		return s, []Effect{OpenDunning{ev.Due}}, nil
 
 	case Reinstate:
 		if (s.Status != Canceled && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {

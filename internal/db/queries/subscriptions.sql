@@ -65,6 +65,8 @@ UPDATE billing.subscriptions SET
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
+    -- A resumed case is a dunning case: a row leaving dunning drops it.
+    resumed_at = CASE WHEN sqlc.arg(status)::text IN ('past_due', 'awaiting_method') THEN sqlc.narg(resumed_at)::timestamptz END,
     updated_at = sqlc.arg(updated_at)
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND row_version = sqlc.arg(expected_version)
@@ -106,6 +108,8 @@ UPDATE billing.subscriptions SET
     gateway_response = sqlc.narg(gateway_response),
     quantity = sqlc.narg(quantity)::int,
     dunning_policy = sqlc.narg(dunning_policy)::jsonb,
+    -- A resumed case is a dunning case: a row leaving dunning drops it.
+    resumed_at = CASE WHEN sqlc.arg(status)::text IN ('past_due', 'awaiting_method') THEN sqlc.narg(resumed_at)::timestamptz END,
     updated_at = sqlc.arg(updated_at),
     lifecycle_rev = lifecycle_rev + 1
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1

@@ -101,6 +101,14 @@ func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID,
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if !customer && sub.ResumedAt != nil && sub.LastRetryAt == nil && sub.TransientRetries == 0 {
+			// A resumed case's window runs from its first own attempt.
+			at := now
+			sub.ResumedAt = &at
+			if err := subscriptions.NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
+				return err
+			}
+		}
 		quote, err := quoteRebill(ctx, d, sub, now, customer, requestedMethod)
 		if err != nil {
 			return err

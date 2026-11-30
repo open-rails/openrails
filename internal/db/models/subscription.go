@@ -175,6 +175,10 @@ type Subscription struct {
 	// DunningPolicy is the merchant's policy recorded when the current
 	// dunning case opened; nil outside a case.
 	DunningPolicy []byte `json:"-"`
+	// ResumedAt marks a resumed dunning case (a renewal missed while
+	// OpenRails was not collecting): its window runs from here, the case's
+	// first own attempt once it is admitted. nil for a case opened on time.
+	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
 	loaded          lifecycleFields
 	decision        string
@@ -232,6 +236,7 @@ func (s *Subscription) ClearRetrySchedule() {
 	s.NextRetryAt = nil
 	s.GraceEndsAt = nil
 	s.RetryAdvisedAt = nil
+	s.ResumedAt = nil
 }
 
 // AdviceDeferred reports a dunning case the network's advice deferred to the

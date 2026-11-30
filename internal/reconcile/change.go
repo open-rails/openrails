@@ -131,7 +131,7 @@ func DecodeChange(raw []byte) (*Change, error) {
 func (k TransitionKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
 
 func (k *TransitionKind) UnmarshalText(b []byte) error {
-	for _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod} {
+	for _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod, TransitionResume} {
 		if v.String() == string(b) {
 			*k = v
 			return nil
@@ -353,6 +353,9 @@ func (b *changeBuilder) decide(f *Finding, d *DecideAction) *Change {
 		c.To["status"] = "unverified"
 	case TransitionAwaitMethod:
 		c.To["status"] = "awaiting_method"
+	case TransitionResume:
+		c.To["status"] = "past_due"
+		c.To["current_period_ends_at"] = timeOrNil(d.Decision.ResumeDue)
 	}
 	if d.Decision.Reason != "" {
 		c.To["reason"] = d.Decision.Reason

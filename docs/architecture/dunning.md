@@ -14,9 +14,13 @@ Guides: [dunning](../client.md#subscriptions), [spend limits](../client.md#limit
   resolved into a `collection.Policy`.
 - **Case:** a `past_due` or `awaiting_method` membership, run under the policy
   it recorded at its first decline.
-- **Window:** `Policy.Window`, the last offset plus min(24 h, cycle/2). A case
-  ends there unless a retry ran late (`subscriptions.CaseEnd`), and never runs
-  past the next renewal.
+- **Window:** `Policy.Window`, the last offset plus min(24 h, cycle/2), from the
+  renewal's due date, or a resumed case's first own attempt
+  (`subscriptions.CaseStart`). A case ends there unless a retry ran late
+  (`subscriptions.CaseEnd`), and never runs past the next renewal.
+- **Resumed case:** a renewal missed while OpenRails was not collecting
+  (paused, down, or before an import's cutover), dunned once a provider read
+  newer than the pause finds it unpaid (`subscriptions.resumed_at`).
 - **Certainty leg:** what a terminal outcome needs (`collection.Certainty*`).
 - **Delinquency:** `current`, `grace` or `delinquent` per (merchant, customer,
   currency).
@@ -97,6 +101,8 @@ whose processing fails raises `life.due_pass.refused`; a row left unchanged is
 due again at the next pass, and one still due a day past its due day is in the
 pass's overdue report (`openrails_job_progress`).
 
+**Resumed collection.** No special action resumes collection: the stale-row rule above parks a renewal older than its window `unverified`, and the provider read that follows decides it (`reconcile.ResumeDecision`). An NMI schedule whose read finds the renewal declined (or skipped) and the schedule live (NMI's next charge ahead), with no case of its own run for it, opens a resumed case (`SubscriptionLifecycleService.ResumeCollection`, lifecycle event `collection_resumed`): the periods NMI billed and declined meanwhile are passed over unbilled, and the case collects the renewal NMI's current period starts at, since NMI charges on its own dates. Its first attempt is due at once, under the merchant's current policy; when the due pass admits it, `resumed_at` moves to it, and the window and retry schedule run from there (`CaseStart`), so declines before the pause spend none of the case. A success pays NMI's current period, ending where NMI charges the next. A non-recoverable answer ends it at once and network advice holds as in any case; like every NMI case it stops at NMI's next own charge, after which a fresh read resumes that renewal. A subscription whose last paid period began more than six months (`reconcile.ResumeCutoff`) before the read ends unpaid instead, never charged: certainty leg `collection.CertaintyResumeCutoff`, cancel feedback `unpaid_past_resume_cutoff`, the NMI delete queued, through the same destructive gate and cancel cap. A member's cancel and a chargeback are final: a canceled row is never read into a case. An engine renewal whose whole period elapsed is still refused for the operator.
+
 **Customer retries.** `POST /v1/me/subscriptions/{id}/retry-now` (NMI
 schedules) and paying an engine renewal invoice with the subscription's card pass
 `intents.AdmitCustomerRetry` before any provider call. From
@@ -119,7 +125,7 @@ customer. Admission refuses `delinquent_unpaid_invoice` only if `IsDelinquent`'s
 live recompute agrees. Nothing is revoked or canceled.
 
 Tables: `subscriptions` (`retry_attempts`, `transient_retries`,
-`next_retry_at`, `grace_ends_at`, `dunning_policy`), `invoices`
+`next_retry_at`, `grace_ends_at`, `dunning_policy`, `resumed_at`), `invoices`
 (`next_collection_attempt_at`), `payment_attempts`, `rebill_cycles`,
 `customer_delinquency`, `provider_intents` and `reconciliation_findings`.
 
@@ -236,7 +242,7 @@ Checks:
 ## Tests
 
 Journeys:
-- OR-J16-S01 to S05 (schedule), S30 to S32, S70 to S72 (provider-seen declines, due work), S40 to S43 (do-not-retry), S50 to S53 (policy limits), S54, S55 (a failure's window is its own policy's, for its cycle).
+- OR-J16-S01 to S05 (schedule), S30 to S32, S70 to S72 (provider-seen declines, due work), S40 to S43 (do-not-retry), S50 to S53 (policy limits), S54, S55 (a failure's window is its own policy's, for its cycle), S80 to S83 (resumed collection: a fresh read first, the window from the first own attempt, a do-not-retry answer, one period charged, the six-month cutoff).
 - OR-J26-S01 to S04, S30, S40, S50, S51, S53, S55, S59 (usage collection, delinquency); the rest of J26 is in [usage billing](usage-billing.md).
 - OR-J45-S16, S17 (NMI declines read by their response text).
 - Related: OR-J04-S42 (`access_while_renewal_held: suspend`), OR-J04-S43, S45,
