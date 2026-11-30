@@ -1218,6 +1218,9 @@
     "OR-J22-S57": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S57/units-a-settled-refund-gives-back-to-an-arrears-customers-lot-still-expire-at-its-lapse"
     ],
+    "OR-J22-S59": [
+      "TestCreditBooksEdges/OR-J22-S59/packs-sell-and-read-with-the-payment-snapshot-column-dropped-and-an-archive-carrying-it-restores"
+    ],
     "OR-J26-S54": [
       "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
     ],
