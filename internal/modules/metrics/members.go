@@ -153,10 +153,6 @@ func memberSegments(edges, asOf string, sc productScope) string {
   LEFT JOIN billing.money_settings ms ON ms.merchant_id = x.merchant_id AND ms.customer_id = x.customer_id AND ms.currency = pr.currency
    AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
-), rd AS MATERIALIZED (
-  SELECT d.subscription_id, d.declined_at AS a, COALESCE(d.settled_at, 'infinity') AS b
-  FROM billing.renewal_declines d
-  WHERE d.merchant_id = @m AND d.subscription_id IN (SELECT w.subscription_id FROM w)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
   SELECT v.payment_method_id AS method, v.effective_at AS a,
          COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
@@ -179,8 +175,6 @@ func memberSegments(edges, asOf string, sc productScope) string {
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, w.b FROM w
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
-    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, x.at FROM w JOIN rd ON rd.subscription_id = w.subscription_id CROSS JOIN LATERAL (VALUES (rd.a), (rd.b)) x(at)
-      WHERE x.at > w.a AND x.at < w.b
     UNION ALL SELECT c.customer_id` + sc.unit("c") + `, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
   ) p, g
   WHERE p.at <= g.hi
@@ -193,8 +187,6 @@ func memberSegments(edges, asOf string, sc productScope) string {
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
         AND NOT (h.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
-      WHEN w.source_type = 'subscription' AND h.status IN ('active', 'unverified')
-        AND EXISTS (SELECT 1 FROM rd WHERE rd.subscription_id = w.subscription_id AND rd.a <= seg.p AND rd.b > seg.p) THEN 1
       WHEN h.status = 'canceled' THEN 2
       WHEN h.status = 'unverified' THEN 3
       WHEN w.source_type = 'subscription' AND w.start_unknown THEN 6

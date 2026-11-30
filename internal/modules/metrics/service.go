@@ -156,9 +156,6 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		Columns:  columns(plan),
 		Rows:     rows,
 	}
-	if err := s.markReported(ctx, plan, res.Columns); err != nil {
-		return nil, err
-	}
 	if plan.HasTime {
 		res.Grain = plan.Grain
 	}

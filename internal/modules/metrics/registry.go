@@ -103,7 +103,6 @@ const (
 	FamRenewalsDue    Family = "renewals_due"     // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
 	FamForecast       Family = "forecast"         // the same renewals at the rates of the months before the range, read after them (runForecast)
 	FamUndated        Family = "undated_renewals" // live subscriptions whose next renewal no provider has dated, at the query's instant
-	FamUnpriced       Family = "unpriced"         // flow over unpriced_purchases still without an amount (paid_at)
 )
 
 // familySpec describes how a family's single statement is assembled.
@@ -322,7 +321,6 @@ var Dimensions = []Dimension{
 	{Name: "first_decline_cause", Description: "the decline cause of a cycle's failed first attempt (empty otherwise)", Values: append([]string{""}, declineCauseValues()...)},
 	{Name: "first_failure_reason", Description: "the decline reason of a cycle's failed first attempt (empty otherwise)"},
 	{Name: "miss_reason", Description: "why a cycle's rebill never happened (empty when it did)", Values: []string{"", "refused", "method_unusable", "not_attempted", "provider_skipped", "provider_stalled", "provider_reversed", "provider_unrecorded", "schedule_gone"}},
-	{Name: "evidence", Description: "what a rebill cycle's outcome rests on: provider (the attempts a PSP answered) | host_reported (an attempt a host book reported, outcome and time only, that its provider's record has not confirmed: legacy records)", Values: []string{"provider", "host_reported"}},
 	{Name: "recovered_by", Description: "what collected a cycle whose first outcome failed: dunning_retry | customer_retry | updated_card | late_provider_charge (empty otherwise)", Values: []string{"", "dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
 	{Name: "recovery_attempt", Description: "the attempt that collected a failed cycle, counting the first: 1 (a missed cycle's first attempt) | 2 | 3 | 4 | 5+ (empty otherwise)", Values: []string{"", "1", "2", "3", "4", "5+"}},
 	{Name: "days_to_recover", Description: "whole days from a cycle's first failure to its collection (empty otherwise)"},
@@ -332,7 +330,7 @@ var Dimensions = []Dimension{
 	{Name: "severity", Description: "finding severity", Values: []string{"critical", "high", "medium", "low"}},
 	{Name: "finding_status", Description: "requires_review (needs a person; the console's bell counts these) | reconcile_required (OpenRails is repairing it)", Values: []string{"requires_review", "reconcile_required"}},
 	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed, or a first period that cannot be told) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
-	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | renewal_declined (the latest attempt a host reported at its current renewal was declined, nothing approving it since, until a provider read settles it: legacy records) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
+	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
 }
 
 // A payment settles its whole invoice, not each line independently. Attribute
@@ -706,18 +704,6 @@ var families = map[Family]familySpec{
 		},
 		DimValues: map[string][]string{"kind": {"initial", "renewal", "unknown"}, "outcome": {"open", "won", "lost", "closed", "unreported"}},
 	},
-	// Imported sales whose source recorded no amount, still without one.
-	FamUnpriced: {
-		Kind:      "flow",
-		From:      `billing.unpriced_purchases up`,
-		TimeExpr:  `up.paid_at`,
-		BaseWhere: `up.payment_id IS NULL`,
-		DimExprs: map[string]string{
-			"currency": `up.currency`,
-			"rail":     `up.rail`,
-			"psp":      `'psp_' || up.psp_id::text`,
-		},
-	},
 	FamFraudReports: {
 		Kind:     "flow",
 		From:     `billing.fraud_reports fr`,
@@ -950,7 +936,6 @@ var families = map[Family]familySpec{
 			"rail":                   `cy.rail`,
 			"psp":                    `COALESCE('psp_' || cy.psp_id::text, '')`,
 			"owner":                  `cy.owner`,
-			"evidence":               `CASE WHEN cy.reported THEN 'host_reported' ELSE 'provider' END`,
 			"outcome":                rebillOutcome,
 			"first_outcome":          `cy.first_outcome`,
 			"first_decline_cause":    `COALESCE(cy.first_cause, '')`,
@@ -1029,7 +1014,6 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
-		EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id) AS reported,
 		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
 		(c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) AS observed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
@@ -1058,15 +1042,10 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 	LEFT JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND s.deleted_at IS NULL
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
 
-// cycleAttempts are each cycle's attempts: those a PSP answered, and those a
-// host reported (outcome and time only) that no provider record replaced.
+// cycleAttempts are each cycle's attempts, those its PSP answered.
 const cycleAttempts = `(SELECT a.merchant_id, a.cycle_id, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
 		a.token_type, a.kind, a.source, a.payment_method_id, a.mandate_id, a.sent_initial_transaction_id, a.rail
-	FROM billing.payment_attempts a WHERE a.cycle_id IS NOT NULL
-	UNION ALL
-	SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, CASE WHEN r.outcome = 'declined' THEN 'unknown' END, NULL::text, r.reported_at, NULL::text, NULL::text,
-		NULL::text, 'rebill'::text, 'external'::text, NULL::uuid, NULL::uuid, NULL::text, r.rail
-	FROM billing.reported_attempts r)`
+	FROM billing.payment_attempts a WHERE a.cycle_id IS NOT NULL)`
 
 // rebillOutcome is a cycle as of the range end: approved when its first try
 // collected it, recovered when a later one did, unobserved when its provider
@@ -1123,7 +1102,7 @@ func quoted(values []string) string {
 var (
 	attemptDims  = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
 	purchaseDims = []string{"currency", "rail", "psp", "owner", "card_entry"}
-	cycleDims    = []string{"currency", "rail", "psp", "owner", "evidence", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
+	cycleDims    = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
 	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind", "discount_code"}, checkoutFactDims...)
 	disputeDims  = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
 	networkDims  = []string{"rail", "psp"}
@@ -1353,7 +1332,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood, Change: "net_new_mrr",
-		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's. A subscription whose price is unknown adds none: unpriced_subscriptions counts them",
+		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",
 		Formula:     "SUM(MRR movements before t); by product, SUM(its movement lines before t)",
 		Expr:        `m.delta`, ByLine: `l.delta`,
 		Dims: []string{"currency", "product_id", "product_group"}},
@@ -1436,7 +1415,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "expected_rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Prior: true,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals, unobserved ones left out; renewals a host reported count, the column's reported says how many) over renewals due in the three months before the range, each as of the window's end; null when none of them was observed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
+		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals, unobserved ones left out) over renewals due in the three months before the range, each as of the window's end; null when none of them was observed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner", "product_id", "product_group"}},
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
@@ -1573,7 +1552,7 @@ var declared = []Measure{
 		Formula:     "subscribers: cohort members with MRR at the end of month k / members acquired; mrr: cohort MRR at the end of month k / at the end of month 0",
 		Dims:        []string{"currency", "cohort", "months_since_start", "basis", "product_id", "product_group"}, PerProduct: true},
 	{Name: "mrr_at_risk", Class: ClassSnapshot, Family: FamRisk, Money: true, Unit: UnitMoney, Direction: DownIsGood, Change: "net_new_mrr_at_risk",
-		Description: "MRR of subscriptions at risk at t, by risk_reason; without it, or filtered to several reasons, each subscription counts once whatever its reasons (the overview's tile is dunning and card_expiring: unverified is unconfirmed_mrr's). Now (t at or after the query's instant) it reads state: past_due, needs_payment_method, unverified (a read could not confirm it), renewal_declined (legacy records; the column's reported counts them), card_expiring and delinquent; a past t reads the at-risk cases, which keep the subscription's own status reasons. What awaits a stale PSP is no risk: the result's freshness counts it as awaiting",
+		Description: "MRR of subscriptions at risk at t, by risk_reason; without it, or filtered to several reasons, each subscription counts once whatever its reasons (the overview's tile is dunning and card_expiring: unverified is unconfirmed_mrr's). Now (t at or after the query's instant) it reads state: past_due, needs_payment_method, unverified (a read could not confirm it), card_expiring and delinquent; a past t reads the at-risk cases, which keep the subscription's own status reasons. What awaits a stale PSP is no risk: the result's freshness counts it as awaiting",
 		Formula:     "SUM(MRR of the at-risk episodes open at t); now, SUM(MRR of the subscriptions state puts at risk)",
 		Expr:        `x.amount`,
 		Dims:        []string{"currency", "risk_reason", "product_id", "product_group"}},
@@ -1692,16 +1671,6 @@ var declared = []Measure{
 		Formula:     "COUNT(findings open at t)",
 		Expr:        `COUNT(f.id)`,
 		Dims:        []string{"finding_type", "finding_group", "severity", "finding_status"}},
-	{Name: "unpriced_subscriptions", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Direction: DownIsGood,
-		Description: "subscriptions at t whose price their source (an import) did not record: mrr leaves them out, never at zero, until their provider's record or a later import states the price",
-		Formula:     "COUNT(subscriptions at t with no price)",
-		Expr:        `COUNT(s.id) FILTER (WHERE s.price_id IS NULL AND s.deleted_at IS NULL)`,
-		Dims:        []string{"rail", "psp", "product_id"}},
-	{Name: "unpriced_purchases", Class: ClassAdditive, Family: FamUnpriced, Unit: "count", Direction: DownIsGood,
-		Description: "imported one-off sales in the bucket whose source recorded no amount, dated when paid: their access is granted, and cash and recognized revenue leave them out until a later import states the amount",
-		Formula:     "COUNT(imported sales without an amount)",
-		Agg:         count(""),
-		Dims:        []string{"currency", "rail", "psp"}},
 	{Name: "verification_pressure", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "subscriptions awaiting provider verification past their paid-through date at t; its age trending up means verification (pull, probe, converge) is down",
 		Formula:     "COUNT(unverified subscriptions past paid-through at t)",

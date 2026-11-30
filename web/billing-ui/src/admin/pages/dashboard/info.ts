@@ -188,10 +188,6 @@ export function tileInfo(
     return m && row ? row[m.index] : null
   }
   if (widget.viz === "forecast") {
-    const column = (name: string) => {
-      const m = idx.measures.find((x) => x.name === name)
-      return m ? result.columns[m.index] : undefined
-    }
     const period = idx.measures
       .map((m) => result.columns[m.index]?.period)
       .find(Boolean)
@@ -241,17 +237,14 @@ export function tileInfo(
         value: `${formatMeasure(cancels, "ratio")} ${text("a month")}`,
         tip: `${text("Voluntary churn, cancels already scheduled left out,")} ${months}`,
       })
-    if (paid !== null) {
-      const reported = column("expected_rebill_rate")?.reported
+    if (paid !== null)
       info.figures.push({
         key: "expected_rebill_rate",
         label: text("Renewals paid"),
         value: formatMeasure(paid, "ratio"),
-        tip: reported
-          ? `${text("Renewal outcomes,")} ${months}; ${reported.renewals} ${text("of")} ${reported.all} ${text("from legacy records, not yet confirmed by their provider")}`
-          : `${text("Renewal outcomes,")} ${months}`,
+        tip: `${text("Renewal outcomes,")} ${months}`,
       })
-    } else if (idx.measures.some((m) => m.name === "expected_involuntary_rate"))
+    else if (idx.measures.some((m) => m.name === "expected_involuntary_rate"))
       info.figures.push({
         key: "expected_involuntary_rate",
         label: text("Failed payments"),
@@ -354,14 +347,6 @@ export function tileInfo(
       text(
         "Subscriptions their provider hasn't confirmed are not counted here."
       )
-    )
-  const atRisk =
-    first === "mrr_at_risk"
-      ? idx.measures.map((m) => result.columns[m.index]?.reported).find(Boolean)
-      : undefined
-  if (atRisk)
-    info.notes.push(
-      `${text("From legacy records, not yet confirmed by NMI:")} ${atRisk.renewals} ${text("of")} ${atRisk.all} ${text("at risk, their renewal declined.")}`
     )
   if (widget.chart)
     info.notes.push(

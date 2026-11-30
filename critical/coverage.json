@@ -5338,16 +5338,6 @@
       "name": "A CCBill import reads DataLink's amounts as USD accounting amounts: beside a price in another currency a rebill names no price, and a member picked onto that price lands without its rebill booked in that currency"
     },
     {
-      "id": "OR-J57-S01",
-      "journey": "J57",
-      "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known, the renewal itself undated until NMI is read; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"
-    },
-    {
-      "id": "OR-J57-S02",
-      "journey": "J57",
-      "name": "NMI's record of a reported charge replaces the report: one it confirms raises nothing, one it contradicts raises life.import.reported_attempt_corrected, and the renewal's outcome follows NMI's record"
-    },
-    {
       "id": "OR-J57-S03",
       "journey": "J57",
       "name": "An imported end of unknown reason stays unknown whatever declines legacy reported: only a provider's read or a source records a reason"
@@ -5396,26 +5386,6 @@
       "id": "OR-J58-S09",
       "journey": "J58",
       "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
-    },
-    {
-      "id": "OR-J57-S04",
-      "journey": "J57",
-      "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"
-    },
-    {
-      "id": "OR-J57-S05",
-      "journey": "J57",
-      "name": "A provider read that records a schedule's charge on a renewal replaces the attempts legacy logged on that renewal without NMI's id: the provider's record of the cycle wins"
-    },
-    {
-      "id": "OR-J57-S06",
-      "journey": "J57",
-      "name": "An earlier subscription legacy declared with no price or terms makes a cycle of each run of its reported attempts (closed by an approval or its end; the signup is none), with no amount: they move rebill_rate and add nothing to revenue, MRR or the ledger"
-    },
-    {
-      "id": "OR-J57-S07",
-      "journey": "J57",
-      "name": "A charge a book declares on a subscription with no price or terms names its currency: beside the attempts legacy logged, the same charge reported again counts once and the renewal is recovered, with no payment or ledger entry"
     },
     {
       "id": "OR-J59-S01",
@@ -5516,11 +5486,6 @@
       "id": "OR-J60-S08",
       "journey": "J60",
       "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
-    },
-    {
-      "id": "OR-J57-S08",
-      "journey": "J57",
-      "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
     },
     {
       "id": "OR-J57-S09",

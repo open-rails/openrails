@@ -3442,12 +3442,6 @@
     "OR-J56-S10": [
       "TestPSPImport/OR-J56-S10/a-datalink-usd-accounting-amount-names-no-price-in-another-currency-and-books-as-none"
     ],
-    "OR-J57-S01": [
-      "TestReportedAttempts/OR-J57-S01/outcomes-a-book-reported-decide-its-renewals-with-no-provider-read-and-never-reach-the-ledger"
-    ],
-    "OR-J57-S02": [
-      "TestReportedAttempts/OR-J57-S02/nmis-record-of-a-reported-charge-confirms-it-or-corrects-it-and-wins"
-    ],
     "OR-J57-S03": [
       "TestReportedAttempts/OR-J57-S03/an-unknown-ends-reason-stays-unknown-whatever-declines-legacy-reported"
     ],
@@ -3477,18 +3471,6 @@
     ],
     "OR-J58-S09": [
       "TestUnknownStarts/OR-J58-S09/access-that-begins-on-a-renewal-grace-is-an-opening-not-a-join"
-    ],
-    "OR-J57-S04": [
-      "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"
-    ],
-    "OR-J57-S05": [
-      "TestReportedAttempts/OR-J57-S05/a-provider-read-of-a-renewal-replaces-the-id-less-attempts-legacy-logged-on-it"
-    ],
-    "OR-J57-S06": [
-      "TestReportedAttempts/OR-J57-S06/an-unpriced-earlier-subscriptions-reported-runs-move-the-rebill-rate-and-add-no-revenue-or-mrr"
-    ],
-    "OR-J57-S07": [
-      "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
     ],
     "OR-J59-S01": [
       "TestImportInventsNothing/OR-J59-S01/a-later-books-dated-end-churns-at-that-end-of-its-reason-decided-when-the-book-says"
@@ -3549,9 +3531,6 @@
     ],
     "OR-J60-S08": [
       "TestPSPImportReads/OR-J60-S08/a-stripe-subscription-recorded-late-keeps-stripes-start-and-announces-nothing"
-    ],
-    "OR-J57-S08": [
-      "TestReportedAttempts/OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it"
     ],
     "OR-J57-S09": [
       "TestReportedAttempts/OR-J57-S09/a-book-keeps-every-attempt-of-a-customer-it-names-nowhere-else"

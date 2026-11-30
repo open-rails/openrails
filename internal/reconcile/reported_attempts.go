@@ -233,15 +233,6 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		return res, fmt.Errorf("reported charges: record attempts: %w", err)
 	}
 	res.Placed = len(placed)
-	// A live subscription whose current renewal they report declined is at
-	// risk; one an approval now follows is no longer.
-	touched := make([]uuid.UUID, 0, len(subs))
-	for _, sub := range subs {
-		touched = append(touched, sub.ID)
-	}
-	if err := q.RecordRenewalDeclines(ctx, gen.RecordRenewalDeclinesParams{MerchantID: merchant, SubscriptionIds: touched, Now: now}); err != nil {
-		return res, fmt.Errorf("reported charges: renewal declines: %w", err)
-	}
 	return res, nil
 }
 
