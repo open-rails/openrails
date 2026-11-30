@@ -232,7 +232,7 @@ Checks:
 - OR-J28-S04 (duplicate, out-of-order) and OR-J28-S05 (callback during a fetch).
 - OR-J15-S01 to S04, S76: a missing callback repaired from the Query API, a lagging or failed read never charging again, a skipped cycle collected only after proven absence, a reversed or unrecorded charge never recollected, a gone schedule ended; OR-J15-S70 and OR-J16-S72: NMI's renewal deadline is a day, Stripe's and CCBill's two.
 - OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact; NMI's `E_NOT_FOUND` ends nothing.
-- OR-J55-S14: a schedule the whole roster omits ends on its tombstone; one the key holds no record of keeps its claim and access.
+- OR-J55-S14: a schedule the whole roster omits ends on its tombstone; one the key holds no record of keeps its access.
 
 ### 3. Exact money
 
@@ -247,7 +247,6 @@ quotes fiat into token base units and refuses a cross-token payment
 
 Checks:
 - OR-J09-S03: a 500000-micro USD sale reaches NMI as `0.50`; OR-J05-S01: 29.97 USD settles as 2997 Stripe cents.
-- OR-J38-S42: NMI `1000.00` reads as 1000 JPY and `12.50` as 12.50 EUR; an inexact value is refused.
 - OR-J20-S05 books each CCBill partial refund once; OR-J37-S01 refuses an underpaid Solana transfer.
 - `WireAmount` calls `moneyutil.RequireFiatCurrency`: an unknown currency is refused, never USD.
 
@@ -295,7 +294,7 @@ An operation's wake is queued by the write that leaves it live, at its due time;
 Checks:
 - `OperationWakes.Pass` uses `ListOverdueProviderOperations` past `OperationWakeGrace`; OR-J04-S60 requeues a lost wake.
 - OR-J15-S07: a verification burst reads only flagged subscriptions; OR-J15-S72: a complete refresh queues no due work.
-- `ListStalePSPs` reads only stale PSPs (`psp_freshness_stale_idx`); a catch-up reads one PSP's skipped and unverified rows. OR-J15-S77 (an imported book without credentials is stale, its renewals not overdue); OR-J15-S78 (connecting it reads the gap before detection); OR-J15-S79 (a day of failed reads, told once, then caught up).
+- `ListStalePSPs` reads only stale PSPs (`psp_freshness_stale_idx`); a catch-up reads one PSP's skipped and unverified rows. OR-J15-S79 (a day of failed reads, told once, then caught up).
 
 ### 8. Abuse protection
 
@@ -324,7 +323,7 @@ and `credential`; uncertainty never triggers a compensating cancel or refund.
 Checks:
 - `Runner.executeOne` checks `AllowDestructive` and `Breaker.Check` before `Execute`.
 - OR-J34-S06, S30: a held webhook cancel keeps access; disarming mid-pull holds its retractions.
-- `PlanUndoRun` refuses `NeverRollbackableTables` (including `operation_log` and `webhook_events`); OR-J38-S71 spends the actor allowance once per subscription.
+- `PlanUndoRun` refuses `NeverRollbackableTables` (including `operation_log` and `webhook_events`).
 
 ## Tests
 

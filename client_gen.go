@@ -1305,8 +1305,7 @@ func (c *Client) CancelProviderIntents(ctx context.Context, params billing.Cance
 }
 
 // ListProposals lists the merchant's proposals: open pull.* findings unless
-// Status is set, most severe first. Pull names the PSP import whose pull
-// raised them.
+// Status is set, most severe first.
 func (c *Client) ListProposals(ctx context.Context, params billing.ProposalListParams) (*billing.ListPage[billing.Finding], error) {
 	var out billing.ListPage[billing.Finding]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/proposals", query: params}, &out); err != nil {

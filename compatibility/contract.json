@@ -5085,12 +5085,9 @@
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "identity": "github.com/open-rails/openrails/internal/identity",
-      "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
       "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
-      "slices": "slices",
       "strings": "strings",
       "time": "time",
       "uuid": "github.com/google/uuid"

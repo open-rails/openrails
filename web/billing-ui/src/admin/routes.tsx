@@ -61,9 +61,6 @@ const routes = [
   page("/ops/proposals", () =>
     import("./pages/proposals").then((m) => m.ProposalsPage)
   ),
-  page("/ops/access-report", () =>
-    import("./pages/access-report").then((m) => m.AccessReportPage)
-  ),
   page("/ops/pending-actions", () =>
     import("./pages/pending-actions").then((m) => m.PendingActionsPage)
   ),

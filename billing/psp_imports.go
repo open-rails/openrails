@@ -80,7 +80,7 @@ const (
 	// credential the pull needs is not declared.
 	PSPImportNotReadable PSPImportErrorCode = "psp_not_readable"
 	// PSPImportRosterImplausible: the NMI roster listed under a tenth of the
-	// PSP's live subscriptions; the import proposed nothing.
+	// PSP's live subscriptions; the import staged nothing.
 	PSPImportRosterImplausible PSPImportErrorCode = "pull_roster_implausible"
 )
 

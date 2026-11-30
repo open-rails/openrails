@@ -167,7 +167,6 @@ A migration never changes a subscriber's currency, pushes an NMI amount only whe
 
 Checks:
 - OR-J05-S01 and OR-J05-S02 pin exact amounts and refuse bad ones.
-- OR-J38-S42 pins NMI decimals per currency.
 - `immutable_price_terms` refuses an update to `amount` or `currency`.
 - OR-J19-S02 pins the pushed NMI amount `"20.00"`; OR-J19-S06 the notice per unit of time and seats.
 

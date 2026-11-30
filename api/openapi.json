@@ -13464,7 +13464,7 @@
           "merchant_config"
         ],
         "operationId": "ListProposals",
-        "description": "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe first. Pull names the PSP import whose pull raised them.",
+        "description": "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe first.",
         "parameters": [
           {
             "name": "cursor",

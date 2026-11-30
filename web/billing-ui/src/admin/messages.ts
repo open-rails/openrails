@@ -23,15 +23,12 @@ export const billingAdminMessages = {
   " Product": " Product",
   " Product access": " Product access",
   " Refund": " Refund",
-  " approved": " approved",
   " balance": " balance",
   " blocked and ": " blocked and ",
-  " corrections Apply approves": " corrections Apply approves",
   " credentials · ": " credentials · ",
   " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.":
     " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.",
   " days. Pick a shorter range.": " days. Pick a shorter range.",
-  " dismissed": " dismissed",
   " is not a supported currency.": " is not a supported currency.",
   " left alone because another change was already scheduled for them.":
     " left alone because another change was already scheduled for them.",
@@ -43,21 +40,16 @@ export const billingAdminMessages = {
   " of them end access, move money or write to a provider.":
     " of them end access, move money or write to a provider.",
   " on ": " on ",
-  " open proposals": " open proposals",
   " rail. Remaining refundable: ": " rail. Remaining refundable: ",
   " requests.": " requests.",
   " seats.": " seats.",
   " subscription": " subscription",
-  " superseded": " superseded",
   " to": " to",
   " to ": " to ",
   " to confirm": " to confirm",
-  " to delete, in ": " to delete, in ",
-  " to set, ": " to set, ",
   " to this customer.": " to this customer.",
   " unmatched or conflicting stay staged.":
     " unmatched or conflicting stay staged.",
-  " were refused: ": " were refused: ",
   " with this shape.": " with this shape.",
   " · applied ": " · applied ",
   " · due ": " · due ",
@@ -71,7 +63,6 @@ export const billingAdminMessages = {
     '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.',
   ", an edit set": ", an edit set",
   ", before another action.": ", before another action.",
-  ", deleted: ": ", deleted: ",
   "; minimums not met": "; minimums not met",
   "Levels in force at the range's end: ":
     "Levels in force at the range's end: ",
@@ -89,8 +80,6 @@ export const billingAdminMessages = {
   "90 days": "90 days",
   ": the batch says": ": the batch says",
   ": yours ": ": yours ",
-  "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.":
-    "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.",
   "A collection of this invoice is in progress. It must finish, or be resolved with ":
     "A collection of this invoice is in progress. It must finish, or be resolved with ",
   "A manual link wins over every rule.": "A manual link wins over every rule.",
@@ -100,8 +89,13 @@ export const billingAdminMessages = {
     "A price going down needs no notice, so today is fine.",
   "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.":
     "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.",
+  "A read could not settle it: an import.subscription.unreadable finding says why.":
+    "A read could not settle it: an import.subscription.unreadable finding says why.",
+  "A read of its provider settled it.": "A read of its provider settled it.",
   "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.":
     "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.",
+  "A subscription named by one of its charges: a read of its provider is finding its schedule.":
+    "A subscription named by one of its charges: a read of its provider is finding its schedule.",
   "Above ": "Above ",
   "Access duration": "Access duration",
   "Access ends": "Access ends",
@@ -193,8 +187,8 @@ export const billingAdminMessages = {
   "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.":
     "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.",
   "Daily subscribers": "Daily subscribers",
-  "Differences a PSP pull found in what OpenRails holds. Nothing changes until a person approves it.":
-    "Differences a PSP pull found in what OpenRails holds. Nothing changes until a person approves it.",
+  "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.":
+    "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.",
   Dismiss: "Dismiss",
   "Dismiss ": "Dismiss ",
   "Dismiss provider price": "Dismiss provider price",
@@ -223,15 +217,22 @@ export const billingAdminMessages = {
   "History through ": "History through ",
   "Import of ": "Import of ",
   "Import records": "Import records",
+  "Its rules name different customers, or it contradicts what OpenRails holds.":
+    "Its rules name different customers, or it contradicts what OpenRails holds.",
+  "Landed, waiting for a read of its provider.":
+    "Landed, waiting for a read of its provider.",
+  "Landed, with nothing to read.": "Landed, with nothing to read.",
   Landing: "Landing",
   "Lands the linked records as billing. ":
     "Lands the linked records as billing. ",
-  "Lines ": "Lines ",
   Link: "Link",
   "Link record": "Link record",
   "Link removed: re-linking": "Link removed: re-linking",
   "Link saved: re-linking": "Link saved: re-linking",
   "Link to customer": "Link to customer",
+  "Linked to a customer: Apply lands it.":
+    "Linked to a customer: Apply lands it.",
+  "Linked, but it did not land.": "Linked, but it did not land.",
   Linking: "Linking",
   "Linking rules": "Linking rules",
   "Links by the rules of this PSP's latest import:":
@@ -246,8 +247,6 @@ export const billingAdminMessages = {
   "Mapped to": "Mapped to",
   "Mapping a price edits the catalog: it needs ":
     "Mapping a price edits the catalog: it needs ",
-  "Mappings file": "Mappings file",
-  "Mappings set: ": "Mappings set: ",
   "Month 0": "Month 0",
   "Needs ": "Needs ",
   "New-card authorization rate": "New-card authorization rate",
@@ -258,6 +257,7 @@ export const billingAdminMessages = {
   "No proposals are open.": "No proposals are open.",
   "No provider prices match.": "No provider prices match.",
   "No records in this state.": "No records in this state.",
+  "No rule or link names its customer.": "No rule or link names its customer.",
   "No staged subscription names a plan.":
     "No staged subscription names a plan.",
   "Not observed yet: read from the provider when mapped":
@@ -287,7 +287,6 @@ export const billingAdminMessages = {
   "Provider subscription": "Provider subscription",
   "Pulled: ready to apply": "Pulled: ready to apply",
   "Re-link": "Re-link",
-  "Re-link an import to apply them:": "Re-link an import to apply them:",
   "Re-link requested": "Re-link requested",
   "Reached ": "Reached ",
   "Reading catalog and roster": "Reading catalog and roster",
@@ -649,7 +648,6 @@ export const billingAdminMessages = {
   "Live: real money": "Live: real money",
   "Select ": "Select ",
   "Select all ": "Select all ",
-  "Sending request ": "Sending request ",
   "Sent in ": "Sent in ",
   "Set price": "Set price",
   "Settings › PSPs": "Settings › PSPs",
@@ -668,8 +666,8 @@ export const billingAdminMessages = {
   "Testnet: Solana's test network": "Testnet: Solana's test network",
   "The customer holds this product already: cancel one at the provider.":
     "The customer holds this product already: cancel one at the provider.",
-  "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was proposed. Check the PSP's account and pull again.":
-    "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was proposed. Check the PSP's account and pull again.",
+  "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again.":
+    "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again.",
   "The provider refused this PSP's credentials. Correct them in ":
     "The provider refused this PSP's credentials. Correct them in ",
   ", then pull again.": ", then pull again.",
@@ -865,8 +863,6 @@ export const billingAdminMessages = {
   Unverified: "Unverified",
   Up: "Up",
   Updated: "Updated",
-  Upload: "Upload",
-  "Upload mappings": "Upload mappings",
   "Upper limit": "Upper limit",
   "Usage billed": "Usage billed",
   "Use matrix rates": "Use matrix rates",
@@ -903,6 +899,8 @@ export const billingAdminMessages = {
   "api-tokens": "api-tokens",
   archived: "archived",
   "at the first renewal from ": "at the first renewal from ",
+  "awaiting read": "awaiting read",
+  "awaiting schedule": "awaiting schedule",
   blocked: "blocked",
   breadcrumb: "breadcrumb",
   "changed cards": "changed cards",
@@ -922,10 +920,10 @@ export const billingAdminMessages = {
   "https://example.com/logo.png": "https://example.com/logo.png",
   "https://example.com/subscribe": "https://example.com/subscribe",
   "https://example.com/support": "https://example.com/support",
-  imported: "imported",
   inactive: "inactive",
   "its finding is ignored; subscriptions on it stay parked.":
     "its finding is ignored; subscriptions on it stay parked.",
+  landed: "landed",
   linked: "linked",
   "metadata.model": "metadata.model",
   "missed charges": "missed charges",
@@ -946,6 +944,7 @@ export const billingAdminMessages = {
   "prior version": "prior version",
   "provider schedules to cancel": "provider schedules to cancel",
   "provider write": "provider write",
+  read: "read",
   "read-only": "read-only",
   "refunds after a cancel": "refunds after a cancel",
   "renewals to adopt": "renewals to adopt",
@@ -963,6 +962,7 @@ export const billingAdminMessages = {
   tokens: "tokens",
   transaction: "transaction",
   unmatched: "unmatched",
+  unresolved: "unresolved",
   "via ": "via ",
   "waiting for import": "waiting for import",
   "why is this being canceled?": "why is this being canceled?",
@@ -1189,14 +1189,9 @@ export const billingAdminMessages = {
   "Pending actions": "Pending actions",
   "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
     "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
-  "Access report": "Access report",
-  "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.":
-    "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.",
-  "No access report has run for this merchant.":
-    "No access report has run for this merchant.",
   "Proposed changes": "Proposed changes",
-  "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.":
-    "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.",
+  "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.":
+    "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",

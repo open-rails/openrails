@@ -75,8 +75,7 @@ var opsRoutes = []Route{
 		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	// Proposals: pull.* findings a person approves or dismisses.
 	{Method: GET, Path: "/v1/merchant/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead,
-		Doc: "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe " +
-			"first. Pull names the PSP import whose pull raised them.",
+		Doc:   "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe first.",
 		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
 	{Method: POST, Path: "/v1/merchant/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Person: true, IdempotencyKey: true,
 		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run " +

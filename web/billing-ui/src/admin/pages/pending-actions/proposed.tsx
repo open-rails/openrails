@@ -45,9 +45,8 @@ const day = (value: unknown) =>
 const subjectOf = (f: Finding) =>
   f.change?.subject.type === "subscription" ? f.change.subject.id : null
 
-// ProposedChanges is the proposals a by-id read of the providers raised (an
-// access report's ends and access changes, an imported end's schedule
-// delete): a person approves or denies each here, as the proposals page does.
+// ProposedChanges is the proposals a by-id read of the providers raised: a
+// person approves or denies each here, as the proposals page does.
 export function ProposedChanges() {
   const { text } = useAdminUI()
   const { adminQueries } = useAdminServices()
@@ -77,11 +76,8 @@ export function ProposedChanges() {
             <AdminMessage id="Proposed changes" />
           </h2>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access." />
+            <AdminMessage id="What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access." />
           </p>
-          <Link className="text-sm underline" to="/ops/access-report">
-            <AdminMessage id="Open the access report" />
-          </Link>
         </div>
         {canDecide && (
           <div className="flex gap-2">

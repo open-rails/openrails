@@ -146,7 +146,6 @@ access says what the customer loses.
 
 Checks:
 - `TypedConfirmDialog` guards an import's Apply (`src/admin/pages/imports/detail.tsx`), ending a membership (`src/admin/pages/subscriptions/detail.tsx`) and deleting an alert webhook (`src/admin/pages/settings/notifications.tsx`).
-- OR-J38-S32: an access-ending approval is held and dismissing needs notes.
 - OR-J38-S41: ending access states its effect; clearing a hold confirms it.
 
 ## Tests

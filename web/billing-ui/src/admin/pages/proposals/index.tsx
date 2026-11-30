@@ -35,10 +35,10 @@ import {
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { shortId, timeAgo } from "#orck/admin/lib/format"
 import type { Finding, ProposalResult } from "#orck/client/generated/wire"
-import { chunks } from "#orck/admin/pages/imports/mapping-csv"
 import { pspKey, usePSPs } from "#orck/admin/pages/imports/shared"
 import {
   EFFECTS,
+  chunks,
   effective,
   groupProposals,
   kindLabel,
@@ -72,7 +72,6 @@ function Proposals() {
     ? { ids: params.get("ids")! }
     : {
         psp_id: params.get("psp_id") || undefined,
-        pull_id: params.get("pull_id") || undefined,
         kind: params.get("kind") || undefined,
       }
   const { data, isPending, error, refetch, isFetching } = useQuery(
@@ -141,19 +140,10 @@ function Proposals() {
             <AdminMessage id="Proposals" />
           </h1>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Differences a PSP pull found in what OpenRails holds. Nothing changes until a person approves it." />
+            <AdminMessage id="Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it." />
           </p>
-          {(filters.pull_id || filters.ids) && (
+          {filters.ids && (
             <p className="text-sm">
-              {filters.pull_id && (
-                <Link
-                  className="underline"
-                  to={`/ops/imports/${filters.pull_id}`}
-                >
-                  {text("From import ")}
-                  {shortId(filters.pull_id, 14)}
-                </Link>
-              )}{" "}
               <Link className="underline" to="/ops/proposals">
                 <AdminMessage id="All open proposals" />
               </Link>

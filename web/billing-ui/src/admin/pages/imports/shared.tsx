@@ -20,12 +20,50 @@ import { formatDate } from "#orck/admin/lib/format"
 import type {
   PSP,
   PSPImport,
+  PSPImportRecord,
   PSPImportRule,
   ProviderCatalogTerms,
 } from "#orck/client/generated/wire"
 import { importProgress, successor } from "./progress"
 
 export const selectClass = "h-8 w-full rounded-md border bg-background px-2"
+
+type RecordState = PSPImportRecord["state"]
+
+// RECORD_STATES are a record's states in review order, staged then landed,
+// each with its label and what it means.
+export const RECORD_STATES: Record<RecordState, [string, string]> = {
+  unmatched: ["unmatched", "No rule or link names its customer."],
+  conflict: [
+    "conflict",
+    "Its rules name different customers, or it contradicts what OpenRails holds.",
+  ],
+  linked: ["linked", "Linked to a customer: Apply lands it."],
+  blocked: ["blocked", "Linked, but it did not land."],
+  landed: ["landed", "Landed, with nothing to read."],
+  awaiting_schedule: [
+    "awaiting schedule",
+    "A subscription named by one of its charges: a read of its provider is finding its schedule.",
+  ],
+  awaiting_read: [
+    "awaiting read",
+    "Landed, waiting for a read of its provider.",
+  ],
+  read: ["read", "A read of its provider settled it."],
+  unresolved: [
+    "unresolved",
+    "A read could not settle it: an import.subscription.unreadable finding says why.",
+  ],
+}
+
+export const recordStates = Object.keys(RECORD_STATES) as RecordState[]
+
+// staged: a record a link still decides; once landed, links leave it.
+export const staged = (state: RecordState) =>
+  state === "unmatched" ||
+  state === "conflict" ||
+  state === "linked" ||
+  state === "blocked"
 
 // The rails a PSP import reads.
 export const IMPORT_RAILS = ["nmi", "stripe", "ccbill"]
@@ -46,7 +84,6 @@ export function ruleText(rule: PSPImportRule) {
     rule.pattern ? `matching ${rule.pattern}` : "",
     "→",
     rule.via,
-    rule.mapping ?? "",
   ]
     .filter(Boolean)
     .join(" ")

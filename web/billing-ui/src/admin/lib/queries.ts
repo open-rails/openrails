@@ -3,15 +3,9 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type {
-  AccessReport,
-  ListPage,
-  PendingActionFilter,
-} from "#orck/client/generated/wire"
-import { ApiError } from "#orck/admin/lib/api/client"
+import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
-  type AccessReportLineFilter,
   type AttemptFilters,
   type CycleFilters,
   type PaymentFilters,
@@ -101,8 +95,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDestructiveHolds,
     getForecast,
     listPendingActions,
-    getAccessReport,
-    listAccessReportLines,
     listVerificationProposals,
     listPaymentAttempts,
     listPSPs,
@@ -485,40 +477,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.ops(), "forecast"],
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
-      }),
-    // accessReport is the merchant's report, null when it has none; it is
-    // read again while it runs.
-    accessReport: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "access-report"],
-        queryFn: async ({ signal }): Promise<AccessReport | null> => {
-          try {
-            return await getAccessReport(signal)
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 404) return null
-            throw err
-          }
-        },
-        refetchInterval: (query) =>
-          query.state.data?.status === "running" ? 5000 : false,
-        meta: { errorAction: "Load the access report" },
-      }),
-    accessReportLines: (
-      filter: AccessReportLineFilter,
-      limit: number,
-      cursor?: string
-    ) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.ops(),
-          "access-report",
-          "lines",
-          { filter, limit, cursor },
-        ],
-        queryFn: ({ signal }) =>
-          listAccessReportLines(filter, { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load the access report" },
       }),
     verificationProposals: () =>
       queryOptions({

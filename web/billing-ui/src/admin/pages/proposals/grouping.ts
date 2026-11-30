@@ -55,3 +55,10 @@ export function effective(findings: Finding[]) {
   return findings.filter((f) => EFFECTS.some((e) => f.change?.effects[e]))
     .length
 }
+
+// chunks splits a selection into the server's batches of at most 100.
+export function chunks<T>(rows: T[], size = 100): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size))
+  return out
+}
