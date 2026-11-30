@@ -548,8 +548,8 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,
        sqlc.narg(started_at)::timestamptz,
-       -- A start no source states is unknown: bounded by when OpenRails saw it.
-       CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN COALESCE(sqlc.narg(first_seen_at)::timestamptz, now()) END,
+       -- A start no source states is unknown, bounded by its earliest evidence.
+       CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN sqlc.narg(first_seen_at)::timestamptz END,
        pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
        COALESCE(NULLIF(sqlc.arg(facts_authority)::text,''),'provider')
 FROM billing.prices pr
@@ -959,10 +959,10 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
       (s.current_period_ends_at - s.current_period_starts_at) / 10)) <= sqlc.arg(now)::timestamptz;
 
 -- LIFE life.unverified.*: unverified subscriptions with the instant they became
--- unverified, oldest first, capped.
+-- unverified (NULL when no record of it is kept), oldest first, capped.
 -- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       COALESCE(v.unverified_at, s.updated_at)::timestamptz AS unverified_at,
+       v.unverified_at,
        COALESCE(v.reads, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
@@ -980,7 +980,7 @@ SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(COALESCE(v.unverified_at, s.updated_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - min(v.unverified_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -1162,12 +1162,6 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.import_id = sqlc.arg(imp
 -- The provider's evidence now owns these subscriptions: a host book skips them.
 UPDATE billing.subscriptions SET facts_authority = 'provider'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND facts_authority = 'host';
-
--- name: CorrectSubscriptionStart :exec
--- A correction adopts the provider's start date (first_seen_at goes with an
--- unknown one).
-UPDATE billing.subscriptions SET started_at = sqlc.arg(started_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- derive.grant_effect.mismatch (window direction): a live window that starts
 -- before its grant or ends after it. Every writer copies the grant's dates or

@@ -499,7 +499,7 @@ type UpsertRebillCycleParams struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         int64
+	Amount         *int64
 	Currency       string
 	Quantity       *int32
 }

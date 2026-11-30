@@ -143,11 +143,11 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		}
 		return lifecycle.RenewalDeclined{PeriodStart: paidThroughOf(cur), Bucket: lifecycle.Retry, At: at}
 	case TransitionRenew:
+		// From where the paid period ended, or where the evidence says; with
+		// neither, no evidence dates it (zero).
 		start := paidThroughOf(cur)
 		if d.NewPeriodStart != nil && d.NewPeriodStart.Before(*d.NewPeriodEnd) {
 			start = d.NewPeriodStart.UTC()
-		} else if start.IsZero() {
-			start = now
 		}
 		return lifecycle.RenewalPaid{PeriodStart: start, PeriodEnd: d.NewPeriodEnd.UTC()}
 	case TransitionAdoptPeriodEnd:

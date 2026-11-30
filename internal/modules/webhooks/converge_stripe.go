@@ -208,9 +208,11 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		// No transaction ID here: all cash, including multiple partial
 		// settlements, is recorded from the verified invoice payments below.
 		var err error
+		// It began when Stripe says, which may be long before this period.
 		sub, _, err = s.SubscriptionLifecycleService.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{
 			UserID: userID, PriceID: priceID, Rail: models.RailStripe, RailSubscriptionID: &railSubID,
 			CurrentPeriodStartsAt: zeroTimePtr(rec.CurrentPeriodStart), CurrentPeriodEndsAt: zeroTimePtr(rec.CurrentPeriodEnd),
+			StartedAt: zeroTimePtr(rec.StartedAt), StartUnknown: rec.StartedAt.IsZero(),
 			AmountProvided: true, Currency: invoice.Currency,
 		})
 		if err != nil {
