@@ -59,11 +59,10 @@ const MEASURE_INFO: Record<string, string> = {
   net_expansion_rate:
     "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
   entry_arpa:
-    "The average MRR a new customer began with: their first subscriptions' monthly amount over the new customers. Comebacks and subscriptions whose start no source recorded are left out.",
-  entries:
-    "New customers by the plan they began on. Comebacks and subscriptions whose start no source recorded are left out.",
+    "The average MRR a new customer began with: their first subscriptions' monthly amount over the new customers. Comebacks are left out.",
+  entries: "New customers by the plan they began on. Comebacks are left out.",
   first_upgrade_days:
-    "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window. Customers whose start no source recorded are left out.",
+    "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window.",
   plan_move_rate:
     "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move and a cancel are left out.",
   plan_moves:
