@@ -31,9 +31,13 @@ func TestConsoleRefresh(t *testing.T) {
 	})
 
 	t.Run("OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows", func(t *testing.T) {
-		a, _, _ := staleAndLive(t, true)
-		staff := consoleStaff(t, a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+		// Alice pays by card in USD and holds alpha's CREDITS: the page has
+		// currencies to settle on.
+		s, _ := unitPaymentWorld(t, 0)
+		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
+		s.buy(t, credits["usd"], 20_000_000, "console-figures-credits")
+		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-dashboard-reads-each-figure-once")
 		t.Logf("dashboard metrics reads: %d", counts["POST /v1/metrics/query"])
 		require.Equal(t, 1, counts["GET /v1/metrics/dashboard"], "the layout is read once")
