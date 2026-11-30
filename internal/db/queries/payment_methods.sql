@@ -259,36 +259,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND rail_customer_ref = sqlc.arg(rail_customer_ref)::text
   AND park_reason IS NULL;
 
--- name: GetNMIReferenceVault :one
--- Another saved card approved before the target's last approval or saving,
--- to confirm the key still sees that account's vaults. Only the merchant's
--- last 1000 attempts before the target's anchor are considered.
-WITH recent AS (
-    SELECT a.id, a.attempted_at, a.payment_method_id, a.psp_id, a.outcome
-    FROM billing.payment_attempts a
-    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND a.attempted_at < (
-          SELECT COALESCE(
-              (SELECT max(t.attempted_at) FROM billing.payment_attempts t
-               WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.payment_method_id = sqlc.arg(target_id)::uuid
-                 AND t.psp_id = sqlc.arg(psp_id)::uuid AND t.outcome = 'approved'),
-              pm.created_at)
-          FROM billing.payment_methods pm
-          WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(target_id)::uuid)
-    ORDER BY a.attempted_at DESC
-    LIMIT 1000
-)
-SELECT pm.id, pm.rail_customer_ref::text AS rail_customer_ref, pm.rail_method_ref::text AS rail_method_ref
-FROM recent r
-JOIN billing.payment_methods pm ON pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = r.payment_method_id
-WHERE r.psp_id = sqlc.arg(psp_id)::uuid AND r.outcome = 'approved'
-  AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.rail = 'nmi' AND pm.custodian = 'psp' AND pm.custodian_id IS NULL
-  AND pm.status = 'active' AND pm.park_reason IS NULL
-  AND pm.id <> sqlc.arg(target_id)::uuid
-  AND pm.rail_customer_ref <> sqlc.arg(target_vault)::text AND pm.rail_method_ref IS NOT NULL
-ORDER BY r.attempted_at DESC, r.id DESC
-LIMIT 1;
-
 -- name: ListVaultPaymentMethods :many
 -- #1115: the stored cards on one NMI vault of one PSP.
 SELECT * FROM billing.payment_methods

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
@@ -19,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -95,18 +93,6 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	}
 	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.HyperSwitch)
 	if err != nil {
-		// Park only when one client confirms the target is missing and an older
-		// approved card's vault still reads on this account.
-		if errors.Is(err, nmi.ErrV5Missing) && method.Rail == "nmi" && method.Custodian == models.CustodianPSP && method.CustodianID == nil && h.nmiAccountSeesVaults(ctx, in.MerchantID, p.PaymentMethodID, p.Instrument.PSPID, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef) {
-			parked, parkErr := h.DB.Gen(ctx).ParkNMIVaultPaymentMethod(ctx, gen.ParkNMIVaultPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, PspID: p.Instrument.PSPID, RailCustomerRef: p.Instrument.RailCustomerRef})
-			if parkErr == nil {
-				if parked > 0 {
-					h.Log.ErrorContext(ctx, "NMI renewal: saved card PARKED — its vault is gone at NMI; the customer must add a card", "payment_method_id", p.PaymentMethodID, "subscription_id", p.Renewal.SubscriptionID)
-				}
-				return h.completeNotExecuted(ctx, in, p, "instrument_changed", "the card's NMI vault is gone")
-			}
-			h.Log.WarnContext(ctx, "NMI renewal: park saved card whose vault is gone", logx.Err(parkErr), "payment_method_id", p.PaymentMethodID, "subscription_id", p.Renewal.SubscriptionID)
-		}
 		return intents.Parked("arm accepted recurring charge: " + err.Error())
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
@@ -123,32 +109,6 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 		return intents.Ambiguous(err.Error())
 	}
 	return h.dispatchNMI(ctx, in, p, charger, proof)
-}
-
-// nmiAccountSeesVaults proves with one client that the target is missing while
-// an older approved card's vault still reads. Only ids are logged.
-func (h *SubscriptionCollectionHandler) nmiAccountSeesVaults(ctx context.Context, mid, methodID, psp uuid.UUID, targetVault, targetBilling string) bool {
-	ref, err := h.DB.Gen(ctx).GetNMIReferenceVault(ctx, gen.GetNMIReferenceVaultParams{MerchantID: mid, PspID: psp, TargetID: methodID, TargetVault: targetVault})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			h.Log.WarnContext(ctx, "NMI renewal: no other saved card confirms the NMI account; not parking", "psp_id", psp, "payment_method_id", methodID)
-		} else {
-			h.Log.WarnContext(ctx, "NMI renewal: find a saved card to confirm the NMI account", logx.Err(err), "psp_id", psp, "payment_method_id", methodID)
-		}
-		return false
-	}
-	client, armed, err := h.Resolver.ResolveNMIClient(ctx, mid, &psp)
-	if err == nil && armed && client != nil {
-		_, err = client.ReadSingleCardVaultBilling(ctx, targetVault, targetBilling)
-		if errors.Is(err, nmi.ErrV5Missing) {
-			_, err = client.ReadSingleCardVaultBilling(ctx, ref.RailCustomerRef, ref.RailMethodRef)
-			if err == nil {
-				return true
-			}
-		}
-	}
-	h.Log.WarnContext(ctx, "NMI renewal: vault reads do not confirm the missing vault; not parking", "psp_id", psp, "payment_method_id", methodID, "reference_payment_method_id", ref.ID)
-	return false
 }
 
 // obligationOutcome reads the obligation's shared order before every new attempt,

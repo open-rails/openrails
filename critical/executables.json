@@ -3050,24 +3050,6 @@
     "OR-J14-S15": [
       "TestRenewal/OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff"
     ],
-    "OR-J14-S16": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S16/a-vanished-vault-parks-the-card-and-ends-the-renewal"
-    ],
-    "OR-J14-S17": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S17/an-unconfirmed-vault-read-keeps-the-card"
-    ],
-    "OR-J14-S18": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S18/a-card-parked-meanwhile-keeps-its-first-park"
-    ],
-    "OR-J14-S19": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S19/a-wrong-account-key-parks-no-card"
-    ],
-    "OR-J14-S20": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S20/no-other-card-parks-nothing"
-    ],
-    "OR-J14-S21": [
-      "TestNMIEngineRenewalRecovery/OR-J14-S21/the-target-and-reference-reads-use-one-key"
-    ],
     "OR-J04-S90": [
       "TestSubmittedRenewalGrace/OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer"
     ],
