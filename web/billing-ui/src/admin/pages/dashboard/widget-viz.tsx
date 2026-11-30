@@ -314,7 +314,7 @@ function Change({
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
-  const text = changeLine(change, when, unit, currency, units)
+  const text = changeLine(change, unit, currency, units)
   return (
     <span
       className={cn(
@@ -325,7 +325,7 @@ function Change({
             ? "text-settled"
             : "text-failed"
       )}
-      title={text}
+      title={`${text} ${when}`}
       data-change
     >
       {shown && (

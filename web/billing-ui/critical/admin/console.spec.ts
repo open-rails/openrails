@@ -270,15 +270,19 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A change reads as one line: how far and from what, when; never a bare
-  // amount beside a percentage. A level compares with a range ago, a flow
-  // with the window before.
+  // A change reads as one line, signed, from what: a count's percentage,
+  // money's amount, never both; the page's comparison says when, and the
+  // line's title names it (a level a range ago, a flow the window before).
   const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
-  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).toContainText(
+    /^([+−]\$[\d,.]+|No change) from \$[\d,.]+$/
+  )
+  await expect(mrrChange).toHaveAttribute("title", /30 days ago$/)
   await expect(mrrChange).not.toContainText("vs ")
   const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
-  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
-  await expect(joined).not.toContainText(/^[+−]\d/)
+  await expect(joined).toContainText(/^([+−][\d,.]+%?|No change) from [\d,]+$/)
+  await expect(joined).toHaveAttribute("title", /in the previous 30 days$/)
+  await expect(joined).not.toContainText(" · ")
   // The sparkline is a shape: nothing follows the pointer over it.
   const newTile = page.locator('[data-widget="kpi-new-customers"]')
   const line = (await newTile.locator("[data-sparkline]").boundingBox())!
@@ -291,8 +295,9 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
   await expect(expanded).toBeVisible()
   await expect(expanded.getByRole("heading")).toHaveText("New customers")
-  await expect(expanded.locator("[data-change]")).toContainText(
-    "in the previous 30 days"
+  await expect(expanded.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
   )
   const chart = expanded.locator("[data-expanded-chart]")
   await expect(
