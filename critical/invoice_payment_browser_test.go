@@ -20,8 +20,9 @@ import (
 )
 
 // invoicePaymentBrowser opens alice's open Solana invoice in the built
-// InvoicePayment, against the real router, and runs the browser case.
-func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, billing.InvoiceID) {
+// InvoicePayment, against the real router, and runs the browser case; given,
+// the page holds the invoice as its creation answered it.
+func invoicePaymentBrowser(t *testing.T, browserCase string, given ...bool) (*solanaWorld, billing.InvoiceID) {
 	t.Helper()
 	directory, err := filepath.Abs("../web/billing-ui")
 	require.NoError(t, err)
@@ -38,6 +39,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, bill
 	var invoice billing.Invoice
 	require.NoError(t, json.Unmarshal(raw, &invoice))
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
+	created := json.RawMessage(raw)
 
 	target, err := url.Parse(s.server.URL)
 	require.NoError(t, err)
@@ -45,7 +47,11 @@ func invoicePaymentBrowser(t *testing.T, browserCase string) (*solanaWorld, bill
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /__fixture/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"invoiceId": invoice.ID.String(), "token": s.aliceToken})
+		config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
+		if len(given) > 0 && given[0] {
+			config["invoice"] = created
+		}
+		_ = json.NewEncoder(w).Encode(config)
 	})
 	mux.HandleFunc("GET /app.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, app) })
 	mux.Handle("/v1/", browserSession(t, s.auth, api))
@@ -113,6 +119,10 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		current, err := s.alpha.GetInvoice(t.Context(), invoice)
 		require.NoError(t, err)
 		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
+	})
+	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", true)
+		require.Zero(t, invoiceAttempts(t, s.world, invoice), "showing it pays nothing")
 	})
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")

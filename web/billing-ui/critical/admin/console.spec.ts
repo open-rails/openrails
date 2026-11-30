@@ -717,6 +717,69 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   await expect(note).toContainText("Out of date: nmi")
 })
 
+// shape is a metrics read without the currency it names, its keys in order:
+// one figure, whatever currency it is read in.
+function shape(body: string): string {
+  const query = JSON.parse(body) as { filters?: Record<string, unknown> }
+  if (query.filters) {
+    delete query.filters.currency
+    if (Object.keys(query.filters).length === 0) delete query.filters
+  }
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, v]) => [k, sorted(v)])
+          )
+        : value
+  return JSON.stringify(sorted(query))
+}
+
+test("console-dashboard-reads-each-figure-once", async ({ page }) => {
+  test.setTimeout(120_000)
+  const watch = await idle(page)
+  // Each metrics read sent, and whether OpenRails failed it: a retry of a
+  // failed read is the same read.
+  const sent: { body: string; failed: boolean }[] = []
+  const reads = new Map<object, { body: string; failed: boolean }>()
+  const metrics = (request: { method(): string; url(): string }) =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === "/v1/metrics/query"
+  page.on("request", (request) => {
+    if (!metrics(request)) return
+    const read = { body: request.postData() ?? "", failed: false }
+    reads.set(request, read)
+    sent.push(read)
+  })
+  page.on("response", (response) => {
+    const read = reads.get(response.request())
+    if (read && response.status() >= 500) read.failed = true
+  })
+  await open(page, "/")
+  await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
+  await watch.settled()
+  // Every widget reads once, in the currency the page shows: none is read
+  // first without it and again with it.
+  const again = sent.filter((read, i) =>
+    sent
+      .slice(0, i)
+      .some(
+        (earlier) =>
+          shape(earlier.body) === shape(read.body) &&
+          !(earlier.failed && earlier.body === read.body)
+      )
+  )
+  console.log(`dashboard metrics reads: ${sent.length}`)
+  soft(
+    again.map((read) => read.body),
+    "figures read more than once"
+  ).toEqual([])
+  soft(sent.length, "metrics reads").toBeGreaterThan(5)
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
