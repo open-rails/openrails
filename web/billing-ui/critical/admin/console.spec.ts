@@ -234,6 +234,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.getByRole("heading", { name: section, exact: true })
     ).toBeVisible()
+  // One recurring plan: no customer can move between plans.
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toHaveCount(0)
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
   // The overview leads with the owner's tiles, each one headline number over
   // the page's range with its info: the renewals it expects over as long
@@ -656,6 +660,42 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
     ).toContainText(amount)
     await expect(page.getByText("unregistered currency")).toHaveCount(0)
   }
+})
+
+test("console-plans-section-reads-net-expansion", async ({ page }) => {
+  // Basic and Pro: Alice, paying as the 30 days began, upgraded in them.
+  // The Plans section reads her upgrade as net expansion against nothing
+  // the period before, its change one line with no period phrase, and each
+  // tile says what it counts.
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, "/")
+  await expect(
+    page.getByRole("heading", { name: "Plans", exact: true })
+  ).toBeVisible()
+  const net = page.locator('[data-widget="kpi-net-expansion"]')
+  await expect(net.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion MRR"
+  )
+  await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
+  await expect(net.locator("[data-change]")).toHaveAttribute(
+    "title",
+    /in the previous 30 days$/
+  )
+  const rate = page.locator('[data-widget="kpi-net-expansion-rate"]')
+  await expect(rate.locator("span.uppercase[title]")).toHaveText(
+    "Net expansion rate"
+  )
+  await expect(rate).toContainText("150")
+  for (const [tile, says] of [
+    ["kpi-net-expansion", "already paying as the window began"],
+    ["kpi-net-expansion-rate", "not churn"],
+  ]) {
+    await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
+    await expect(page.locator("[data-tile-info-content]")).toContainText(says)
+    await page.mouse.move(0, 0)
+    await expect(page.locator("[data-tile-info-content]")).toHaveCount(0)
+  }
+  await expect(page.locator('[data-widget="net-expansion"]')).toBeVisible()
 })
 
 test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({

@@ -262,6 +262,10 @@ type DashboardProfile struct {
 	Credits       bool `json:"credits"`
 	// Checkouts: the merchant's customers pay checkouts OpenRails records.
 	Checkouts bool `json:"checkouts"`
+	// Plans: the merchant sells more than one recurring plan (a product's
+	// recurring price; its revisions are one plan), so customers can move
+	// between them.
+	Plans bool `json:"plans"`
 }
 
 // DashboardWidget is one tile: a metrics query, how to draw it, and where.

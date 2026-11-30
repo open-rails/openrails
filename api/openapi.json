@@ -18928,6 +18928,9 @@
           },
           "checkouts": {
             "type": "boolean"
+          },
+          "plans": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -18935,7 +18938,8 @@
           "card_payments",
           "usage",
           "credits",
-          "checkouts"
+          "checkouts",
+          "plans"
         ]
       },
       "DashboardWidget": {
