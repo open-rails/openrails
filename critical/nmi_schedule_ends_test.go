@@ -49,6 +49,30 @@ func (n *nmiEnds) declineRenewal(t *testing.T, fleet *river.Client[pgx.Tx], code
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 }
 
+// dunToEnd has OpenRails dun NMI's failed rebill, every retry declining,
+// until the dunning ends the subscription.
+func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	subscriptionState(t, n.a, n.sub.ID, "past_due")
+	for range 12 {
+		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		require.NoError(t, err)
+		if cur.Status == billing.SubscriptionCanceled {
+			return
+		}
+		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
+		require.NotNil(t, cur.Dunning.NextRetryAt)
+		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		require.Eventually(t, func() bool {
+			next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
+		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
+	}
+	t.Fatal("failed dunning ends it")
+}
+
 // intents counts the subscription's provider operations of type in status
 // ("" for any).
 func (n *nmiEnds) intents(t *testing.T, intentType, status string) int {
@@ -107,27 +131,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n := newNMIEnds(t)
 		fleet := startFleet(t, n.a.world)
 		n.declineRenewal(t, fleet, "202")
-		subscriptionState(t, n.a, n.sub.ID, "past_due")
-		// OpenRails dunns NMI's failed rebill; every retry declines.
-		var ended *billing.Subscription
-		for range 12 {
-			cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
-			require.NoError(t, err)
-			if cur.Status == billing.SubscriptionCanceled {
-				ended = cur
-				break
-			}
-			require.NotNil(t, cur.Dunning, "status %s", cur.Status)
-			require.NotNil(t, cur.Dunning.NextRetryAt)
-			n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
-			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool {
-				next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
-				return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
-			}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
-		}
-		require.NotNil(t, ended, "failed dunning ends it")
+		n.dunToEnd(t, fleet)
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "ending it queues the NMI schedule's delete")
 		require.True(t, n.p.core.ScheduleLive(n.schedule))
