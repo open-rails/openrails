@@ -68,6 +68,6 @@ func markSubscriptionDirty(ctx context.Context, logger *slog.Logger, enq Subscri
 	}); err != nil {
 		return fmt.Errorf("mark subscription dirty: enqueue converge: %w", err)
 	}
-	logger.InfoContext(ctx, "webhook marked subscription dirty; fetch-and-converge enqueued", "rail", rail, "subscription_reference", reference, "event_type", eventType)
+	logger.DebugContext(ctx, "webhook marked subscription dirty; fetch-and-converge enqueued", "rail", rail, "subscription_reference", reference, "event_type", eventType)
 	return nil
 }

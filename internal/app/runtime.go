@@ -409,7 +409,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 
 	// Stop Solana Pay poller
 	if r.SolanaPayPoller != nil {
-		r.Log.InfoContext(ctx, "Stopping Solana Pay poller...")
+		r.Log.DebugContext(ctx, "Stopping Solana Pay poller...")
 		r.SolanaPayPoller.Stop()
 	}
 

@@ -216,7 +216,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		}
 		if res.Skipped {
 			fields = append(fields, "reason", res.SkipReason)
-			w.Log.With(fields...).InfoContext(ctx, "StripeWebhookReconcile: skipped")
+			w.Log.With(fields...).DebugContext(ctx, "StripeWebhookReconcile: skipped")
 			return nil
 		}
 		fields = append(fields, "action", res.Result.Action)
