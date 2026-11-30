@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +130,8 @@ func nmiTerms(rec nmi.V5Subscription, live bool, now time.Time) *RemoteSubscript
 		CustomerID: strings.TrimSpace(rec.CustomerVaultID), Amount: rec.DeclaredAmount(), Paused: rec.Paused()}
 	if rec.Plan != nil {
 		t.PlanID = strings.TrimSpace(rec.Plan.ID)
+		t.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(rec.Plan.DayFrequency))
+		t.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(rec.Plan.MonthFrequency))
 	}
 	if at, err := rec.Start(); err == nil {
 		t.StartedAt = &at
