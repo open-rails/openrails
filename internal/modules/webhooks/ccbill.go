@@ -1494,6 +1494,19 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		if err != nil {
 			return err
 		}
+		// What the renewal states of an unknown price, or of a schedule
+		// none was accepted for, is applied before it is billed.
+		if terms, ok := ccbillRenewalTerms(data, transactionID, currencyValue, *at); ok {
+			changed, err := reconcile.ApplyCCBillRenewal(ctx, d, sub, terms, s.now())
+			if err != nil {
+				return err
+			}
+			if changed {
+				if sub, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID); err != nil {
+					return err
+				}
+			}
+		}
 		bill, err := observed.ScheduleBill(ctx, d, sub, observed.ScheduleReceipt{TransactionID: transactionID, Amount: amount,
 			Currency: currencyValue, OccurredAt: *at, NextBillingAt: *announced, Approved: true})
 		if err != nil {
@@ -1560,6 +1573,25 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		}
 		return reconcile.StopMemberCanceled(ctx, d, locked, s.now())
 	})
+}
+
+// ccbillRenewalTerms is what a RenewalSuccess states of the terms it billed:
+// its billed amount and currency, and its cycle from its renewal date to the
+// next. False when its dates name no whole cycle from the day it was charged.
+func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency string, at time.Time) (reconcile.CCBillTerms, bool) {
+	renewed := at.UTC().Truncate(24 * time.Hour)
+	if strings.TrimSpace(data.RenewalDate) != "" {
+		day, err := ccbill.ParseDate(data.RenewalDate)
+		if err != nil || !day.Equal(renewed) {
+			return reconcile.CCBillTerms{}, false
+		}
+	}
+	next, err := ccbill.ParseDate(data.NextRenewalDate)
+	if err != nil || !next.After(renewed) || next.Sub(renewed)%(24*time.Hour) != 0 {
+		return reconcile.CCBillTerms{}, false
+	}
+	return reconcile.CCBillTerms{Source: reconcile.CCBillRenewal, TransactionID: transactionID, At: at, Amount: strings.TrimSpace(data.BilledAmount), Currency: currency,
+		CycleDays: int(next.Sub(renewed) / (24 * time.Hour)), RenewedOn: renewed, NextOn: next}, true
 }
 
 // memberReactivated reports a member's own canceled membership that its

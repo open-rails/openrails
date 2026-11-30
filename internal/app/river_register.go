@@ -180,12 +180,17 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// What an import's subscriptions did not know, read from their providers
 	// by the job the import queued.
-	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver}
+	recovery := &riverjobs.ImportRecoveryWorker{DB: r.DB, Clock: clock, NMIResolver: r.CollectionResolver, Pulls: r.Verifier.Builder}
 	if r.SolanaRPCResolver != nil {
 		recovery.Solana = r.SolanaRPCResolver
 	}
 	if err := addWorker(workers, recovery); err != nil {
 		return fmt.Errorf("add import recovery worker: %w", err)
+	}
+	// A CCBill PSP's DataLink history, read back for what its imports did
+	// not record, a live account's a request an hour.
+	if err := addWorker(workers, &riverjobs.CCBillHistoryWorker{DB: r.DB, Clock: clock, Pulls: r.Verifier.Builder}); err != nil {
+		return fmt.Errorf("add ccbill history worker: %w", err)
 	}
 	// Each Stripe PSP's webhook endpoint, queued when the PSP or the boot's
 	// configuration changes, at a superseded endpoint's retirement, and daily.

@@ -508,10 +508,11 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			}
 		}
 		// One job reads from their providers what the subscriptions it
-		// landed did not know.
+		// landed did not know; CCBill's status read states why one ended.
 		var unknown []uuid.UUID
 		for _, f := range facts {
-			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown || f.EndUnknown) {
+			unknownReason := f.Rail == string(models.RailCCBill) && f.End != nil && f.End.Reason == billing.EndUnknown
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown || f.EndUnknown || unknownReason) {
 				unknown = append(unknown, o.SubscriptionID)
 			}
 		}
