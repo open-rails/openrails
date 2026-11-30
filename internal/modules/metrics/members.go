@@ -130,9 +130,10 @@ func memberSegments(edges, asOf string) string {
    AND x.collection_policy = 'engine' AND x.payment_method_id IS NULL AND x.rail IN ('nmi', 'stripe')
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w)
 ), rd AS MATERIALIZED (
-  SELECT d.subscription_id, d.declined_at AS a, COALESCE(d.settled_at, 'infinity') AS b
-  FROM billing.renewal_declines d
-  WHERE d.merchant_id = @m AND d.subscription_id IN (SELECT w.subscription_id FROM w)
+  SELECT k.subscription_id, k.opened_at AS a, COALESCE(k.closed_at, 'infinity') AS b
+  FROM billing.mrr_risk_cases k
+  WHERE k.merchant_id = @m AND k.entry_reason = 'renewal_declined' AND k.closed_at IS DISTINCT FROM k.opened_at
+    AND k.subscription_id IN (SELECT w.subscription_id FROM w)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
   SELECT v.payment_method_id AS method, v.effective_at AS a,
          COALESCE(lead(v.effective_at) OVER (PARTITION BY v.payment_method_id ORDER BY v.effective_at, v.id), 'infinity') AS b,
@@ -169,7 +170,7 @@ func memberSegments(edges, asOf string) string {
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
         AND NOT (h.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
-      WHEN w.source_type = 'subscription' AND h.status IN ('active', 'unverified')
+      WHEN w.source_type = 'subscription'
         AND EXISTS (SELECT 1 FROM rd WHERE rd.subscription_id = w.subscription_id AND rd.a <= seg.p AND rd.b > seg.p) THEN 1
       WHEN h.status = 'canceled' THEN 2
       WHEN h.status = 'unverified' THEN 3

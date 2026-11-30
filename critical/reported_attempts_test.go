@@ -346,7 +346,8 @@ func TestReportedAttempts(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.Equal(t, billing.ReportedAttemptCounts{Placed: 2}, res.ReportedAttempts, "b's decline again, and its approval")
 		require.Equal(t, 3, c.count(t, "reported_attempts", "true"))
-		require.Equal(t, 1, c.count(t, "renewal_declines", "settled_at IS NULL"), "b's decline is settled by its approval")
+		require.Equal(t, 1, c.count(t, "mrr_risk_cases", "entry_reason = 'renewal_declined' AND closed_at IS NULL"), "b's approval closes its run")
+		require.Equal(t, 1, c.count(t, "mrr_risk_cases", "entry_reason = 'renewal_declined' AND outcome = 'recovered'"))
 		c.a.clock.Advance(2 * time.Minute) // past the metrics cache
 		risk, reported = atRisk()
 		require.Equal(t, mrr/2, risk, "only a is at risk now")
@@ -355,7 +356,7 @@ func TestReportedAttempts(t *testing.T) {
 		// NMI's record of a's renewal settles it too.
 		fleet := quietFleet(t, c.a.world)
 		require.Eventually(t, func() bool {
-			return c.count(t, "renewal_declines", "settled_at IS NULL") == 0
+			return c.count(t, "mrr_risk_cases", "entry_reason = 'renewal_declined' AND closed_at IS NULL") == 0
 		}, 30*time.Second, 50*time.Millisecond, "a provider read of the renewal replaces legacy's decline")
 		catchUpsSettled(t, fleet)
 		c.a.clock.Advance(2 * time.Minute)
@@ -381,6 +382,59 @@ func TestReportedAttempts(t *testing.T) {
 			"every attempt is kept, its customer with it")
 		require.Equal(t, 1, c.count(t, "customers", "id = $2", tester.UUID()))
 		require.Zero(t, c.count(t, "subscriptions", "customer_id = $2", tester.UUID()))
+	})
+
+	t.Run("OR-J57-S10/each-run-of-renewals-legacy-reported-declined-is-at-risk-from-its-first-decline-to-its-approval-its-end-or-its-last-attempt", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Weekly members since long before: r's renewal declined, approved
+		// five days later; ch's declined four days before its dated end; u's
+		// declined twice, nothing after, its period since moved on; x's
+		// declined, its end undated.
+		paid, start := c.now.Add(time.Hour), c.now.Add(-120*claimDay)
+		r, ch, u, x := c.schedule(t, start, paid), c.schedule(t, start, paid), c.schedule(t, start, paid), c.schedule(t, start, paid)
+		rDecl := c.now.Add(-40 * claimDay)
+		chDecl, chEnd := c.now.Add(-30*claimDay), c.now.Add(-26*claimDay)
+		uDecl := c.now.Add(-20 * claimDay)
+		xDecl := c.now.Add(-16 * claimDay)
+		for _, book := range []billing.DeclaredBilling{
+			c.reportedBook(r, paid, nil, []billing.DeclaredReportedAttempt{renewal(r, "r1", "", false, rDecl), renewal(r, "r2", "", true, rDecl.Add(5*claimDay))}),
+			c.reportedBook(ch, chEnd, &chEnd, []billing.DeclaredReportedAttempt{renewal(ch, "ch1", "", false, chDecl)}),
+			c.reportedBook(u, paid, nil, []billing.DeclaredReportedAttempt{renewal(u, "u1", "", false, uDecl), renewal(u, "u2", "", false, uDecl.Add(2*claimDay))}),
+			c.reportedBook(x, xDecl, &time.Time{}, []billing.DeclaredReportedAttempt{renewal(x, "x1", "", false, xDecl)}),
+		} {
+			res := c.importBook(t, book)
+			require.Empty(t, res.Blocked, "%v", res.Reasons)
+			require.Positive(t, res.ReportedAttempts.Placed)
+		}
+		live := whole(t, c.metricCells(t, &billing.MetricsRange{From: c.now.Add(-claimDay).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}, "mrr")["mrr"])
+		require.Positive(t, live)
+		each := live / 2 // r and u
+		atRisk := func(at time.Time) int64 {
+			return atRiskMRR(t, c.a.alpha, &billing.MetricsRange{From: at.Add(-claimDay).Format(time.RFC3339), To: at.Format(time.RFC3339)}, "risk_reason")["USD renewal_declined"]
+		}
+		require.Equal(t, each, atRisk(rDecl.Add(2*claimDay)), "r's decline put its MRR at risk")
+		require.Zero(t, atRisk(rDecl.Add(6*claimDay)), "until its approval five days later")
+		require.Equal(t, each, atRisk(chDecl.Add(2*claimDay)), "ch's decline put its MRR at risk")
+		require.Zero(t, atRisk(chEnd.Add(claimDay)), "until its end")
+		require.Equal(t, each, atRisk(uDecl.Add(claimDay)), "u's declines put its MRR at risk")
+		require.Zero(t, atRisk(uDecl.Add(3*claimDay)), "as far as its last attempt, and no further")
+		require.Zero(t, atRisk(xDecl.Add(claimDay)), "x's undated end added no MRR to put at risk")
+		require.Zero(t, atRisk(c.a.clock.Now()), "nothing is at risk now")
+
+		window := &billing.MetricsRange{From: c.now.Add(-60 * claimDay).Format(time.RFC3339), To: c.now.Format(time.RFC3339)}
+		require.InDelta(t, 0.5, recoveryRate(t, c.a.alpha, window)["USD"], 1e-9, "r recovered and ch churned; u's unknown counts in neither")
+		moved := c.metricCells(t, &billing.MetricsRange{From: rDecl.Add(-claimDay).Format(time.RFC3339), To: rDecl.Add(claimDay).Format(time.RFC3339)}, "net_new_mrr_at_risk")
+		require.Equal(t, each, whole(t, moved["net_new_mrr_at_risk"]), "the risk entered at r's decline")
+		cases := func(m claimed, where string, args ...any) int {
+			return c.count(t, "mrr_risk_cases", "subscription_id = $2 AND entry_reason = 'renewal_declined' AND "+where,
+				append([]any{onlySubscription(t, c.a.alpha, m.customer).ID.UUID()}, args...)...)
+		}
+		require.Equal(t, 1, cases(r, "outcome = 'recovered' AND opened_at = $3 AND closed_at = $4", rDecl, rDecl.Add(5*claimDay)))
+		require.Equal(t, 1, cases(ch, "outcome = 'churned' AND NOT voluntary AND opened_at = $3 AND closed_at = $4", chDecl, chEnd))
+		require.Equal(t, 1, cases(u, "outcome = 'unknown' AND opened_at = $3 AND closed_at = $4", uDecl, uDecl.Add(2*claimDay)), "closed where its evidence ends, never at a made-up date")
+		require.Zero(t, cases(x, "COALESCE(closed_at, 'infinity') > $3", xDecl), "x's is never at risk past its last attempt")
+		// Display only: nothing acted on it.
+		require.Zero(t, c.count(t, "provider_intents", "true"))
 	})
 }
 

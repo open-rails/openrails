@@ -3510,6 +3510,9 @@
     "OR-J57-S09": [
       "TestReportedAttempts/OR-J57-S09/a-book-keeps-every-attempt-of-a-customer-it-names-nowhere-else"
     ],
+    "OR-J57-S10": [
+      "TestReportedAttempts/OR-J57-S10/each-run-of-renewals-legacy-reported-declined-is-at-risk-from-its-first-decline-to-its-approval-its-end-or-its-last-attempt"
+    ],
     "OR-J60-S09": [
       "TestPSPImportReads/OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods"
     ],

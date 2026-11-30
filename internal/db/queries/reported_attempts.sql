@@ -81,44 +81,17 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(id)::uuid 
   AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id)
   AND NOT EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id);
 
--- name: RecordRenewalDeclines :exec
--- The named subscriptions' renewal declines: a live one whose latest reported
--- attempt at its current renewal was declined, with no provider attempt
--- there, is marked from that decline; one marked that no longer is, settled.
-WITH last AS (
-    SELECT DISTINCT ON (r.subscription_id) r.subscription_id, r.outcome, r.reported_at, r.cycle_id
-      FROM billing.reported_attempts r
-      JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND r.kind = 'renewal'
-       AND r.reported_at >= s.current_period_ends_at - interval '1 day'
-     ORDER BY r.subscription_id, r.reported_at DESC, r.id DESC
-), want AS (
-    SELECT s.id, s.current_period_ends_at, l.reported_at
-      FROM billing.subscriptions s
-      JOIN last l ON l.subscription_id = s.id
-     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status IN ('active', 'unverified') AND s.deleted_at IS NULL AND l.outcome = 'declined'
-       AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.cycle_id = l.cycle_id)
-), settled AS (
-    UPDATE billing.renewal_declines d SET settled_at = greatest(sqlc.arg(now)::timestamptz, d.declined_at)
-     WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND d.subscription_id = ANY(sqlc.arg(subscription_ids)::uuid[]) AND d.settled_at IS NULL
-       AND d.subscription_id NOT IN (SELECT w.id FROM want w)
-    RETURNING d.subscription_id
-)
-INSERT INTO billing.renewal_declines (merchant_id, subscription_id, period_ends_at, declined_at)
-SELECT sqlc.arg(merchant_id)::uuid, w.id, w.current_period_ends_at, w.reported_at FROM want w
-ON CONFLICT (merchant_id, subscription_id) DO UPDATE
-   SET period_ends_at = EXCLUDED.period_ends_at, declined_at = EXCLUDED.declined_at, settled_at = NULL
- WHERE (renewal_declines.period_ends_at, renewal_declines.declined_at, renewal_declines.settled_at)
-       IS DISTINCT FROM (EXCLUDED.period_ends_at, EXCLUDED.declined_at, NULL::timestamptz);
+-- name: WriteReportedRisk :exec
+-- The subscriptions' at-risk cases from the renewals their host reported,
+-- derived again.
+SELECT billing.write_reported_risk(sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_ids)::uuid[]);
 
--- name: SettleRenewalDecline :exec
--- A provider's attempt at a subscription's current renewal settles what a
--- host reported of it.
-UPDATE billing.renewal_declines d SET settled_at = greatest(sqlc.arg(at)::timestamptz, d.declined_at)
+-- name: WriteReportedRiskAtCycle :exec
+-- A provider's attempt at a cycle derives its subscription's reported cases
+-- again.
+SELECT billing.write_reported_risk(c.merchant_id, ARRAY[c.subscription_id])
   FROM billing.rebill_cycles c
- WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(cycle_id)::uuid
-   AND d.merchant_id = c.merchant_id AND d.subscription_id = c.subscription_id AND d.settled_at IS NULL
-   AND c.due_at >= d.period_ends_at - interval '1 day';
+ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(cycle_id)::uuid;
 
 -- name: CountMRRRiskNow :one
 -- How many subscriptions are at risk at at, and how many of them for a

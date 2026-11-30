@@ -19,6 +19,7 @@ sql:
       - "internal/migrate/postgres/0015_import_invents_nothing.up.sql"
       - "internal/migrate/postgres/0016_churn_tile_charts.up.sql"
       - "internal/migrate/postgres/0017_returning_is_reactivation.up.sql"
+      - "internal/migrate/postgres/0018_reported_risk_history.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

@@ -191,9 +191,8 @@ const (
 	MRRRiskNeedsPaymentMethod MRRRiskReason = "needs_payment_method"
 	// MRRRiskUnverified is a subscription whose provider state is unknown.
 	MRRRiskUnverified MRRRiskReason = "unverified"
-	// MRRRiskRenewalDeclined is a renewal a host's legacy records report
-	// declined, nothing approving it since, until a provider read settles it
-	// (evidence host_reported). Display only.
+	// MRRRiskRenewalDeclined is a run of renewal attempts a host reported
+	// failed, no approval since (evidence host_reported). Display only.
 	MRRRiskRenewalDeclined MRRRiskReason = "renewal_declined"
 	// MRRRiskCardExpiring is a card OpenRails charges that expires before the
 	// renewal it pays for.

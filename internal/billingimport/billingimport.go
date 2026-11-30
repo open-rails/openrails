@@ -586,7 +586,8 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 				return fmt.Errorf("ensure reported attempts' customers: %w", err)
 			}
 		}
-		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms, now); err != nil {
+		var touched []uuid.UUID
+		if res.ReportedAttempts, touched, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms); err != nil {
 			return err
 		}
 		// What the book landed adds MRR from its start, at its own dates:
@@ -597,6 +598,14 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 			if err := q.RecordMRRHistory(ctx, gen.RecordMRRHistoryParams{MerchantID: merchantID.UUID(), SubscriptionIds: created,
 				EndedSubscriptionIds: ended, EndedAts: ends, AsOf: asOf}); err != nil {
 				return fmt.Errorf("record imported MRR history: %w", err)
+			}
+		}
+		// The at-risk history of what it reported on, or whose MRR history it
+		// wrote, once that history says where each one's MRR ends.
+		if risk := slices.Concat(touched, created); len(risk) > 0 {
+			slices.SortFunc(risk, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+			if err := q.WriteReportedRisk(ctx, gen.WriteReportedRiskParams{MerchantID: merchantID.UUID(), SubscriptionIds: slices.Compact(risk)}); err != nil {
+				return fmt.Errorf("reported at-risk history: %w", err)
 			}
 		}
 		sort.Strings(res.Imported)

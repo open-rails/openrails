@@ -62,11 +62,13 @@ const reportedWindow = 15 * 24 * time.Hour
 // Nothing reaches the ledger and nothing is decided from them: an unknown
 // end's reason stays unknown however its reported declines run, until a
 // provider's read or a source records one. An id the provider already
-// answered is compared, never reported.
-func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms, now time.Time) (ReportedResult, error) {
+// answered is compared, never reported. It returns the subscriptions it
+// placed charges on, whose at-risk history WriteReportedRisk derives once
+// their MRR history is written.
+func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms) (ReportedResult, []uuid.UUID, error) {
 	var res ReportedResult
 	if len(charges) == 0 {
-		return res, nil
+		return res, nil, nil
 	}
 	// A charge the book reports twice (a declared charge and a reported
 	// attempt) counts once.
@@ -85,11 +87,11 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	})
 	q := d.Gen(ctx)
 	if err := attachReported(ctx, q, merchant, charges); err != nil {
-		return res, err
+		return res, nil, err
 	}
 	answered, err := providerAnswers(ctx, q, merchant, charges)
 	if err != nil {
-		return res, err
+		return res, nil, err
 	}
 	in := gen.InsertReportedAttemptsParams{MerchantID: merchant}
 	bySub := map[uuid.UUID][]ReportedCharge{}
@@ -98,7 +100,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 			r := attempts.Reported{Approved: c.Approved, At: c.At, SubscriptionID: c.SubscriptionID}
 			if why := attempts.Contradiction(r, a); why != "" {
 				if err := attempts.RecordContradiction(ctx, q, merchant, c.PSPID, c.TransactionID, r, a, why); err != nil {
-					return res, err
+					return res, nil, err
 				}
 				res.Contradicted++
 			} else {
@@ -122,7 +124,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	}
 	subs, err := subscriptions.NewSubscriptionRepo(d).ListByIDs(ctx, ids)
 	if err != nil {
-		return res, fmt.Errorf("reported charges: load subscriptions: %w", err)
+		return res, nil, fmt.Errorf("reported charges: load subscriptions: %w", err)
 	}
 	var cycles gen.UpsertReportedCyclesParams
 	type pending struct {
@@ -217,7 +219,7 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 	if len(placed) > 0 {
 		rows, err := q.UpsertReportedCycles(ctx, cycles)
 		if err != nil {
-			return res, fmt.Errorf("reported charges: record cycles: %w", err)
+			return res, nil, fmt.Errorf("reported charges: record cycles: %w", err)
 		}
 		for _, r := range rows {
 			cycleIDs[r.SubscriptionID.String()+"\x1f"+r.DueAt.UTC().Format(time.RFC3339Nano)] = r.ID
@@ -227,22 +229,17 @@ func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, cha
 		appendReported(&in, p.charge, string(p.sub.Rail), "renewal", p.sub.ID, cycleIDs[p.sub.ID.String()+"\x1f"+p.due.UTC().Format(time.RFC3339Nano)])
 	}
 	if len(in.SourceIds) == 0 {
-		return res, nil
+		return res, nil, nil
 	}
 	if _, err := q.InsertReportedAttempts(ctx, in); err != nil {
-		return res, fmt.Errorf("reported charges: record attempts: %w", err)
+		return res, nil, fmt.Errorf("reported charges: record attempts: %w", err)
 	}
 	res.Placed = len(placed)
-	// A live subscription whose current renewal they report declined is at
-	// risk; one an approval now follows is no longer.
 	touched := make([]uuid.UUID, 0, len(subs))
 	for _, sub := range subs {
 		touched = append(touched, sub.ID)
 	}
-	if err := q.RecordRenewalDeclines(ctx, gen.RecordRenewalDeclinesParams{MerchantID: merchant, SubscriptionIds: touched, Now: now}); err != nil {
-		return res, fmt.Errorf("reported charges: renewal declines: %w", err)
-	}
-	return res, nil
+	return res, touched, nil
 }
 
 // evidenceRuns groups the reported attempts of a subscription with no terms

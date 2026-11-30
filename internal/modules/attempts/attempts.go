@@ -272,13 +272,14 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
 		return err
 	}
-	if row.CycleID != nil {
-		// The provider's answer at a renewal settles a decline a host reported.
-		if err := q.SettleRenewalDecline(ctx, gen.SettleRenewalDeclineParams{At: row.AttemptedAt, MerchantID: row.MerchantID, CycleID: *row.CycleID}); err != nil {
-			return err
-		}
+	if err := settleReported(ctx, q, row); err != nil {
+		return err
 	}
-	return settleReported(ctx, q, row)
+	if row.CycleID == nil {
+		return nil
+	}
+	// The provider's answer at a renewal joins what a host reported of it.
+	return q.WriteReportedRiskAtCycle(ctx, gen.WriteReportedRiskAtCycleParams{MerchantID: row.MerchantID, CycleID: *row.CycleID})
 }
 
 // card is an answer's card and issuer columns, as stored.

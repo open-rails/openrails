@@ -272,69 +272,6 @@ func (q *Queries) ListProviderAttemptsByTransaction(ctx context.Context, arg Lis
 	return items, nil
 }
 
-const recordRenewalDeclines = `-- name: RecordRenewalDeclines :exec
-WITH last AS (
-    SELECT DISTINCT ON (r.subscription_id) r.subscription_id, r.outcome, r.reported_at, r.cycle_id
-      FROM billing.reported_attempts r
-      JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-     WHERE r.merchant_id = $1::uuid AND r.subscription_id = ANY($2::uuid[]) AND r.kind = 'renewal'
-       AND r.reported_at >= s.current_period_ends_at - interval '1 day'
-     ORDER BY r.subscription_id, r.reported_at DESC, r.id DESC
-), want AS (
-    SELECT s.id, s.current_period_ends_at, l.reported_at
-      FROM billing.subscriptions s
-      JOIN last l ON l.subscription_id = s.id
-     WHERE s.merchant_id = $1::uuid AND s.status IN ('active', 'unverified') AND s.deleted_at IS NULL AND l.outcome = 'declined'
-       AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.cycle_id = l.cycle_id)
-), settled AS (
-    UPDATE billing.renewal_declines d SET settled_at = greatest($3::timestamptz, d.declined_at)
-     WHERE d.merchant_id = $1::uuid AND d.subscription_id = ANY($2::uuid[]) AND d.settled_at IS NULL
-       AND d.subscription_id NOT IN (SELECT w.id FROM want w)
-    RETURNING d.subscription_id
-)
-INSERT INTO billing.renewal_declines (merchant_id, subscription_id, period_ends_at, declined_at)
-SELECT $1::uuid, w.id, w.current_period_ends_at, w.reported_at FROM want w
-ON CONFLICT (merchant_id, subscription_id) DO UPDATE
-   SET period_ends_at = EXCLUDED.period_ends_at, declined_at = EXCLUDED.declined_at, settled_at = NULL
- WHERE (renewal_declines.period_ends_at, renewal_declines.declined_at, renewal_declines.settled_at)
-       IS DISTINCT FROM (EXCLUDED.period_ends_at, EXCLUDED.declined_at, NULL::timestamptz)
-`
-
-type RecordRenewalDeclinesParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-	Now             time.Time
-}
-
-// The named subscriptions' renewal declines: a live one whose latest reported
-// attempt at its current renewal was declined, with no provider attempt
-// there, is marked from that decline; one marked that no longer is, settled.
-func (q *Queries) RecordRenewalDeclines(ctx context.Context, arg RecordRenewalDeclinesParams) error {
-	_, err := q.db.Exec(ctx, recordRenewalDeclines, arg.MerchantID, arg.SubscriptionIds, arg.Now)
-	return err
-}
-
-const settleRenewalDecline = `-- name: SettleRenewalDecline :exec
-UPDATE billing.renewal_declines d SET settled_at = greatest($1::timestamptz, d.declined_at)
-  FROM billing.rebill_cycles c
- WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
-   AND d.merchant_id = c.merchant_id AND d.subscription_id = c.subscription_id AND d.settled_at IS NULL
-   AND c.due_at >= d.period_ends_at - interval '1 day'
-`
-
-type SettleRenewalDeclineParams struct {
-	At         time.Time
-	MerchantID uuid.UUID
-	CycleID    uuid.UUID
-}
-
-// A provider's attempt at a subscription's current renewal settles what a
-// host reported of it.
-func (q *Queries) SettleRenewalDecline(ctx context.Context, arg SettleRenewalDeclineParams) error {
-	_, err := q.db.Exec(ctx, settleRenewalDecline, arg.At, arg.MerchantID, arg.CycleID)
-	return err
-}
-
 const supersedeReportedOnCycles = `-- name: SupersedeReportedOnCycles :execrows
 DELETE FROM billing.reported_attempts r
 USING billing.rebill_cycles c
@@ -453,4 +390,38 @@ func (q *Queries) UpsertReportedCycles(ctx context.Context, arg UpsertReportedCy
 		return nil, err
 	}
 	return items, nil
+}
+
+const writeReportedRisk = `-- name: WriteReportedRisk :exec
+SELECT billing.write_reported_risk($1::uuid, $2::uuid[])
+`
+
+type WriteReportedRiskParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+// The subscriptions' at-risk cases from the renewals their host reported,
+// derived again.
+func (q *Queries) WriteReportedRisk(ctx context.Context, arg WriteReportedRiskParams) error {
+	_, err := q.db.Exec(ctx, writeReportedRisk, arg.MerchantID, arg.SubscriptionIds)
+	return err
+}
+
+const writeReportedRiskAtCycle = `-- name: WriteReportedRiskAtCycle :exec
+SELECT billing.write_reported_risk(c.merchant_id, ARRAY[c.subscription_id])
+  FROM billing.rebill_cycles c
+ WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+`
+
+type WriteReportedRiskAtCycleParams struct {
+	MerchantID uuid.UUID
+	CycleID    uuid.UUID
+}
+
+// A provider's attempt at a cycle derives its subscription's reported cases
+// again.
+func (q *Queries) WriteReportedRiskAtCycle(ctx context.Context, arg WriteReportedRiskAtCycleParams) error {
+	_, err := q.db.Exec(ctx, writeReportedRiskAtCycle, arg.MerchantID, arg.CycleID)
+	return err
 }
