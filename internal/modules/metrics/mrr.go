@@ -273,7 +273,8 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	}
 	b := &binder{}
 	m := b.arg(merchantID)
-	currency := " AND m.occurred_at <= " + b.arg(plan.AsOf)
+	asOf := b.arg(plan.AsOf)
+	currency := " AND m.occurred_at <= " + asOf
 	if f := plan.Filters["currency"]; f != nil {
 		currency += " AND m.currency = ANY(" + b.arg(f) + ")"
 	}
@@ -286,24 +287,35 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	for _, l := range leaves {
 		sel = append(sel, l.Expr+" AS m_"+l.Name)
 	}
-	// A forecast's churn knows when its cancel was decided: the latest open
-	// decision of a subscription it ended.
+	// A forecast's cancel decision is read once for the window's churn lines:
+	// the latest open decision of a subscription it ended.
 	decided := "NULL::timestamptz"
+	decisions, join := "", ""
+	first, last := b.arg(uniq[0]), b.arg(hi)
 	if prior {
-		decided = `(SELECT max(sc.decided_at) FROM billing.mrr_movement_lines l
-    JOIN billing.subscription_cancellations sc ON sc.merchant_id = l.merchant_id AND sc.subscription_id = l.subscription_id AND sc.reversed_at IS NULL
-    WHERE l.merchant_id = ` + m + ` AND l.movement_id = mv.id AND l.delta < 0)`
+		decisions = `, oc AS MATERIALIZED (
+  SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
+  FROM billing.subscription_cancellations sc
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + last + ` AND sc.decided_at <= ` + asOf + `
+), dc AS (
+  SELECT l.movement_id, max(oc.decided_at) AS decided_at
+  FROM billing.mrr_movement_lines l JOIN oc ON oc.subscription_id = l.subscription_id AND oc.reversed_at IS NULL
+  WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + first + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + `
+  GROUP BY l.movement_id
+)`
+		decided = "dc.decided_at"
+		join = " LEFT JOIN dc ON dc.movement_id = mv.id"
 	}
 	sql := `WITH mv AS (
   SELECT m.id, m.currency, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at,
          max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id, m.currency ORDER BY m.occurred_at, m.id
            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS began
   FROM billing.mrr_movements m
-  WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + b.arg(uniq[0]) + ` AND m.occurred_at < ` + b.arg(hi) + currency + `
-), ev AS (
+  WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + first + ` AND m.occurred_at < ` + last + currency + `
+)` + decisions + `, ev AS (
   SELECT mv.currency, mv.kind, mv.logo_delta, mv.voluntary, mv.cause, mv.occurred_at, mv.began,
          CASE WHEN mv.kind = 'churn' THEN ` + decided + ` END AS decided_at
-  FROM mv WHERE mv.kind IN ('churn', 'correction')
+  FROM mv` + join + ` WHERE mv.kind IN ('churn', 'correction')
 ), g AS (
   SELECT m.currency, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
   FROM billing.mrr_movements m
