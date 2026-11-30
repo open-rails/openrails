@@ -5403,6 +5403,11 @@
       "name": "A card expiring before a renewal its source only claims (an unverified provider-run subscription's paid-through) puts nothing at risk: no card_expiring, member unconfirmed, not at_risk"
     },
     {
+      "id": "OR-J59-S12",
+      "journey": "J59",
+      "name": "A customer's MRR from none is a reactivation when it paid for an earlier subscription, whatever that subscription's end: the approved checkout its source logged at its start or an approved renewal reported on it, on the import path and on a live subscription; a first-ever customer, or one whose earlier subscription never paid (a declined checkout only), is new; the earlier subscription's unknown end stays unknown and moves no MRR, no churn made up for it"
+    },
+    {
       "id": "OR-J60-S01",
       "journey": "J60",
       "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"

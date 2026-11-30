@@ -3477,6 +3477,9 @@
     "OR-J59-S11": [
       "TestImportInventsNothing/OR-J59-S11/a-card-expiring-before-a-claimed-renewal-puts-nothing-at-risk"
     ],
+    "OR-J59-S12": [
+      "TestImportInventsNothing/OR-J59-S12/a-return-after-a-paid-subscription-of-unknown-end-is-a-reactivation-and-that-end-stays-unknown"
+    ],
     "OR-J60-S01": [
       "TestProviderReads/OR-J60-S01/a-claim-whose-read-holds-only-declines-is-paid-by-the-charge-read-back"
     ],
