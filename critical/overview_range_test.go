@@ -23,7 +23,6 @@ import (
 // outcome is known.
 func TestOverviewRange(t *testing.T) {
 	t.Run("OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day", rangeTiles)
-	t.Run("OR-J53-S25/a-levels-comparison-across-an-import-counts-only-real-movements", levelAcrossImport)
 	t.Run("OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before", forecastFromChurn)
 	t.Run("OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none", voluntaryCancelsByDay)
 	t.Run("OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day", failedPaymentEndsByDay)
@@ -295,58 +294,6 @@ func rangeTiles(t *testing.T) {
 	require.Equal(t, map[string]map[string]int64{dayOf(alice): {"new": 1}, dayOf(back): {"reactivation": 1}, dayOf(bob): {"new": 1}}, byDay)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.EqualValues(t, 2, whole(t, only(t, answers["kpi-new-customers"])["subscriber_movements"]))
-}
-
-// Two members whose starts a legacy book did not record open on the
-// import's day, a third began three days ago. Over the week, MRR and Members
-// compare with the level less the one real start, so they rose by a half,
-// not from nothing; the overview's tiles read the same.
-func levelAcrossImport(t *testing.T) {
-	c := newClaimWorld(t)
-	began := c.now.Add(-3 * claimDay)
-	m := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(2*claimDay))
-	n := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(4*claimDay))
-	o := c.schedule(t, began, began.Add(7*claimDay))
-	book := c.startlessBook(t, m, "opens-1", c.now.Add(2*claimDay), nil)
-	for _, other := range []map[string]any{c.startlessBook(t, n, "opens-2", c.now.Add(4*claimDay), nil), c.startlessBook(t, o, "began", began.Add(7*claimDay), nil)} {
-		book["customers"] = append(book["customers"].([]any), other["customers"].([]any)...)
-		book["payment_methods"] = append(book["payment_methods"].([]any), other["payment_methods"].([]any)...)
-		book["subscriptions"] = append(book["subscriptions"].([]any), other["subscriptions"].([]any)...)
-	}
-	subs := book["subscriptions"].([]any)
-	subs[len(subs)-1].(map[string]any)["started_at"] = began
-	res := c.importJSONBook(t, book)
-	require.Empty(t, res.Blocked, "%v", res.Reasons)
-	level, _ := subscriptionMRRRow(t, c.a, onlySubscription(t, c.a.alpha, o.customer).ID)
-	require.Positive(t, level)
-
-	week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-	now, before := compared(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: week, Filters: usdOnly, Compare: "previous_period"})
-	require.EqualValues(t, 3*level, whole(t, now["mrr"]))
-	require.EqualValues(t, 2*level, whole(t, before["mrr"]), "the level less its one real start: the openings are no growth")
-	now, before = compared(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week, Compare: "previous_period"})
-	require.EqualValues(t, 3, whole(t, now["members"]))
-	require.EqualValues(t, 2, whole(t, before["members"]), "one join: access opening at the import's evidence is none")
-	now, before = compared(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week, Compare: "previous_period",
-		Filters: map[string][]string{"member_state": {"unknown"}}})
-	require.Equal(t, whole(t, now["members"])-1, whole(t, before["members"]), "by state the one start entered, the openings entered none")
-	// By product, its change takes the product's: the level less its real start.
-	result, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"product_id"}, Range: week, Filters: usdOnly, Compare: "previous_period"})
-	require.NoError(t, err)
-	require.Len(t, result.CompareRows, 1)
-	require.EqualValues(t, 2*level, whole(t, result.CompareRows[0][len(result.Columns)-1]), "by product too: the openings are no growth")
-
-	board, err := c.a.alpha.GetDashboard(t.Context())
-	require.NoError(t, err)
-	for id, measure := range map[string]string{"kpi-mrr": "mrr", "kpi-members": "members"} {
-		q := widget(t, board.Widgets, id).Query
-		q.Range = week
-		if measure == "mrr" {
-			q.Filters = usdOnly
-		}
-		now, before := compared(t, c.a.alpha, q)
-		require.Equal(t, 1.5, float64(whole(t, now[measure]))/float64(whole(t, before[measure])), "%s rose by a half", id)
-	}
 }
 
 // Six legacy CCBill members since 200 days ago, no renewal outcome known:

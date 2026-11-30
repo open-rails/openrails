@@ -53,9 +53,9 @@ const MEASURE_INFO: Record<string, string> = {
   unconfirmed_mrr:
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
   mrr_movements:
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   net_expansion_mrr:
-    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out, so is a subscription whose start no source recorded. Negative when downgrades outweigh upgrades.",
+    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out. Negative when downgrades outweigh upgrades.",
   net_expansion_rate:
     "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
   entry_arpa:
@@ -65,7 +65,7 @@ const MEASURE_INFO: Record<string, string> = {
   first_upgrade_days:
     "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window. Customers whose start no source recorded are left out.",
   plan_move_rate:
-    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move, a cancel and a subscription whose start no source recorded are left out.",
+    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move and a cancel are left out.",
   plan_moves:
     "Subscriptions that moved to another plan in the window, of those on a plan as it began.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
@@ -88,7 +88,7 @@ const MEASURE_INFO: Record<string, string> = {
 }
 
 const MOVEMENT_INFO: Record<string, string> = {
-  new: "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
+  new: "Customers whose first subscription began in the window.",
   reactivation:
     "Customers who came back: a subscription began after a time with none.",
 }

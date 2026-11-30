@@ -17,7 +17,7 @@ import (
 // contraction: the movements of the customers with MRR at its start (a
 // movement is the base's unless its customer gained MRR from none earlier in
 // the period, as compileMRRBase reads it) of kind expansion or contraction.
-// New customers, reactivations, churn and openings are none of it. Scoped to
+// New customers, reactivations and churn are none of it. Scoped to
 // products it reads nrr's units (lineMovements): filtered, a customer's MRR on
 // them; by product, a customer's holding of each, so a move between products
 // is churn on one and new on the other.
@@ -86,7 +86,7 @@ func compileExpansion(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 // end (by the as-of instant) with its plan (its price's product and price
 // keys, product:price: a price's revisions are one plan), the plan its
 // subscription held before it, its next line's instant, its subscription's
-// first instant and whether no source recorded that start, the edge it
+// first instant, the edge it
 // follows (k, width_bucket of edges e) and its step: leave (MRR to none),
 // enter (from none) or change (to another plan in place). At one instant a
 // subscription's line adding MRR is its last. scope keeps some products'
@@ -103,7 +103,6 @@ func planLines(m, e, to, asOf, scope, key string) string {
   SELECT ln.*, pl.plan, width_bucket(ln.occurred_at, ` + e + `::timestamptz[]) AS k,
          lag(pl.plan) OVER w AS prev_plan, lead(ln.occurred_at) OVER w AS until,
          min(ln.occurred_at) OVER (PARTITION BY ln.subscription_id) AS born,
-         bool_or(ln.cause = 'opening') OVER (PARTITION BY ln.subscription_id) AS unknown_start,
          CASE WHEN ln.mrr_after = 0 THEN 'leave' WHEN ln.mrr_before = 0 THEN 'enter'
               WHEN pl.plan IS DISTINCT FROM lag(pl.plan) OVER w THEN 'change' END AS step
   FROM ln JOIN pl ON pl.id = ln.price_id
@@ -117,8 +116,7 @@ func planLines(m, e, to, asOf, scope, key string) string {
 // engine upgrade replacing it), an upgrade when MRR rose and a downgrade
 // when it fell. Only the subscriptions holding a plan as the period began
 // count (plan_holders), each's first step in it: a new subscription's move,
-// a cancel, a move at an equal MRR (no movement) and a subscription whose
-// start no source recorded are none.
+// a cancel and a move at an equal MRR (no movement) are none.
 func compilePlanMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	edges := []time.Time{plan.From}
@@ -157,7 +155,7 @@ func compilePlanMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	sql := planLines(m, e, to, asOf, "", "") + `, st AS (
   SELECT sl.*, count(sl.step) OVER (PARTITION BY sl.subscription_id, sl.k ORDER BY sl.occurred_at, sl.mrr_after > 0, sl.id
            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier
-  FROM sl WHERE sl.k >= 1 AND NOT sl.unknown_start
+  FROM sl WHERE sl.k >= 1
 ), mv AS (
   SELECT st.movement_id, max(st.k) AS k, max(st.occurred_at) AS at,
          count(*) FILTER (WHERE st.step = 'leave') AS leaves, count(*) FILTER (WHERE st.step = 'enter') AS enters,
@@ -177,7 +175,7 @@ func compilePlanMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 ), hv AS (
   SELECT sl.plan, v.k, sum(v.d) AS d
   FROM sl CROSS JOIN LATERAL (VALUES (sl.k, 1), (width_bucket(sl.until, ` + e + `::timestamptz[]), -1)) v(k, d)
-  WHERE NOT sl.unknown_start AND sl.mrr_after > 0 AND (v.d = 1 OR sl.until IS NOT NULL)
+  WHERE sl.mrr_after > 0 AND (v.d = 1 OR sl.until IS NOT NULL)
   GROUP BY 1, 2
 ), h AS (
   SELECT ee.k, hv.plan AS from_plan, sum(hv.d) AS holders
@@ -213,7 +211,7 @@ func compilePlanMoves(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 }
 
 // compileEntries is the customers new in each period (their first MRR, a
-// new movement: an opening or a reactivation is none) and the MRR they began
+// new movement: a reactivation is none) and the MRR they began
 // with; by plan the lines they entered with, a customer entering on two
 // plans on each. Scoped to products it reads nrr's units (lineMovements): a
 // customer new to a product while holding another is new on it.
@@ -295,11 +293,9 @@ func compileEntries(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 // customers whose first upgrade (a plan move at a higher MRR, as plan_moves
 // reads one, any subscription of theirs, new ones too) falls in the period,
 // the days from their first line in its currency (when they first had MRR)
-// to it. A customer with an opening line has no known start and counts in
-// none, nor does a subscription whose start no source recorded. A period
-// with none is unknown. Customers come from their subscriptions. Filtered to
-// products, their lines alone (a move out of them is no upgrade in them); by
-// product, each customer's holding of each.
+// to it. A period with none is unknown. Customers come from their
+// subscriptions. Filtered to products, their lines alone (a move out of them
+// is no upgrade in them); by product, each customer's holding of each.
 func compileFirstUpgrade(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	edges := []time.Time{plan.From}
@@ -334,14 +330,14 @@ func compileFirstUpgrade(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 ), cl AS (
   SELECT sl.*, sc.customer_id FROM sl JOIN sc ON sc.id = sl.subscription_id
 ), cs AS (
-  SELECT cl.customer_id, cl.currency` + unit + `, min(cl.occurred_at) AS began, bool_or(cl.cause = 'opening') AS unknown
+  SELECT cl.customer_id, cl.currency` + unit + `, min(cl.occurred_at) AS began
   FROM cl GROUP BY cl.customer_id, cl.currency` + unit + `
 ), up AS (
   SELECT cl.customer_id, cl.currency` + unit + `, cl.occurred_at AS at FROM cl
-  WHERE cl.step = 'change' AND cl.mrr_after > cl.mrr_before AND NOT cl.unknown_start
+  WHERE cl.step = 'change' AND cl.mrr_after > cl.mrr_before
   UNION ALL
   SELECT (array_agg(cl.customer_id) FILTER (WHERE cl.step = 'leave'))[1], (array_agg(cl.currency) FILTER (WHERE cl.step = 'leave'))[1]` + unit + `, max(cl.occurred_at)
-  FROM cl WHERE cl.movement_id IS NOT NULL AND cl.step IN ('leave', 'enter') AND NOT cl.unknown_start
+  FROM cl WHERE cl.movement_id IS NOT NULL AND cl.step IN ('leave', 'enter')
   GROUP BY cl.movement_id` + unit + `
   HAVING count(*) FILTER (WHERE cl.step = 'leave') = 1 AND count(*) FILTER (WHERE cl.step = 'enter') = 1
      AND (array_agg(cl.plan) FILTER (WHERE cl.step = 'leave'))[1] <> (array_agg(cl.plan) FILTER (WHERE cl.step = 'enter'))[1]
@@ -351,7 +347,7 @@ func compileFirstUpgrade(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 ), y AS (
   SELECT width_bucket(f.at, ` + e + `::timestamptz[]) AS k` + strings.ReplaceAll(unit, "product", "f.product") + `, (EXTRACT(EPOCH FROM f.at - cs.began) / 86400)::float8 AS days
   FROM f JOIN cs ON cs.customer_id = f.customer_id AND cs.currency = f.currency` + same + `
-  WHERE NOT cs.unknown AND f.at >= ` + from + `
+  WHERE f.at >= ` + from + `
 )
 SELECT ` + strings.Join(sel, ", ") + `
 FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)` + keys + `

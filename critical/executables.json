@@ -1986,14 +1986,8 @@
     "OR-J53-S22": [
       "TestOverviewObserved/OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day"
     ],
-    "OR-J53-S23": [
-      "TestOverviewObserved/OR-J53-S23/a-start-an-import-did-not-record-is-no-new-customer-and-no-first-month"
-    ],
     "OR-J53-S24": [
       "TestOverviewRange/OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day"
-    ],
-    "OR-J53-S25": [
-      "TestOverviewRange/OR-J53-S25/a-levels-comparison-across-an-import-counts-only-real-movements"
     ],
     "OR-J53-S26": [
       "TestOverviewRange/OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before"
@@ -2012,9 +2006,6 @@
     ],
     "OR-J53-S40": [
       "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
-    ],
-    "OR-J53-S41": [
-      "TestPlans/OR-J53-S41/an-opening-beside-a-customers-known-subscription-is-no-expansion"
     ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
@@ -3457,17 +3448,11 @@
     "OR-J58-S05": [
       "TestUnknownStarts/OR-J58-S05/an-undated-end-is-stored-unknown-and-nmis-later-charge-raises-its-bound-not-its-end"
     ],
-    "OR-J58-S06": [
-      "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
-    ],
     "OR-J58-S07": [
       "TestUnknownStarts/OR-J58-S07/a-start-filled-after-a-scheduled-end-passed-restates-once"
     ],
     "OR-J58-S08": [
       "TestUnknownStarts/OR-J58-S08/an-ended-multi-period-import-grants-no-window-it-cannot-show"
-    ],
-    "OR-J58-S09": [
-      "TestUnknownStarts/OR-J58-S09/access-that-begins-on-a-renewal-grace-is-an-opening-not-a-join"
     ],
     "OR-J59-S01": [
       "TestImportInventsNothing/OR-J59-S01/a-later-books-dated-end-churns-at-that-end-of-its-reason-decided-when-the-book-says"

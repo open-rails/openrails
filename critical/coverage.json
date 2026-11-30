@@ -3550,7 +3550,7 @@
     {
       "id": "OR-J53-S19",
       "journey": "J53",
-      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision and the second from the import until they end, and cancel decisions count only the dated one"
+      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision until it ends, the undated decision from no instant, and cancel decisions count only the dated one"
     },
     {
       "id": "OR-J53-S20",
@@ -3568,19 +3568,9 @@
       "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; the morning after they subscribed read two new, one leaving and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
     },
     {
-      "id": "OR-J53-S23",
-      "journey": "J53",
-      "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's state reads unknown"
-    },
-    {
       "id": "OR-J53-S24",
       "journey": "J53",
       "name": "Carol subscribes fifty days ago and churns twenty days ago, Alice subscribes then, Carol comes back ten days ago and Bob three: the overview's top-row tiles follow the page's range against the period before, titled without a window; over 30 days two new customers against Carol's first start before, one reactivated, voluntary churn and MRR and Members compared by their change; over 7 days Bob alone; and Members draws who joined and came back each day"
-    },
-    {
-      "id": "OR-J53-S25",
-      "journey": "J53",
-      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half, and MRR by product compares the same way"
     },
     {
       "id": "OR-J53-S26",
@@ -3606,11 +3596,6 @@
       "id": "OR-J53-S40",
       "journey": "J53",
       "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; the tier group reads as one product as nrr does (the whole, its entries and first upgrades too), each product apart has none; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; Erin is the one entry, on Basic at $10 of entry ARPA; Alice's, Erin's and Dave's first upgrades 10, 1 and 15 days after they first paid have a median of 10, and a window with none is unknown; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
-    },
-    {
-      "id": "OR-J53-S41",
-      "journey": "J53",
-      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole; the membership of unknown start is in no plan's base for the plan movement matrix and no entry: the customer entered once"
     },
     {
       "id": "OR-J53-S42",
@@ -5345,7 +5330,7 @@
     {
       "id": "OR-J58-S02",
       "journey": "J58",
-      "name": "An unknown start enters MRR as an opening movement at its earliest evidence, never as new: MRR counts it from there, new MRR and subscriber gains are zero for it in that month and on the import's day, and no cohort holds its customer"
+      "name": "An unknown start enters MRR as an opening movement at its earliest evidence, never as new: MRR counts it from there"
     },
     {
       "id": "OR-J58-S03",
@@ -5363,11 +5348,6 @@
       "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end; NMI's later charge raises that bound and dates no end, which waits for a later book"
     },
     {
-      "id": "OR-J58-S06",
-      "journey": "J58",
-      "name": "Over a week spanning an import, MRR's and members' change counts only the member who began in it: subscriptions whose starts the book did not record open at the import's evidence, and their MRR and access are no growth (net_new_mrr, net_new_members), though the levels hold them"
-    },
-    {
       "id": "OR-J58-S07",
       "journey": "J58",
       "name": "A member canceled at a period end the book's horizon had not reached lands with its start unknown: its MRR opens at the evidence, its grant has no start, its churn waits as a scheduled movement. Once the end has passed, a later book stating the start writes the history again: new at the real start, the churn once at the end, no level below none"
@@ -5376,11 +5356,6 @@
       "id": "OR-J58-S08",
       "journey": "J58",
       "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
-    },
-    {
-      "id": "OR-J58-S09",
-      "journey": "J58",
-      "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
     },
     {
       "id": "OR-J59-S01",

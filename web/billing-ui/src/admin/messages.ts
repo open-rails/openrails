@@ -1325,8 +1325,8 @@ export const billingAdminMessages = {
     "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.",
   "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.":
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
-  "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.":
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
+  "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   "Revenue earned in the window.": "Revenue earned in the window.",
   "Cash collected in the window, less refunds, chargebacks and fees.":
     "Cash collected in the window, less refunds, chargebacks and fees.",
@@ -1352,8 +1352,8 @@ export const billingAdminMessages = {
     "Customers lost to failed payments, of those subscribed as the window began.",
   "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.":
     "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
-  "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.":
-    "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
+  "Customers whose first subscription began in the window.":
+    "Customers whose first subscription began in the window.",
   "Customers who came back: a subscription began after a time with none.":
     "Customers who came back: a subscription began after a time with none.",
   "Needs renewal history": "Needs renewal history",

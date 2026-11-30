@@ -177,25 +177,6 @@ func TestUnknownStarts(t *testing.T) {
 		require.Zero(t, mrrThrough(t, c.a, "mrr", renewed.Add(-time.Hour)), "nothing is known before the evidence")
 		require.EqualValues(t, mLevel, mrrThrough(t, c.a, "mrr", renewed.Add(time.Hour)), "MRR counts it from its evidence")
 		require.EqualValues(t, mLevel+nLevel, mrrThrough(t, c.a, "mrr", c.now.Add(time.Hour)))
-
-		// The month and the import's day hold no new MRR and no gained subscriber.
-		window := &billing.MetricsRange{From: renewed.Add(-claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-		moved := split(t, metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"}, Range: window, Filters: usdOnly}),
-			"movement", "mrr_movements")
-		require.Equal(t, map[string]int64{"opening": mLevel + nLevel}, moved, "opening is its own movement, never new")
-		gained := split(t, metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, By: []string{"movement"}, Range: window, Filters: usdOnly}),
-			"movement", "subscriber_movements")
-		require.Equal(t, map[string]int64{"opening": 2}, gained, "no subscriber gain")
-		day := &billing.MetricsRange{From: c.now.Add(-time.Hour).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-		onImportDay := split(t, metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"}, Range: day, Filters: usdOnly}),
-			"movement", "mrr_movements")
-		require.Zero(t, onImportDay["new"], "nothing new on the import's day")
-
-		// Their cohort is unknown: the retention table leaves them out.
-		months := &billing.MetricsRange{From: renewed.AddDate(0, -1, 0).Format(time.DateOnly), To: c.now.Format(time.DateOnly)}
-		for _, row := range metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"}, Range: months}) {
-			require.Nil(t, row["cohort_retention"], "no cohort holds a customer of unknown start: %v", row)
-		}
 	})
 
 	t.Run("OR-J58-S03/nmis-start-date-restates-the-opening-as-new-at-the-real-start", func(t *testing.T) {
@@ -294,39 +275,6 @@ func TestUnknownStarts(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.import.end_unknown' AND resolved_at IS NULL"), "its end waits for a later book")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 	})
-	t.Run("OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements", func(t *testing.T) {
-		c := newClaimWorld(t)
-		// Two members whose starts the book did not record open on the
-		// import's day; a third began three days ago, in its first week.
-		began := c.now.Add(-3 * claimDay)
-		m := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(2*claimDay))
-		n := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(4*claimDay))
-		o := c.schedule(t, began, began.Add(7*claimDay))
-		book := c.startlessBook(t, m, "opens-1", c.now.Add(2*claimDay), nil)
-		for _, other := range []map[string]any{c.startlessBook(t, n, "opens-2", c.now.Add(4*claimDay), nil), c.startlessBook(t, o, "began", began.Add(7*claimDay), nil)} {
-			book["customers"] = append(book["customers"].([]any), other["customers"].([]any)...)
-			book["payment_methods"] = append(book["payment_methods"].([]any), other["payment_methods"].([]any)...)
-			book["subscriptions"] = append(book["subscriptions"].([]any), other["subscriptions"].([]any)...)
-		}
-		subs := book["subscriptions"].([]any)
-		subs[len(subs)-1].(map[string]any)["started_at"] = began
-		res := c.importJSONBook(t, book)
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
-
-		level, _ := subscriptionMRRRow(t, c.a, onlySubscription(t, c.a.alpha, o.customer).ID)
-		require.Positive(t, level)
-		week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-		then, now := mrrThrough(t, c.a, "mrr", c.now.Add(-7*claimDay)), mrrThrough(t, c.a, "mrr", c.now.Add(time.Hour))
-		require.Zero(t, then)
-		require.EqualValues(t, 3*level, now, "the level holds all three")
-
-		rows := metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_mrr"}, Range: week, Filters: usdOnly})
-		require.Len(t, rows, 1)
-		require.EqualValues(t, level, whole(t, rows[0]["net_new_mrr"]), "only the member who began is growth: the openings are no change")
-		rows = metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, Range: week})
-		require.Len(t, rows, 1)
-		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "one join: access that opened at the import's evidence is none")
-	})
 	t.Run("OR-J58-S07/a-start-filled-after-a-scheduled-end-passed-restates-once", func(t *testing.T) {
 		c := newClaimWorld(t)
 		// The member canceled at the period's end, which the book's horizon
@@ -416,45 +364,6 @@ func TestUnknownStarts(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2 AND event = 'grant'", liveID.String()),
 			"the live member's grant is derived again")
 		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"))
-	})
-	t.Run("OR-J58-S09/access-that-begins-on-a-renewal-grace-is-an-opening-not-a-join", func(t *testing.T) {
-		c := newClaimWorld(t)
-		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
-		require.NoError(t, err)
-		// Ann's book kept her start and a paid-through three days gone with
-		// no charge of it: her access shows only as the renewal grace from
-		// it, which continues a period the record does not hold. Bea began
-		// two days ago. Cal's membership ended before the book: no access
-		// of his is recorded.
-		paid, began, ended := c.now.Add(-3*claimDay), c.now.Add(-2*claimDay), c.now.Add(-5*claimDay)
-		ann, bea, cal := c.schedule(t, c.now.Add(-40*claimDay), paid), c.schedule(t, began, began.Add(7*claimDay)), c.schedule(t, c.now.Add(-80*claimDay), ended)
-		beaThrough, canceled := began.Add(7*claimDay), ended.Add(-4*claimDay)
-		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: ann.customer}, {Customer: bea.customer}, {Customer: cal.customer}},
-			Subscriptions: []billing.DeclaredSubscription{
-				{SourceID: "ann", Customer: ann.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: ann.schedule, StartedAt: ann.start, PaidThrough: &paid},
-				{SourceID: "bea", Customer: bea.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: bea.schedule, StartedAt: began, PaidThrough: &beaThrough},
-				{SourceID: "cal", Customer: cal.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: cal.schedule, StartedAt: cal.start, PaidThrough: &ended,
-					End: &billing.DeclaredEnd{At: ended, Reason: billing.EndUserCanceled, CanceledAt: &canceled}}}})
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID).String()
-		require.Zero(t, c.count(t, "product_access", "source_type = 'subscription' AND source_id = $2", annID), "her paid period is not in the record")
-		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND starts_at = $3 AND deleted_at IS NULL AND revoked_at IS NULL", annID, paid),
-			"her renewal grace runs from the paid-through")
-		require.Zero(t, c.count(t, "product_access", "customer_id = $2", cal.customer.UUID()), "none of Cal's access is recorded")
-
-		week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
-		rows := metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week})
-		require.Len(t, rows, 1)
-		require.EqualValues(t, 2, whole(t, rows[0]["members"]), "Ann and Bea hold access")
-		rows = metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, Range: week})
-		require.Len(t, rows, 1)
-		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "Bea joined; Ann's grace is an opening and Cal moves nothing")
-		var byState int64
-		for _, row := range metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, By: []string{"member_state"}, Range: week}) {
-			byState += whole(t, row["net_new_members"])
-		}
-		require.EqualValues(t, 1, byState, "the moves by state add up to the same change")
 	})
 }
 

@@ -31,7 +31,6 @@ func TestOverviewObserved(t *testing.T) {
 	t.Run("OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once", atRiskOnce)
 	t.Run("OR-J53-S21/unconfirmed-mrr-is-what-no-provider-has-confirmed-and-no-risk", unconfirmedMRR)
 	t.Run("OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day", membersByState)
-	t.Run("OR-J53-S23/a-start-an-import-did-not-record-is-no-new-customer-and-no-first-month", unknownStartNoNewCustomer)
 }
 
 // overviewRisk are the reasons the overview's at-risk tile counts.
@@ -115,8 +114,8 @@ func unknownForecast(t *testing.T) {
 // Ann's and Ben's imported memberships run to their end ten days ahead,
 // canceled: Ann decided five days ago, Ben's decision undated. Cal renews.
 // Dan's ended fifty days ago, its decision undated. Committed MRR leaves out
-// Ann from her decision and Ben from the import, until they end; Dan's end
-// is no decision anyone can date.
+// Ann from her decision until she ends; an undated decision is none anyone
+// can count.
 func importedCommitted(t *testing.T) {
 	day := 24 * time.Hour
 	iw := bootImportWorld(t, "ccbill")
@@ -159,7 +158,7 @@ func importedCommitted(t *testing.T) {
 	}{
 		{now.Add(-6 * day), 3, 3, "before Ann's decision nothing was committed to leave"},
 		{now.Add(-4 * day), 3, 2, "Ann's cancel is committed from her decision"},
-		{now.Add(time.Minute), 3, 1, "Ben's undated cancel is committed from the import"},
+		{now.Add(time.Minute), 3, 2, "Ben's undated cancel is committed from no instant"},
 	} {
 		row := at(c.when)
 		require.EqualValues(t, c.mrr*ccbillMemberMRR, whole(t, row["mrr"]), c.why)
@@ -399,28 +398,6 @@ func sectionWidgets(board *billing.Dashboard, title string) []string {
 		}
 	}
 	return ids
-}
-
-// Quinn's legacy membership records no start: its earliest evidence is the
-// sale two hours ago. Her MRR opens there, so she is no new customer in the
-// last 24 hours, and her first month cannot be told.
-func unknownStartNoNewCustomer(t *testing.T) {
-	iw := bootImportWorld(t, "ccbill")
-	price := ccbillMemberPrice(t, iw.alpha)
-	now := iw.clock.Now().UTC().Truncate(time.Second)
-	quinn := billing.CustomerID(uuid.New())
-	// Its paid cycle and its sale both began two hours ago.
-	sub, sale := legacyCCBillMember(quinn, price, "910000000000000951", "0810000000000000951", now.Add(718*time.Hour))
-	sub.StartedAt = time.Time{}
-	importLegacyCCBill(t, iw.alpha, now)(sub, sale)
-
-	day := &billing.MetricsRange{Last: "24h"}
-	gained := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, By: []string{"movement"}, Range: day}), "movement", "subscriber_movements")
-	require.EqualValues(t, 1, gained["opening"], "her MRR opens at its earliest evidence, the sale")
-	require.Zero(t, gained["new"], "a start no source recorded is no new customer")
-	members := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: &billing.MetricsRange{Last: "1d"}}), "member_state", "members")
-	require.EqualValues(t, 1, members["unknown"], "her first month cannot be told")
-	require.Zero(t, members["new"])
 }
 
 // statusHistory is a subscription's recorded status changes, to say what a
