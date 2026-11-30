@@ -3300,6 +3300,9 @@
     "OR-J42-S55": [
       "TestConsoleRefresh/OR-J42-S55/a-product-picker-narrows-the-dashboard-to-the-products-picked"
     ],
+    "OR-J42-S56": [
+      "TestConsoleRefresh/OR-J42-S56/member-tiles-count-each-products-holders-apart"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
