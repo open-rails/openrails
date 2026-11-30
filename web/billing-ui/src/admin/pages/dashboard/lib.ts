@@ -299,6 +299,60 @@ export function collectedRevenue(collected: MetricsResult): string | null {
   return row ? String(row[measure.index] ?? 0) : "0"
 }
 
+// Undated is the renewals no one has dated yet: how many, their MRR, what
+// the forecast counts of them from that MRR, and the PSPs whose read would
+// date them.
+export interface Undated {
+  count: number
+  mrr: string
+  estimated: string
+  psps: string[]
+}
+
+// undatedOf sums an undated renewals read by psp; keyOf names a PSP.
+export function undatedOf(
+  result: MetricsResult | undefined,
+  keyOf: (id: string) => string
+): Undated | null {
+  if (!result) return null
+  const idx = indexColumns(result.columns)
+  const count = idx.measures.find((m) => m.name === "undated_renewals")
+  const mrr = idx.measures.find((m) => m.name === "undated_renewal_mrr")
+  const due = idx.measures.find((m) => m.name === "estimated_renewals_due")
+  const psp = idx.dims.find((d) => d.name === "psp")
+  if (!count || !mrr) return null
+  let n = 0
+  let money = 0
+  let estimated = 0
+  const psps: string[] = []
+  for (const row of result.rows) {
+    const c = Number(row[count.index] ?? 0)
+    if (c <= 0) continue
+    n += c
+    money += Number(row[mrr.index] ?? 0)
+    if (due) estimated += Number(row[due.index] ?? 0)
+    const id = psp ? String(row[psp.index] ?? "") : ""
+    if (id && !psps.includes(keyOf(id))) psps.push(keyOf(id))
+  }
+  return n > 0
+    ? { count: n, mrr: String(money), estimated: String(estimated), psps }
+    : null
+}
+
+// undatedText says what the forecast estimated from MRR and what would
+// date it: "2,836 renewals estimated from MRR ($62,924), no confirmed date
+// until mobius is read".
+export function undatedText(
+  undated: Undated,
+  mrr: string,
+  text: (s: string) => string
+): string {
+  const who = undated.psps.length
+    ? undated.psps.join(", ")
+    : text("its provider")
+  return `${undated.count.toLocaleString()} ${text(undated.count === 1 ? "renewal" : "renewals")} ${text("estimated from MRR")} (${mrr}), ${text("no confirmed date until")} ${who} ${text(undated.psps.length > 1 ? "are read" : "is read")}`
+}
+
 // One axis (or donut total) may only combine the same measurement unit and
 // currency. Counts do not become money just because a currency dimension exists.
 export function groupSeries<T extends PivotSeries>(

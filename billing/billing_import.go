@@ -253,7 +253,7 @@ type DeclaredTransaction struct {
 	OriginalTransactionID string           `json:"original_transaction_id,omitempty"`
 	RailSubscriptionID    string           `json:"rail_subscription_id"`
 	TransactionID         string           `json:"transaction_id"`
-	Type                  string           `json:"type,omitempty"` // sale | refund | chargeback | decline; "" = sale
+	Type                  string           `json:"type"` // sale | refund | chargeback | decline; required
 	Success               bool             `json:"success"`
 	Amount                int64            `json:"amount,string"`
 	Currency              catalog.Currency `json:"currency"`
@@ -281,8 +281,8 @@ type DeclaredSubscription struct {
 	// falls back to DefaultPSP.
 	PSP PSPRef `json:"psp,omitzero"`
 	// StartedAt is when the subscription began, zero when the source did
-	// not record it: it then counts from the earliest evidence the book holds
-	// (a charge, its paid cycle, its cancel or end, else as_of) until its
+	// not record it: it is then unknown, bounded by the earliest evidence the
+	// book holds (a charge of it, its cancel or end, else as_of), until its
 	// provider's record or a later book states the start.
 	StartedAt time.Time `json:"started_at,omitzero"`
 	// PaidThrough is when the paid period ends. Unless a declared approved

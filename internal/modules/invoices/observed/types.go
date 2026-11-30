@@ -26,6 +26,11 @@ var ErrConflict = errors.New("provider bill identity conflicts with accepted ter
 // not record: no bill holds it until the price is known.
 var ErrPriceUnknown = errors.New("the subscription's price is unknown: no bill holds its receipt until it is known")
 
+// KindUnknown is a subscription bill no evidence says is the initial or a
+// renewal: a receipt of a subscription whose start no source recorded, on or
+// before its earliest evidence. Its invoice and payment record no kind.
+const KindUnknown = "unknown"
+
 // Bill is a verified, finalized obligation. SourceKind/SourceKey identify the
 // bill within PSPID; a transaction or webhook ID alone does not identify it.
 // Record requires a transaction-bound DB. Repeated calls may append distinct
