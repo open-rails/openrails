@@ -345,7 +345,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.False(t, correct.Change.Effects.EndsAccess, "the same product keeps access")
 		require.Equal(t, prices["current19"].ID.String(), correct.Change.To["price_id"])
 		require.NotNil(t, correct.Change.To["schedule"])
-		require.NotNil(t, correct.Change.To["started_at"])
+		require.NotContains(t, correct.Change.To, "started_at", "a start its book recorded is never corrected to NMI's schedule date")
 		bob := subscriptionOf(t, iw, customerOf(iw.bob), ended)
 		cancel := proposalOf(t, open, billing.ChangeCancelSubscription, bob.ID.String())
 
@@ -357,7 +357,7 @@ func TestPSPReconcile(t *testing.T) {
 		row := iw.held(t, schedule)
 		require.Equal(t, prices["current19"].ID.String(), row.Price, "the provider's mapped price")
 		require.Equal(t, "nmi_subscription:"+schedule, row.Schedule, "the provider's schedule terms")
-		require.True(t, row.Started.Equal(start), "the provider's start: %s", row.Started)
+		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "the recorded start stands: %s", row.Started)
 		require.Equal(t, "provider", row.Authority)
 		require.WithinDuration(t, stale, *row.PeriodEnd, time.Second, "the period moves only on a renewal charge; findings %s", iw.findingDump(t))
 		require.Equal(t, "active", row.Status)
@@ -379,9 +379,9 @@ func TestPSPReconcile(t *testing.T) {
 			iw.alpha.MerchantID().UUID(), customerOf(iw.bob).UUID(), live).Scan(&grace, &beyond))
 		require.Zero(t, grace+beyond, "approving the cancel ends access at the paid-through date: %s", iw.accessDump(t, customerOf(iw.bob)))
 
-		// Undoing Apply's approval run restores the corrected row's price and
-		// start. The provider schedule it accepted stays: accepted schedule
-		// versions are immutable.
+		// Undoing Apply's approval run restores the corrected row's price. The
+		// provider schedule it accepted stays: accepted schedule versions are
+		// immutable.
 		undo := func(args ...string) string {
 			return hostCLI(t, iw.world, append([]string{"undo-run", "--merchant", "id:" + iw.alpha.MerchantID().String(), "--run", applied.ApprovalRunID.String()}, args...)...)
 		}
@@ -390,7 +390,7 @@ func TestPSPReconcile(t *testing.T) {
 		undo("--apply", "--expect-rows", rows[1])
 		row = iw.held(t, schedule)
 		require.Equal(t, prices["legacy23"].ID.String(), row.Price, "undo restores the price")
-		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "undo restores the start: %s", row.Started)
+		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "the start never moved: %s", row.Started)
 		require.Equal(t, "nmi_subscription:"+schedule, row.Schedule, "the accepted provider schedule stays")
 		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:premium"))
 	})
