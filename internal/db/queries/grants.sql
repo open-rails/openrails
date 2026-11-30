@@ -378,3 +378,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND source_type = sqlc.arg(source_type)::text AND source_id = sqlc.arg(source_id)::text
   AND starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
 ORDER BY id;
+
+-- name: GetSubscriptionPeriodBill :one
+-- The start of a paid bill of the subscription's period ending at
+-- period_ends_at: evidence that period was held. No row without one.
+SELECT b.period_starts_at::timestamptz AS period_starts_at
+FROM billing.invoices b
+WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND b.origin = 'subscription' AND b.status = 'complete'
+  AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
+ORDER BY b.period_starts_at DESC
+LIMIT 1;

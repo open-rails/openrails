@@ -455,11 +455,23 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 		return nil
 	}
 	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: Subscription, SourceID: sub.ID.String(), End: end}
-	if start != nil {
+	switch now := l.now(); {
+	case start != nil:
 		w.Start = *start
-	} else {
+	case end == nil || end.After(now):
 		// No source recorded when the period began: held from its record.
-		w.FirstSeen = l.now()
+		w.FirstSeen = now
+	default:
+		// A period that ended before its record was held only where a paid
+		// bill of it says so, from that bill's start; else it grants nothing.
+		billed, err := l.q.GetSubscriptionPeriodBill(ctx, gen.GetSubscriptionPeriodBillParams{MerchantID: l.merchant, SubscriptionID: sub.ID, PeriodEndsAt: *end})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("grants: derive-1 period bill %s: %w", sub.ID, err)
+		}
+		w.Start = billed.UTC()
 	}
 	_, err := l.deriveAccessWindow(ctx, w)
 	return err

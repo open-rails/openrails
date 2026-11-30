@@ -315,6 +315,31 @@ func (q *Queries) GetLatestImportedGrant(ctx context.Context, arg GetLatestImpor
 	return i, err
 }
 
+const getSubscriptionPeriodBill = `-- name: GetSubscriptionPeriodBill :one
+SELECT b.period_starts_at::timestamptz AS period_starts_at
+FROM billing.invoices b
+WHERE b.merchant_id = $1::uuid AND b.subscription_id = $2::uuid
+  AND b.origin = 'subscription' AND b.status = 'complete'
+  AND b.period_starts_at < $3::timestamptz AND b.period_ends_at >= $3::timestamptz
+ORDER BY b.period_starts_at DESC
+LIMIT 1
+`
+
+type GetSubscriptionPeriodBillParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PeriodEndsAt   time.Time
+}
+
+// The start of a paid bill of the subscription's period ending at
+// period_ends_at: evidence that period was held. No row without one.
+func (q *Queries) GetSubscriptionPeriodBill(ctx context.Context, arg GetSubscriptionPeriodBillParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getSubscriptionPeriodBill, arg.MerchantID, arg.SubscriptionID, arg.PeriodEndsAt)
+	var period_starts_at time.Time
+	err := row.Scan(&period_starts_at)
+	return period_starts_at, err
+}
+
 const hasInitialMembershipGrant = `-- name: HasInitialMembershipGrant :one
 SELECT EXISTS(SELECT 1 FROM billing.grants
 WHERE merchant_id=$1::uuid AND source_type='subscription'

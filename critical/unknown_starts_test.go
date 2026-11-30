@@ -325,6 +325,63 @@ func TestUnknownStarts(t *testing.T) {
 		require.Len(t, rows, 1)
 		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "one join: access that opened at the import's evidence is none")
 	})
+	t.Run("OR-J58-S07/a-start-filled-after-a-scheduled-end-passed-restates-once", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// The member canceled at the period's end, which the book's horizon
+		// had not reached: its start unknown, its churn a scheduled movement.
+		asOf, ended, canceled, began := c.now.Add(-3*claimDay), c.now.Add(-claimDay), c.now.Add(-10*claimDay), c.now.Add(-60*claimDay)
+		m := c.schedule(t, began, ended)
+		book := c.startlessBook(t, m, "runway", ended, nil)
+		book["as_of"] = asOf
+		sub := book["subscriptions"].([]any)[0].(map[string]any)
+		delete(sub, "accepted_schedule")
+		sub["end"] = map[string]any{"at": ended, "reason": "user_canceled", "canceled_at": canceled}
+		res := c.importJSONBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
+
+		// A fresh import lands it unknown at once: its MRR opens at the
+		// evidence, its grant has no start, and its churn waits for the end.
+		require.Equal(t, []string{"churn", "opening"}, kindsOf(c.movementKinds(t, m.customer)))
+		require.WithinDuration(t, canceled, c.movementKinds(t, m.customer)["opening"], time.Second, "it opens at its cancel, the earliest evidence")
+		require.Equal(t, 1, c.count(t, "mrr_movements", "customer_id = $2 AND kind = 'churn' AND scheduled AND occurred_at"+near, m.customer.UUID(), ended))
+		require.Equal(t, 1, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2 AND event = 'grant' AND starts_at IS NULL AND first_seen_at = $3", id.String(), asOf),
+			"its period's grant has no start, held from the book's horizon")
+
+		// The end has passed; a later book states the start.
+		sub["started_at"] = began
+		book["as_of"] = c.now
+		res = c.importJSONBook(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND started_at = $3 AND first_seen_at IS NULL", id, began))
+
+		// Its history is written again from the real start: new there, its
+		// churn once, at the end that passed; no level goes below none.
+		kinds := c.movementKinds(t, m.customer)
+		require.Equal(t, []string{"churn", "new"}, kindsOf(kinds), "the opening is gone, the end counted once")
+		require.WithinDuration(t, began, kinds["new"], time.Second)
+		require.WithinDuration(t, ended, kinds["churn"], time.Second)
+		require.Zero(t, c.count(t, "mrr_movements", "mrr_before < 0 OR mrr_after < 0"))
+		require.Zero(t, mrrThrough(t, c.a, "mrr", c.now.Add(time.Hour)), "it ended")
+	})
+	t.Run("OR-J58-S08/an-ended-multi-period-import-grants-no-window-it-cannot-show", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// Ten weeks of a membership that ended ten days ago: the book kept its
+		// start and end, not when its last period began, and no charge.
+		began, ended, canceled := c.now.Add(-80*claimDay), c.now.Add(-10*claimDay), c.now.Add(-12*claimDay)
+		m := c.schedule(t, began, ended)
+		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "ended-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: m.schedule,
+				StartedAt: began, PaidThrough: &ended, End: &billing.DeclaredEnd{At: ended, Reason: billing.EndUserCanceled, CanceledAt: &canceled}}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND current_period_starts_at IS NULL AND current_period_ends_at = $3", id, ended),
+			"its last period's start is unknown")
+		require.Zero(t, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2", id.String()),
+			"a period that ended before the book with no charge of it shows no access: none is invented")
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
+		require.Equal(t, []string{"churn", "new"}, kindsOf(c.movementKinds(t, m.customer)), "its MRR history stands from its start to its end")
+	})
 }
 
 // kindsOf is a movement map's kinds, sorted.

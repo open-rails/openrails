@@ -3396,6 +3396,12 @@
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
     ],
+    "OR-J58-S07": [
+      "TestUnknownStarts/OR-J58-S07/a-start-filled-after-a-scheduled-end-passed-restates-once"
+    ],
+    "OR-J58-S08": [
+      "TestUnknownStarts/OR-J58-S08/an-ended-multi-period-import-grants-no-window-it-cannot-show"
+    ],
     "OR-J57-S04": [
       "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"
     ],
