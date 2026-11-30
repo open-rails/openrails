@@ -2,7 +2,6 @@ package abuse
 
 import (
 	"context"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -52,10 +52,7 @@ func CustomerSubject(id string) string {
 	return subject(customerPrefix, id)
 }
 func AddressSubject(ip string) string {
-	if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil && addr.Is6() && !addr.Is4In6() {
-		ip = netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
-	}
-	return subject(addressPrefix, ip)
+	return subject(addressPrefix, iputil.Subscriber(ip))
 }
 
 func subject(prefix, v string) string {
