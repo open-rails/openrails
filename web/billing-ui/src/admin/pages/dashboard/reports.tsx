@@ -8,7 +8,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { Navigate } from "#orck/admin/router"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type UseQueryResult } from "@tanstack/react-query"
 
 import { Button } from "#orck/admin/components/ui/button"
 import {
@@ -40,10 +40,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orck/admin/components/ui/select"
-import { CHART_VIZ, type WidgetViz } from "#orck/admin/lib/api/metrics"
+import {
+  CHART_VIZ,
+  type MetricsResult,
+  type WidgetViz,
+} from "#orck/admin/lib/api/metrics"
 
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
-import { rangeDates, widgetQuery, type DashboardRange } from "./range"
+import {
+  rangeDays,
+  resolvedDates,
+  widgetQuery,
+  type DashboardRange,
+} from "./range"
 import { RangePicker } from "./range-picker"
 import { measureLabel, useRegistry } from "./registry"
 import { useDashboardRange } from "./use-range"
@@ -55,7 +64,6 @@ import {
   dailyRows,
   monthlyCsv,
   monthlyRows,
-  rangeDays,
   renewalsQuery,
   resultCsv,
 } from "./reports-model"
@@ -76,17 +84,22 @@ const utcMonth = (month: string) =>
     timeZone: "UTC",
   })
 
-const signed = (n: number) =>
-  n > 0 ? `+${n.toLocaleString()}` : n.toLocaleString()
+const count = (n: number | null) => n?.toLocaleString() ?? "—"
+
+const signed = (n: number | null) =>
+  n !== null && n > 0 ? `+${count(n)}` : count(n)
+
+const add = (a: number | null, b: number | null) =>
+  a === null || b === null ? null : a + b
 
 const percent = (ratio: number | null) =>
   ratio === null
     ? "—"
     : `${(ratio * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`
 
-const suffix = (range: DashboardRange) => {
-  const { from, to } = rangeDates(range)
-  return `${from}-to-${to}`
+const suffix = (result: MetricsResult) => {
+  const dates = resolvedDates(result)
+  return dates ? `-${dates.from}-to-${dates.to}` : ""
 }
 
 export function ReportsPage() {
@@ -94,17 +107,24 @@ export function ReportsPage() {
   const [range] = useDashboardRange()
   if (!access) return null
   if (!access.metrics) return <Navigate to="/" replace />
+  return <Reports range={range} />
+}
+
+function Reports({ range }: { range: DashboardRange }) {
+  const { adminQueries } = useAdminServices()
+  const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
+  const dates = renewals.data ? resolvedDates(renewals.data) : undefined
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">
           <AdminMessage id={"Reports"} />
         </h1>
-        <RangePicker />
+        <RangePicker dates={dates} />
       </div>
       <Explorer range={range} />
       <DailyReport range={range} />
-      <MonthlyReport range={range} />
+      <MonthlyReport range={range} renewals={renewals} />
     </div>
   )
 }
@@ -236,7 +256,7 @@ function Explorer({ range }: { range: DashboardRange }) {
         if (!result.data) return
         const csv = resultCsv(result.data)
         downloadCsv(
-          `${draft.measures.join("-")}-${suffix(range)}.csv`,
+          `${draft.measures.join("-")}${suffix(result.data)}.csv`,
           csv.header,
           csv.rows
         )
@@ -303,11 +323,15 @@ function DailyReport({ range }: { range: DashboardRange }) {
     enabled: !tooLong,
   })
   const rows = query.data ? dailyRows(query.data) : []
-  const totals = rows.reduce(
+  const totals = rows.reduce<{
+    started: number | null
+    canceled: number | null
+    net: number | null
+  }>(
     (t, r) => ({
-      started: t.started + r.started,
-      canceled: t.canceled + r.canceled,
-      net: t.net + r.net,
+      started: add(t.started, r.started),
+      canceled: add(t.canceled, r.canceled),
+      net: add(t.net, r.net),
     }),
     { started: 0, canceled: 0, net: 0 }
   )
@@ -319,9 +343,10 @@ function DailyReport({ range }: { range: DashboardRange }) {
       )}
       canDownload={rows.length > 0}
       onDownload={() => {
+        if (!query.data) return
         const csv = dailyCsv(rows)
         downloadCsv(
-          `daily-subscribers-${suffix(range)}.csv`,
+          `daily-subscribers${suffix(query.data)}.csv`,
           csv.header,
           csv.rows
         )
@@ -363,10 +388,10 @@ function DailyReport({ range }: { range: DashboardRange }) {
               <TableRow key={r.date}>
                 <TableCell className="tabular-nums">{utcDay(r.date)}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {r.started.toLocaleString()}
+                  {count(r.started)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {r.canceled.toLocaleString()}
+                  {count(r.canceled)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {signed(r.net)}
@@ -380,10 +405,10 @@ function DailyReport({ range }: { range: DashboardRange }) {
                 <AdminMessage id={"Total"} />
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {totals.started.toLocaleString()}
+                {count(totals.started)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {totals.canceled.toLocaleString()}
+                {count(totals.canceled)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {signed(totals.net)}
@@ -396,12 +421,17 @@ function DailyReport({ range }: { range: DashboardRange }) {
   )
 }
 
-function MonthlyReport({ range }: { range: DashboardRange }) {
+function MonthlyReport({
+  range,
+  renewals,
+}: {
+  range: DashboardRange
+  renewals: UseQueryResult<MetricsResult>
+}) {
   const { text: adminText } = useAdminUI()
 
   const { adminQueries } = useAdminServices()
 
-  const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
   const churn = useQuery(adminQueries.widgetMetrics(churnQuery(range)))
   const rows =
     renewals.data && churn.data ? monthlyRows(renewals.data, churn.data) : []
@@ -414,9 +444,10 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
       )}
       canDownload={rows.length > 0}
       onDownload={() => {
+        if (!renewals.data) return
         const csv = monthlyCsv(rows)
         downloadCsv(
-          `monthly-renewals-${suffix(range)}.csv`,
+          `monthly-renewals${suffix(renewals.data)}.csv`,
           csv.header,
           csv.rows
         )
@@ -455,10 +486,10 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
               <TableRow key={r.month}>
                 <TableCell>{utcMonth(r.month)}</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {r.renewals.toLocaleString()}
+                  {count(r.renewals)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {r.canceled.toLocaleString()}
+                  {count(r.canceled)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {percent(r.churn)}

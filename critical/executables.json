@@ -2754,6 +2754,9 @@
     "OR-J07-S14": [
       "TestCustomerDirectory/OR-J07-S14/an-asserted-customers-verified-email-is-its-contact-on-a-standalone-server"
     ],
+    "OR-J07-S15": [
+      "TestCustomerDirectory/OR-J07-S15/a-servers-account-names-a-merchants-customer-only-once-it-signed-in-there"
+    ],
     "OR-J38-S82": [
       "TestCCBillIdentity/OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain"
     ],
@@ -3404,6 +3407,12 @@
     ],
     "OR-J58-S06": [
       "TestUnknownStarts/OR-J58-S06/a-comparison-across-an-import-day-counts-only-real-movements"
+    ],
+    "OR-J58-S07": [
+      "TestUnknownStarts/OR-J58-S07/a-start-filled-after-a-scheduled-end-passed-restates-once"
+    ],
+    "OR-J58-S08": [
+      "TestUnknownStarts/OR-J58-S08/an-ended-multi-period-import-grants-no-window-it-cannot-show"
     ],
     "OR-J57-S04": [
       "TestReportedAttempts/OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not"

@@ -3465,7 +3465,7 @@
     {
       "id": "OR-J53-S06",
       "journey": "J53",
-      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
+      "name": "Two customers over four months: monthly MRR movements and subscriber movements equal the movements recorded; a year of subscribers gained, lost and net by day, one row a day to the last; MRR, subscribers, ARPA, LTV, subscriber churn of the opening base by type, NRR and GRR as each month began; churn read monthly by day and over 90 days; the cohort's retention of the members it acquired, by subscribers and MRR; MRR by product at a past date; subscribers counted once across currencies; scheduled churn and its reversal; cancel decisions by the month they were made, type and reversal; the overview's MRR tiles"
     },
     {
       "id": "OR-J53-S07",
@@ -4276,6 +4276,11 @@
       "id": "OR-J07-S14",
       "journey": "J07",
       "name": "On a standalone server, the verified email a merchant's backend asserts for its own customer is that customer's contact"
+    },
+    {
+      "id": "OR-J07-S15",
+      "journey": "J07",
+      "name": "On a standalone server, an account names a merchant's customer only once that customer signed in there itself"
     },
     {
       "id": "OR-J38-S82",
@@ -5281,6 +5286,16 @@
       "id": "OR-J58-S06",
       "journey": "J58",
       "name": "Over a week spanning an import, MRR's and members' change counts only the member who began in it: subscriptions whose starts the book did not record open at the import's evidence, and their MRR and access are no growth (net_new_mrr, net_new_members), though the levels hold them"
+    },
+    {
+      "id": "OR-J58-S07",
+      "journey": "J58",
+      "name": "A member canceled at a period end the book's horizon had not reached lands with its start unknown: its MRR opens at the evidence, its grant has no start, its churn waits as a scheduled movement. Once the end has passed, a later book stating the start writes the history again: new at the real start, the churn once at the end, no level below none"
+    },
+    {
+      "id": "OR-J58-S08",
+      "journey": "J58",
+      "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
     },
     {
       "id": "OR-J57-S04",
