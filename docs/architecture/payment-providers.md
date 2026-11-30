@@ -79,6 +79,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   waits for the verifier to read again, and is never failed, re-signed or
   canceled for it. One-off
   purchases read references at finalized too.
+- **Solana RPC.** A PSP's `rpc_url` is tried before the network's public endpoint. Each chain is built once per process and shared (`RPCClientFor`), so every read reuses its connections and sees its cooldowns. A not-found answer, such as a transaction the node has not finalized, is the node answering: it cools nothing, and the next endpoint is asked. Any other failed read cools its endpoint for 30 seconds (a 429 for two minutes) and goes to the next.
 
 Money-moving types include `nmi_sale`, `subscription_collection`,
 `manual_rebill`, `order_collection`, `stripe_tier_change`, `nmi_refund` and

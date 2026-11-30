@@ -193,7 +193,9 @@ func isRateLimitError(err error) bool {
 }
 
 // withFallback executes a function against RPC endpoints with automatic failover.
-// It tries endpoints in priority order, skipping those in cooldown.
+// It tries endpoints in priority order, skipping those in cooldown. A not-found
+// answer (say, a transaction the node has not finalized) is the endpoint
+// working: it cools nothing, and the next endpoint is asked.
 func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(*rpc.Client) error) error {
 	activeEndpoints := c.getActiveEndpoints()
 
@@ -209,6 +211,10 @@ func (c *RPCClient) withFallback(ctx context.Context, operation string, fn func(
 		}
 
 		lastErr = err
+		if errors.Is(err, rpc.ErrNotFound) {
+			c.markSuccess(idx)
+			continue
+		}
 		cooldown := failureCooldown
 		if isRateLimitError(err) {
 			cooldown = rateLimitCooldown
