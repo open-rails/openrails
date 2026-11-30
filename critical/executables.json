@@ -2525,6 +2525,7 @@
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked/partial",
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked/full",
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/spent-then-revoked",
+      "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts/a-pending-refund-holds-the-revoked-lot",
       "TestCreditBooksEdges/OR-J40-S42/staff-refunds-of-revoked-credit-book-as-a-dashboard-refund-and-of-spent-credit-are-conflicts"
     ],
     "OR-J40-S60": [

@@ -113,6 +113,29 @@ func TestCreditBooksEdges(t *testing.T) {
 				balance(t, a.alpha, s.customer, 0, 0, 0)
 			})
 		}
+		t.Run("a-pending-refund-holds-the-revoked-lot", func(t *testing.T) {
+			s := newCreditShop(t)
+			a := s.a
+			payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+			_, err := a.alpha.RevokeCreditGrant(t.Context(), "revoke", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
+			require.NoError(t, err)
+			s.p.mu.Lock()
+			s.p.lostRefundResponse = true
+			s.p.mu.Unlock()
+			_, _ = a.alpha.RefundPayment(t.Context(), "pending", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"})
+			read, err := a.alpha.GetPayment(t.Context(), payment)
+			require.NoError(t, err)
+			require.Zero(t, read.AmountRefunded, "the lost response leaves the refund pending")
+			_, err = a.alphaRemote.ReinstateCreditGrant(t.Context(), "", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
+			var refusal *billing.StatusError
+			require.ErrorAs(t, err, &refusal)
+			require.Equal(t, http.StatusConflict, refusal.Status)
+			require.Equal(t, billing.CodeCreditGrantHeld, refusal.Code)
+			balance(t, a.alpha, s.customer, 0, 0, 0)
+			grant, err := a.alpha.GetCreditGrant(t.Context(), lot)
+			require.NoError(t, err)
+			require.Equal(t, billing.CreditGrantRevoked, grant.State)
+		})
 	})
 }
 

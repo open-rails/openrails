@@ -43,9 +43,10 @@ var creditsRoutes = []Route{
 		Args: []any{billing.CreditGrantID{}},
 		Doc: "ReinstateCreditGrant reverses a grant's revocation: the units it froze return to the balance. " +
 			"Reinstating a live grant returns it with Replayed set, as does a retry under the same idempotencyKey, " +
-			"even after a later revocation; a lapsed grant is refused.",
+			"even after a later revocation; a lapsed grant is refused. " +
+			"A grant whose payment has a refund in flight is refused (credit_grant_held).",
 		Request: billing.ReinstateCreditGrantParams{}, Responses: []Reply{{200, billing.CreditGrant{}}},
-		Errors: codes("credit_grant_not_found", "credit_grant_unavailable", "invalid_param"), Handler: h(handlers.ReinstateCreditGrant)},
+		Errors: codes("credit_grant_held", "credit_grant_not_found", "credit_grant_unavailable", "invalid_param"), Handler: h(handlers.ReinstateCreditGrant)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/balance/transactions", Group: Admin, Auth: AuthMerchant, Name: "ListBalanceTransactions", Level: LevelRead,
 		Args: []any{billing.CustomerID{}},
 		Doc: "ListBalanceTransactions lists a customer's balance transactions in one currency, newest first, or " +

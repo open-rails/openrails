@@ -328,6 +328,21 @@ func (s *MoneyService) ReinstateCreditGrant(ctx context.Context, grantID uuid.UU
 		if row.ExpiresAt != nil && !row.ExpiresAt.After(s.now()) {
 			return ErrCreditGrantUnavailable
 		}
+		lot, err := q.GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: mid.UUID(), ID: grantID})
+		if err != nil {
+			return err
+		}
+		// A pending refund of a revoked lot takes its revoked units when it
+		// settles: they stay revoked until then.
+		if lot.PaymentID != nil {
+			pending, err := q.GetPurchasedCreditPendingRefunds(ctx, gen.GetPurchasedCreditPendingRefundsParams{MerchantID: mid.UUID(), PaymentID: *lot.PaymentID})
+			if err != nil {
+				return err
+			}
+			if pending > 0 {
+				return ErrCreditGrantHeld
+			}
+		}
 		if _, err := s.creditLots(q, mid.UUID()).Reinstate(ctx, grantID, reason, actor, idempotencyKey); err != nil {
 			return err
 		}

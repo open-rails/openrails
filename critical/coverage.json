@@ -4080,7 +4080,7 @@
     {
       "id": "OR-J40-S42",
       "journey": "J40",
-      "name": "Staff refunds of revoked credit book as a dashboard refund; partial and full refunds of spent credit, even revoked, return 409 resource_conflict and move nothing"
+      "name": "Staff refunds of revoked credit book as a dashboard refund; partial and full refunds of spent credit, even revoked, return 409 resource_conflict and move nothing; reinstating a revoked lot whose refund is pending answers 409 credit_grant_held"
     },
     {
       "id": "OR-J40-S60",

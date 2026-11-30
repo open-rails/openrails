@@ -48,7 +48,7 @@ A lot with `expires_at` is watched (`ledger.WatchLapsingCredit`), and its look i
 
 ### Reinstatement
 
-`MoneyService.ReinstateCreditGrant` runs under the customer lock: `credits.Lots.Reinstate` appends a `reinstate` event, which clears `revoked_at`, moves the lot's units still in `units_revoked` back to its balance (`credit_reinstate`, at (`credit_reinstate`, `grant_reinstate`, event id)) and their money from `breakage_revenue` back to deferral (`credit_forfeit_reversed`). Reinstating a live lot replays, as does a retry under its `Idempotency-Key` (`credit_grant_events.request_key`) even after a later revocation; a lapsed lot is refused (`credit_grant_unavailable`), since it would only expire again.
+`MoneyService.ReinstateCreditGrant` runs under the customer lock: `credits.Lots.Reinstate` appends a `reinstate` event, which clears `revoked_at`, moves the lot's units still in `units_revoked` back to its balance (`credit_reinstate`, at (`credit_reinstate`, `grant_reinstate`, event id)) and their money from `breakage_revenue` back to deferral (`credit_forfeit_reversed`). Reinstating a live lot replays, as does a retry under its `Idempotency-Key` (`credit_grant_events.request_key`) even after a later revocation; a lapsed lot is refused (`credit_grant_unavailable`), since it would only expire again; reinstatement is refused (`credit_grant_held`) while a refund of the lot's payment is pending.
 
 ### Refunds and chargebacks
 
