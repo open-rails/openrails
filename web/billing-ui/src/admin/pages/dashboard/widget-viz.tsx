@@ -521,7 +521,12 @@ function KpiViz({
         {drawn ? <Sparkline data={drawn.data} series={sparkSeries} /> : null}
       </div>
     )
-  const value = figure(row, primary, currency, units)
+  const value = figure(
+    row,
+    { ...primary, class: registry.measure(primary.name)?.class },
+    currency,
+    units
+  )
   const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
@@ -636,13 +641,17 @@ function sparkLines(
 // with no currency and a rate unknown.
 function figure(
   row: MetricsResult["rows"][number] | undefined,
-  measure: { index: number; unit?: string },
+  measure: { index: number; unit?: string; class?: string },
   currency: string | undefined,
   units: ReturnType<typeof useUnits>
 ): string {
+  // A ratio or a median of nothing is unknown, whatever its unit.
   if (
     !row &&
-    ((measure.unit === "money" && !currency) || measure.unit === "ratio")
+    ((measure.unit === "money" && !currency) ||
+      measure.unit === "ratio" ||
+      measure.class === "ratio" ||
+      measure.class === "median")
   )
     return "—"
   return formatMeasure(
@@ -681,7 +690,12 @@ function ProductFigures({
         const change = row ? statChange(result, row, measure.index) : null
         return {
           product,
-          value: figure(row, measure, currency, units),
+          value: figure(
+            row,
+            { ...measure, class: registry.measure(measure.name)?.class },
+            currency,
+            units
+          ),
           change:
             change !== null ? (
               <Change

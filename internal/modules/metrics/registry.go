@@ -33,6 +33,7 @@ const (
 	ClassDifference Class = "difference" // Num minus Den, each aggregated first
 	ClassProduct    Class = "product"    // Num times Den, each aggregated first
 	ClassSnapshot   Class = "snapshot"   // point-in-time; never summed across buckets
+	ClassMedian     Class = "median"     // the middle value per group; never summed
 )
 
 // Group is the view a measure belongs to.
@@ -90,6 +91,8 @@ const (
 	FamMRRTrailing    Family = "mrr_trailing"     // the opening base and its churn over the three months ending at each bucket's end
 	FamExpansion      Family = "expansion"        // the opening base's expansion and contraction movements; by product their lines
 	FamPlanMoves      Family = "plan_moves"       // subscriptions' moves between plans and the plans they held at each period's start, from the lines
+	FamEntries        Family = "entries"          // new customers' movements; by plan or product the lines they entered with
+	FamFirstUpgrade   Family = "first_upgrade"    // customers' first upgrades, from the lines and their movements' customers
 	FamScheduled      Family = "scheduled_mrr"    // scheduled movements still ahead and scheduled changes priced now, by when they take effect
 	FamCommitted      Family = "committed"        // the MRR at t of cancel decisions and downgrades pending at t
 	FamUnconfirmed    Family = "unconfirmed"      // the MRR at t of subscriptions unverified at t (their status history)
@@ -261,6 +264,7 @@ var Dimensions = []Dimension{
 	{Name: "cancel_type", Description: "cancellation type recorded on the subscription (e.g. user, merchant, chargeback, failed_payment, expired)"},
 	{Name: "reversed", Description: "whether a cancellation was later reversed (a resume): true | false", Values: []string{"true", "false"}},
 	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune or its undo) | opening (MRR of a subscription whose start no source recorded, from its earliest evidence: the record opens there, it is not new and not in net new MRR); an import's at the dates of its subscriptions' history; on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction", "opening"}},
+	{Name: "plan", Description: "the plan a new customer began on: its price's product and price keys (product:price), a price's revisions one plan"},
 	{Name: "from_plan", Description: "the plan a subscription held: its price's product and price keys (product:price), a price's revisions one plan; on plan_holders the plan it held as the period began"},
 	{Name: "to_plan", Description: "the plan a subscription moved to (product:price)"},
 	{Name: "plan_move", Description: "a move between plans: upgrade (the subscription's MRR rose) | downgrade (it fell)", Values: []string{"upgrade", "downgrade"}},
@@ -499,7 +503,7 @@ var families = map[Family]familySpec{
 	FamExpansion: {
 		Kind:      "expansion",
 		TimeExpr:  `m.occurred_at`,
-		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product_id`},
+		DimExprs:  map[string]string{"currency": `x.currency`, "movement": `x.kind`, "product_id": `x.product`, "product_group": `x.product`},
 		DimValues: map[string][]string{"movement": {"expansion", "contraction"}},
 	},
 	// Moves between plans and the plans held as each period began
@@ -507,6 +511,17 @@ var families = map[Family]familySpec{
 	FamPlanMoves: {
 		Kind:     "plan_moves",
 		DimExprs: map[string]string{"from_plan": `x.from_plan`, "to_plan": `x.to_plan`, "plan_move": `x.plan_move`},
+	},
+	// New customers and what they began on (compileEntries).
+	FamEntries: {
+		Kind:     "entries",
+		TimeExpr: `m.occurred_at`,
+		DimExprs: map[string]string{"currency": `x.currency`, "plan": `x.plan`, "product_id": `x.product`, "product_group": `x.product`},
+	},
+	// Customers' first upgrades (compileFirstUpgrade).
+	FamFirstUpgrade: {
+		Kind:     "first_upgrade",
+		DimExprs: map[string]string{"product_id": `pk.product`, "product_group": `pk.product`},
 	},
 	// Each window is the three months ending at a bucket's end, labelled by
 	// the bucket.
@@ -1488,14 +1503,14 @@ var declared = []Measure{
 		Formula:     "(base MRR - contraction - churn of the opening base, each customer's loss at most its MRR at start) / base MRR",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "net_expansion_mrr", Class: ClassAdditive, Family: FamExpansion, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "the MRR existing customers added or gave up without leaving: of the customers with MRR at the period's start, their expansion less their contraction in it (upgrades and downgrades between prices and products, seat changes, a price change to their subscriptions, a product added or dropped while others stay); negative when downgrades outweigh upgrades. New customers, reactivations, churn and openings are none of it: a downgrade and then a cancel is contraction, then churn. By movement, expansion and contraction (negative) apart; by product_id, each product's lines of those movements, summing to the whole",
-		Formula:     "SUM(expansion + contraction movements of the customers with MRR at the period's start); by product, SUM(their lines)",
+		Description: "the MRR existing customers added or gave up without leaving: of the customers with MRR at the period's start, their expansion less their contraction in it (upgrades and downgrades between prices and products, seat changes, a price change to their subscriptions, a product added or dropped while others stay); negative when downgrades outweigh upgrades. New customers, reactivations, churn and openings are none of it: a downgrade and then a cancel is contraction, then churn. By movement, expansion and contraction (negative) apart. As nrr reads products: filtered to products, a customer's MRR on them; by product_id or product_group, each customer's holding of each, a move between products churn on one and new on the other, so none of either's expansion",
+		Formula:     "SUM(expansion + contraction movements of the customers with MRR at the period's start); by product, of each customer's holding of it",
 		Expr:        `COALESCE(SUM(x.delta), 0)::bigint`,
-		Dims:        []string{"currency", "movement", "product_id"}},
+		Dims:        []string{"currency", "movement", "product_id", "product_group"}},
 	{Name: "net_expansion_rate", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "net_expansion_mrr", Den: "retention_base",
 		Description: "net_expansion_mrr over the opening base's MRR at the period's start (less its corrections, nrr's base): the part of nrr that is not churn, so nrr = 1 + net_expansion_rate - the base's churned MRR / base MRR while no customer loses more than it had; negative when downgrades outweigh upgrades",
 		Formula:     "(expansion - contraction of the opening base) / base MRR, base MRR = MRR at start less the base's corrections",
-		Dims:        []string{"currency"}},
+		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "plan_moves", Class: ClassAdditive, Family: FamPlanMoves, Unit: "count", Direction: Neutral,
 		Description: "subscriptions that moved to another plan in the period, by from_plan, to_plan and plan_move: of those holding a plan as it began (plan_holders), each's first move in it, in place (a change of price or product) or replaced in one transaction (an engine upgrade). A new subscription's move, a cancel, a move at an equal MRR and a subscription whose start no source recorded are none; a move between products counts like one between a product's prices",
 		Formula:     "COUNT(first moves to another plan of the subscriptions holding a plan at the period's start)",
@@ -1512,6 +1527,25 @@ var declared = []Measure{
 		Description: "the share of the subscriptions holding from_plan as the period began that moved to another plan in it; by to_plan each destination's, by plan_move upgrades and downgrades apart: by from_plan and to_plan it is the plan movement matrix",
 		Formula:     "plan_moves / plan_holders, per from_plan",
 		Dims:        []string{"from_plan", "to_plan", "plan_move"}},
+	{Name: "entries", Class: ClassAdditive, Family: FamEntries, Unit: "count", Direction: UpIsGood,
+		Description: "customers new in the period (their first MRR in the currency: a reactivation and an opening, a subscription whose start no source recorded, are none), by the plan they began on: a customer beginning on two plans counts on each; the entry plan mix is it by plan. By product_id or product_group as members read them: a customer new to a product while holding another is new on it; filtered to products, new to them",
+		Formula:     "COUNT(new movements); by plan or product, those with a line entering it",
+		Expr:        `COUNT(DISTINCT x.movement)::bigint`,
+		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
+	{Name: "entry_mrr", Class: ClassAdditive, Family: FamEntries, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "the MRR new customers began with in the period; by plan or product, what they began on it",
+		Formula:     "SUM(new movements); by plan or product, SUM(their lines entering it)",
+		Expr:        `COALESCE(SUM(x.mrr), 0)::bigint`,
+		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
+	{Name: "entry_arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "entry_mrr", Den: "entries",
+		Description: "average MRR a new customer began with in the period (entry_mrr / entries); by plan, of those beginning on it",
+		Formula:     "entry_mrr / entries",
+		Dims:        []string{"currency", "plan", "product_id", "product_group"}},
+	{Name: "first_upgrade_days", Class: ClassMedian, Family: FamFirstUpgrade, Unit: "days", Direction: Neutral,
+		Description: "the median days from when a customer first had MRR to its first upgrade (a move to another plan at a higher MRR, as plan_moves reads one, of any subscription of theirs), of the customers whose first upgrade fell in the period; a customer whose MRR includes an opening (a start no source recorded) and a subscription of unknown start are in none; unknown when no customer's first upgrade fell in it. Filtered to products, their subscriptions alone (a move out of them is none); by product_id or product_group, each customer's holding of each",
+		Formula:     "MEDIAN(first upgrade - first MRR, in days) over customers whose first upgrade is in the period",
+		Expr:        `percentile_cont(0.5) WITHIN GROUP (ORDER BY y.days)`,
+		Dims:        []string{"product_id", "product_group"}},
 	{Name: "arpa", Class: ClassRatio, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "mrr", Den: "subscribers",
 		Description: "average MRR per customer with MRR at t",
 		Formula:     "mrr / subscribers",

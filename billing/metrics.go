@@ -167,7 +167,7 @@ type MetricsReported struct {
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,
-// difference or snapshot.
+// difference, product, snapshot or median.
 type MetricsClass string
 
 // MetricsGroup is the view a measure belongs to: business (the health
