@@ -199,7 +199,7 @@ A billing book lands by the batch: what its rows name (prices, cards, products, 
 Checks:
 - `internal/river/periodic.go` declares no import job; OR-J38-S06 and S12 pull nothing on load or rotation.
 - OR-J38-S09: a retried pull resumes without re-reading the roster; OR-J21-S60: one attribution read per import.
-- OR-J55-S25: a legacy book costs a bounded number of statements per row, the same at twice the batch; OR-J40-S63: a payment's ledger legs are read by index.
+- OR-J55-S25: a legacy book costs a bounded number of statements per row, the same at twice the batch; OR-J40-S63: a payment's ledger legs are read without a scan per leg.
 
 ### 8. Abuse protection
 

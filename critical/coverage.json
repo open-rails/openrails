@@ -4335,7 +4335,7 @@
     {
       "id": "OR-J40-S63",
       "journey": "J40",
-      "name": "Recording a payment reads its and its reversals' general-ledger legs by index: among 400 payments' legs the read touches a bounded number of buffers under a custom or a generic plan"
+      "name": "Recording a payment reads its and its reversals' general-ledger legs without a scan of the merchant's legs per leg: among 400 imported payments the read touches fewer buffers than there are payments, under a custom or a generic plan, before the tables are analyzed"
     },
     {
       "id": "OR-J47-S01",
