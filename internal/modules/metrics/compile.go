@@ -251,12 +251,15 @@ func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, 
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
 	// @to is the range end, for states settled as of the query; @as_of the
-	// query's instant.
+	// query's instant; @from the range start.
 	if strings.Contains(sql, "@to") {
 		sql = strings.ReplaceAll(sql, "@to", arg(plan.To)+"::timestamptz")
 	}
 	if strings.Contains(sql, "@as_of") {
 		sql = strings.ReplaceAll(sql, "@as_of", arg(plan.AsOf)+"::timestamptz")
+	}
+	if strings.Contains(sql, "@from") {
+		sql = strings.ReplaceAll(sql, "@from", arg(plan.From)+"::timestamptz")
 	}
 	// @period_start is the start of the row's bucket, or of the range.
 	if strings.Contains(sql, "@period_start") {

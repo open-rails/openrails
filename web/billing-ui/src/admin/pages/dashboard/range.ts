@@ -261,14 +261,19 @@ export function rangeWords(
   }
 }
 
-// undatedQuery is the renewals no one has dated over a forecast's range, by
-// the PSP whose read would date them.
+// undatedQuery is the renewals no one has dated over a forecast's range,
+// with what the forecast estimates of them from MRR, by the PSP whose read
+// would date them.
 export function undatedQuery(
   view: DashboardView,
   currency?: string
 ): QueryMetricsParams {
   return {
-    measures: ["undated_renewals", "undated_renewal_mrr"],
+    measures: [
+      "undated_renewals",
+      "undated_renewal_mrr",
+      "estimated_renewals_due",
+    ],
     by: ["psp"],
     range: aheadOf(view.range),
     ...(currency ? { filters: { currency: [currency] } } : {}),

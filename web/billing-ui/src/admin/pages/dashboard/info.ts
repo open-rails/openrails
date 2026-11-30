@@ -171,7 +171,7 @@ export function tileInfo(
         "renewals_due",
         "Due",
         money(cell("renewals_due")),
-        text("Renewals of existing subscribers at their current price."),
+        text("Renewals with a date, at their current price."),
       ],
       [
         "scheduled_renewal_loss",
@@ -220,10 +220,10 @@ export function tileInfo(
         tip: `${text("Involuntary churn,")} ${months}: ${text("no renewal outcome is known yet")}`,
       })
     if (undated)
-      info.figures.push({
-        key: "undated_renewals",
-        label: text("Renewal date unknown"),
-        value: `${money(undated.mrr)} ${text("MRR")}`,
+      info.figures.splice(1, 0, {
+        key: "estimated_renewals_due",
+        label: text("Estimated from MRR, no confirmed date"),
+        value: money(undated.estimated),
         tip: undatedText(undated, money(undated.mrr), text),
       })
     if (collected) {
@@ -246,7 +246,7 @@ export function tileInfo(
     if (undated)
       info.notes.push(
         text(
-          "Only renewals with a date count: a provider-run subscription's date is its provider's schedule, known once its provider is read."
+          "A renewal with no confirmed date counts its MRR for each month of the window, at the same rates; a read of its provider dates it."
         )
       )
     if (!row && !undated)

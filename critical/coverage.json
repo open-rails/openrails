@@ -3565,7 +3565,7 @@
     {
       "id": "OR-J53-S27",
       "journey": "J53",
-      "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due and the forecast count the first alone, and undated_renewals names the three with their MRR by the PSP whose read would date them, never guessed nor dropped"
+      "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due counts the first; undated_renewals names the three by the PSP whose read would date them, and the forecast counts their MRR over the window (estimated_renewals_due), never a guessed date"
     },
     {
       "id": "OR-J43-S01",

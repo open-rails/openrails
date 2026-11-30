@@ -106,9 +106,11 @@ func TestReportedAttempts(t *testing.T) {
 		forecast := c.metricCells(t, &billing.MetricsRange{Next: "30d"}, "expected_rebill_rate", "expected_renewal_revenue", "renewals_due", "undated_renewals")
 		require.InDelta(t, 0.75, fraction(t, forecast["expected_rebill_rate"]), 1e-12, "the expected rate rests on legacy's outcomes")
 		// NMI has not been read: the schedule's next charge is unknown, so
-		// the renewal waits undated rather than at legacy's paid-through.
+		// the renewal is undated, counted from its MRR rather than at
+		// legacy's paid-through.
 		require.Zero(t, whole(t, forecast["renewals_due"]))
 		require.EqualValues(t, 1, whole(t, forecast["undated_renewals"]))
+		require.Positive(t, whole(t, forecast["expected_renewal_revenue"]), "known from its MRR at the reported rate")
 		// The forecast says what it rests on: the console's "from legacy records".
 		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "expected_rebill_rate", "renewals_due"},
 			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})

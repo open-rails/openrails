@@ -533,19 +533,15 @@ function ForecastViz({
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
-  // Only dated renewals count: with none dated, the figure is unknown.
-  const dated = Number(cell("renewals_due") ?? 0) > 0 || !undated
-  const value = dated ? cell(figure.name) : null
+  const value = cell(figure.name)
   const has = (name: string) => idx.measures.some((m) => m.name === name)
-  const needs = !dated
-    ? null
-    : !row
-      ? "Nothing due"
-      : value !== null
-        ? null
-        : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
-          ? "Needs subscriber history"
-          : "Needs renewal history"
+  const needs = !row
+    ? "Nothing due"
+    : value !== null
+      ? null
+      : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
+        ? "Needs subscriber history"
+        : "Needs renewal history"
   const change =
     value !== null && collected
       ? changeOf(value, collectedRevenue(collected))
@@ -571,12 +567,18 @@ function ForecastViz({
         </span>
       ) : null}
       {undated ? (
-        <span className="text-xs text-muted-foreground" data-undated>
-          {undatedText(
+        <span
+          className="truncate text-xs text-muted-foreground"
+          title={undatedText(
             undated,
             formatMeasure(undated.mrr, "money", currency, units),
             adminText
           )}
+          data-undated
+        >
+          {adminText("Includes")}{" "}
+          {formatMeasure(undated.estimated, "money", currency, units)}{" "}
+          {adminText("estimated from MRR: no confirmed date")}
         </span>
       ) : null}
     </div>

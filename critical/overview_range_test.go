@@ -25,10 +25,14 @@ func TestOverviewRange(t *testing.T) {
 	t.Run("OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day", rangeTiles)
 	t.Run("OR-J53-S25/a-levels-comparison-across-an-import-counts-only-real-movements", levelAcrossImport)
 	t.Run("OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before", forecastFromChurn)
-	t.Run("OR-J53-S27/a-provider-run-renewal-counts-once-a-read-dates-it-and-is-named-undated-until-then", undatedRenewals)
+	t.Run("OR-J53-S27/a-provider-run-renewal-no-read-dates-counts-from-its-mrr-and-is-named-undated", undatedRenewals)
 }
 
-// undatedRenewals reads the renewals no one has dated, by PSP.
+// Four legacy CCBill members: Ann's current cycle is a sale the book holds,
+// so her renewal in 5 days is dated; Ben's paid-through in 10 days, Cal's 400
+// days ahead and Dee's 10 days ago are the book's claims. The forecast counts
+// Ann's renewal and, for the three, their MRR over the window, naming them
+// undated by the PSP whose read would date them.
 func undatedRenewals(t *testing.T) {
 	day := 24 * time.Hour
 	iw := bootImportWorld(t, "ccbill")
@@ -60,11 +64,24 @@ func undatedRenewals(t *testing.T) {
 
 	usd := map[string][]string{"currency": {"USD"}}
 	ahead := &billing.MetricsRange{Next: "30d"}
-	row := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: append(forecastMeasures, "undated_renewals", "undated_renewal_mrr"), Range: ahead, Filters: usd}))
+	result, err := iw.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: append(forecastMeasures, "undated_renewals", "undated_renewal_mrr", "estimated_renewals_due"),
+		Range: ahead, Filters: usd})
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+	row := map[string]any{}
+	for i, c := range result.Columns {
+		row[c.Name] = result.Rows[0][i]
+	}
 	require.EqualValues(t, 10_000_000, whole(t, row["renewals_due"]), "Ann's renewal alone has a date")
-	require.EqualValues(t, 10_000_000, whole(t, row["expected_renewal_revenue"]), "nobody left in the months before: kept and paid in full")
-	require.EqualValues(t, 3, whole(t, row["undated_renewals"]), "Ben's, Cal's and Dee's wait for CCBill's schedule: never guessed, never dropped")
+	require.EqualValues(t, 3, whole(t, row["undated_renewals"]), "Ben's, Cal's and Dee's wait for CCBill's schedule: never a guessed date")
 	require.EqualValues(t, 3*ccbillMemberMRR, whole(t, row["undated_renewal_mrr"]))
+	// Over the rest of the 30 days their MRR is what they are due: an
+	// expectation from their price, no date invented.
+	months := result.Range.To.Sub(iw.clock.Now()).Seconds() / 2629800
+	require.InDelta(t, 3*ccbillMemberMRR*months, float64(whole(t, row["estimated_renewals_due"])), 200)
+	require.InDelta(t, 10_000_000+3*ccbillMemberMRR*months, float64(whole(t, row["expected_renewal_revenue"])), 200,
+		"nobody left in the months before: Ann's renewal in full and the three's MRR for the window")
+	require.InDelta(t, 0, float64(whole(t, row["expected_renewal_loss"])), 1)
 	byPSP := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"undated_renewals"}, By: []string{"psp"}, Range: ahead, Filters: usd})
 	require.Len(t, byPSP, 1)
 	require.Equal(t, "psp_"+onlySubscription(t, iw.alpha, ann).PSPID.UUID().String(), byPSP[0]["psp"], "the PSP whose read dates them")
@@ -337,7 +354,7 @@ func forecastFromChurn(t *testing.T) {
 	require.InDelta(t, rate, fraction(t, row["expected_involuntary_rate"]), 1e-12, "Dee of the five")
 	require.EqualValues(t, 30_000_000, whole(t, row["renewals_due"]), "Ann's, Ben's and Fay's renewals at their price")
 	require.EqualValues(t, 10_000_000, whole(t, row["scheduled_renewal_loss"]), "Fay's end is scheduled")
-	month := 2629746.0
+	month := 2629800.0
 	expected := 0.0
 	for _, due := range []time.Duration{5 * day, 12 * day} {
 		expected += 10_000_000 * math.Pow(1-rate, due.Seconds()/month) * (1 - rate)

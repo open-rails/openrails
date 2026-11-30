@@ -1130,6 +1130,9 @@ const renewalsFrom = `billing.subscriptions s
 			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = sc.merchant_id AND np.id = sc.price_id`
 
+// monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
+const monthSeconds = "2629800.0"
+
 // renewalUndated is a live subscription whose next renewal no one has
 // dated: one its provider runs that it has not confirmed (unverified: its
 // period end is a source's claim, past or far off), or one with no period
@@ -1386,12 +1389,12 @@ var declared = []Measure{
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner"}},
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
-		Description: "the cash existing subscribers' renewals in the range are expected to bring, new sales left out: renewals_due less scheduled_renewal_loss, each renewal kept at (1 - expected_cancel_rate) to the power of the months until it and paid at expected_rebill_rate (else 1 - expected_involuntary_rate) to the power of its number (the first 1); null without a rate's history. Not a standard measure: its assumptions are those, so show them beside it",
+		Description: "the cash existing subscribers' renewals in the range are expected to bring, new sales left out: renewals_due less scheduled_renewal_loss, each renewal kept at (1 - expected_cancel_rate) to the power of the months until it and paid at expected_rebill_rate (else 1 - expected_involuntary_rate) to the power of its number (the first 1); and estimated_renewals_due, an undated subscription's MRR renewing at each month's middle at the same rates; null without a rate's history. Not a standard measure: its assumptions are those, so show them beside it",
 		Formula:     "SUM over renewals of (amount after scheduled changes) × (1 - expected_cancel_rate)^(months until it) × paid^(its number), paid = expected_rebill_rate, else 1 - expected_involuntary_rate",
-		Expr:        `round(SUM(` + renewalNet + ` * power(1 - rt.cancel, EXTRACT(EPOCH FROM d.due_at - @as_of) / 2629746.0) * power(rt.paid, d.k + 1))::numeric)::bigint`,
+		Expr:        `round(SUM(` + renewalNet + ` * power(1 - rt.cancel, EXTRACT(EPOCH FROM d.due_at - @as_of) / ` + monthSeconds + `) * power(rt.paid, d.k + 1))::numeric)::bigint`,
 		Dims:        []string{"currency"}},
 	{Name: "undated_renewals", Class: ClassAdditive, Family: FamUndated, Unit: "count", Direction: Neutral,
-		Description: "live subscriptions whose next renewal no one has dated at the query's instant, counted when it falls in the range: one its provider runs that it has not confirmed (unverified: its period end is a source's claim, past or far off), or one with no period end. renewals_due and the forecast count none of them until a read of the provider dates the renewal; by psp, the PSP to read",
+		Description: "live subscriptions whose next renewal no one has dated at the query's instant, counted when it falls in the range: one its provider runs that it has not confirmed (unverified: its period end is a source's claim, past or far off), or one with no period end. renewals_due leaves them out until a read of the provider dates the renewal; estimated_renewals_due counts them from their MRR; by psp, the PSP to read",
 		Formula:     "COUNT(live subscriptions adding MRR, provider-run and unverified or without a period end)",
 		Expr:        `COUNT(*)`,
 		Dims:        []string{"currency", "rail", "psp"}},
@@ -1400,11 +1403,21 @@ var declared = []Measure{
 		Formula:     "SUM(MRR of undated_renewals)",
 		Expr:        `COALESCE(SUM(sm.mrr), 0)::bigint`,
 		Dims:        []string{"currency", "rail", "psp"}},
-	{Name: "renewals_expected_due", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true, Num: "renewals_due", Den: "scheduled_renewal_loss",
+	{Name: "estimated_renewals_due", Class: ClassAdditive, Family: FamUndated, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "what undated_renewals' subscriptions are expected to be due over the rest of the range, from their price: each one's MRR × the range's days from the query's instant / 30.4375, whatever its plan length; no date is guessed. The forecast counts it beside renewals_due; a provider read dates them and moves them there",
+		Formula:     "SUM(MRR of undated_renewals) × days from the query's instant to the range's end / 30.4375",
+		Expr:        `round(COALESCE(SUM(sm.mrr), 0) * greatest(EXTRACT(EPOCH FROM @to - greatest(@from, @as_of)), 0) / ` + monthSeconds + `)::bigint`,
+		Dims:        []string{"currency", "rail", "psp"}},
+	{Name: "estimated_renewals_less", Class: ClassAdditive, Family: FamUndated, Money: true, Unit: UnitMoney, Internal: true,
+		Expr: `-round(COALESCE(SUM(sm.mrr), 0) * greatest(EXTRACT(EPOCH FROM @to - greatest(@from, @as_of)), 0) / ` + monthSeconds + `)::bigint`,
+		Dims: []string{"currency", "rail", "psp"}},
+	{Name: "renewals_all_due", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true, Num: "renewals_due", Den: "estimated_renewals_less",
+		Dims: []string{"currency"}},
+	{Name: "renewals_expected_due", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true, Num: "renewals_all_due", Den: "scheduled_renewal_loss",
 		Dims: []string{"currency"}},
 	{Name: "expected_renewal_loss", Class: ClassDifference, Money: true, Unit: UnitMoney, Direction: DownIsGood, Num: "renewals_expected_due", Den: "expected_renewal_revenue",
-		Description: "what expected cancels and failed payments take off the renewals in the range once scheduled_renewal_loss is out: renewals_due - scheduled_renewal_loss - expected_renewal_revenue; null with it",
-		Formula:     "renewals_due - scheduled_renewal_loss - expected_renewal_revenue",
+		Description: "what expected cancels and failed payments take off the renewals in the range once scheduled_renewal_loss is out: renewals_due + estimated_renewals_due - scheduled_renewal_loss - expected_renewal_revenue; null with it",
+		Formula:     "renewals_due + estimated_renewals_due - scheduled_renewal_loss - expected_renewal_revenue",
 		Dims:        []string{"currency"}},
 	{Name: "cancellations", Class: ClassAdditive, Family: FamCancellations, Unit: "count", Direction: DownIsGood,
 		Description: "cancel decisions, at period end or at once, dated when they were made, by cancel_type and reversed (a resume took it back since)",
