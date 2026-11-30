@@ -236,7 +236,7 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 		credentials[k] = append(credentials[k], str(r["response_code"]))
 	}
 	rows, err = p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"},
-		Filters: map[string][]string{"rail": {"nmi"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry", "customer_retry"}}}, now.Add(-refusalWindow), now, now)
+		Filters: map[string][]string{"rail": {"nmi"}, "owner": {"engine"}, "response_code": renewalRefusalCodes, "kind": {"rebill", "dunning_retry", "customer_retry"}}}, now.Add(-refusalWindow), now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -265,12 +265,14 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			sort.Strings(codes)
 			f.Severity = SeverityCritical
 			f.Evidence["credential_codes"] = codes
+			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
 			f.RecommendedAction = fmt.Sprintf("%s answered %v in the last %d hours: our merchant account or credentials are refused, so every charge on it fails. Fix the account with the PSP now.",
 				k.account, codes, int(refusalWindow.Hours()))
 		} else if len(refusals) > 0 {
 			sort.Strings(refusals)
 			f.Evidence["renewal_refusal_codes"] = refusals
-			f.RecommendedAction = fmt.Sprintf("%s refused renewals with %v in the last %d hours: NMI rejected our request or a processor feature, so the renewals are retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
+			f.Evidence["window_minutes"] = int(refusalWindow.Minutes())
+			f.RecommendedAction = fmt.Sprintf("%s refused engine renewals with %v in the last %d hours: NMI rejected our request or a processor feature, so the renewals are retried without dunning until it is fixed. Check the account's processor setup with the PSP.",
 				k.account, refusals, int(refusalWindow.Hours()))
 		}
 		out = append(out, f)
