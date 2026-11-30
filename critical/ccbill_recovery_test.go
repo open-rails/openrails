@@ -230,6 +230,8 @@ func TestCCBillRecovery(t *testing.T) {
 				"the renewal is the customer's payment at CCBill's amount on the product")
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			require.True(t, sub.CurrentPeriodEndsAt.After(now), "and grants access")
+			require.Equal(t, 1, recoveryCount(t, a.world, "reconciliation_findings", "finding_type = 'import.subscription.unreadable' AND subject_key = $2 AND resolved_at IS NULL",
+				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price")
 		}
 		require.Zero(t, recoveryCount(t, a.world, "provider_schedules", "true"), "no schedule is inferred")
 	})
