@@ -61,7 +61,6 @@ import {
   changeOf,
   changeLine,
   collectedRevenue,
-  dimValueLabel,
   donutSlices,
   type DonutSlice,
   chartColor,
