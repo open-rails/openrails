@@ -417,6 +417,45 @@ func TestUnknownStarts(t *testing.T) {
 			"the live member's grant is derived again")
 		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"))
 	})
+	t.Run("OR-J58-S09/access-that-begins-on-a-renewal-grace-is-an-opening-not-a-join", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		// Ann's book kept her start and a paid-through three days gone with
+		// no charge of it: her access shows only as the renewal grace from
+		// it, which continues a period the record does not hold. Bea began
+		// two days ago. Cal's membership ended before the book: no access
+		// of his is recorded.
+		paid, began, ended := c.now.Add(-3*claimDay), c.now.Add(-2*claimDay), c.now.Add(-5*claimDay)
+		ann, bea, cal := c.schedule(t, c.now.Add(-40*claimDay), paid), c.schedule(t, began, began.Add(7*claimDay)), c.schedule(t, c.now.Add(-80*claimDay), ended)
+		beaThrough, canceled := began.Add(7*claimDay), ended.Add(-4*claimDay)
+		res := c.importBook(t, billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: ann.customer}, {Customer: bea.customer}, {Customer: cal.customer}},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "ann", Customer: ann.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: ann.schedule, StartedAt: ann.start, PaidThrough: &paid},
+				{SourceID: "bea", Customer: bea.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: bea.schedule, StartedAt: began, PaidThrough: &beaThrough},
+				{SourceID: "cal", Customer: cal.customer, Price: c.price, Rail: "nmi", RailSubscriptionID: cal.schedule, StartedAt: cal.start, PaidThrough: &ended,
+					End: &billing.DeclaredEnd{At: ended, Reason: billing.EndUserCanceled, CanceledAt: &canceled}}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID).String()
+		require.Zero(t, c.count(t, "product_access", "source_type = 'subscription' AND source_id = $2", annID), "her paid period is not in the record")
+		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND starts_at = $3 AND deleted_at IS NULL AND revoked_at IS NULL", annID, paid),
+			"her renewal grace runs from the paid-through")
+		require.Zero(t, c.count(t, "product_access", "customer_id = $2", cal.customer.UUID()), "none of Cal's access is recorded")
+
+		week := &billing.MetricsRange{From: c.now.Add(-7 * claimDay).Format(time.RFC3339), To: c.now.Add(time.Hour).Format(time.RFC3339)}
+		rows := metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: week})
+		require.Len(t, rows, 1)
+		require.EqualValues(t, 2, whole(t, rows[0]["members"]), "Ann and Bea hold access")
+		rows = metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, Range: week})
+		require.Len(t, rows, 1)
+		require.EqualValues(t, 1, whole(t, rows[0]["net_new_members"]), "Bea joined; Ann's grace is an opening and Cal moves nothing")
+		var byState int64
+		for _, row := range metricTable(t, c.a.alpha, billing.QueryMetricsParams{Measures: []string{"net_new_members"}, By: []string{"member_state"}, Range: week}) {
+			byState += whole(t, row["net_new_members"])
+		}
+		require.EqualValues(t, 1, byState, "the moves by state add up to the same change")
+	})
 }
 
 // kindsOf is a movement map's kinds, sorted.

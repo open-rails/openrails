@@ -5348,6 +5348,11 @@
       "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
     },
     {
+      "id": "OR-J58-S09",
+      "journey": "J58",
+      "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
+    },
+    {
       "id": "OR-J57-S04",
       "journey": "J57",
       "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"
