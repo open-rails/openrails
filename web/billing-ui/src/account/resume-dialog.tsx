@@ -11,7 +11,7 @@ import {
 import { Button } from "#orck/components/ui/button"
 import { Spinner } from "#orck/components/ui/spinner"
 import { useMessages } from "#orck/i18n/context"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 import { RESET } from "./format"
 
 // Resuming re-arms renewals: the customer confirms they'll be charged again.

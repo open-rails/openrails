@@ -22,5 +22,6 @@ export type {
   BillingCustomerSummaryProps,
   BillingConfirmWarningsOptions,
 } from "./summary"
+export type { AdminAccess } from "../client/generated/wire"
 
 export { billingAdminMessages } from "./messages"

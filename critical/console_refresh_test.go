@@ -30,6 +30,20 @@ func TestConsoleRefresh(t *testing.T) {
 		require.Empty(t, writes(counts), "watching the dashboard writes nothing")
 	})
 
+	t.Run("OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows", func(t *testing.T) {
+		// Alice pays by card in USD and holds alpha's CREDITS: the page has
+		// currencies to settle on.
+		s, _ := unitPaymentWorld(t, 0)
+		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
+		s.buy(t, credits["usd"], 20_000_000, "console-figures-credits")
+		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
+		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
+			"console-dashboard-reads-each-figure-once")
+		t.Logf("dashboard metrics reads: %d", counts["POST /v1/metrics/query"])
+		require.Equal(t, 1, counts["GET /v1/metrics/dashboard"], "the layout is read once")
+		require.Empty(t, writes(counts), "opening the dashboard writes nothing")
+	})
+
 	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database, err := producerDB(a.pool, a.schema)

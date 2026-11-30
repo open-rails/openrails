@@ -83,6 +83,11 @@
       "name": "A merchant's return URLs name only its own sites: another merchant's embed origin is refused, its issuer's origin and its own embed origins are accepted"
     },
     {
+      "id": "OR-J03-S07",
+      "journey": "J03",
+      "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -1460,7 +1465,7 @@
     {
       "id": "OR-J01-S41",
       "journey": "J01",
-      "name": "In the console the openrails binary serves, a fresh server's setup link creates the owner, who enrolls a second factor and is asked to name the first merchant (skippable, no display name where a file holds configuration); the merchant is created owned by them, and its overview asks to connect a payment provider, saying where the file declares one"
+      "name": "In the console the openrails binary serves, a fresh server's setup link creates the owner, who enrolls a second factor and is asked to name the first merchant (skippable, no display name where a file holds configuration); the merchant is created owned by them, and its overview asks to connect a payment provider, saying where the file declares one; reloaded, the console reads the staff member's billing access once before the overview"
     },
     {
       "id": "OR-J22-S05",
@@ -4948,6 +4953,11 @@
       "name": "An idle dashboard makes no metrics read, no React commit and no chart change for over a minute while OpenRails' clock moves (a current PSP is known through each read's instant); back on the page every widget reads again and, its figures the same, no chart is drawn again, the note beside the range still naming the PSP out of date"
     },
     {
+      "id": "OR-J42-S50",
+      "journey": "J42",
+      "name": "The dashboard's first load reads each figure once: a widget whose measures take a currency reads only once the page has settled on its currency, never first without it and again with it, and the layout is read once"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
@@ -4961,6 +4971,16 @@
       "id": "OR-J04-S97",
       "journey": "J04",
       "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
+    },
+    {
+      "id": "OR-J04-S98",
+      "journey": "J04",
+      "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
+    },
+    {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
     },
     {
       "id": "OR-J54-S01",

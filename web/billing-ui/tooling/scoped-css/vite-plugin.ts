@@ -2,30 +2,14 @@ import type { Plugin } from "vite"
 
 import { isolateCss } from "./isolate.ts"
 
-const STYLE_ELEMENT_ID = "billing-ui-styles"
+const PLACEHOLDER = '"__BILLING_UI_STYLESHEET__"'
 
 /**
- * Vite extracts library CSS, so the JavaScript entry installs the isolated
- * stylesheet itself and a component import works alone; the emitted
- * stylesheet stays available for SSR or manual loading.
+ * Vite extracts library CSS; src/styles.ts installs the isolated stylesheet
+ * when a scope root mounts, so the build writes the stylesheet into it. The
+ * emitted stylesheet stays available for SSR or manual loading.
  */
-export function renderStyleInstaller(css: string): string {
-  return `
-const __orckCss = ${JSON.stringify(css)};
-if (typeof document !== "undefined") {
-  let __orckStyle = document.getElementById(${JSON.stringify(STYLE_ELEMENT_ID)});
-  if (!__orckStyle) {
-    __orckStyle = document.createElement("style");
-    __orckStyle.id = ${JSON.stringify(STYLE_ELEMENT_ID)};
-    __orckStyle.setAttribute("data-billing-ui", "");
-    (document.head || document.documentElement).appendChild(__orckStyle);
-  }
-  if (__orckStyle.textContent !== __orckCss) __orckStyle.textContent = __orckCss;
-}
-`
-}
-
-export function scopedCssPlugin(options: { entries: string[] }): Plugin {
+export function scopedCssPlugin(): Plugin {
   return {
     name: "billing-ui-css",
     enforce: "post",
@@ -40,15 +24,17 @@ export function scopedCssPlugin(options: { entries: string[] }): Plugin {
       const css = await isolateCss(String(stylesheet.source))
       stylesheet.source = css
 
+      let found = 0
       for (const item of Object.values(bundle)) {
-        if (
-          item.type === "chunk" &&
-          item.isEntry &&
-          options.entries.includes(item.name)
-        ) {
-          item.code = `${renderStyleInstaller(css)}\n${item.code}`
-        }
+        if (item.type !== "chunk") continue
+        const parts = item.code.split(PLACEHOLDER)
+        found += parts.length - 1
+        item.code = parts.join(JSON.stringify(css))
       }
+      if (found !== 1)
+        throw new Error(
+          `billing-ui build: the stylesheet placeholder appears ${found} times, want 1`
+        )
     },
   }
 }

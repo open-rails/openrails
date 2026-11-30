@@ -72,6 +72,9 @@ interface TileProps {
   psps?: PSPChoice[]
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
+  // currencyKnown: the page's currency is settled. A widget whose measures
+  // take one reads only then, so it reads once, with the currency shown.
+  currencyKnown?: boolean
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
   onEdit: () => void
@@ -149,6 +152,7 @@ function QueryTile({
   registry,
   psps = [],
   empty = false,
+  currencyKnown = true,
   editable = true,
   onEdit,
   onDelete,
@@ -160,6 +164,10 @@ function QueryTile({
   const narrowable = pspNarrowable(widget.query, registry.dims)
   const [psp, setPSP] = useWidgetPSP(widget.id)
   const viewed = widgetQuery(widget, view, registry.takesCurrency)
+  // Its query is final once the schema says what it takes and, if it takes a
+  // currency, the page has settled on one.
+  const ready =
+    registry.loaded && (currencyKnown || !registry.takesCurrency(widget.query))
   const query =
     narrowable && psp
       ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
@@ -175,16 +183,19 @@ function QueryTile({
     data,
     isPending: loading,
     error,
-  } = useQuery({ ...adminQueries.widgetMetrics(query), enabled: !empty })
+  } = useQuery({
+    ...adminQueries.widgetMetrics(query),
+    enabled: !empty && ready,
+  })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
-    enabled: !empty && widget.viz === "kpi",
+    enabled: !empty && ready && widget.viz === "kpi",
   })
   // A churn tile names the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, query)
   const others = useQuery({
     ...adminQueries.widgetMetrics(split ?? query),
-    enabled: !empty && split !== null,
+    enabled: !empty && ready && split !== null,
   })
   const caption = otherChurn(split ? others.data : undefined)
     .map(

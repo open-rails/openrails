@@ -123,6 +123,7 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
         <BillingProvider client={client!} config={state.config} customerConfig={customer}>
           <InvoicePayment
             invoiceId={invoice.id}
+            invoice={invoice}
             client={client!}
             savedPaymentMethods={invoice.saved_payment_methods}
             serverCardEntry={false}

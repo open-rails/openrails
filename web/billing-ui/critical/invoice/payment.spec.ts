@@ -136,3 +136,31 @@ test("OR-ORDERPAY-03: an invoice awaiting its wallet is read one request at a ti
   await advance(page, seen, 30)
   expect(invoiceReads(seen), "reads past the expiry").toBe(expired)
 })
+
+test("OR-ORDERPAY-04: an invoice the page already read shows its payment without reading it again", async ({
+  page,
+}) => {
+  const seen = watch(page)
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  await expect(page.getByRole("button", { name: "Pay with USDC on Solana" })).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  expect(seen.reads, "reads of the invoice it was given").toBe(0)
+})
+
+test("OR-ORDERPAY-05: a buy button pays the invoice it made, reading the merchant config once and the invoice not again", async ({
+  page,
+}) => {
+  const seen = watch(page)
+  let configs = 0
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/v1/me/config") configs++
+  })
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  await page.getByRole("button", { name: "Buy", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Pay with USDC on Solana" })).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  expect(seen.reads, "reads of the invoice it made").toBe(0)
+  expect(configs, "merchant config reads").toBe(1)
+})

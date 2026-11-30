@@ -103,4 +103,23 @@ test("first-run-owner-then-merchant-then-payment-provider", async ({
     path: info.outputPath("payment-provider.png"),
     fullPage: true,
   })
+
+  // 4. Reloaded, the console reads the billing access once: the read that
+  // chose the Billing tab opens it. A read is one answered; a request the
+  // server sends back for a fresh proof is the same read.
+  let access = 0
+  page.on("response", (response) => {
+    if (
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/v1/admin/access" &&
+      response.ok()
+    )
+      access++
+  })
+  await page.reload()
+  await expect(setup).toContainText(
+    "Connect a payment provider to take payments"
+  )
+  await page.waitForLoadState("networkidle")
+  expect(access, "billing access reads").toBe(1)
 })

@@ -1,19 +1,25 @@
 import { MembersAdmin, type AdminNavigation } from "@openrails/auth-ui/admin"
-import { useStepUpGuard } from "@openrails/auth-ui"
+import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
 import type { AuthClient } from "@openrails/auth-ui/client"
 
 // The operators: root's people. Where email is not configured an invitation
 // is not sent, and the page shows its link to hand over privately: whoever
 // uses it first gets its role.
-export function TeamPage({
-  auth,
-  baseUrl,
-  navigation,
-}: {
+interface TeamPageProps {
   auth: AuthClient
   baseUrl: string
   navigation: AdminNavigation
-}) {
+}
+
+export function TeamPage(props: TeamPageProps) {
+  return (
+    <StepUpProvider>
+      <Team {...props} />
+    </StepUpProvider>
+  )
+}
+
+function Team({ auth, baseUrl, navigation }: TeamPageProps) {
   const guard = useStepUpGuard()
   return (
     <section className="console-section">
