@@ -400,7 +400,7 @@ func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uui
 		w.Log.WarnContext(ctx, "Provider Refresh: unknown-cohort cancellations held by the cancel gate (kill switch, arming or budget); the rows stay unverified", "merchant_id", mid, "held", res.Held)
 	}
 	if res.Renewed+res.Adopted+res.PastDue+res.Canceled+res.Backfilled > 0 || len(res.RailErrors) > 0 {
-		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors))
+		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors), "unarmed", res.Unarmed)
 	}
 	return err
 }
