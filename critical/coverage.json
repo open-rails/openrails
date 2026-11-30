@@ -5228,6 +5228,11 @@
       "name": "An imported CCBill subscription's unknown start bounds no DataLink history read: the read goes back past the import's placeholder to the signup it finds, and, while a start stays unknown, until DataLink answers no row for 400 days before the earliest day it answered one"
     },
     {
+      "id": "OR-J56-S10",
+      "journey": "J56",
+      "name": "A CCBill import reads DataLink's amounts as USD accounting amounts: beside a price in another currency a rebill names no price, and a member picked onto that price lands without its rebill booked in that currency"
+    },
+    {
       "id": "OR-J57-S01",
       "journey": "J57",
       "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known and the expected renewal revenue is too; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"

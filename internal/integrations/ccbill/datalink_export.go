@@ -25,7 +25,8 @@ import (
 // best-effort, the verbatim Fields authoritative.
 type DataLinkTxnType string
 
-// DataLinkAccountingCurrency is the currency of every DataLink amount.
+// DataLinkAccountingCurrency is the currency of the default export's
+// accounting amounts. The member's billed amount and currency are separate.
 const DataLinkAccountingCurrency = "USD"
 
 const (
@@ -120,8 +121,8 @@ func (r DataLinkExportRow) CancelDate() string {
 	}
 }
 
-// Signup is a NEW row's member and terms: amounts are decimals in major
-// units with no currency, periods whole days.
+// Signup is a NEW row's member and terms: USD accounting amounts in major
+// units and periods in whole days.
 type Signup struct {
 	Username, Email                string
 	InitialAmount, RecurringAmount string
@@ -153,7 +154,7 @@ func (r DataLinkExportRow) TransactionID() string {
 	return ""
 }
 
-// Amount returns the row's money amount as the raw decimal string: column 6
+// Amount returns the row's USD accounting amount as the raw decimal: column 6
 // for REBILL, column 5 for REFUND/CHARGEBACK, "" for types without an amount.
 func (r DataLinkExportRow) Amount() string {
 	switch r.TransactionType {

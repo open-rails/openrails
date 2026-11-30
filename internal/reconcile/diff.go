@@ -456,6 +456,9 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 	if t.Currency != "" {
 		ev["currency"] = t.Currency
 	}
+	if t.AccountingCurrency != "" {
+		ev["accounting_currency"] = t.AccountingCurrency
+	}
 	if t.DeclineReason != "" {
 		ev["decline_reason"] = t.DeclineReason
 	}
@@ -463,8 +466,8 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 }
 
 // txnCurrency is the currency a remote transaction is recorded in: the
-// provider's when it reports one, else the matched local record's (CCBill
-// DataLink reports none). inherited marks the borrow for the row's provenance.
+// provider's when it reports one, else the matched local record's. minorIn
+// checks any accounting currency before an inherited amount can be recorded.
 func txnCurrency(t *RemoteTransaction, local string) (currency string, inherited bool) {
 	if c := moneyutil.NormalizeCurrency(t.Currency); c != "" {
 		return c, false
@@ -773,9 +776,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 					"provider":              string(provider),
 				},
 			}
-			if inherited {
-				action.Backfill.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-			}
+			t.recordCurrencyProvenance(action.Backfill.Metadata, inherited, "inherited_from_subscription_price")
 		}
 	}
 
@@ -1384,9 +1385,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		if remote := corr.remote.subByPSID[sub.RailSubscriptionID]; action.NextBillingAt == nil && remote != nil {
 			action.NextBillingAt = remote.NextBillingAt
 		}
-		if inherited {
-			action.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-		}
+		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
 		var afterCancel *Finding
 		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
@@ -1640,9 +1639,7 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 			"provider":                  string(provider),
 		},
 	}
-	if inherited {
-		action.Metadata["currency_provenance"] = "inherited_from_refunded_payment"
-	}
+	t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_refunded_payment")
 	if sub := original.SubscriptionID; sub != nil {
 		if s, ok := corr.local.byID[*sub]; ok && s.PriceID != nil {
 			action.PriceID = *s.PriceID

@@ -21,8 +21,9 @@
 // and -3 (no record) for any other id; a refused login answers -1.
 //
 // Known differences from real CCBill: credentials are checked only after
-// RequireCredentials; members carry no amount (DataLink's roster names none);
-// a NEW row is what AddSignup seeds, not every member; exports honor
+// RequireCredentials; a roster row fills only its id, sub-account, date,
+// username, email, status and dates of the guide's default fields; a NEW row
+// is what AddSignup seeds, not every member; exports honor
 // startTime and endTime (CCBill's MST clock), refuse a range over 24 hours as
 // CCBill does, and list only signups, rebills, cancellations, expiries and
 // chargebacks. A refused request does not restart the hour.
@@ -342,7 +343,8 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/data/main.cgi" && r.Form.Get("transactionTypes") == "ACTIVEMEMBERS":
 		var rows []string
 		for _, mem := range m.members {
-			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","0000","%s","%s","%s","%s","1","%s","%s"`,
+			// The guide's 26 default fields, after the type and account.
+			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","0000","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
 				mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))
