@@ -260,10 +260,51 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     await expect(
       page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
     ).toHaveText(title)
-  // A level says how it moved from the business, against the period before.
+  // A change reads as one line: how far and from what, when; never a bare
+  // amount beside a percentage. A level compares with a range ago, a flow
+  // with the window before.
+  const mrrChange = page.locator('[data-widget="kpi-mrr"] [data-change]')
+  await expect(mrrChange).toContainText(/from \$[\d,.]+ 30 days ago$/i)
+  await expect(mrrChange).not.toContainText("vs ")
+  const joined = page.locator('[data-widget="kpi-new-customers"] [data-change]')
+  await expect(joined).toContainText(/from [\d,]+ in the previous 30 days$/i)
+  await expect(joined).not.toContainText(/^[+−]\d/)
+  // The sparkline is a shape: nothing follows the pointer over it.
+  const newTile = page.locator('[data-widget="kpi-new-customers"]')
+  const line = (await newTile.locator("[data-sparkline]").boundingBox())!
+  await page.mouse.move(line.x + line.width / 2, line.y + line.height / 2)
+  await expect(newTile.locator(".recharts-active-dot")).toHaveCount(0)
+  // A tile opens large by click or keyboard: each day with axes and a
+  // tooltip of its date and value, the figure and its change above.
+  await newTile.locator("[data-expand]").focus()
+  await page.keyboard.press("Enter")
+  const expanded = page.locator('[data-expanded-widget="kpi-new-customers"]')
+  await expect(expanded).toBeVisible()
+  await expect(expanded.getByRole("heading")).toHaveText("New customers")
+  await expect(expanded.locator("[data-change]")).toContainText(
+    "in the previous 30 days"
+  )
+  const chart = expanded.locator("[data-expanded-chart]")
   await expect(
-    page.locator('[data-widget="kpi-mrr"] [data-change]')
-  ).toContainText("vs previous period")
+    chart.locator(".recharts-xAxis .recharts-cartesian-axis-tick")
+  ).not.toHaveCount(0)
+  await expect(
+    chart.locator(".recharts-yAxis .recharts-cartesian-axis-tick")
+  ).not.toHaveCount(0)
+  const box = (await chart.locator(".recharts-surface").boundingBox())!
+  await page.mouse.move(box.x + box.width - 24, box.y + box.height / 2)
+  await expect(chart.locator(".recharts-tooltip-wrapper")).toContainText(
+    /\w{3} \d{1,2}/
+  )
+  await page.keyboard.press("Escape")
+  await expect(expanded).toHaveCount(0)
+  await page.locator('[data-widget="kpi-mrr"] [data-expand]').click()
+  await expect(
+    page.locator(
+      '[data-expanded-widget="kpi-mrr"] [data-expanded-chart] .recharts-line'
+    )
+  ).toBeVisible()
+  await page.keyboard.press("Escape")
   // Every tile carries its info, reachable by keyboard and by a tap.
   const mrr = page.locator('[data-widget="kpi-mrr"]')
   await mrr.locator("[data-tile-info]").focus()

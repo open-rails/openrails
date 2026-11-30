@@ -117,7 +117,7 @@ func rangeTiles(t *testing.T) {
 	require.EqualValues(t, 1, whole(t, before["subscriber_movements"]), "Carol's first start, the 30 days before")
 	now, before = over("kpi-reactivated-customers", month)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Carol came back")
-	require.Empty(t, before, "nobody came back before: nothing to count")
+	require.Zero(t, whole(t, before["subscriber_movements"]), "nobody came back before")
 	now, _ = over("kpi-new-customers", week)
 	require.EqualValues(t, 1, whole(t, now["subscriber_movements"]), "Bob alone in 7 days")
 	now, _ = over("kpi-reactivated-customers", week)
