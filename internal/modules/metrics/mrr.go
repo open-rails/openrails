@@ -226,12 +226,26 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	if plan.HasTime {
 		bucket = period + " AS b, "
 	}
-	sql := `WITH mv AS (
-  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr,
+	// A unit's loss in a period is capped at its MRR at the period's start:
+	// MRR an opening added in it was never the base's (lost_capped,
+	// dropped_capped).
+	upTo := "OVER (PARTITION BY y.unit, y.currency ORDER BY y.at, y.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+	if plan.HasTime {
+		upTo = "OVER (PARTITION BY y.unit, y.currency, y.b ORDER BY y.at, y.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+	}
+	sql := `WITH mv0 AS (
+  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr, ` + unit + ` AS unit, ` + a + `.occurred_at AS at, ` + a + `.id AS id, ` + a + `.mrr_before AS before,
          bool_or(` + gain + `) OVER (PARTITION BY ` + partition + `
            ORDER BY ` + a + `.occurred_at, ` + a + `.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fresh
   FROM ` + source + `
   WHERE ` + strings.Join(where, " AND ") + `
+), mv AS (
+  SELECT x.*, least(x.lost_to, x.held) - least(x.lost_to - x.lost, x.held) AS lost_capped,
+         least(x.dropped_to, x.held) - least(x.dropped_to - x.dropped, x.held) AS dropped_capped
+  FROM (SELECT y.*, sum(y.lost) ` + upTo + ` AS lost_to, sum(y.dropped) ` + upTo + ` AS dropped_to, first_value(y.before) ` + upTo + ` AS held
+        FROM (SELECT mv0.*, CASE WHEN mv0.kind IN ('contraction', 'churn') THEN -mv0.delta ELSE 0 END AS lost,
+                     CASE WHEN mv0.kind IN ('expansion', 'contraction', 'churn') THEN -mv0.delta ELSE 0 END AS dropped
+              FROM mv0) y) x
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
 FROM mv` + join + `
@@ -286,11 +300,11 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	for _, l := range leaves {
 		sel = append(sel, l.Expr+" AS m_"+l.Name)
 	}
-	// A forecast's churn knows when its cancel was decided: the latest open
-	// decision of a subscription it ended.
+	// A forecast's churn knows by when its cancel was decided: the latest
+	// open decision of a subscription it ended, an undated one by its bound.
 	decided := "NULL::timestamptz"
 	if prior {
-		decided = `(SELECT max(sc.decided_at) FROM billing.mrr_movement_lines l
+		decided = `(SELECT max(COALESCE(sc.decided_at, sc.first_seen_at)) FROM billing.mrr_movement_lines l
     JOIN billing.subscription_cancellations sc ON sc.merchant_id = l.merchant_id AND sc.subscription_id = l.subscription_id AND sc.reversed_at IS NULL
     WHERE l.merchant_id = ` + m + ` AND l.movement_id = mv.id AND l.delta < 0)`
 	}
@@ -369,8 +383,8 @@ FROM (
 
 // compileCommitted is what was scheduled by each edge to leave after it.
 // While a cancel decision of a subscription is open (made by the edge, not
-// reversed by it: a decision counts from its own instant, so one an import
-// records at its as_of is committed in a read at that as_of) its MRR there
+// reversed by it: a decision counts from its own instant, an undated one an
+// import records from its as_of, so committed in a read at that as_of) its MRR there
 // counts: its lines before the edge,
 // summed as events (each line from the later of it and the decision, less
 // at the reversal) before each edge. While a downgrade of it is pending
@@ -401,9 +415,9 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
 ), c AS MATERIALIZED (
-  SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
+  SELECT sc.subscription_id, COALESCE(sc.decided_at, sc.first_seen_at) - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
   FROM billing.subscription_cancellations sc
-  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
+  WHERE sc.merchant_id = ` + m + ` AND COALESCE(sc.decided_at, sc.first_seen_at) <= ` + last + ` AND COALESCE(sc.decided_at, sc.first_seen_at) <= ` + asOf + `
 ), g AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
   FROM c JOIN l ON l.subscription_id = c.subscription_id
