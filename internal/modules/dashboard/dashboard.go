@@ -17,8 +17,9 @@ import (
 
 // VizTypes are the supported widget visualizations. A kpi is a tile's value,
 // its change and a sparkline of the same query by time; a forecast is its
-// first measure's figure over its range and the figures it is reached from,
-// the query's other measures in order (expected_renewal_revenue from mrr);
+// first measure's figure over its range ahead and the figures it is reached
+// from, the query's other measures in order (expected_renewal_revenue from
+// renewals_due);
 // a breakdown is a count's total and its count at each value of one
 // dimension of closed values (members by member_state);
 // a cohort is a heatmap of cohort_retention by cohort and months_since_start;
