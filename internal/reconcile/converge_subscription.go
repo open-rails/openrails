@@ -33,7 +33,18 @@ type SubscriptionConvergence struct {
 
 // SubscriptionStateOf maps a local row onto the decider's view of it.
 func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
+	var hours, months int
+	if p := sub.Price; p != nil {
+		switch {
+		case p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
+			months = *p.BillingIntervalMonths
+		case p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
+			hours = *p.BillingIntervalHours
+		}
+	}
 	return SubscriptionState{
+		CycleHours:         hours,
+		CycleMonths:        months,
 		CollectionPolicy:   sub.CollectionPolicy,
 		Status:             string(sub.Status),
 		Rail:               string(sub.Rail),

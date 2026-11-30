@@ -1805,7 +1805,7 @@
     {
       "id": "OR-J38-S16",
       "journey": "J38",
-      "name": "An NMI schedule paused long ago lands canceled where its paid time ended, not at the import"
+      "name": "A paused NMI schedule lands live, paid through its next billing date, with no end or churn: NMI may resume it and a read of it decides"
     },
     {
       "id": "OR-J38-S17",
@@ -1815,7 +1815,7 @@
     {
       "id": "OR-J38-S18",
       "journey": "J38",
-      "name": "A deleted NMI schedule is inferred from its recurring sales: ended only, marked inferred, priced by the one provider price they match, its sales its payments; a run no price matches stays history"
+      "name": "A deleted NMI schedule is inferred from its recurring sales, ended with its start and end unknown (bounded by its first and last sale), marked inferred, priced by the one provider price they match, its sales its payments and no MRR; a run no price matches stays history"
     },
     {
       "id": "OR-J38-S42",
@@ -1925,7 +1925,7 @@
     {
       "id": "OR-J38-S21",
       "journey": "J38",
-      "name": "A pull after a host's legacy book corrects price, schedule and start; ending access waits for a person"
+      "name": "A pull after a host's legacy book corrects price and schedule, never the start the book recorded; ending access waits for a person"
     },
     {
       "id": "OR-J38-S22",
@@ -5341,6 +5341,46 @@
       "id": "OR-J12-S79",
       "journey": "J12",
       "name": "A default change NMI never received is retried without pinning the subscription to its old card"
+    },
+    {
+      "id": "OR-J60-S01",
+      "journey": "J60",
+      "name": "A claimed paid-through whose provider read holds only declines is read back to the approved charge that paid it: the period starts at that charge's own date and covers its cycle, never the read's floor"
+    },
+    {
+      "id": "OR-J60-S02",
+      "journey": "J60",
+      "name": "A schedule whose whole NMI record holds no approved charge corrects nothing: no paid-through is made up, the claim and its access stand and the finding says NMI records no payment"
+    },
+    {
+      "id": "OR-J60-S03",
+      "journey": "J60",
+      "name": "A claimed end NMI charged after, on a schedule its record shows deleted, is not made live on a computed period: it stays ended at its own end and the finding says so"
+    },
+    {
+      "id": "OR-J60-S04",
+      "journey": "J60",
+      "name": "NMI's schedule start after an earlier sale of its customer is not the subscription's start: the start stays unknown, the bound moves to it, the opening with it, and the finding names the earlier sale"
+    },
+    {
+      "id": "OR-J60-S05",
+      "journey": "J60",
+      "name": "A deleted NMI schedule's declined month splits no inferred run, and a vault NMI lists a live schedule on infers no twin of it"
+    },
+    {
+      "id": "OR-J60-S06",
+      "journey": "J60",
+      "name": "An ended Stripe subscription none of whose charges the history read holds ends undated, bounded by its last evidence, never at its start"
+    },
+    {
+      "id": "OR-J60-S07",
+      "journey": "J60",
+      "name": "A CCBill member's accepted schedule bills every day count CCBill states, never the matched price's interval"
+    },
+    {
+      "id": "OR-J60-S08",
+      "journey": "J60",
+      "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
     }
   ]
 }

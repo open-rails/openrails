@@ -12,6 +12,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const boundSubscriptionStart = `-- name: BoundSubscriptionStart :execrows
+UPDATE billing.subscriptions s
+SET first_seen_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at > $1::timestamptz
+`
+
+type BoundSubscriptionStartParams struct {
+	At         time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A date its provider states the subscription had begun by, which is not its
+// start: an unknown start's bound moves no later than it.
+func (q *Queries) BoundSubscriptionStart(ctx context.Context, arg BoundSubscriptionStartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, boundSubscriptionStart,
+		arg.At,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getUnpricedPurchase = `-- name: GetUnpricedPurchase :one
 SELECT merchant_id, id, source_id, customer_id, psp_id, rail, transaction_id, currency, paid_at, lines, settlement, evidence, payment_id, priced_at, created_at, updated_at FROM billing.unpriced_purchases
 WHERE merchant_id = $1::uuid

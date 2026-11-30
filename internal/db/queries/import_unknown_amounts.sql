@@ -9,6 +9,14 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid 
   AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
                     AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz);
 
+-- name: BoundSubscriptionStart :execrows
+-- A date its provider states the subscription had begun by, which is not its
+-- start: an unknown start's bound moves no later than it.
+UPDATE billing.subscriptions s
+SET first_seen_at = sqlc.arg(at)::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND s.first_seen_at > sqlc.arg(at)::timestamptz;
+
 -- name: ListSubscriptionUnknowns :many
 -- The named subscriptions whose price, start or end is still unknown.
 SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, started_at, first_seen_at, ended_at, last_seen_at

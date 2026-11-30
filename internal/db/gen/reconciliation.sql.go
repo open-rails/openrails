@@ -385,36 +385,12 @@ func (q *Queries) ConvergeObservedFrom(ctx context.Context) (time.Time, error) {
 	return observed_from, err
 }
 
-const correctSubscriptionStart = `-- name: CorrectSubscriptionStart :exec
-UPDATE billing.subscriptions SET started_at = $1::timestamptz, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid
-`
-
-type CorrectSubscriptionStartParams struct {
-	StartedAt  time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A correction adopts the provider's start date (first_seen_at goes with an
-// unknown one).
-func (q *Queries) CorrectSubscriptionStart(ctx context.Context, arg CorrectSubscriptionStartParams) error {
-	_, err := q.db.Exec(ctx, correctSubscriptionStart,
-		arg.StartedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	return err
-}
-
 const countSubscriptionFunnel = `-- name: CountSubscriptionFunnel :one
 SELECT count(*) FILTER (WHERE s.status = 'active')::bigint AS active,
        count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due,
        count(*) FILTER (WHERE s.status = 'awaiting_method')::bigint AS awaiting_method,
        count(*) FILTER (WHERE s.status = 'unverified')::bigint AS unverified,
-       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(COALESCE(v.unverified_at, s.updated_at)) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
+       COALESCE(EXTRACT(EPOCH FROM ($1::timestamptz - min(v.unverified_at) FILTER (WHERE s.status = 'unverified'))), 0)::bigint AS oldest_unverified_age_seconds
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
 WHERE s.merchant_id = $2::uuid
@@ -2184,7 +2160,7 @@ func (q *Queries) ListUnverifiedSubscriptionIDsIn(ctx context.Context, arg ListU
 
 const listUnverifiedSubscriptions = `-- name: ListUnverifiedSubscriptions :many
 SELECT s.id, s.psp_id, s.rail, s.unverified_reason::text AS unverified_reason,
-       COALESCE(v.unverified_at, s.updated_at)::timestamptz AS unverified_at,
+       v.unverified_at,
        COALESCE(v.reads, 0)::int AS reads, v.last_read_at
 FROM billing.subscriptions s
 LEFT JOIN billing.subscription_verifications v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id
@@ -2207,13 +2183,13 @@ type ListUnverifiedSubscriptionsRow struct {
 	PspID            uuid.UUID
 	Rail             string
 	UnverifiedReason string
-	UnverifiedAt     time.Time
+	UnverifiedAt     *time.Time
 	Reads            int32
 	LastReadAt       *time.Time
 }
 
 // LIFE life.unverified.*: unverified subscriptions with the instant they became
-// unverified, oldest first, capped.
+// unverified (NULL when no record of it is kept), oldest first, capped.
 func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnverifiedSubscriptionsParams) ([]ListUnverifiedSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnverifiedSubscriptions, arg.MerchantID, arg.CustomerID, arg.RowLimit)
 	if err != nil {
@@ -3063,8 +3039,8 @@ SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $5::timestamptz,
        $6::timestamptz,
        $7::timestamptz,
-       -- A start no source states is unknown: bounded by when OpenRails saw it.
-       CASE WHEN $7::timestamptz IS NULL THEN COALESCE($8::timestamptz, now()) END,
+       -- A start no source states is unknown, bounded by its earliest evidence.
+       CASE WHEN $7::timestamptz IS NULL THEN $8::timestamptz END,
        pr.access_duration_hours, pr.provider_access_default, $9, $10::uuid, COALESCE(NULLIF($11::text,''),'provider'),
        COALESCE(NULLIF($12::text,''),'provider')
 FROM billing.prices pr
