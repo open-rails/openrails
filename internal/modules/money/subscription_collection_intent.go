@@ -3,7 +3,6 @@ package money
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -202,17 +201,6 @@ func (h *SubscriptionCollectionHandler) dispatchNMI(ctx context.Context, in gen.
 	var rejected *nmi.CustomerVaultError
 	if errors.Is(err, nmi.ErrSaleRefused) && errors.As(err, &rejected) {
 		declined := intents.RecurringDecline{ResponseCode: rejected.ResponseCode, Text: rejected.ResponseText, Reference: rejected.TransactionID, At: h.now()}
-		switch rejected.ResponseCode {
-		case 410, 411, 440, 441, 460:
-			// NMI refused our account (410, 411) or our request (440, 441,
-			// 460), never the card: the renewal is released unexecuted, out of
-			// dunning, for the next billing pass to retry. The attempt stays on
-			// record for the operator's payment-health finding.
-			if err := recordEngineAttempt(ctx, h.DB, in, p, attempts.Attempt{Answer: declined.Evidence(), TransactionID: rejected.TransactionID}, h.now()); err != nil {
-				return intents.Ambiguous("record engine refusal: " + err.Error())
-			}
-			return h.completeNotExecuted(ctx, in, p, "not_executed", fmt.Sprintf("NMI refused the renewal for the merchant account or request (response code %d); the card was not charged and the next billing pass retries it", rejected.ResponseCode), proof)
-		}
 		if err := intents.NewStore(h.DB).RetainRecurringDecline(ctx, in, declined); err != nil {
 			return intents.Ambiguous("retain engine refusal: " + err.Error())
 		}
@@ -630,6 +618,20 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, _ gen.BillingProviderIntent) error {
 		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
+		}
+		if in.Rail == "nmi" {
+			switch code {
+			case "410", "411", "440", "441", "460":
+				// NMI refused our account (410, 411) or our request (440, 441, 460),
+				// never the card: no dunning, access kept, the next billing pass retries.
+				if err := h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure()); err != nil {
+					return err
+				}
+				if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+					return h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, true)
+				}
+				return nil
+			}
 		}
 		reason := string(verdict.Reason)
 		failure := verdict.Reason.Failure()

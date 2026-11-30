@@ -49,7 +49,7 @@ and reported as `life.renewal.held`. With `suspend`, access ends at the allowanc
 while nothing is sent. An NMI charge sent but still unresolved keeps access
 under either policy. Payment supersedes that grace; a decline follows
 `access_during_dunning`; proven nonexecution restores the held-renewal allowance.
-An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460) is released unexecuted: no dunning or customer notice, access follows the held-renewal policy, the next billing pass retries it, and `life.payments.system_errors` alerts the operator; 300 and 461 stay declines.
+An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, keeps access regardless of the held-renewal policy without dunning or a customer notice, is retried by the next billing pass, and alerts the operator through `life.payments.system_errors`; 300 and 461 follow dunning.
 
 **Provider-owned renewal.** Webhooks wake `openrails.subscription_converge`, which applies the provider's state. The due pass moves a provider-billed renewal still unpaid past its rail's deadline to `unverified`, access kept (`AskProviderOverdueRenewal`): 24 hours for an NMI schedule (`reconcile.NMIRebillDeadline`), 48 for Stripe and CCBill (`reconcile.PeriodGrace`), unless its PSP is stale: a renewal after its PSP's known-through is not overdue ([payment providers](payment-providers.md#staying-in-sync)). The `Verifier` reads it by id; an NMI cycle that read leaves with no attempt is decided from NMI's records of it, and a proven skip is collected (`CollectSkippedRenewal`). Solana renewals are the cranker's pulls ([payment providers](payment-providers.md)).
 

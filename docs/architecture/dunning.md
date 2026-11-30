@@ -50,7 +50,7 @@ pass 15 in 30 days or 10 in 24 hours. A cycle of 0 or less is
 **Subscription dunning.** `SubscriptionLifecycleService.FailMembership` applies
 each declined renewal attempt under the subscription's row lock. (Stripe- and
 CCBill-owned subscriptions retry at the provider; OpenRails mirrors `past_due`.)
-An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460) is released unexecuted: no dunning or customer notice, access follows the held-renewal policy, the next billing pass retries it, and `life.payments.system_errors` alerts the operator; 300 and 461 stay declines.
+An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, keeps access regardless of the held-renewal policy without dunning or a customer notice, is retried by the next billing pass, and alerts the operator through `life.payments.system_errors`; 300 and 461 follow dunning.
 
 - The first decline opens the case (`openCase`). It stores the policy in full
   (`collection.DeclaredOf`) in `subscriptions.dunning_policy`.
