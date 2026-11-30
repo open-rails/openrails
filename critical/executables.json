@@ -3437,6 +3437,9 @@
     ],
     "OR-J12-S78": [
       "TestPaymentMethodContracts/OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal"
+    ],
+    "OR-J12-S79": [
+      "TestNMIRecovery/OR-J12-S79/a-default-change-nmi-never-received-is-retried-not-pinned"
     ]
   }
 }

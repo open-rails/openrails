@@ -69,6 +69,9 @@ type NMIPaymentSourceUpdatePayload struct {
 // name one provider account. Terminal, never retried, zero provider writes.
 const EvidenceCodePSPMismatch = "psp_mismatch"
 
+// EvidenceCodeProviderRefused marks a clean refusal from NMI.
+const EvidenceCodeProviderRefused = "provider_refused"
+
 // NMIPaymentSourceUpdateHandler implements the effectively-once swap:
 //
 //   - relevance: applicable while the subscription still rebills (active/
@@ -225,6 +228,8 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
 			return Parked("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, nmi.ErrNotDispatched):
+			return Retryable("payment-source update not dispatched: " + err.Error())
 		case nmi.IsTransportAmbiguous(err):
 			// The update MAY have landed; the verifier resolves via reads.
 			return Ambiguous("payment-source update outcome unknown: " + err.Error())
@@ -255,7 +260,7 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 					return Retryable("keep subscription on its old payment method: " + err.Error())
 				}
 			}
-			return Terminal("payment-source update rejected cleanly: " + err.Error())
+			return TerminalWithEvidence("payment-source update rejected cleanly: "+err.Error(), map[string]any{"code": EvidenceCodeProviderRefused})
 		}
 	}
 
@@ -562,7 +567,7 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 // executor's.
 func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused bool, err error) {
 	row, err := t.Runner.ExecuteFirstByID(ctx, intentID)
-	return row.Status == StatusFailedTerminal, err
+	return row.Status == StatusFailedTerminal && EvidenceString(row, "code") == EvidenceCodeProviderRefused, err
 }
 
 // swapParams is the durable swap of sub's schedule onto target, validated

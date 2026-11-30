@@ -5336,6 +5336,11 @@
       "id": "OR-J12-S78",
       "journey": "J12",
       "name": "An imported card not yet paid with gets a plain default refusal and is not reusable"
+    },
+    {
+      "id": "OR-J12-S79",
+      "journey": "J12",
+      "name": "A default change NMI never received is retried without pinning the subscription to its old card"
     }
   ]
 }
