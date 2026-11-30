@@ -2024,6 +2024,7 @@ pkg openrails/billing, type DeclaredBilling struct, PaymentMethods []DeclaredPay
 pkg openrails/billing, type DeclaredBilling struct, Purchases []DeclaredPurchase `json:"purchases,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, Subscriptions []DeclaredSubscription `json:"subscriptions,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct
+pkg openrails/billing, type DeclaredCustomer struct, CreatedAt *time.Time `json:"created_at,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredEnd struct
 pkg openrails/billing, type DeclaredEnd struct, At time.Time `json:"at,omitzero"`

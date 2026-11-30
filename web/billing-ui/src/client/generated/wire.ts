@@ -807,6 +807,7 @@ export type DeclaredBilling = {
 
 export type DeclaredCustomer = {
   customer?: string
+  created_at?: string
 }
 
 export type DeclaredEnd = {
