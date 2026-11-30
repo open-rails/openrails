@@ -4295,7 +4295,7 @@ pkg openrails/billing, type SubscriptionAccess struct, ProductID ProductID `json
 pkg openrails/billing, type SubscriptionAccess struct, Rail Rail `json:"rail,omitempty"`
 pkg openrails/billing, type SubscriptionAccess struct, SourceID string `json:"source_id,omitempty"`
 pkg openrails/billing, type SubscriptionAccess struct, SourceType string `json:"source_type,omitempty"`
-pkg openrails/billing, type SubscriptionAccess struct, StartsAt time.Time `json:"starts_at"`
+pkg openrails/billing, type SubscriptionAccess struct, StartsAt *time.Time `json:"starts_at"`
 pkg openrails/billing, type SubscriptionAccess struct, SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
 pkg openrails/billing, type SubscriptionChange struct
 pkg openrails/billing, type SubscriptionChange struct, AmountDueNow int64 `json:"amount_due_now,string"`

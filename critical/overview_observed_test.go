@@ -352,10 +352,9 @@ func membersByState(t *testing.T) {
 	}
 }
 
-// Quinn's legacy membership records no start: its earliest evidence is its
-// paid cycle and the sale that opened it two hours ago, where it now begins. The import brought her, so she is
-// no new customer in the last 24 hours, though her MRR is new there, and her
-// first month cannot be told.
+// Quinn's legacy membership records no start: its earliest evidence is the
+// sale two hours ago. Her MRR opens there, so she is no new customer in the
+// last 24 hours, and her first month cannot be told.
 func unknownStartNoNewCustomer(t *testing.T) {
 	iw := bootImportWorld(t, "ccbill")
 	price := ccbillMemberPrice(t, iw.alpha)
@@ -367,13 +366,9 @@ func unknownStartNoNewCustomer(t *testing.T) {
 	importLegacyCCBill(t, iw.alpha, now)(sub, sale)
 
 	day := &billing.MetricsRange{Last: "24h"}
-	gained := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, By: []string{"movement", "recorded"}, Range: day}), "movement", "subscriber_movements")
-	require.EqualValues(t, 1, gained["new"], "the import dates her MRR at its earliest evidence")
-	live := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, Range: day,
-		Filters: map[string][]string{"movement": {"new"}, "recorded": {"live"}}})
-	for _, row := range live {
-		require.Zero(t, whole(t, row["subscriber_movements"]), "no customer OpenRails saw begin")
-	}
+	gained := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_movements"}, By: []string{"movement"}, Range: day}), "movement", "subscriber_movements")
+	require.EqualValues(t, 1, gained["opening"], "her MRR opens at its earliest evidence, the sale")
+	require.Zero(t, gained["new"], "a start no source recorded is no new customer")
 	members := split(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: &billing.MetricsRange{Last: "1d"}}), "member_state", "members")
 	require.EqualValues(t, 1, members["tenure_unknown"], "her first month cannot be told")
 	require.Zero(t, members["first_month_new"])

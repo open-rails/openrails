@@ -5200,7 +5200,9 @@
     {
       "id": "OR-J57-S03",
       "journey": "J57",
-      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary",
+      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary"
+    },
+    {
       "id": "OR-J58-S01",
       "journey": "J58",
       "name": "A book without starts stores a subscription's start, a derived period start and a comp's start as unknown (NULL) beside their evidence bound; the API and the customer's access list show no start; access runs from the bound to the paid-through and not past it, and an unpriced member keeps its renewal grace"

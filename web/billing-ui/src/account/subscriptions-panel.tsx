@@ -152,6 +152,7 @@ export function SubscriptionsPanel({
           // when it renews: the provider's next charge may not be known yet.
           const lastPaid =
             renews &&
+            s.current_period_starts_at &&
             s.current_period_ends_at &&
             Date.parse(s.current_period_ends_at) <= now
               ? formatDate(s.current_period_starts_at, locale)

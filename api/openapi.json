@@ -29702,8 +29702,15 @@
             ]
           },
           "starts_at": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ends_at": {
             "type": "string",
