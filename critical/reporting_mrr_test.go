@@ -358,15 +358,18 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " chargeback false": 1, bucket(3) + " merchant false": 2,
 		bucket(3) + " user true": 1}, cancels)
 
-	// The overview reads the same: MRR and subscribers now, and every widget
-	// answers.
+	// The overview reads the same: MRR now, and every widget answers;
+	// subscribers stays a measure, the overview's Members tile replacing it.
 	board, err := a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	chain := only(t, answers["kpi-expected-renewals"])
 	require.EqualValues(t, 10_000_000, whole(t, chain["mrr"]))
 	require.EqualValues(t, 10_000_000, whole(t, chain["cmrr"]), "Bob's resume took back his cancel")
-	require.EqualValues(t, 1, whole(t, only(t, answers["kpi-subscribers"])["subscribers"]))
+	require.EqualValues(t, 1, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscribers"}, Range: &billing.MetricsRange{Last: "30d"},
+		Filters: map[string][]string{"currency": {"USD"}}}))["subscribers"]))
+	require.NotContains(t, answers, "kpi-subscribers")
+	require.NotEmpty(t, answers["kpi-members"])
 	require.NotEmpty(t, answers["cohort-retention"])
 }
 

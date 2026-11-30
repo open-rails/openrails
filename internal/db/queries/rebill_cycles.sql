@@ -30,9 +30,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- The merchant's rebill cycles, latest due first, each with its first attempt,
 -- the attempt that collected it and when it closes: collected, the subscription
 -- canceled, or 15 days past due (the dunning window is at most 14), whichever
--- is first. Outcome is collected, lost (closed by now uncollected) or open; a
--- text filter matches any of its values; a page continues after its cursor.
--- The metrics rebill_cycles family derives the same facts.
+-- is first. Outcome is collected, unobserved (a provider's cycle with no
+-- attempt and no recorded miss: nothing says how it ended), lost (closed by
+-- now uncollected) or open; a text filter matches any of its values; a page
+-- continues after its cursor. The metrics rebill_cycles family derives the
+-- same facts.
 WITH cy AS (
     SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
@@ -75,7 +77,11 @@ WITH cy AS (
                                 AND u.kind IN ('updated', 'brand_changed')
                                 AND u.effective_at >= COALESCE(c.missed_at, f.attempted_at) AND u.effective_at <= w.attempted_at) THEN 'updated_card'
                 WHEN w.kind = 'customer_retry' THEN 'customer_retry'
-                ELSE 'dunning_retry' END::text AS recovered_by
+                ELSE 'dunning_retry' END::text AS recovered_by,
+           CASE WHEN w.id IS NOT NULL THEN 'collected'
+                WHEN NOT (c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) THEN 'unobserved'
+                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= sqlc.arg(now)::timestamptz THEN 'lost'
+                ELSE 'open' END::text AS outcome
       FROM cy c
       LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
@@ -93,10 +99,7 @@ WHERE (sqlc.narg(owners)::text[] IS NULL OR cf.owner = ANY(sqlc.narg(owners)::te
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR cf.subscription_id = sqlc.narg(subscription_id)::uuid)
   AND (sqlc.narg(due_since)::timestamptz IS NULL OR cf.due_at >= sqlc.narg(due_since)::timestamptz)
   AND (sqlc.narg(due_until)::timestamptz IS NULL OR cf.due_at < sqlc.narg(due_until)::timestamptz)
-  AND (sqlc.narg(outcomes)::text[] IS NULL OR CASE
-        WHEN cf.won_at IS NOT NULL THEN 'collected'
-        WHEN cf.closed_at <= sqlc.arg(now)::timestamptz THEN 'lost'
-        ELSE 'open' END = ANY(sqlc.narg(outcomes)::text[]))
+  AND (sqlc.narg(outcomes)::text[] IS NULL OR cf.outcome = ANY(sqlc.narg(outcomes)::text[]))
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (cf.due_at, cf.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY cf.due_at DESC, cf.id DESC
@@ -146,7 +149,11 @@ WITH cy AS (
                                 AND u.kind IN ('updated', 'brand_changed')
                                 AND u.effective_at >= COALESCE(c.missed_at, f.attempted_at) AND u.effective_at <= w.attempted_at) THEN 'updated_card'
                 WHEN w.kind = 'customer_retry' THEN 'customer_retry'
-                ELSE 'dunning_retry' END::text AS recovered_by
+                ELSE 'dunning_retry' END::text AS recovered_by,
+           CASE WHEN w.id IS NOT NULL THEN 'collected'
+                WHEN NOT (c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) THEN 'unobserved'
+                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= sqlc.arg(now)::timestamptz THEN 'lost'
+                ELSE 'open' END::text AS outcome
       FROM cy c
       LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true

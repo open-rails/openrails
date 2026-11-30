@@ -1949,6 +1949,24 @@
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
     ],
+    "OR-J53-S17": [
+      "TestOverviewObserved/OR-J53-S17/a-provider-renewal-nothing-recorded-is-unobserved-never-lost-and-in-no-rate"
+    ],
+    "OR-J53-S18": [
+      "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-is-unknown"
+    ],
+    "OR-J53-S19": [
+      "TestOverviewObserved/OR-J53-S19/imported-cancels-at-period-end-are-committed-until-their-end"
+    ],
+    "OR-J53-S20": [
+      "TestOverviewObserved/OR-J53-S20/the-overviews-at-risk-mrr-is-dunning-and-card-expiry-each-subscription-once"
+    ],
+    "OR-J53-S21": [
+      "TestOverviewObserved/OR-J53-S21/unconfirmed-mrr-is-what-no-provider-has-confirmed-and-no-risk"
+    ],
+    "OR-J53-S22": [
+      "TestOverviewObserved/OR-J53-S22/members-are-everyone-holding-access-each-in-one-state-each-day"
+    ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"
     ],

@@ -102,6 +102,95 @@ export interface PivotSeries {
   dimensions: MetricsCell[]
   unit?: string
   currency?: string
+  // color is the series' own when its value has one (a member state).
+  color?: string
+}
+
+// DimValue is how a dimension's value reads: a short label, its definition
+// and, where a chart keeps it apart by meaning, its colour.
+export interface DimValue {
+  value: string
+  label: string
+  tip: string
+  color?: string
+}
+
+// DIM_VALUES are the dimensions whose values read in their own words, in
+// their order: member_state in its precedence.
+export const DIM_VALUES: Record<string, DimValue[]> = {
+  member_state: [
+    {
+      value: "at_risk",
+      label: "At risk",
+      tip: "In dunning or delinquent, or their card expires before the renewal.",
+      color: "var(--failed)",
+    },
+    {
+      value: "cancel_scheduled",
+      label: "Canceling",
+      tip: "Access runs to its end; the cancel is decided.",
+      color: "var(--held)",
+    },
+    {
+      value: "unconfirmed",
+      label: "Unconfirmed",
+      tip: "Their provider has not confirmed the subscription yet. Not at risk.",
+      color: "var(--inactive)",
+    },
+    {
+      value: "first_month_new",
+      label: "New",
+      tip: "First month of their first subscription.",
+      color: "var(--chart-1)",
+    },
+    {
+      value: "first_month_returning",
+      label: "Returning",
+      tip: "First month of a subscription; they held access before.",
+      color: "var(--chart-2)",
+    },
+    {
+      value: "tenure_unknown",
+      label: "Tenure unknown",
+      tip: "A first month whose start, or an earlier one's, was not recorded.",
+      color: "var(--chart-5)",
+    },
+    {
+      value: "established",
+      label: "Established",
+      tip: "Second month or later, no billing issue.",
+      color: "var(--settled)",
+    },
+    {
+      value: "no_subscription",
+      label: "No subscription",
+      tip: "Access from a grant, a comp or a one-off purchase.",
+      color: "var(--chart-4)",
+    },
+  ],
+}
+
+// dimValue is a dimension value's own words, when it has them.
+export function dimValue(
+  dim: string,
+  value: MetricsCell
+): DimValue | undefined {
+  return DIM_VALUES[dim]?.find((v) => v.value === String(value ?? ""))
+}
+
+// ownOrder sorts series whose one dimension has its own values into their
+// order, each in its colour; any other series keeps its order.
+export function ownOrder<T extends PivotSeries>(
+  series: T[],
+  dims: string[]
+): T[] {
+  const own = dims.length === 1 ? DIM_VALUES[dims[0]] : undefined
+  if (!own) return series
+  const rank = (s: T) =>
+    own.findIndex((v) => v.value === String(s.dimensions[0] ?? ""))
+  return [...series]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((s) => ({ ...s, color: own[rank(s)]?.color }))
 }
 
 export function filteredCurrency(
@@ -231,6 +320,8 @@ const IDENTIFIER_DIMS = new Set([
 
 export function dimValueLabel(dim: string, value: MetricsCell): string {
   const text = String(value ?? "")
+  const own = dimValue(dim, value)
+  if (own) return own.label
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
 }
 
@@ -298,7 +389,10 @@ export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
   const data = [...buckets.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([, entry]) => entry)
-  const keys = [...series.values()]
+  const keys = ownOrder(
+    [...series.values()],
+    idx.dims.map((d) => d.name)
+  )
   for (const entry of data) {
     for (const s of keys)
       if (!(s.key in entry)) {
@@ -327,7 +421,7 @@ export function donutSlices(
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
   if (!primary) return []
-  return result.rows
+  const slices = result.rows
     .map((row, i) => {
       const key = `slice-${i}`
       const cell = row[primary.index]
@@ -355,6 +449,10 @@ export function donutSlices(
       }
     })
     .filter((slice) => slice.value !== 0)
+  return ownOrder(
+    slices,
+    idx.dims.map((d) => d.name)
+  )
 }
 
 // chartColor cycles the shadcn --chart-N tokens.
@@ -383,7 +481,7 @@ export function deepLinkFor(
 ): string | null {
   const measures = query.measures ?? []
   if (measures.some((m) => HEALTH_MEASURES.has(m))) return "/payments/health"
-  if (viz !== "stat" && viz !== "kpi") return null
+  if (viz !== "stat" && viz !== "kpi" && viz !== "breakdown") return null
   const has = (...names: string[]) => names.some((n) => measures.includes(n))
   if (has("mrr_at_risk")) return "/subscriptions?view=at_risk"
   if (has("mrr", "subscribers", "arpa")) return "/subscriptions"
@@ -391,7 +489,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers")) return "/customers"
+  if (has("entitled_customers", "members")) return "/customers"
   return null
 }
 

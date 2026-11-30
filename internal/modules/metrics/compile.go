@@ -111,6 +111,10 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
 		case "committed":
 			st, err = compileCommitted(plan, merchantID, leaves)
+		case "unconfirmed":
+			st, err = compileUnconfirmed(plan, merchantID, leaves)
+		case "members":
+			st, err = compileMembers(plan, merchantID, leaves)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
@@ -157,6 +161,8 @@ var merchantCols = map[Family]string{
 	FamMRRBase:        "m.merchant_id",
 	FamScheduled:      "m.merchant_id",
 	FamCommitted:      "l.merchant_id",
+	FamUnconfirmed:    "t.merchant_id",
+	FamMembers:        "pa.merchant_id",
 	FamCohort:         "m.merchant_id",
 	FamCancellations:  "sc.merchant_id",
 	FamRenewalsDue:    "s.merchant_id",

@@ -3503,6 +3503,36 @@
       "name": "Five customers imported on NMI and CCBill: in a month two cancel and one moves from NMI to CCBill in one movement; voluntary churn by PSP is NMI's one of three subscriptions and CCBill's one of two, the move churn on neither, under a PSP filter and by month too, while the overall rate is two customers of five"
     },
     {
+      "id": "OR-J53-S17",
+      "journey": "J53",
+      "name": "A CCBill member's two renewals came due 20 and 50 days ago with no attempt or miss recorded, as an earlier release left them: rebills reads both unobserved, never lost; rebill, first-try and dunning recovery rates have none to count; the renewals list says unobserved and its lost filter finds none"
+    },
+    {
+      "id": "OR-J53-S18",
+      "journey": "J53",
+      "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate and expected_renewal_revenue are null, never zero, while renewals due, MRR and a zero cancel rate are known, and the overview's forecast reads the same"
+    },
+    {
+      "id": "OR-J53-S19",
+      "journey": "J53",
+      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision and the second from the import until they end, and cancel decisions count the two, not the undated end"
+    },
+    {
+      "id": "OR-J53-S20",
+      "journey": "J53",
+      "name": "A weekly subscription past due with a card expiring before its renewal is at risk under both reasons, and the overview's at-risk tile, dunning and card expiry, counts its MRR once"
+    },
+    {
+      "id": "OR-J53-S21",
+      "journey": "J53",
+      "name": "Two CCBill members imported paid through five days ahead, one with the sale that opened her cycle and one on the book's claim: the second is unverified, her MRR unconfirmed_mrr and no part of the at-risk tile, and she is an unconfirmed member"
+    },
+    {
+      "id": "OR-J53-S22",
+      "journey": "J53",
+      "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one each of at risk, canceling, established, returning, new and no subscription, adding up to six; the morning after they subscribed read two new, one canceling and one at risk; the overview's Revenue then Members sections lead with the breakdown, today's and each day's, and no subscribers tile"
+    },
+    {
       "id": "OR-J43-S01",
       "journey": "J43",
       "name": "A catalog edit and its history entry commit together, and a refused edit rolls both back"

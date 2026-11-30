@@ -2512,7 +2512,8 @@ type BillingSubscriptionStatusTransition struct {
 	FromStatus     *string
 	ToStatus       string
 	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
-	CancelType              *string
+	CancelType *string
+	// When the change was made, by its writer's clock (the subscription's updated_at): an import's at the instant it records.
 	OccurredAt              time.Time
 	Decision                *string
 	FromCurrentPeriodEndsAt *time.Time

@@ -45,6 +45,7 @@ import { WidgetVizView } from "./widget-viz"
 const VIZ_LABELS: Record<WidgetViz, string> = {
   kpi: "KPI tile (value, change, sparkline)",
   forecast: "Forecast (a figure and the measures that reach it)",
+  breakdown: "Breakdown (a count and its parts)",
   stat: "Single number",
   line: "Line chart",
   area: "Area chart",
@@ -58,10 +59,11 @@ const VIZ_LABELS: Record<WidgetViz, string> = {
 }
 
 // A tile is one figure: it takes no time grouping (a kpi draws its own
-// sparkline) and compares with the period before; a forecast takes no time
-// grouping either.
+// sparkline) and compares with the period before; a forecast and a
+// breakdown take no time grouping either.
 const scalar = (viz: WidgetViz) => viz === "kpi" || viz === "stat"
-const untimed = (viz: WidgetViz) => scalar(viz) || viz === "forecast"
+const untimed = (viz: WidgetViz) =>
+  scalar(viz) || viz === "forecast" || viz === "breakdown"
 const series = (viz: WidgetViz) =>
   viz === "line" || viz === "area" || viz === "bar"
 

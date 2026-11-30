@@ -220,24 +220,50 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of [
-    "Revenue and cash",
-    "Recurring",
-    "Retention",
-    "Payment health",
-  ])
-    await expect(page.getByRole("heading", { name: section })).toBeVisible()
+  for (const section of ["Revenue", "Members", "Retention", "Payment health"])
+    await expect(
+      page.getByRole("heading", { name: section, exact: true })
+    ).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
-  // The overview leads with the renewals it expects and the chain from MRR
-  // that reaches them, then churn by its two causes.
+  // Revenue leads with the renewals it expects: the figure, then MRR,
+  // committed MRR and what is due as short-labelled numbers, each defined on
+  // hover; the rates it assumes only in the figure's tooltip, named with
+  // their window. No sentence, no arrow.
   const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
-  await expect(forecast.locator("[data-chain]")).toContainText(
-    /^MRR .+ → .+ after scheduled cancels \(CMRR\) → .+ due by .+ → .+ after expected cancels \(.+\) and failed payments \(.+\)$/
+  await expect(forecast.locator("[data-figures] [data-figure] dt")).toHaveText([
+    "MRR",
+    "Committed MRR",
+    "Due",
+  ])
+  await expect(forecast.locator('[data-figure="cmrr"]')).toHaveAttribute(
+    "title",
+    /scheduled/
   )
-  await expect(forecast.locator("[data-period]")).toBeVisible()
-  for (const tile of ["kpi-voluntary-churn", "kpi-involuntary-churn"])
+  await expect(forecast.locator("[data-headline]")).toHaveAttribute(
+    "title",
+    /Cancel rate .+ average\nRenewals paid .+, same period/
+  )
+  await expect(forecast).not.toContainText("→")
+  await expect(forecast).not.toContainText("%")
+  // Members: everyone holding access now and each state's count, beside
+  // churn by its two causes.
+  const members = page.locator('[data-widget="kpi-members"]')
+  await expect(members.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
+  await expect(members.locator("[data-figure]").first()).toHaveAttribute(
+    "title",
+    /.+/
+  )
+  for (const tile of [
+    "kpi-at-risk",
+    "kpi-unconfirmed-mrr",
+    "kpi-voluntary-churn",
+    "kpi-involuntary-churn",
+    "members-today",
+    "members-by-day",
+  ])
     await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
-  await expect(page.locator('[data-widget="kpi-mrr"]')).toHaveCount(0)
+  for (const gone of ["kpi-mrr", "kpi-subscribers"])
+    await expect(page.locator(`[data-widget="${gone}"]`)).toHaveCount(0)
   await expect(
     page
       .locator('[data-widget="cash-by-psp"]')

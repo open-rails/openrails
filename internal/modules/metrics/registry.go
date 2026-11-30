@@ -89,6 +89,8 @@ const (
 	FamMRRTrailing    Family = "mrr_trailing"    // the opening base and its churn over the three months ending at each bucket's end
 	FamScheduled      Family = "scheduled_mrr"   // scheduled movements still ahead and scheduled changes priced now, by when they take effect
 	FamCommitted      Family = "committed"       // the MRR at t of cancel decisions and downgrades pending at t
+	FamUnconfirmed    Family = "unconfirmed"     // the MRR at t of subscriptions unverified at t (their status history)
+	FamMembers        Family = "members"         // customers holding access at t, each in one state
 	FamCohort         Family = "mrr_cohort"      // movements by cohort month and months since it
 	FamCancellations  Family = "cancellations"   // flow over subscription_cancellations (decided_at)
 	FamRenewalsDue    Family = "renewals_due"    // flow over live subscriptions' next charges still ahead (current_period_ends_at)
@@ -249,7 +251,7 @@ var Dimensions = []Dimension{
 	{Name: "basis", Description: "what cohort_retention counts: subscribers (customers with MRR; default) | mrr", Values: []string{"subscribers", "mrr"}},
 	{Name: "customer", Description: "the customer id (usage and limit measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_reports recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
@@ -305,6 +307,7 @@ var Dimensions = []Dimension{
 	{Name: "finding_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
 	{Name: "severity", Description: "finding severity", Values: []string{"critical", "high", "medium", "low"}},
 	{Name: "finding_status", Description: "requires_review (needs a person; the console's bell counts these) | reconcile_required (OpenRails is repairing it)", Values: []string{"requires_review", "reconcile_required"}},
+	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk | cancel_scheduled | unconfirmed | first_month_new | first_month_returning | tenure_unknown | established | no_subscription (members describes each)", Values: MemberStates},
 	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
 }
 
@@ -479,6 +482,15 @@ var families = map[Family]familySpec{
 	FamCommitted: {
 		Kind:     "committed",
 		DimExprs: map[string]string{"currency": `x.currency`},
+	},
+	FamUnconfirmed: {
+		Kind:     "unconfirmed",
+		DimExprs: map[string]string{"currency": `x.currency`},
+	},
+	FamMembers: {
+		Kind:      "members",
+		DimExprs:  map[string]string{"member_state": `grid.rank`},
+		DimValues: map[string][]string{"member_state": MemberStates},
 	},
 	// A live subscription's next charge: its price for its seats, or the
 	// scheduled change its renewal applies.
@@ -851,7 +863,7 @@ var families = map[Family]familySpec{
 			"days_to_recover": `CASE WHEN NOT cy.first_failed OR cy.won_at IS NULL THEN ''
 				ELSE floor(EXTRACT(EPOCH FROM cy.won_at - COALESCE(cy.missed_at, cy.first_at)) / 86400)::bigint::text END`,
 		},
-		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open"}, "network_transaction_id": {"", "sent", "missing", "none"}},
+		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open", "unobserved"}, "network_transaction_id": {"", "sent", "missing", "none"}},
 	},
 	FamFindings: {
 		Kind: "snapshot",
@@ -904,14 +916,16 @@ var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, 
 
 // Each rebill cycle with its first attempt, the attempt that collected it and
 // when it closes: collected, the subscription canceled, or 15 days past due
-// (the dunning window is at most 14). ListRenewals derives the same facts. A
-// cycle due after its stale PSP's known-through is left out: nobody could
-// see it.
+// (the dunning window is at most 14). A cycle is observed once an attempt or
+// a miss is recorded for it; an engine renewal always is (its miss is
+// OpenRails' own). ListRenewals derives the same facts. A cycle due after its
+// stale PSP's known-through is left out: nobody could see it.
 var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
 		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
+		(c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) AS observed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
 			WHEN f.outcome IS NULL THEN 'pending'
 			ELSE f.outcome END AS first_outcome,
@@ -938,10 +952,12 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
 
 // rebillOutcome is a cycle as of the range end: approved when its first try
-// collected it, recovered when a later one did, lost when it closed
+// collected it, recovered when a later one did, unobserved when its provider
+// collects it and nothing records how it ended, lost when it closed
 // uncollected, open otherwise.
 const rebillOutcome = `CASE WHEN cy.won_at <= @to AND NOT cy.first_failed THEN 'approved'
 	WHEN cy.won_at <= @to THEN 'recovered'
+	WHEN NOT cy.observed THEN 'unobserved'
 	WHEN cy.closed_at <= @to THEN 'lost'
 	ELSE 'open' END`
 
@@ -1204,6 +1220,10 @@ var declared = []Measure{
 		Description: "committed MRR at t: mrr less what was scheduled by t to leave after it: each subscription with a cancel decision made before t and not reversed by then, at its MRR at t, and each downgrade scheduled by then and neither applied nor canceled, by how far it lowers its subscription's MRR (the target priced at the read, at the change's seats). Facts only, no expected churn; a series reads what was committed as known at each point",
 		Formula:     "mrr - (MRR at t of subscriptions with an open cancel decision + MRR the pending downgrades take away)",
 		Dims:        []string{"currency"}},
+	{Name: "unconfirmed_mrr", Class: ClassSnapshot, Family: FamUnconfirmed, Money: true, Unit: UnitMoney, Direction: DownIsGood,
+		Description: "MRR at t of the subscriptions unverified at t, awaiting their provider or unconfirmed by a read: what OpenRails cannot confirm, not at risk (mrr_at_risk counts risk_reason unverified only once a read could not confirm it). From each one's status history; before its first recorded status a subscription reads that status",
+		Formula:     "SUM(MRR at t of subscriptions unverified at t)",
+		Dims:        []string{"currency"}},
 	{Name: "renewals_due", Class: ClassAdditive, Family: FamRenewalsDue, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "what live subscriptions will charge at their next renewal, by when it is due, after the query's instant: each subscription adding MRR with no end scheduled, at its period's end (a provider-run one's as its schedule reports it), its price's amount times its seats, or a scheduled change's target and seats when it applies at that renewal; read with range.next. Before cancels and failed payments: expected_renewal_revenue",
 		Formula:     "SUM(price amount × seats at the next charge) of live subscriptions renewing in the range",
@@ -1221,13 +1241,13 @@ var declared = []Measure{
 		Dims: []string{"currency"}},
 	{Name: "expected_rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Prior: true,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals) over renewals due in the three months before the range, each as of the window's end; the result's column names those months (period)",
+		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals, unobserved ones left out) over renewals due in the three months before the range, each as of the window's end; null when none of them was observed; the result's column names those months (period)",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner"}},
 	{Name: "expected_paid_share", Class: ClassProduct, Unit: "ratio", Internal: true, Num: "expected_stay_rate", Den: "expected_rebill_rate",
 		Dims: []string{"currency"}},
 	{Name: "expected_renewal_revenue", Class: ClassProduct, Money: true, Unit: UnitMoney, Direction: UpIsGood, Num: "renewals_due", Den: "expected_paid_share",
-		Description: "the cash existing subscribers are expected to bring at the renewals due in the range, new sales left out: renewals_due × (1 - expected_cancel_rate) × expected_rebill_rate, both rates over the three months before the range (the result's column names them, period); null without a rate's history. Not a standard measure: its assumptions are those, so show them beside it",
+		Description: "the cash existing subscribers are expected to bring at the renewals due in the range, new sales left out: renewals_due × (1 - expected_cancel_rate) × expected_rebill_rate, both rates over the three months before the range (the result's column names them, period); null without a rate's observed history (renewals nobody observed are none). Not a standard measure: its assumptions are those, so show them beside it",
 		Formula:     "renewals_due × (1 - expected_cancel_rate) × expected_rebill_rate",
 		Dims:        []string{"currency"}},
 	{Name: "cancellations", Class: ClassAdditive, Family: FamCancellations, Unit: "count", Direction: DownIsGood,
@@ -1288,7 +1308,7 @@ var declared = []Measure{
 		Formula:     "subscribers: cohort members with MRR at the end of month k / members acquired; mrr: cohort MRR at the end of month k / at the end of month 0",
 		Dims:        []string{"currency", "cohort", "months_since_start", "basis"}},
 	{Name: "mrr_at_risk", Class: ClassSnapshot, Family: FamRisk, Money: true, Unit: UnitMoney, Direction: DownIsGood,
-		Description: "MRR of subscriptions at risk at t, by risk_reason; without it each subscription counts once whatever its reasons. Now (t at or after the query's instant) it reads state: past_due, needs_payment_method, unverified (a read could not confirm it), card_expiring and delinquent; a past t reads the at-risk cases, which keep the subscription's own status reasons. What awaits a stale PSP is no risk: the result's freshness counts it as awaiting",
+		Description: "MRR of subscriptions at risk at t, by risk_reason; without it, or filtered to several reasons, each subscription counts once whatever its reasons (the overview's tile is dunning and card_expiring: unverified is unconfirmed_mrr's). Now (t at or after the query's instant) it reads state: past_due, needs_payment_method, unverified (a read could not confirm it), card_expiring and delinquent; a past t reads the at-risk cases, which keep the subscription's own status reasons. What awaits a stale PSP is no risk: the result's freshness counts it as awaiting",
 		Formula:     "SUM(MRR of the at-risk episodes open at t); now, SUM(MRR of the subscriptions state puts at risk)",
 		Expr:        `x.amount`,
 		Dims:        []string{"currency", "risk_reason"}},
@@ -1320,7 +1340,7 @@ var declared = []Measure{
 		Agg:         count(""),
 		Dims:        with(purchaseDims, "outcome")},
 	{Name: "rebills", Class: ClassAdditive, Family: FamRebillCycles, Unit: "count", Direction: Neutral,
-		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected), open (in dunning)",
+		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning), unobserved (its provider collects it and no attempt or miss is recorded: no rate counts it)",
 		Formula:     "COUNT(rebill cycles)",
 		Agg:         count(""),
 		Dims:        with(cycleDims, "outcome")},
@@ -1330,7 +1350,7 @@ var declared = []Measure{
 		Formula:     "rebills(first_outcome approved) / rebills(first_outcome approved, declined, refused, error)"},
 	{Name: "rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid",
+		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid; unobserved renewals are left out",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost)"},
 	{Name: "dunning_recovery_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"recovered"}},
@@ -1437,6 +1457,10 @@ var declared = []Measure{
 		Formula:     "SUM(daily drift counters)",
 		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
 		Dims:        webhookDims},
+	{Name: "members", Class: ClassSnapshot, Family: FamMembers, Unit: "count", Direction: UpIsGood,
+		Description: "customers holding access at t (a live window of a product granting a key: a subscription period or its renewal grace, a grant or a purchase), each once, by member_state, the first that holds: at_risk (a subscription of theirs past_due or awaiting_method, a renewing one whose card expires by the end of its period, or the customer delinquent); cancel_scheduled (access running on a subscription whose cancel is decided); unconfirmed (a subscription unverified: not yet read from its provider, or a read could not confirm it); first_month_new (the first period of a subscription with no earlier access or subscription of theirs); first_month_returning (a first period after earlier access or an earlier subscription); tenure_unknown (a first period that cannot be told new or returning, or may not be first: its subscription's start or an earlier one's was not recorded); established (any later period, none of the above); no_subscription (grants, comps and one-off purchases only). Each t reads the windows, the subscriptions' status history (before its first record a subscription reads that status, a cancel from its decision when recorded), their cards' versions and delinquency (its current episode only); t after the query's instant reads it",
+		Formula:     "COUNT(customers with a live access window at t), each in its first state",
+		Dims:        []string{"member_state"}},
 	{Name: "entitled_customers", Class: ClassSnapshot, Family: FamEntitlSnapshot, Unit: "count", Group: GroupOps, Direction: UpIsGood,
 		Description: "distinct customers holding a live entitlement at t: a key of a product they hold (includes timed/comped access, not just subscribers); an imported comp whose start its source did not record counts from when it was recorded",
 		Formula:     "COUNT(DISTINCT customers) with an entitlement at t",
@@ -1459,7 +1483,7 @@ var Caveats = []string{
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"snapshot series evaluate at each bucket's START instant (UTC); without a time grouping they evaluate at the range end (balance measures: strictly-before semantics)",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",
-	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost",
+	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost, unless its provider collects it and nothing records an attempt or a miss: then it is unobserved, in no rate",
 	"limits_reached counts each window of a declared limit once, when settled and held usage first took it to capacity; a rate or lifetime limit's one window counts its first time only. A window that reached capacity is kept 61 days past its end",
 	"time buckets zero-fill: a bucket present with zeros means genuinely zero activity, not missing data",
 	"checkouts and sales count checkouts from their instrumentation (a purchase number set), dated by creation and payment; a zero-total checkout is a sale but not a checkout. Step and outcome are as of the range end; a checkout past its expiry is abandoned. Unpaid checkouts that never reached a payment attempt are kept 397 days, so checkout measures reach back 13 months. Attribution is the merchant's, unverified; country and language are the customer's, never their address",

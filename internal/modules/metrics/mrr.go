@@ -358,8 +358,10 @@ FROM (
 }
 
 // compileCommitted is what was scheduled by each edge to leave after it.
-// While a cancel decision of a subscription is open (made before the edge,
-// not reversed before it) its MRR there counts: its lines before the edge,
+// While a cancel decision of a subscription is open (made by the edge, not
+// reversed by it: a decision counts from its own instant, so one an import
+// records at its as_of is committed in a read at that as_of) its MRR there
+// counts: its lines before the edge,
 // summed as events (each line from the later of it and the decision, less
 // at the reversal) before each edge. While a downgrade of it is pending
 // (created before the edge, neither applied nor canceled before it) and no
@@ -389,9 +391,9 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
 ), c AS MATERIALIZED (
-  SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
+  SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
   FROM billing.subscription_cancellations sc
-  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + last + ` AND sc.decided_at <= ` + asOf + `
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
 ), g AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
   FROM c JOIN l ON l.subscription_id = c.subscription_id
@@ -499,8 +501,9 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 
 // compileRisk is at-risk MRR at each edge: before the as-of instant, the
 // episodes open there (reason any counts a subscription once); from it on,
-// what state says now. By risk_reason (grouped or filtered), each reason
-// apart.
+// what state says now. Grouped by risk_reason, each reason apart; filtered
+// to reasons, each subscription once among them (its status reasons are
+// exclusive, and card_expiring and delinquent are read now only).
 func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "mrr_at_risk" {
 		return stmt{}, fmt.Errorf("metrics: risk compiles mrr_at_risk alone (registry bug)")
@@ -540,10 +543,14 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 	}
 	if len(now) > 0 {
 		at := b.arg(plan.AsOf)
+		grouped := slices.Contains(plan.Dims, "risk_reason")
 		rows := `SELECT r.currency, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r WHERE r.merchant_id = ` + m
-		if byReason {
+		switch {
+		case grouped:
 			rows = `SELECT r.currency, x.reason, r.mrr AS amount FROM billing.mrr_risk_now(` + m + `, ` + at + `) r
     CROSS JOIN LATERAL unnest(r.reasons) AS x(reason) WHERE r.merchant_id = ` + m
+		case byReason:
+			rows += ` AND r.reasons && ` + b.arg(plan.Filters["risk_reason"]) + `::text[]`
 		}
 		sel, group, where := []string{"e.edge AS bucket"}, []string{"e.edge"}, []string{}
 		for _, d := range plan.Dims {
@@ -551,6 +558,9 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, err
 			sel, group = append(sel, col+" AS dim_"+d), append(group, col)
 		}
 		for _, d := range sortedFilterDims(plan.Filters) {
+			if d == "risk_reason" && !grouped {
+				continue
+			}
 			col := map[string]string{"currency": "x.currency", "risk_reason": "x.reason"}[d]
 			where = append(where, col+" = ANY("+b.arg(plan.Filters[d])+")")
 		}

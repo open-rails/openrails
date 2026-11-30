@@ -22,6 +22,7 @@ const tones: Record<string, string> = {
   grace: held,
   pending: held,
   unknown: held,
+  unobserved: held,
   open: held,
   requires_review: held,
   delinquent: failed,

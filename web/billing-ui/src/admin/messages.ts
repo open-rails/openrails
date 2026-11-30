@@ -1266,17 +1266,49 @@ export const billingAdminMessages = {
   "Nothing was decided": "Nothing was decided",
   "Approvals and denials need a signed-in person: an API key or service token cannot decide them.":
     "Approvals and denials need a signed-in person: an API key or service token cannot decide them.",
-  MRR: "MRR",
-  "after scheduled cancels (CMRR)": "after scheduled cancels (CMRR)",
-  "due by": "due by",
-  "after expected cancels": "after expected cancels",
-  "and failed payments": "and failed payments",
-  "Not enough history for the rates in ":
-    "Not enough history for the rates in ",
-  "Cancel rate per month and renewals paid after retries, ":
-    "Cancel rate per month and renewals paid after retries, ",
-  "plus ": "plus ",
-  "with an unknown cause": "with an unknown cause",
-  chargebacks: "chargebacks",
-  and: "and",
+  "Monthly recurring revenue now.": "Monthly recurring revenue now.",
+  "Committed MRR": "Committed MRR",
+  "MRR less the cancels and downgrades already scheduled.":
+    "MRR less the cancels and downgrades already scheduled.",
+  "Renewals due": "Renewals due",
+  "before cancels and failed payments.": "before cancels and failed payments.",
+  "less expected cancels and failed payments.":
+    "less expected cancels and failed payments.",
+  "Unknown: no observed history for a rate it assumes.":
+    "Unknown: no observed history for a rate it assumes.",
+  "Cancel rate": "Cancel rate",
+  " a month": " a month",
+  average: "average",
+  "Renewals paid": "Renewals paid",
+  "same period": "same period",
+  "Everyone holding access; the states below add up to it.":
+    "Everyone holding access; the states below add up to it.",
+  "At risk": "At risk",
+  "In dunning or delinquent, or their card expires before the renewal.":
+    "In dunning or delinquent, or their card expires before the renewal.",
+  Canceling: "Canceling",
+  "Access runs to its end; the cancel is decided.":
+    "Access runs to its end; the cancel is decided.",
+  Unconfirmed: "Unconfirmed",
+  "Their provider has not confirmed the subscription yet. Not at risk.":
+    "Their provider has not confirmed the subscription yet. Not at risk.",
+  "First month of their first subscription.":
+    "First month of their first subscription.",
+  Returning: "Returning",
+  "First month of a subscription; they held access before.":
+    "First month of a subscription; they held access before.",
+  "Tenure unknown": "Tenure unknown",
+  "A first month whose start, or an earlier one's, was not recorded.":
+    "A first month whose start, or an earlier one's, was not recorded.",
+  Established: "Established",
+  "Second month or later, no billing issue.":
+    "Second month or later, no billing issue.",
+  "No subscription": "No subscription",
+  "Access from a grant, a comp or a one-off purchase.":
+    "Access from a grant, a comp or a one-off purchase.",
+  "Unknown cause": "Unknown cause",
+  "Customers lost with no recorded reason.":
+    "Customers lost with no recorded reason.",
+  Chargebacks: "Chargebacks",
+  "Customers lost to a chargeback.": "Customers lost to a chargeback.",
 } as const

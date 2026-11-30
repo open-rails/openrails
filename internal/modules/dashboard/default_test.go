@@ -19,8 +19,13 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 			if p.Subscriptions || Empty(p) {
 				first = "expected_renewal_revenue"
 			}
-			if widgets[0].Query.Measures[0] != first {
-				t.Errorf("%+v %s: the overview starts with %s", p, basis, widgets[0].ID)
+			if widgets[0].Viz != Heading || widgets[1].Query.Measures[0] != first {
+				t.Errorf("%+v %s: the overview starts with %s, %s", p, basis, widgets[0].ID, widgets[1].ID)
+			}
+			for i, w := range widgets[1:] {
+				if prev := widgets[i]; w.Grid.Y < prev.Grid.Y || (w.Grid.Y == prev.Grid.Y && w.Grid.X < prev.Grid.X+prev.Grid.W && prev.Viz != Heading) {
+					t.Errorf("%+v %s: %s overlaps or precedes %s", p, basis, w.ID, prev.ID)
+				}
 			}
 		}
 	}

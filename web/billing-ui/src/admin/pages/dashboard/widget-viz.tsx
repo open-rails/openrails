@@ -1,6 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 // Viz renderers: kpi (value, change and sparkline), forecast (a figure and
-// the chain that reaches it), stat, line/area/bar
+// the figures that reach it), breakdown (a count and its parts), stat,
+// line/area/bar
 // (shadcn chart on recharts), donut, table. Input is the raw tabular metrics
 // result; nothing re-queries client-side. Direction and thresholds come from
 // the registry, so any measure draws.
@@ -61,6 +62,8 @@ import {
   donutSlices,
   type DonutSlice,
   chartColor,
+  dimValue,
+  dimValueLabel,
   exactKey,
   filteredCurrency,
   groupSeries,
@@ -138,6 +141,8 @@ function WidgetVizBody({
       )
     case "forecast":
       return <ForecastViz result={result} currency={currency} />
+    case "breakdown":
+      return <BreakdownViz result={result} registry={registry} />
     case "stat":
       return <StatViz result={result} currency={currency} registry={registry} />
     case "line":
@@ -412,11 +417,71 @@ function KpiViz({
   )
 }
 
+// Figure is one short-labelled number of a tile's row, its definition on
+// hover.
+export interface Figure {
+  key: string
+  label: string
+  value: string
+  tip?: string
+}
+
+// Figures is a tile's row of short-labelled numbers beneath its headline.
+export function Figures({ items }: { items: Figure[] }) {
+  if (items.length === 0) return null
+  return (
+    <dl
+      className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs tabular-nums"
+      data-figures
+    >
+      {items.map((f) => (
+        <div
+          key={f.key}
+          className="flex items-baseline gap-1.5"
+          title={f.tip}
+          data-figure={f.key}
+        >
+          <dt className="text-muted-foreground">{f.label}</dt>
+          <dd className="font-medium">{f.value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+// Headline is a tile's figure, its definition on hover.
+function Headline({
+  value,
+  tip,
+  more = 0,
+}: {
+  value: string
+  tip?: string
+  more?: number
+}) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span
+        className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl"
+        title={tip}
+        data-headline
+      >
+        {value}
+      </span>
+      {more > 0 ? (
+        <span className="text-xs text-muted-foreground">
+          +{more}
+          <AdminMessage id={" more"} />
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 // ForecastViz is the first measure's figure over the result's range, then
-// the chain of the query's other measures that reaches it, each cell as the
-// result gives it: MRR, after scheduled cancels (CMRR), due in the window,
-// after expected cancels and failed payments; then the months the rates
-// read. A measure the chain has no words for reads by its name.
+// the money that reaches it, each as the result gives it: MRR, committed
+// MRR, due in the range. The rates it assumes are in the figure's tooltip
+// with the months they read; a figure without them is unknown ("—").
 function ForecastViz({
   result,
   currency: fallback,
@@ -435,8 +500,6 @@ function ForecastViz({
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
-  const shown = (name: string, unit?: string) =>
-    formatMeasure(cell(name), unit, currency, units)
   const day = (iso: string) =>
     new Date(iso).toLocaleDateString(undefined, {
       month: "short",
@@ -444,73 +507,94 @@ function ForecastViz({
       timeZone: result.timezone ?? "UTC",
     })
   const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
-  const rate = (name: string) => idx.measures.some((m) => m.name === name)
-  const chain: string[] = []
-  for (const step of steps) {
-    switch (step.name) {
-      case "mrr":
-        chain.push(`${adminText("MRR")} ${shown("mrr", step.unit)}`)
-        break
-      case "cmrr":
-        chain.push(
-          `${shown("cmrr", step.unit)} ${adminText("after scheduled cancels (CMRR)")}`
-        )
-        break
-      case "renewals_due":
-        chain.push(
-          `${shown("renewals_due", step.unit)} ${adminText("due by")} ${day(last(result.range.to))}`
-        )
-        break
-      case "expected_cancel_rate":
-      case "expected_rebill_rate":
-        break
-      default:
-        chain.push(`${measureLabel(step.name)} ${shown(step.name, step.unit)}`)
-    }
-  }
-  const cancels = cell("expected_cancel_rate")
-  const paid = cell("expected_rebill_rate")
-  const value = shown(figure.name, figure.unit)
-  if (rate("expected_cancel_rate") && rate("expected_rebill_rate")) {
-    chain.push(
-      `${value} ${adminText("after expected cancels")} (${formatMeasure(cancels, "ratio")}) ${adminText("and failed payments")} (${
-        paid === null ? "—" : formatMeasure(1 - Number(paid), "ratio")
-      })`
-    )
-  }
+  const range = `${day(result.range.from)} – ${day(last(result.range.to))}`
   const period = idx.measures
     .map((m) => result.columns[m.index]?.period)
     .find(Boolean)
+  const months = period
+    ? `${day(period.from)} – ${day(last(period.to))}`
+    : undefined
+  const words: Record<string, [string, string]> = {
+    mrr: ["MRR", "Monthly recurring revenue now."],
+    cmrr: [
+      "Committed MRR",
+      "MRR less the cancels and downgrades already scheduled.",
+    ],
+    renewals_due: [
+      "Due",
+      `${adminText("Renewals due")} ${range}, ${adminText("before cancels and failed payments.")}`,
+    ],
+  }
+  const figures: Figure[] = steps
+    .filter((m) => m.unit === "money")
+    .map((m) => ({
+      key: m.name,
+      label: adminText(words[m.name]?.[0] ?? measureLabel(m.name)),
+      value: formatMeasure(cell(m.name), m.unit, currency, units),
+      tip: words[m.name] ? adminText(words[m.name][1]) : undefined,
+    }))
+  const cancels = cell("expected_cancel_rate")
+  const paid = cell("expected_rebill_rate")
+  const value = cell(figure.name)
+  const tip = [
+    value === null
+      ? adminText("Unknown: no observed history for a rate it assumes.")
+      : `${adminText("Renewals due")} ${range}, ${adminText("less expected cancels and failed payments.")}`,
+    `${adminText("Cancel rate")} ${formatMeasure(cancels, "ratio")}${adminText(" a month")}${months ? `, ${months} ${adminText("average")}` : ""}`,
+    `${adminText("Renewals paid")} ${formatMeasure(paid, "ratio")}, ${adminText("same period")}`,
+  ].join("\n")
   return (
     <div className="flex h-full flex-col justify-between gap-1">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl">
-          {value}
-        </span>
-        {result.rows.length > 1 ? (
-          <span className="text-xs text-muted-foreground">
-            +{result.rows.length - 1}
-            <AdminMessage id={" more"} />
-          </span>
-        ) : null}
-      </div>
-      {chain.length > 0 ? (
-        <p className="text-xs text-muted-foreground tabular-nums" data-chain>
-          {chain.join(" → ")}
-        </p>
-      ) : null}
-      {period ? (
-        <p className="text-[0.6875rem] text-muted-foreground" data-period>
-          {cell(figure.name) === null ? (
-            <AdminMessage id={"Not enough history for the rates in "} />
-          ) : (
-            <AdminMessage
-              id={"Cancel rate per month and renewals paid after retries, "}
-            />
-          )}
-          {day(period.from)} – {day(last(period.to))}
-        </p>
-      ) : null}
+      <Headline
+        value={formatMeasure(value, figure.unit, currency, units)}
+        tip={tip}
+        more={result.rows.length - 1}
+      />
+      <Figures items={figures} />
+    </div>
+  )
+}
+
+// BreakdownViz is a count's total, then its count at each value of its one
+// dimension, in the dimension's order; values with none are left out.
+function BreakdownViz({
+  result,
+  registry,
+}: {
+  result: MetricsResult
+  registry: Registry
+}) {
+  const { text: adminText } = useAdminUI()
+  const idx = indexColumns(result.columns)
+  const measure = idx.measures[0]
+  const dim = idx.dims[0]
+  if (!measure || !dim) return <Empty label={adminText("no measure")} />
+  const counts = new Map<string, number>()
+  for (const row of result.rows) {
+    const key = String(row[dim.index] ?? "")
+    counts.set(key, (counts.get(key) ?? 0) + Number(row[measure.index] ?? 0))
+  }
+  const order = registry.values([measure.name], dim.name) ?? [...counts.keys()]
+  const total = [...counts.values()].reduce((a, b) => a + b, 0)
+  const figures: Figure[] = order
+    .filter((v) => (counts.get(v) ?? 0) > 0)
+    .map((v) => ({
+      key: v,
+      label: adminText(dimValueLabel(dim.name, v)),
+      value: formatMeasure(counts.get(v) ?? 0, measure.unit),
+      tip: dimValue(dim.name, v)?.tip
+        ? adminText(dimValue(dim.name, v)!.tip)
+        : undefined,
+    }))
+  return (
+    <div className="flex h-full flex-col justify-between gap-1">
+      <Headline
+        value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
+        tip={adminText(
+          "Everyone holding access; the states below add up to it."
+        )}
+      />
+      <Figures items={figures} />
     </div>
   )
 }
@@ -802,8 +886,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   const units = useUnits()
   const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
+  const color = (s: PivotSeries, i: number) => s.color ?? chartColor(i)
   series.forEach((s, i) => {
-    config[s.key] = { label: seriesLabel(s), color: chartColor(i) }
+    config[s.key] = { label: seriesLabel(s), color: color(s, i) }
   })
   const unit = series[0]?.unit
   const tickFormatter = (v: number) =>
@@ -1044,7 +1129,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               type="monotone"
-              stroke={chartColor(i)}
+              stroke={color(s, i)}
               strokeWidth={2}
               // A rate's empty buckets are gaps; dots keep a lone value visible.
               connectNulls={s.unit === "ratio"}
@@ -1066,8 +1151,8 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               dataKey={s.key}
               type="monotone"
               stackId={s.measure}
-              stroke={chartColor(i)}
-              fill={chartColor(i)}
+              stroke={color(s, i)}
+              fill={color(s, i)}
               fillOpacity={0.35}
               isAnimationActive={entering}
               onAnimationEnd={entered}
@@ -1084,7 +1169,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               stackId={s.measure}
-              fill={chartColor(i)}
+              fill={color(s, i)}
               radius={2}
               isAnimationActive={entering}
               onAnimationEnd={entered}
@@ -1154,7 +1239,10 @@ const DonutChart = React.memo(function DonutChart({
   const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
   slices.forEach((slice, i) => {
-    config[slice.key] = { label: slice.label, color: chartColor(i) }
+    config[slice.key] = {
+      label: slice.label,
+      color: slice.color ?? chartColor(i),
+    }
   })
   return (
     <section className={several ? "min-h-44 shrink-0" : "h-full"}>
@@ -1190,7 +1278,7 @@ const DonutChart = React.memo(function DonutChart({
             strokeWidth={2}
           >
             {slices.map((slice, i) => (
-              <Cell key={slice.key} fill={chartColor(i)} />
+              <Cell key={slice.key} fill={slice.color ?? chartColor(i)} />
             ))}
           </Pie>
         </PieChart>

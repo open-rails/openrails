@@ -5,6 +5,7 @@ migration 0001_schema.up.sql sha256:35750618b106b4e7130bc691d7926ff600bf7b9681cd
 migration 0002_access_report.up.sql sha256:6d2ceeaf487ae430b47ea26f53fa13a8e6a3774fed28f1c43f613f221d9a933b
 migration 0003_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
 migration 0004_import_evidence.up.sql sha256:f2de813daf2190edb374af21e24717adb8ae523f6ec83151397cc1ead59a1f5c
+migration 0005_member_facts.up.sql sha256:4ea4375e15052258ce2c26ec3ba6891d3c6e6925ce3b20e7f338dc0d54c82c37
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2426,6 +2427,7 @@ table billing.product_access
   index CREATE INDEX product_access_customer_idx ON billing.product_access USING btree (merchant_id, customer_id, product_id) INCLUDE (starts_at, ends_at, quantity) WHERE ((revoked_at IS NULL) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_destructive_run_id_idx ON billing.product_access USING btree (merchant_id, destructive_run_id) WHERE (destructive_run_id IS NOT NULL)
   index CREATE UNIQUE INDEX product_access_grant_key ON billing.product_access USING btree (merchant_id, grant_id) WHERE (deleted_at IS NULL)
+  index CREATE INDEX product_access_open_idx ON billing.product_access USING btree (merchant_id, starts_at) WHERE ((ends_at IS NULL) AND (revoked_at IS NULL) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_payment_idx ON billing.product_access USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
   index CREATE UNIQUE INDEX product_access_pkey ON billing.product_access USING btree (merchant_id, id)
   index CREATE INDEX product_access_product_idx ON billing.product_access USING btree (merchant_id, product_id, customer_id) INCLUDE (starts_at, ends_at) WHERE ((revoked_at IS NULL) AND (deleted_at IS NULL))
@@ -3543,6 +3545,7 @@ table billing.subscriptions
   trigger CREATE TRIGGER trg_subscriptions_set_tier_group BEFORE INSERT OR UPDATE OF product_id, tier_group, status, deleted_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_set_tier_group()
   trigger CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF status, current_period_ends_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_status_transition()
   trigger CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
+  trigger CREATE TRIGGER trg_subscriptions_track_inserted_cancellations AFTER INSERT ON billing.subscriptions FOR EACH ROW WHEN ((new.status = 'canceled'::text)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
   trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, end_known ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
   trigger CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified()
   trigger CREATE TRIGGER trg_subscriptions_unknowns_stated BEFORE UPDATE OF current_period_starts_at, ended_at, status ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_unknowns_stated()
@@ -6376,14 +6379,14 @@ function billing.subscriptions_record_status_transition()
       IF TG_OP='INSERT' THEN
           a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'insert',0);
           INSERT INTO billing.subscription_status_transitions
-              (merchant_id,subscription_id,to_status,cancel_type,decision,to_current_period_ends_at,origin,actor,executor,operation_id)
-          VALUES (NEW.merchant_id,NEW.id,NEW.status,NEW.cancel_type,'created',NEW.current_period_ends_at,
+              (merchant_id,subscription_id,to_status,cancel_type,occurred_at,decision,to_current_period_ends_at,origin,actor,executor,operation_id)
+          VALUES (NEW.merchant_id,NEW.id,NEW.status,NEW.cancel_type,NEW.updated_at,'created',NEW.current_period_ends_at,
               a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
       ELSIF OLD.status IS DISTINCT FROM NEW.status OR OLD.current_period_ends_at IS DISTINCT FROM NEW.current_period_ends_at THEN
           a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'update',OLD.row_version);
           INSERT INTO billing.subscription_status_transitions
-              (merchant_id,subscription_id,from_status,to_status,cancel_type,decision,from_current_period_ends_at,to_current_period_ends_at,origin,actor,executor,operation_id)
-          VALUES (NEW.merchant_id,NEW.id,OLD.status,NEW.status,NEW.cancel_type,a->>'decision',OLD.current_period_ends_at,NEW.current_period_ends_at,
+              (merchant_id,subscription_id,from_status,to_status,cancel_type,occurred_at,decision,from_current_period_ends_at,to_current_period_ends_at,origin,actor,executor,operation_id)
+          VALUES (NEW.merchant_id,NEW.id,OLD.status,NEW.status,NEW.cancel_type,NEW.updated_at,a->>'decision',OLD.current_period_ends_at,NEW.current_period_ends_at,
               a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
       END IF;
       RETURN NEW;
@@ -6439,7 +6442,12 @@ function billing.subscriptions_track_cancellations()
       IF billing.billing_restore_active(NEW.merchant_id) THEN
           RETURN NULL;
       END IF;
-      IF NEW.status = 'canceled' THEN
+      IF TG_OP = 'INSERT' THEN
+          IF NEW.status = 'canceled' AND NEW.deleted_at IS NULL AND (NEW.canceled_at IS NOT NULL OR NEW.ended_at > NEW.updated_at) THEN
+              INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
+              VALUES (NEW.merchant_id, NEW.id, NEW.cancel_type, COALESCE(NEW.canceled_at, NEW.updated_at));
+          END IF;
+      ELSIF NEW.status = 'canceled' THEN
           INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
           VALUES (NEW.merchant_id, NEW.id, NEW.cancel_type, NEW.updated_at);
       ELSIF OLD.status = 'canceled' THEN

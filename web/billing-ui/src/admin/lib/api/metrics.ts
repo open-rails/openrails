@@ -75,12 +75,14 @@ export interface MetricsResult {
 }
 
 // A kpi is a tile's value, its change and a sparkline; a forecast is a
-// figure over its range and the chain of the query's other measures that
-// reaches it; a heading is a section title and programs the dispute program
-// standings, both with no query.
+// figure over its range and the money of the query's other measures that
+// reaches it; a breakdown is a count's total and its count at each value of
+// one dimension; a heading is a section title and programs the dispute
+// program standings, both with no query.
 export type WidgetViz =
   | "kpi"
   | "forecast"
+  | "breakdown"
   | "stat"
   | "line"
   | "area"
@@ -100,6 +102,7 @@ export const queryless = (viz: WidgetViz) =>
 export const CHART_VIZ: WidgetViz[] = [
   "kpi",
   "forecast",
+  "breakdown",
   "stat",
   "line",
   "area",

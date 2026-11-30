@@ -54,14 +54,15 @@ func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time) {
 	s.cache = &resultCache{rdb: rdb, now: now, memory: map[string]cachedResult{}, pending: map[string]*flight{}}
 }
 
-// cached reports a plan any of whose measures reads the MRR facts or runs
-// the live revenue schedules forward: reads that grow with subscriptions.
+// cached reports a plan any of whose measures reads the MRR facts, the
+// members or runs the live revenue schedules forward: reads that grow with
+// subscriptions.
 // The books' rollups are read by day and answer at once uncached.
 func cached(plan *Plan) bool {
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch leaf.Family {
-			case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamScheduled, FamCommitted, FamCohort, FamRisk, FamRiskFlows, FamRunoff, FamRenewalsDue:
+			case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamCohort, FamRisk, FamRiskFlows, FamRunoff, FamRenewalsDue:
 				return true
 			}
 		}

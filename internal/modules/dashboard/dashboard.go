@@ -19,12 +19,14 @@ import (
 // its change and a sparkline of the same query by time; a forecast is its
 // first measure's figure over its range and the figures it is reached from,
 // the query's other measures in order (expected_renewal_revenue from mrr);
+// a breakdown is a count's total and its count at each value of one
+// dimension of closed values (members by member_state);
 // a cohort is a heatmap of cohort_retention by cohort and months_since_start;
 // a funnel is a count by one dimension whose values are ordered steps, each
 // drawn with the rows that reached it or went further; a heading is a section
 // title and programs each card PSP's dispute program standing in the range's
 // last month, both with an empty query.
-var VizTypes = []string{"kpi", "forecast", "stat", "line", "area", "bar", "donut", "table", "cohort", "funnel", "heading", "programs"}
+var VizTypes = []string{"kpi", "forecast", "breakdown", "stat", "line", "area", "bar", "donut", "table", "cohort", "funnel", "heading", "programs"}
 
 const (
 	// Heading is the viz of a section title.
@@ -38,6 +40,8 @@ const (
 	Cohort = "cohort"
 	// Forecast is the viz of a figure and the chain that reaches it.
 	Forecast = "forecast"
+	// Breakdown is the viz of a count's total and its parts.
+	Breakdown = "breakdown"
 )
 
 // Queryless reports whether a viz draws something other than a metrics
@@ -151,6 +155,10 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 			errs = append(errs, metrics.FieldError{Code: "funnel_shape", Param: at("query"),
 				Message: "a funnel draws one count measure by one dimension of ordered values (checkouts by step), with no time grouping"})
 		}
+		if w.Viz == Breakdown && !funnelShaped(plan) {
+			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query"),
+				Message: "a breakdown draws one count measure by one dimension of closed values (members by member_state), with no time grouping"})
+		}
 		if w.Viz == Forecast && plan.HasTime {
 			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
 				Message: "a forecast draws its figures over its range, with no time grouping"})
@@ -166,8 +174,8 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 	return nil
 }
 
-// funnelShaped is a query a funnel draws: one measure that is not money, by
-// one dimension with a closed vocabulary, its order the funnel's.
+// funnelShaped is a query a funnel or a breakdown draws: one measure that is
+// not money, by one dimension with a closed vocabulary, its order theirs.
 func funnelShaped(plan *metrics.Plan) bool {
 	return !plan.HasTime && len(plan.Measures) == 1 && !plan.Measures[0].Money &&
 		len(plan.Dims) == 1 && len(plan.Measures[0].Values(plan.Dims[0])) > 1

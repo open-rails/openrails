@@ -56,7 +56,7 @@ import {
 } from "./range"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
-import { WidgetVizView } from "./widget-viz"
+import { Figures, WidgetVizView } from "./widget-viz"
 
 // PSPChoice is a PSP a widget's picker narrows to.
 export interface PSPChoice {
@@ -122,10 +122,11 @@ function ProgramsTile({
 // ALL_PSPS is the PSP picker's choice of every PSP.
 const ALL_PSPS = "all"
 
-// CHURN_WORDS name the churn types a churn tile's caption counts.
-const CHURN_WORDS: Record<string, string> = {
-  unknown: "with an unknown cause",
-  chargeback: "chargebacks",
+// CHURN_WORDS name the churn types a churn tile's row counts: a short label
+// and its definition.
+const CHURN_WORDS: Record<string, [string, string]> = {
+  unknown: ["Unknown cause", "Customers lost with no recorded reason."],
+  chargeback: ["Chargebacks", "Customers lost to a chargeback."],
 }
 
 // isTile: a widget drawn as one figure (a kpi or a stat).
@@ -191,18 +192,24 @@ function QueryTile({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
     enabled: !empty && ready && widget.viz === "kpi",
   })
-  // A churn tile names the churn of the types it and its twin leave out.
+  // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, query)
   const others = useQuery({
     ...adminQueries.widgetMetrics(split ?? query),
     enabled: !empty && ready && split !== null,
   })
-  const caption = otherChurn(split ? others.data : undefined)
-    .map(
-      (c) =>
-        `${formatMeasure(c.rate, "ratio")} ${adminText(CHURN_WORDS[c.type] ?? c.type.replaceAll("_", " "))}`
-    )
-    .join(` ${adminText("and")} `)
+  const churn = otherChurn(split ? others.data : undefined).map((c) => {
+    const [label, tip] = CHURN_WORDS[c.type] ?? [
+      c.type.replaceAll("_", " "),
+      "",
+    ]
+    return {
+      key: c.type,
+      label: adminText(label),
+      value: formatMeasure(c.rate, "ratio"),
+      tip: tip ? adminText(tip) : undefined,
+    }
+  })
   const link = deepLinkFor(widget.query, widget.viz)
 
   return (
@@ -221,7 +228,9 @@ function QueryTile({
           <span
             className={cn(
               "line-clamp-2",
-              isTile(widget) || widget.viz === "forecast"
+              isTile(widget) ||
+                widget.viz === "forecast" ||
+                widget.viz === "breakdown"
                 ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
                 : "text-sm font-medium"
             )}
@@ -276,15 +285,10 @@ function QueryTile({
             />
           )}
         </div>
-        {caption ? (
-          <span
-            className="truncate text-[0.6875rem] text-muted-foreground"
-            data-churn-caption
-            title={caption}
-          >
-            <AdminMessage id={"plus "} />
-            {caption}
-          </span>
+        {churn.length > 0 ? (
+          <div data-churn-other>
+            <Figures items={churn} />
+          </div>
         ) : null}
       </CardContent>
     </Card>
