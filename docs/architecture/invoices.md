@@ -160,8 +160,8 @@ the invoice with a processing failure, resolve the unresolved finding and raise
 `life.sale.released_unconfirmed`: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released open invoice expires normally. A terminal released intent stops
-verification and cannot accept a receipt resolution; later money requires
-operator reconciliation and refund of an unhonored charge at NMI. A partial
+verification and cannot accept a receipt resolution; later money is refunded
+in the NMI dashboard, and neither the sale nor its refund is booked. A partial
 approval settles at NMI only in full (`nmi.SettleOnlyInFull`) and never pays the
 invoice. Stripe Checkout settles from `checkout.session.*` webhooks or confirm
 (`confirmInvoiceHosted`). `settle` treats a replayed payment as done and refuses a
