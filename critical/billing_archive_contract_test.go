@@ -104,6 +104,9 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S01/empty-target-restore-preserves-ledger-and-resets-destination-stream", func(t *testing.T) {
 		actor, provider := newPaymentWorld(t)
 		source := actor.world
+		sourceSequence := pgx.Identifier{source.schema, "invoice_number_seq"}.Sanitize()
+		_, err := source.pool.Exec(t.Context(), "ALTER SEQUENCE "+sourceSequence+" RESTART WITH 1002")
+		require.NoError(t, err)
 		status, raw := actor.request(t, "POST", "/v1/me/invoices", actor.aliceToken, saleInput(t, actor, provider), map[string]string{"Idempotency-Key": "archive-settled"})
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
@@ -133,8 +136,23 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, source.alpha)
 		var inbox *notifypg.Store
 		targetWorld, target := archiveTarget(t, source, accountInbox(t, &inbox))
+		// A destination backend has reserved numbers while serving its
+		// existing merchants. Keep that backend open through the restore.
+		warmed, err := targetWorld.pool.Acquire(t.Context())
+		require.NoError(t, err)
+		defer warmed.Release()
+		targetSequence := pgx.Identifier{targetWorld.schema, "invoice_number_seq"}.Sanitize()
+		var allocated int64
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT nextval($1::regclass)", targetSequence).Scan(&allocated))
+		require.EqualValues(t, 1001, allocated)
 		receipt, err := target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
+		var restoredNumber int64
+		targetInvoices := pgx.Identifier{targetWorld.schema, "invoices"}.Sanitize()
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT max(number) FROM "+targetInvoices+" WHERE merchant_id = $1", target.MerchantID().UUID()).Scan(&restoredNumber))
+		require.EqualValues(t, 1002, restoredNumber)
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT nextval($1::regclass)", targetSequence).Scan(&allocated))
+		require.Greater(t, allocated, restoredNumber, "a prewarmed connection must never reuse a restored invoice number")
 		require.Equal(t, source.alpha.MerchantID(), receipt.MerchantID)
 		require.NotEmpty(t, receipt.Digest)
 		require.Positive(t, receipt.Rows)

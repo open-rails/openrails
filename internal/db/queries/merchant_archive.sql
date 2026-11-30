@@ -32,10 +32,6 @@ SELECT EXISTS (
 );
 
 
--- Raises the invoice-number sequence past the merchant's restored numbers; it
--- never lowers it.
--- name: RaiseInvoiceNumberSequence :exec
-SELECT setval('billing.invoice_number_seq'::regclass, m.top)
-FROM (SELECT max(number) AS top FROM billing.invoices
-      WHERE merchant_id = sqlc.arg(merchant_id)::uuid) m
-WHERE m.top > (SELECT last_value FROM billing.invoice_number_seq);
+-- name: HighestRestoredInvoiceNumber :one
+SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND number IS NOT NULL;

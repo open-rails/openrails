@@ -89,6 +89,18 @@ func (q *Queries) GetBillingRestoreReceipt(ctx context.Context, arg GetBillingRe
 	return i, err
 }
 
+const highestRestoredInvoiceNumber = `-- name: HighestRestoredInvoiceNumber :one
+SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
+WHERE merchant_id = $1::uuid AND number IS NOT NULL
+`
+
+func (q *Queries) HighestRestoredInvoiceNumber(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, highestRestoredInvoiceNumber, merchantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const liveMerchantExists = `-- name: LiveMerchantExists :one
 
 SELECT EXISTS (
@@ -104,20 +116,6 @@ func (q *Queries) LiveMerchantExists(ctx context.Context, id uuid.UUID) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const raiseInvoiceNumberSequence = `-- name: RaiseInvoiceNumberSequence :exec
-SELECT setval('billing.invoice_number_seq'::regclass, m.top)
-FROM (SELECT max(number) AS top FROM billing.invoices
-      WHERE merchant_id = $1::uuid) m
-WHERE m.top > (SELECT last_value FROM billing.invoice_number_seq)
-`
-
-// Raises the invoice-number sequence past the merchant's restored numbers; it
-// never lowers it.
-func (q *Queries) RaiseInvoiceNumberSequence(ctx context.Context, merchantID *uuid.UUID) error {
-	_, err := q.db.Exec(ctx, raiseInvoiceNumberSequence, merchantID)
-	return err
 }
 
 const setCatalogRevision = `-- name: SetCatalogRevision :exec

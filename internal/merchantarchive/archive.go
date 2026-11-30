@@ -279,10 +279,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		uid := id.UUID()
-		if err := q.RaiseInvoiceNumberSequence(ctx, &uid); err != nil {
-			return err
-		}
 		// A running charge restored is watched again, due at once.
 		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
@@ -315,7 +311,10 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
 			return err
 		}
-		return q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows})
+		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {
+			return err
+		}
+		return restartInvoiceNumbers(ctx, tx, q, id)
 	})
 	if err != nil {
 		usage.discard(ctx)
