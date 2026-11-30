@@ -255,6 +255,29 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY COALESCE(s.current_period_starts_at, s.started_at), s.id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- name: ListUngrantedSubscriptionsOfCustomers :many
+-- ListUngrantedSubscriptions of these customers, by customer.
+SELECT s.id, s.customer_id, s.product_id, s.status,
+       s.current_period_starts_at, s.current_period_ends_at,
+       s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND s.deleted_at IS NULL
+  -- Engine card access is authored only by its atomic accepted-payment writer.
+  AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
+  AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
+  AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
+  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
+       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
+       COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour' >= sqlc.arg(scan_since)::timestamptz))
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.grants g
+      WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
+        AND g.source_type = 'subscription' AND g.source_id = s.id::text
+  )
+ORDER BY s.customer_id, COALESCE(s.current_period_starts_at, s.started_at), s.id;
+
 -- derive.wallet.missing: succeeded Solana wallet payments with a stored access
 -- window (metadata.expiration_rfc3339) and no grant. The stored expiry makes the
 -- window [purchased_at, expiration) unambiguous, so unlike derive.grant.missing

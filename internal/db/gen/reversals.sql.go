@@ -158,9 +158,10 @@ const listPaymentBooksLegs = `-- name: ListPaymentBooksLegs :many
 SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, sum(t.amount)::bigint AS amount
 FROM billing.ledger_transfers t
 WHERE t.merchant_id = $1::uuid AND t.book = 'general' AND t.source = 'payment'
-  AND t.source_id IN (
-      SELECT p.id::text FROM billing.payments p
-      WHERE p.merchant_id = $1::uuid AND (p.id = $2::uuid OR p.refunded_payment_id = $2::uuid))
+  AND t.source_id = ANY (ARRAY(
+      SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
+      UNION ALL
+      SELECT p.id::text FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.refunded_payment_id = $2::uuid))
 GROUP BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 ORDER BY t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id
 `
@@ -179,7 +180,9 @@ type ListPaymentBooksLegsRow struct {
 }
 
 // The general-ledger legs a payment and its reversals posted, summed by
-// source, operation, type and schedule.
+// source, operation, type and schedule. The payments are found first, each
+// by its own index, then their legs by source: never a join the planner may
+// turn into a scan of the merchant's legs per payment.
 func (q *Queries) ListPaymentBooksLegs(ctx context.Context, arg ListPaymentBooksLegsParams) ([]ListPaymentBooksLegsRow, error) {
 	rows, err := q.db.Query(ctx, listPaymentBooksLegs, arg.MerchantID, arg.PaymentID)
 	if err != nil {

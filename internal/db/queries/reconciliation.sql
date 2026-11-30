@@ -95,6 +95,14 @@ ON CONFLICT (merchant_id, finding_type, psp_id, subject_key) DO UPDATE SET
 WHERE NOT (sqlc.arg(defer_to_pull)::boolean AND billing.reconciliation_findings.pull_id IS NOT NULL)
 RETURNING *;
 
+-- name: InsertNewSubscriptionFindings :exec
+-- UpsertReconciliationFinding of PSP-less findings about subscriptions this
+-- transaction created, which no finding can name yet: each inserts.
+INSERT INTO billing.reconciliation_findings (merchant_id, finding_type, subject_key, severity, status, recommended_action, evidence)
+SELECT sqlc.arg(merchant_id)::uuid, f.finding_type, f.subject_key, f.severity, f.status, f.recommended_action, f.evidence
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS f(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+ORDER BY f.ord;
+
 -- name: ClaimReconciliationFindingNotification :execrows
 -- Claim one open episode/escalation in the same transaction as its notification.
 UPDATE billing.reconciliation_findings

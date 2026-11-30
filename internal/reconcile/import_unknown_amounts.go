@@ -64,6 +64,44 @@ func unknownSubject(id uuid.UUID) string { return "subscription:" + id.String() 
 // unknown. A declared receipt of a subscription without its price is named:
 // no bill holds it until the price is known, and a later import records it.
 func recordImportUnknowns(ctx context.Context, q *gen.Queries, sub *models.Subscription, f *DeclaredSubscriptionFact, txns []RemoteTransaction) error {
+	findings, err := importUnknownFindings(sub, f, txns)
+	if err != nil {
+		return err
+	}
+	for _, n := range findings {
+		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+			FindingType: n.FindingType, SubjectKey: n.SubjectKey, Severity: n.Severity, Status: n.Status,
+			RecommendedAction: &n.RecommendedAction, Evidence: n.Evidence}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// newFinding is a PSP-less finding of a subscription, as
+// InsertNewSubscriptionFindings reads it.
+type newFinding struct {
+	Ord               int             `json:"ord"`
+	FindingType       string          `json:"finding_type"`
+	SubjectKey        string          `json:"subject_key"`
+	Severity          string          `json:"severity"`
+	Status            string          `json:"status"`
+	RecommendedAction string          `json:"recommended_action"`
+	Evidence          json.RawMessage `json:"evidence"`
+}
+
+// importUnknownFindings are the findings recordImportUnknowns keeps.
+func importUnknownFindings(sub *models.Subscription, f *DeclaredSubscriptionFact, txns []RemoteTransaction) ([]newFinding, error) {
+	var out []newFinding
+	add := func(kind string, fields map[string]any, action string) error {
+		evidence, err := unknownEvidence(sub, fields)
+		if err != nil {
+			return err
+		}
+		out = append(out, newFinding{FindingType: kind, SubjectKey: unknownSubject(sub.ID), Severity: string(SeverityMedium),
+			Status: string(FindingStatusRequiresReview), RecommendedAction: action, Evidence: evidence})
+		return nil
+	}
 	if f.PriceID == uuid.Nil {
 		var receipts []string
 		for _, t := range txns {
@@ -71,29 +109,37 @@ func recordImportUnknowns(ctx context.Context, q *gen.Queries, sub *models.Subsc
 				receipts = append(receipts, t.TransactionID)
 			}
 		}
-		if err := upsertUnknownFinding(ctx, q, sub, FindingPriceUnknown, map[string]any{"product_id": billing.ProductID(sub.ProductID).String(), "receipts": receipts},
+		if err := add(FindingPriceUnknown, map[string]any{"product_id": billing.ProductID(sub.ProductID).String(), "receipts": receipts},
 			"Its source did not record this subscription's price: it adds no MRR and is not decided until the price is known. OpenRails reads an NMI schedule's plan; otherwise map the provider's plan to a price or declare the price in a later import, which also records the receipts named here."); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if f.StartUnknown {
-		if err := upsertUnknownFinding(ctx, q, sub, FindingStartUnknown, map[string]any{"counted_from": sub.StartedAt.UTC().Format(time.RFC3339)},
+		if err := add(FindingStartUnknown, map[string]any{"counted_from": sub.StartedAt.UTC().Format(time.RFC3339)},
 			"Its source did not record when this subscription started: it counts from the earliest evidence the import held (counted_from) until its provider's record or a later import states the start."); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if f.EndUnknown && sub.EndedAt != nil {
-		return upsertUnknownFinding(ctx, q, sub, FindingEndUnknown, map[string]any{"counted_to": sub.EndedAt.UTC().Format(time.RFC3339)},
-			"Its source recorded that this subscription ended, not when: it adds no MRR and no churn, and grants nothing after the latest evidence the import held (counted_to), until its provider's record or a later import dates the end.")
+		if err := add(FindingEndUnknown, map[string]any{"counted_to": sub.EndedAt.UTC().Format(time.RFC3339)},
+			"Its source recorded that this subscription ended, not when: it adds no MRR and no churn, and grants nothing after the latest evidence the import held (counted_to), until its provider's record or a later import dates the end."); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return out, nil
 }
 
-func upsertUnknownFinding(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind string, fields map[string]any, action string) error {
+// unknownEvidence is an unknown finding's evidence: fields and the
+// subscription they are of.
+func unknownEvidence(sub *models.Subscription, fields map[string]any) ([]byte, error) {
 	fields["subscription_id"] = billing.SubscriptionID(sub.ID).String()
 	fields["psp_id"] = billing.PSPID(sub.PspID).String()
 	fields["rail"], fields["rail_subscription_id"] = string(sub.Rail), sub.RailSubscriptionID
-	evidence, err := json.Marshal(fields)
+	return json.Marshal(fields)
+}
+
+func upsertUnknownFinding(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind string, fields map[string]any, action string) error {
+	evidence, err := unknownEvidence(sub, fields)
 	if err != nil {
 		return err
 	}
