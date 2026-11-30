@@ -37,7 +37,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 		return
 	}
 	if crankers.Len() == 0 {
-		r.Log.Info("solana: no solana.crankers; Solana rebilling is off, one-time Solana payments work")
+		r.Log.Debug("solana: no solana.crankers; Solana rebilling is off, one-time Solana payments work")
 		return
 	}
 	r.SolanaCrankers = crankers
