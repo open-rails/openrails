@@ -72,8 +72,9 @@ func sumOf(t *testing.T, rows []map[string]any, measure string) int64 {
 // 14 and upgrades on day 15. To day 20 net expansion is Alice's $15; to day
 // 30 it is her $15 less Bob's and Carol's, -$15: of the opening base's $85,
 // nrr less its churn. Erin's and Dave's upgrades are none of it (by day each
-// day has its own base, and they were paying as theirs began). By product
-// the lines sum to it. The plan movement matrix reads Basic to Pro for all
+// day has its own base, and they were paying as theirs began). The tier
+// group reads as one product, as nrr does: the whole; each product apart
+// has none. The plan movement matrix reads Basic to Pro for all
 // of Basic's one and Pro to Basic for two of Pro's three. Erin is the one
 // new customer, on Basic: her $10 is the entry ARPA (Dave came back). Alice,
 // Erin and Dave first upgraded 10, 1 and 15 days after they first paid: the
@@ -207,15 +208,26 @@ func netExpansion(t *testing.T) {
 		Filters: map[string][]string{"from_plan": {"basic:basic-plan"}, "plan_move": {"upgrade"}}}))
 	require.InDelta(t, 1, basicUp["plan_move_rate"], 1e-9, "Basic's upgrade rate to day 20")
 
-	// Each product's lines of those movements sum to the whole: Alice left
-	// Basic for Pro, Bob and Carol left Pro for Basic.
-	byProduct := map[string]int64{}
-	for _, r := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"product_id"}, Range: late, Filters: usd}) {
-		byProduct[r["product_id"].(string)] = whole(t, r["net_expansion_mrr"])
-	}
-	require.Equal(t, map[string]int64{productOf(t, a, basic): 10_000_000, productOf(t, a, pro): -25_000_000}, byProduct)
-	filtered := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Range: late, Filters: map[string][]string{"currency": {"USD"}, "product_id": {productOf(t, a, pro)}}})
-	require.EqualValues(t, -25_000_000, sumOf(t, filtered, "net_expansion_mrr"))
+	// As nrr reads products: Basic and Pro are one tier group, one product
+	// to the picker, whose figures are the whole; by product_id each
+	// customer's holding of each, so a move between them is churn on one
+	// and new on the other, no expansion of either.
+	level := map[string][]string{"currency": {"USD"}, "product_group": {"tier_group:level"}}
+	grouped := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr", "net_expansion_rate", "nrr", "entries", "entry_arpa"},
+		By: []string{"product_group"}, Range: late, Filters: usd}))
+	require.Equal(t, "tier_group:level", grouped["product_group"])
+	require.EqualValues(t, -15_000_000, whole(t, grouped["net_expansion_mrr"]))
+	require.InDelta(t, -15.0/85, grouped["net_expansion_rate"], 1e-9)
+	require.InDelta(t, 1+grouped["net_expansion_rate"].(float64), grouped["nrr"], 1e-9)
+	require.EqualValues(t, 1, whole(t, grouped["entries"]), "Erin; Dave came back to the group")
+	require.EqualValues(t, 10_000_000, whole(t, grouped["entry_arpa"]))
+	require.InDelta(t, 10, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"first_upgrade_days"}, Range: late,
+		Filters: map[string][]string{"product_group": {"tier_group:level"}}}))["first_upgrade_days"], 1e-6)
+	require.EqualValues(t, -15_000_000, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Range: late, Filters: level}), "net_expansion_mrr"))
+	require.Zero(t, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"product_id"}, Range: late, Filters: usd}), "net_expansion_mrr"),
+		"each product apart: the moves between them are churn and new")
+	require.Zero(t, sumOf(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, Range: late,
+		Filters: map[string][]string{"currency": {"USD"}, "product_id": {productOf(t, a, pro)}}}), "net_expansion_mrr"))
 
 	// The section's tiles read the same over the range, against nothing
 	// the period before.
