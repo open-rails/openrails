@@ -540,6 +540,9 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
 		r.ErrorCode(billing.CodeResourceConflict, "Payment method cannot be deleted safely; contact support")
+	case errors.Is(err, paymentmethods.ErrPaymentMethodVaultUnqualified):
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion refused for an unqualified vault", logx.Err(err))
+		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it."))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodCustodianUnsupported):
 		r.APIError(api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):

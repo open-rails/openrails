@@ -20,6 +20,80 @@ import (
 )
 
 func TestMerchantCardRemoval(t *testing.T) {
+	t.Run("OR-J12-S76/a-removal-openrails-cannot-carry-out-is-refused-up-front", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		budgetRows := func(table string) int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		customerBudget, staffBudget := budgetRows("customer_destructive_reservations"), budgetRows("destructive_actions")
+		var deletes atomic.Int32
+		journal.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodDelete }, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+			deletes.Add(1)
+			return next(), nil
+		})
+		for _, shape := range []string{"multiple-entries", "missing-billing-id", "stale-billing-id"} {
+			t.Run(shape, func(t *testing.T) {
+				vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+				billingID := journal.core.Vault(vaultID).BillingID
+				switch shape {
+				case "multiple-entries":
+					journal.core.AddCard(vaultID, nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"})
+				case "missing-billing-id":
+					billingID = ""
+				case "stale-billing-id":
+					billingID = "stale-billing-id"
+				}
+				before := journal.core.Vault(vaultID)
+				imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+					Customers: []billing.DeclaredCustomer{{Customer: customer}},
+					PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: billingID, CreatedAt: a.clock.Now(),
+						Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242"), ExpMonth: ptr(12), ExpYear: ptr(2035)}}}})
+				require.NoError(t, err)
+				require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+				var methodID uuid.UUID
+				methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+" WHERE merchant_id = $1 AND rail_customer_ref = $2", a.alpha.MerchantID().UUID(), vaultID).Scan(&methodID))
+				id := billing.PaymentMethodID(methodID)
+				customerPath := "/v1/me/payment-methods/" + id.String()
+				adminPath := "/v1/admin/customers/" + customer.String() + "/payment-methods/" + id.String()
+				for _, request := range []struct{ path, token string }{{customerPath, a.aliceToken}, {customerPath, a.aliceToken}, {adminPath, a.alphaKey.Secret}} {
+					status, raw := a.request(t, http.MethodDelete, request.path, request.token, nil)
+					require.Equal(t, http.StatusBadRequest, status, string(raw))
+					require.Contains(t, string(raw), `"code":"payment_method_delete_unsupported"`)
+					require.Contains(t, string(raw), "Contact support")
+					require.NotContains(t, string(raw), "try again")
+				}
+				var intents int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $2", a.alpha.MerchantID().UUID(), methodID.String()).Scan(&intents))
+				require.Zero(t, intents)
+				var parkReason *string
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&parkReason))
+				require.Nil(t, parkReason)
+				require.Equal(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
+				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				var listed billing.ListPage[billing.PaymentMethod]
+				require.NoError(t, json.Unmarshal(raw, &listed))
+				var kept *billing.PaymentMethod
+				for i := range listed.Items {
+					if listed.Items[i].ID == id {
+						kept = &listed.Items[i]
+					}
+				}
+				require.NotNil(t, kept)
+				require.Equal(t, billing.PaymentMethodActive, kept.Status)
+				require.True(t, kept.Health.Active)
+			})
+		}
+		require.Zero(t, deletes.Load(), "refused removals send no provider delete")
+		require.Equal(t, customerBudget, budgetRows("customer_destructive_reservations"))
+		require.Equal(t, staffBudget, budgetRows("destructive_actions"))
+	})
+
 	t.Run("OR-J12-S07/merchant-card-removal-keeps-customer-scope", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})

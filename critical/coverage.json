@@ -5306,6 +5306,11 @@
       "id": "OR-J12-S75",
       "journey": "J12",
       "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
+    },
+    {
+      "id": "OR-J12-S76",
+      "journey": "J12",
+      "name": "A removal OpenRails cannot carry out is refused up front and the card stays usable"
     }
   ]
 }

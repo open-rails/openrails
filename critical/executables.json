@@ -3419,6 +3419,9 @@
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"
+    ],
+    "OR-J12-S76": [
+      "TestMerchantCardRemoval/OR-J12-S76/a-removal-openrails-cannot-carry-out-is-refused-up-front"
     ]
   }
 }
