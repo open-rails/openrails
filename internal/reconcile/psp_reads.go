@@ -108,9 +108,9 @@ type PSPCard struct {
 
 // pspReader is the batch reader of a PSP's rail, nil for a rail without one
 // yet: its rows wait.
-func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, psp uuid.UUID, bootstrap bool) PSPReader {
+func (v *Verifier) pspReader(provider Provider, armed MerchantPullClients, merchantID, psp uuid.UUID, bootstrap bool) PSPReader {
 	if provider == ProviderNMI {
-		return v.nmiReader(armed, psp, bootstrap)
+		return v.nmiReader(armed, merchantID, psp, bootstrap)
 	}
 	return nil
 }
@@ -187,7 +187,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		// A run of many rows is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
-		reader := v.pspReader(provider, armed, psp, len(due) > bootstrapRows)
+		reader := v.pspReader(provider, armed, mid.UUID(), psp, len(due) > bootstrapRows)
 		if arming != PSPArmed || reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP cannot be read; its rows wait", "psp_id", psp, "rail", provider, "armed", arming == PSPArmed)
 			at := now.Add(time.Hour)
