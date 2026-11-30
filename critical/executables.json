@@ -3422,6 +3422,9 @@
     ],
     "OR-J12-S76": [
       "TestMerchantCardRemoval/OR-J12-S76/a-removal-openrails-cannot-carry-out-is-refused-up-front"
+    ],
+    "OR-J12-S77": [
+      "TestPaymentMethodContracts/OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines"
     ]
   }
 }

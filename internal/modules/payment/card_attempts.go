@@ -31,13 +31,17 @@ func (s *InvoiceAttemptService) SetCardFailureLedger(l *abuse.FailureLedger) {
 }
 
 // GuardCardAttempt refuses a card attempt while the customer or their client
-// address is blocked by the card-testing ledger.
-func (s *InvoiceAttemptService) GuardCardAttempt(ctx context.Context, user *CustomerIdentity) error {
+// address is blocked by the card-testing ledger. Saved cards bypass it when
+// the customer has no declines in either window.
+func (s *InvoiceAttemptService) GuardCardAttempt(ctx context.Context, user *CustomerIdentity, saved bool) error {
 	if s == nil || s.cardFailures == nil || user == nil {
 		return nil
 	}
 	id, ok := merchant.FromContext(ctx)
 	if !ok || id.IsZero() {
+		return nil
+	}
+	if saved && !s.cardFailures.HasFailures(ctx, id.UUID(), abuse.CustomerSubject(user.ID)) {
 		return nil
 	}
 	if wait, blocked := s.cardFailures.Blocked(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP)); blocked {

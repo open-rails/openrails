@@ -103,6 +103,15 @@ func (l *FailureLedger) Record(ctx context.Context, merchantID uuid.UUID, subjec
 	l.state.Mark(ctx, l.clock.Now(), marks...)
 }
 
+// HasFailures reports whether the subject has a decline in either window.
+func (l *FailureLedger) HasFailures(ctx context.Context, merchantID uuid.UUID, subject string) bool {
+	if l == nil || merchantID == uuid.Nil || subject == "" {
+		return false
+	}
+	counts := l.state.Marked(ctx, l.clock.Now(), subjectKey(merchantID, subject, "burst"), subjectKey(merchantID, subject, "day"))
+	return counts[0] > 0 || counts[1] > 0
+}
+
 // Blocked reports whether any subject may not attempt another card now, and
 // for how long it should wait.
 func (l *FailureLedger) Blocked(ctx context.Context, merchantID uuid.UUID, subjects ...string) (time.Duration, bool) {

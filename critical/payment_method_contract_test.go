@@ -36,6 +36,54 @@ func saveMethod(t *testing.T, a *authorityWorld, p *providerLedger, bearer, last
 }
 
 func TestPaymentMethodContracts(t *testing.T) {
+	t.Run("OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines", func(t *testing.T) {
+		a, journal := newNMIWorld(t, func(w *world) {
+			w.cfg.RateLimits = paymentLimitOnly
+		})
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		save := func(bearer string, card nmimock.Card) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/payment-methods", bearer, billing.CreatePaymentMethodParams{
+				PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(card), BillingDetails: billedTo("US", "10001"),
+			})
+		}
+		card := nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}
+		status, raw := save(a.bobToken, card)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var bobCard billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &bobCard))
+		status, raw = save(a.aliceToken, card)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var aliceCard billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &aliceCard))
+		for i := range 6 {
+			status, raw = save(a.aliceToken, nmimock.Card{Brand: "visa", Last4: "0002", Exp: "1235", Decline: "200"})
+			require.Equal(t, http.StatusPaymentRequired, status, "decline %d: %s", i, raw)
+			require.Contains(t, string(raw), `"code":"card_declined"`)
+		}
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "shared-address", DisplayName: "Shared address"})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		require.NoError(t, err)
+		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
+			return a.request(t, http.MethodPost, "/v1/me/invoices", bearer, billing.CreateMyInvoiceParams{
+				Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)),
+				Payment: &billing.InvoicePaymentParams{PaymentMethodID: &method},
+			}, map[string]string{"Idempotency-Key": key})
+		}
+		status, raw = pay(a.bobToken, bobCard.ID, "bob-saved-card")
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		status, raw = save(a.bobToken, card)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"card_attempts_blocked"`)
+		status, raw = pay(a.aliceToken, aliceCard.ID, "alice-saved-card")
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"card_attempts_blocked"`)
+	})
 	t.Run("OR-J12-S15/a-hyperswitch-card-save-consults-the-card-testing-ledger", func(t *testing.T) {
 		// HyperSwitch answers nothing: a save that reaches it is counted and
 		// refused as unavailable.

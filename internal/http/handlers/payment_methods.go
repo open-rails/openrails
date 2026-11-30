@@ -121,7 +121,7 @@ func CreatePaymentMethod(r *httprequest.Request) {
 		return
 	}
 	defer req.Card.Zero()
-	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID) {
+	if refuseCardNumber(r, req) || refuseBlockedCardAttempt(r, user.ID, false) {
 		return
 	}
 	key := strings.TrimSpace(r.Header("Idempotency-Key"))

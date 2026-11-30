@@ -5311,6 +5311,11 @@
       "id": "OR-J12-S76",
       "journey": "J12",
       "name": "A removal OpenRails cannot carry out is refused up front and the card stays usable"
+    },
+    {
+      "id": "OR-J12-S77",
+      "journey": "J12",
+      "name": "A saved-card payment is not refused for another customer's declines; new cards and customers with declines still consult the address"
     }
   ]
 }
