@@ -98,6 +98,7 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	for _, change := range configure {
 		change(w)
 	}
+	w.deps.Logger = census.logger(w.deps.Logger)
 	w.engine, err = openrails.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.applyLimits()
