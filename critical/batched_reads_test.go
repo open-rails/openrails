@@ -143,3 +143,57 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'catalog.price.mismatch' AND subject_key = $2", "subscription:"+beaID.String()))
 	})
 }
+
+// After an import's subscriptions are read, the PSP's history is read back
+// once in date windows and each charge placed by NMI's attachment rule.
+func TestPSPHistoryRead(t *testing.T) {
+	t.Run("OR-J60-S14/a-charge-no-subscription-holds-is-its-customers-payment-and-one-on-an-unknown-vault-is-recorded-nowhere", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-60 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(m.vault)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		c.p.core.DeleteSchedule(m.schedule)
+		// A sale on the member's card before the schedule began, and one on
+		// a card no customer of the merchant holds.
+		before := c.p.core.AddSale(nmimock.Sale{Vault: m.vault, Amount: "4.00", Currency: "USD", OrderID: "signup", At: start.Add(-20 * claimDay)})
+		stranger := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		foreign := c.p.core.AddSale(nmimock.Sale{Vault: stranger, Amount: "7.00", Currency: "USD", OrderID: "elsewhere", At: start.Add(-10 * claimDay)})
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
+				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
+				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		searches := len(c.p.core.Searches())
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND status = 'succeeded'",
+				before.TransactionID, m.customer.UUID()) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "the sale no subscription spans is its customer's payment, $4.00 exactly")
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.history.unplaced' AND subject_key = $2", "transaction:"+before.TransactionID))
+		require.Eventually(t, func() bool {
+			return c.count(t, "reconciliation_findings", "finding_type = 'life.history.unplaced' AND subject_key = $2", "transaction:"+foreign.TransactionID) == 1
+		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds is a finding")
+		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")
+
+		// The history is read in date windows, never a transaction at a time.
+		windows := 0
+		for _, form := range c.p.core.Searches()[searches:] {
+			require.Empty(t, form.Get("customer_vault_id"), "no vault is searched")
+			if form.Get("start_date") != "" && form.Get("end_date") != "" && form.Get("subscription_id") == "" && form.Get("transaction_id") == "" {
+				windows++
+			}
+		}
+		require.Positive(t, windows, "the history is read by date window")
+		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+}
