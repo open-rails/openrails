@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -217,12 +218,10 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		c.p.core.DeleteSchedule(later)
 		require.NoError(t, c.p.persist(t.Context()))
 		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
-				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
-				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
 		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
