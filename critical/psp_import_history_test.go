@@ -197,7 +197,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Equal(t, premium.ID, *d.PriceID)
 		require.Equal(t, []int64{23_000_000, 23_000_000}, paid(t, iw, customerOf(dana)), "her rebills are hers")
 		e := only(t, iw, customerOf(erin))
-		ended(t, e, t0.Add(5*day), dayEnd(65*day), time.Time{}, "provider")
+		ended(t, e, t0.Add(5*day), dayEnd(65*day), time.Time{}, "unknown")
 		require.Equal(t, []int64{23_000_000}, paid(t, iw, customerOf(erin)))
 		f := only(t, iw, customerOf(frank))
 		ended(t, f, t0.Add(10*day), dayEnd(12*day), dayOf(11*day), "user")
