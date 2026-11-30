@@ -3416,6 +3416,9 @@
     ],
     "OR-J57-S07": [
       "TestReportedAttempts/OR-J57-S07/a-declared-charge-of-an-unpriced-renewal-names-its-currency-beside-the-attempts-legacy-logged"
+    ],
+    "OR-J12-S75": [
+      "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"
     ]
   }
 }

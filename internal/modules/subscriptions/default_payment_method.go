@@ -134,12 +134,15 @@ var ErrDefaultPaymentMethodInvalid = apperr.New(http.StatusBadRequest, billing.C
 // provider account (another rail, or another account's vault).
 var ErrCardNotForSubscription = apperr.New(http.StatusConflict, billing.CodePaymentMethodPSPMismatch, "the card belongs to another provider account than the subscription; add the card on the subscription's provider")
 
+// ErrSubscriptionNotMoved: the default changes, but a subscription keeps its card.
+var ErrSubscriptionNotMoved = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it.")
+
 // PaymentSourceSwapper repoints an NMI schedule's payment source through the
 // durable swap intent: EnqueueSwap in the caller's transaction, ExecuteSwap
 // once it commits.
 type PaymentSourceSwapper interface {
 	EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap PaymentSourceSwap) (uuid.UUID, error)
-	ExecuteSwap(ctx context.Context, intentID uuid.UUID) error
+	ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused bool, err error)
 }
 
 // PaymentSourceSwap is one schedule's move onto a card.
@@ -197,11 +200,17 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 			return err
 		}
 		if needs == nil {
+			refused := false
 			for _, id := range swaps {
 				// Durable: the executor finishes what does not settle inline.
-				if err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
+				if failed, err := c.Swaps.ExecuteSwap(ctx, id); err != nil {
 					s.Log.WarnContext(ctx, "default payment method: schedule swap left to the executor", logx.Err(err), "intent_id", id)
+				} else if failed {
+					refused = true
 				}
+			}
+			if refused {
+				return ErrSubscriptionNotMoved
 			}
 			return nil
 		}

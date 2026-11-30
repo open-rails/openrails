@@ -74,6 +74,8 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
+
 ### Removal
 
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved

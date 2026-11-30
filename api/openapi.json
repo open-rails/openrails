@@ -9412,6 +9412,7 @@
           "payment_method_psp_mismatch",
           "payment_method_same_vault",
           "payment_method_stale",
+          "payment_method_update_failed",
           "payment_provider_rejected",
           "rebill_terms_committed",
           "resource_conflict",

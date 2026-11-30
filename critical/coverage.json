@@ -5301,6 +5301,11 @@
       "id": "OR-J57-S07",
       "journey": "J57",
       "name": "A charge a book declares on a subscription with no price or terms names its currency: beside the attempts legacy logged, the same charge reported again counts once and the renewal is recovered, with no payment or ledger entry"
+    },
+    {
+      "id": "OR-J12-S75",
+      "journey": "J12",
+      "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
     }
   ]
 }

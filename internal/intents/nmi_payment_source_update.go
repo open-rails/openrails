@@ -229,9 +229,32 @@ func (h *NMIPaymentSourceUpdateHandler) Execute(ctx context.Context, intent gen.
 			// The update MAY have landed; the verifier resolves via reads.
 			return Ambiguous("payment-source update outcome unknown: " + err.Error())
 		default:
-			// Parsed clean rejection (bad vault id, dead subscription): it will
-			// not fix itself, so the user gets an immediate terminal error, never a
-			// background re-push. Only ambiguity earns system-driven repair.
+			// A clean rejection leaves the schedule on the old card NMI was
+			// just read billing. While the subscription still follows this
+			// swap's default, that card becomes its own before the terminal
+			// error is reported.
+			old := strings.TrimSpace(p.OldRailCustomerRef)
+			if p.Follow && p.OldPaymentMethodID != nil && *p.OldPaymentMethodID != p.NewPaymentMethodID && old != "" && strings.TrimSpace(remote.CustomerVaultID) == old {
+				if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					d := h.DB.NewWithPgxTx(tx)
+					repo := subscriptions.NewSubscriptionRepo(d)
+					sub, err := repo.GetByIDForUpdate(ctx, *intent.SubscriptionID)
+					if err != nil {
+						return err
+					}
+					if sub.PaymentMethodID != nil {
+						return nil
+					}
+					def, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+					if err != nil || def == nil || *def != p.NewPaymentMethodID {
+						return err
+					}
+					sub.PaymentMethodID = p.OldPaymentMethodID
+					return repo.UpdateAt(ctx, sub, h.now())
+				}); err != nil {
+					return Retryable("keep subscription on its old payment method: " + err.Error())
+				}
+			}
 			return Terminal("payment-source update rejected cleanly: " + err.Error())
 		}
 	}
@@ -537,9 +560,9 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 
 // ExecuteSwap runs a committed swap inline; what does not settle is the
 // executor's.
-func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) error {
-	_, err := t.Runner.ExecuteFirstByID(ctx, intentID)
-	return err
+func (t *PaymentSourceUpdateThrough) ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused bool, err error) {
+	row, err := t.Runner.ExecuteFirstByID(ctx, intentID)
+	return row.Status == StatusFailedTerminal, err
 }
 
 // swapParams is the durable swap of sub's schedule onto target, validated
