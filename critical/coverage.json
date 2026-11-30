@@ -3673,6 +3673,11 @@
       "name": "A Stripe subscription ended by a chargeback with its paid period ahead reads not resumable and destructive; the customer's and the merchant's resume are refused and nothing reaches Stripe"
     },
     {
+      "id": "OR-J46-S21",
+      "journey": "J46",
+      "name": "Every notice of an unbookable Stripe chargeback is one finding"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"
