@@ -176,7 +176,7 @@ func expectedRenewals(t *testing.T) {
 	cancel1 := -math.Expm1(math.Log1p(-1.0/3) / 3)
 	require.InDelta(t, cancel1, fraction(t, cells["expected_cancel_rate"]), 1e-12, "Alice of Alice, Bob and Carol: Erin's cancel was scheduled before")
 	require.InDelta(t, 0, fraction(t, cells["expected_involuntary_rate"]), 1e-12, "Carol's renewal was lost, her subscription not yet ended: no churn")
-	months := next.CurrentPeriodEndsAt.Sub(a.clock.Now()).Seconds() / 2629746
+	months := next.CurrentPeriodEndsAt.Sub(a.clock.Now()).Seconds() / 2629800
 	expected := 10_000_000 * math.Pow(1-cancel1, months) * 0.75
 	require.InDelta(t, expected, float64(whole(t, cells["expected_renewal_revenue"])), 2, "$10 × (2/3)^(months to Bob's renewal / 3) × 3/4: the rebill rate, known, is what fails")
 	require.Equal(t, 10_000_000-whole(t, cells["expected_renewal_revenue"]), whole(t, cells["expected_renewal_loss"]))

@@ -112,7 +112,7 @@ func memberSegments(edges, asOf string) string {
   WHERE x.starts_at < x.closes_at
     AND EXISTS (SELECT 1 FROM billing.product_entitlements pe WHERE pe.merchant_id = @m AND pe.product_id = x.product_id)
 ), s AS MATERIALIZED (
-  SELECT x.id, x.started_at, x.canceled_at,
+  SELECT x.id, x.started_at, x.canceled_at, x.collection_policy,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(x.payment_method_id, ms.default_payment_method_id) END AS method
   FROM billing.subscriptions x
   LEFT JOIN billing.prices pr ON pr.merchant_id = x.merchant_id AND pr.id = x.price_id
@@ -157,7 +157,8 @@ func memberSegments(edges, asOf string) string {
          COALESCE(bool_and(w.start_unknown) FILTER (WHERE w.a = seg.p), false) AS opening,
          least(min(CASE
       WHEN h.status IN ('past_due', 'awaiting_method') THEN 1
-      WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews THEN 1
+      WHEN w.source_type = 'subscription' AND h.status <> 'canceled' AND cv.expires_at <= w.renews
+        AND NOT (h.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
       WHEN w.source_type = 'subscription' AND h.status IN ('active', 'unverified')
         AND EXISTS (SELECT 1 FROM rd WHERE rd.subscription_id = w.subscription_id AND rd.a <= seg.p AND rd.b > seg.p) THEN 1
       WHEN h.status = 'canceled' THEN 2

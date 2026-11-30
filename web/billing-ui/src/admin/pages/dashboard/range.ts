@@ -191,7 +191,8 @@ export function widgetQuery(
       }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
-  if (view.currency && takesCurrency(query))
+  // As the server applies a page's: to a query that names none.
+  if (view.currency && takesCurrency(query) && !query.filters?.currency)
     query.filters = { ...query.filters, currency: [view.currency] }
   if (view.compare && query.compare) query.compare = view.compare
   return query
@@ -258,6 +259,25 @@ export function rangeWords(
       span === "year" ? "in the previous year" : `in the previous ${span}`,
     ago: span === "year" ? "a year ago" : `${span} ago`,
     last,
+  }
+}
+
+// undatedQuery is the renewals no one has dated over a forecast's range,
+// with what the forecast estimates of them from MRR, by the PSP whose read
+// would date them.
+export function undatedQuery(
+  view: DashboardView,
+  currency?: string
+): QueryMetricsParams {
+  return {
+    measures: [
+      "undated_renewals",
+      "undated_renewal_mrr",
+      "estimated_renewals_due",
+    ],
+    by: ["psp"],
+    range: aheadOf(view.range),
+    ...(currency ? { filters: { currency: [currency] } } : {}),
   }
 }
 

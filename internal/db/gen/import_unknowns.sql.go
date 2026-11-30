@@ -91,6 +91,35 @@ func (q *Queries) ListPaidThroughClaims(ctx context.Context, arg ListPaidThrough
 	return items, nil
 }
 
+const raiseSubscriptionLastSeen = `-- name: RaiseSubscriptionLastSeen :execrows
+UPDATE billing.subscriptions
+SET last_seen_at = $1::timestamptz, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND ended_at IS NULL AND deleted_at IS NULL
+  AND last_seen_at < $1::timestamptz
+`
+
+type RaiseSubscriptionLastSeenParams struct {
+	SeenAt     time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Later evidence that a subscription whose end is undated was live raises
+// its bound; it dates no end.
+func (q *Queries) RaiseSubscriptionLastSeen(ctx context.Context, arg RaiseSubscriptionLastSeenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, raiseSubscriptionLastSeen,
+		arg.SeenAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recordPaidThroughClaim = `-- name: RecordPaidThroughClaim :exec
 INSERT INTO billing.subscription_paid_through_claims (merchant_id, subscription_id, paid_through, claimed_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz)
@@ -118,9 +147,12 @@ func (q *Queries) RecordPaidThroughClaim(ctx context.Context, arg RecordPaidThro
 }
 
 const recoverCancellationReason = `-- name: RecoverCancellationReason :exec
-UPDATE billing.subscription_cancellations
-SET cancel_type = $1::text
-WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid AND cancel_type = 'unknown'
+UPDATE billing.subscription_cancellations c
+SET cancel_type = $1::text, decided_at = COALESCE(c.decided_at, s.canceled_at),
+    first_seen_at = CASE WHEN COALESCE(c.decided_at, s.canceled_at) IS NULL THEN c.first_seen_at END
+FROM billing.subscriptions s
+WHERE c.merchant_id = $2::uuid AND c.subscription_id = $3::uuid AND c.cancel_type = 'unknown'
+  AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id
 `
 
 type RecoverCancellationReasonParams struct {
@@ -129,6 +161,8 @@ type RecoverCancellationReasonParams struct {
 	SubscriptionID uuid.UUID
 }
 
+// The decision takes the recovered reason, and the decision date the
+// subscription now records where its own was unknown.
 func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCancellationReasonParams) error {
 	_, err := q.db.Exec(ctx, recoverCancellationReason, arg.CancelType, arg.MerchantID, arg.SubscriptionID)
 	return err
@@ -225,6 +259,32 @@ func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscri
 	return result.RowsAffected(), nil
 }
 
+const redateCancellation = `-- name: RedateCancellation :exec
+UPDATE billing.subscription_cancellations
+SET decided_at = $1::timestamptz,
+    first_seen_at = CASE WHEN $1::timestamptz IS NULL THEN $2::timestamptz END
+WHERE merchant_id = $3::uuid AND subscription_id = $4::uuid AND reversed_at IS NULL
+`
+
+type RedateCancellationParams struct {
+	DecidedAt      *time.Time
+	AsOf           time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The open decision of a subscription a later book ended, as the book
+// records it: decided at decided_at, else undated and known by as_of.
+func (q *Queries) RedateCancellation(ctx context.Context, arg RedateCancellationParams) error {
+	_, err := q.db.Exec(ctx, redateCancellation,
+		arg.DecidedAt,
+		arg.AsOf,
+		arg.MerchantID,
+		arg.SubscriptionID,
+	)
+	return err
+}
+
 const redateDeclaredEnd = `-- name: RedateDeclaredEnd :execrows
 UPDATE billing.subscriptions
 SET ended_at = $1::timestamptz, last_seen_at = $2::timestamptz,
@@ -264,6 +324,31 @@ func (q *Queries) RedateDeclaredEnd(ctx context.Context, arg RedateDeclaredEndPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const redateEndMRR = `-- name: RedateEndMRR :exec
+UPDATE billing.subscription_mrr
+SET changed_at = $1::timestamptz, cause = billing.mrr_cancel_cause($2::text)
+WHERE merchant_id = $3::uuid AND subscription_id = $4::uuid AND dirty
+`
+
+type RedateEndMRRParams struct {
+	EndedAt        time.Time
+	CancelType     string
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A later book's end at or before its as_of: the MRR change not yet
+// recorded is dated at the end, of its cause, for the commit to book.
+func (q *Queries) RedateEndMRR(ctx context.Context, arg RedateEndMRRParams) error {
+	_, err := q.db.Exec(ctx, redateEndMRR,
+		arg.EndedAt,
+		arg.CancelType,
+		arg.MerchantID,
+		arg.SubscriptionID,
+	)
+	return err
 }
 
 const settlePaidThroughClaim = `-- name: SettlePaidThroughClaim :execrows

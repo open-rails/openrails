@@ -247,7 +247,7 @@ func validate(b Bill) error {
 		if b.SubscriptionID != nil {
 			return errors.New("purchase bill cannot name a subscription")
 		}
-	case "initial", "renewal", "adjustment":
+	case "initial", "renewal", "adjustment", KindUnknown:
 		if b.SubscriptionID == nil || *b.SubscriptionID == uuid.Nil || b.PeriodStart.IsZero() || !b.PeriodEnd.After(b.PeriodStart) {
 			return errors.New("subscription bill requires verified subscription and service period")
 		}
