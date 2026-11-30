@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -65,7 +66,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 		engine.Notifier = w.Alerts
 	}
 	postures := controls.View{DB: w.DB}
-	var workErr error
+	failed := failures.New("merchants")
 	after := uuid.Nil
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
@@ -74,7 +75,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 			MerchantLimit: healthMerchantPage,
 		})
 		if err != nil {
-			return errors.Join(workErr, fmt.Errorf("merchant health: list merchants: %w", err))
+			return errors.Join(failed.Err(), fmt.Errorf("merchant health: list merchants: %w", err))
 		}
 		for _, mid := range page {
 			id := billing.MerchantID(mid)
@@ -85,11 +86,11 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 				_, err := engine.Health(ctx, id)
 				return err
 			}); err != nil {
-				workErr = errors.Join(workErr, fmt.Errorf("merchant health: merchant %s: %w", mid, err))
+				failed.Add(mid.String(), fmt.Errorf("merchant health: %w", err))
 			}
 		}
 		if len(page) < healthMerchantPage {
-			return workErr
+			return failed.Err()
 		}
 		after = page[len(page)-1]
 	}

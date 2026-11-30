@@ -15,7 +15,7 @@ import (
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
@@ -48,13 +48,13 @@ func (w BalanceWatchWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 
 func (w BalanceWatchWorker) Pass(ctx context.Context) error {
 	now := w.Money.Clock().Now().UTC()
-	logger := w.Log.With("worker", KindBalanceWatch)
 	args := gen.ListDueBalanceWatchesParams{Now: now, RowLimit: balanceWatchBatch}
-	var failed error
+	// One customer's failure must not hold up the rest: its watch stays due.
+	failed := failures.New("balance watches")
 	for {
 		due, err := w.DB.GenDirectory().ListDueBalanceWatches(ctx, args)
 		if err != nil {
-			return errors.Join(failed, err)
+			return errors.Join(failed.Err(), err)
 		}
 		for _, row := range due {
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "balance watch", func(ctx context.Context) error {
@@ -62,14 +62,10 @@ func (w BalanceWatchWorker) Pass(ctx context.Context) error {
 					return w.Money.WatchBalanceInTx(ctx, w.DB.NewWithPgxTx(tx), identity.CustomerID(row.CustomerID), row.Currency)
 				})
 			})
-			if err != nil {
-				// One customer's failure must not hold up the rest: its watch stays due.
-				logger.ErrorContext(ctx, "balance watch: look failed; continuing", logx.Err(err), "merchant_id", row.MerchantID, "customer_id", row.CustomerID, "currency", row.Currency)
-				failed = errors.Join(failed, fmt.Errorf("balance watch: merchant %s customer %s %s: %w", row.MerchantID, row.CustomerID, row.Currency, err))
-			}
+			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
 		}
 		if len(due) < balanceWatchBatch {
-			return failed
+			return failed.Err()
 		}
 		last := due[len(due)-1]
 		args.AfterAt, args.AfterMerchantID, args.AfterCustomerID, args.AfterCurrency = &last.NextCheckAt, &last.MerchantID, &last.CustomerID, &last.Currency

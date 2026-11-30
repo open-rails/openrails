@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -67,6 +68,13 @@ type StripeReader struct {
 // opened once per pass in each currency its fees name.
 func (r *StripeReader) Pass(ctx context.Context) error {
 	seen, opened := map[string]bool{}, map[string]bool{}
+	failed := failures.New("Stripe fee reads")
+	// One line a pass for the reads that failed: each row records its own.
+	defer func() {
+		if err := failed.Err(); err != nil {
+			r.Log.WarnContext(ctx, "stripe fees: read failed; it is read again later", logx.Err(err))
+		}
+	}()
 	for {
 		due, err := r.DB.GenDirectory().ListDueStripeFeeReads(ctx, readBatch)
 		if err != nil {
@@ -82,7 +90,7 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 				continue
 			}
 			seen[key], fresh = true, fresh+1
-			if err := r.read(ctx, row, opened); err != nil {
+			if err := r.read(ctx, row, opened, failed); err != nil {
 				return err
 			}
 		}
@@ -94,7 +102,7 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 
 // read posts one object's fees and settles its row; only a database failure
 // is the pass's.
-func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripeFeeReadsRow, opened map[string]bool) error {
+func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripeFeeReadsRow, opened map[string]bool, failed *failures.Tally) error {
 	mid := billing.MerchantID(row.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
 	transactions, err := r.balanceTransactions(ctx, row)
@@ -107,7 +115,7 @@ func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripeFeeReadsRo
 			return err
 		})
 	}
-	r.Log.WarnContext(ctx, "stripe fees: read failed; it is read again later", logx.Err(err), "merchant_id", row.MerchantID, "psp_id", row.PspID, "ref", row.Ref)
+	failed.Add(row.MerchantID.String()+"/"+row.PspID.String()+"/"+row.Ref, err)
 	return r.DB.RunInMerchantScope(ctx, mid, "stripe fee read", func(ctx context.Context) error {
 		q := r.DB.Gen(ctx)
 		reason := err.Error()
