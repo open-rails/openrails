@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -352,6 +353,13 @@ func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
 		return nil
 	}
 	read := map[string]bool{}
+	// One line for the objects not read, with a count and an example each.
+	unread := failures.New("provider catalog objects")
+	defer func() {
+		if err := unread.Err(); err != nil {
+			c.Log.WarnContext(ctx, "psp import: provider catalog object not read; left for the next read", logx.Err(err), "psp", c.scope.Key)
+		}
+	}()
 	observe := func(kind providerobjects.Kind, ref string, stated *providerobjects.Object) error {
 		key := catalogKey(kind, ref)
 		if ref == "" || c.listed[key] || c.absent[key] || read[key] {
@@ -362,7 +370,7 @@ func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			c.Log.WarnContext(ctx, "psp import: provider catalog object not read; left for the next read", logx.Err(err), "psp", c.scope.Key, "kind", kind, "ref", ref)
+			unread.Add(string(kind)+" "+ref, err)
 		}
 		return nil
 	}

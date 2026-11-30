@@ -16,7 +16,7 @@ import "react-grid-layout/css/styles.css"
 
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { Button } from "#orck/admin/components/ui/button"
-import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import { DashboardSkeleton } from "#orck/admin/components/page-skeleton"
 import {
   Select,
   SelectContent,
@@ -64,10 +64,10 @@ function useMeasuredWidth() {
 
 // A tile's label is uppercase 12px medium text at 0.05em tracking, clamped
 // to two lines; it needs its best two-line break (the split whose longer
-// line is shortest) plus the tile's 16px padding on each side. The saved
-// grid is kept wherever every tile has that room; narrower, the dashboard
-// reflows instead of cutting labels.
-const TILE_PADDING = 32
+// line is shortest), its info icon beside it and the tile's 16px padding on
+// each side. The saved grid is kept wherever every tile has that room;
+// narrower, the dashboard reflows instead of cutting labels.
+const TILE_PADDING = 32 + 20
 const MARGIN = 12
 let measuring: CanvasRenderingContext2D | null | undefined
 function labelRoom(widgets: Widget[], font: string): number {
@@ -146,12 +146,6 @@ function reflowHeight(widget: Widget): string {
   if (widget.viz === "forecast") return "h-[188px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
-// The loading skeleton's rows: auto-fit, so a few placeholders spread over
-// the row rather than leaving empty tracks.
-const TILE_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3"
-const CHART_FLOW =
-  "grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] gap-3"
 
 // stackedWidgets orders widgets by their grid position (top-left first) for
 // the single-column mobile flow.
@@ -182,34 +176,34 @@ function firstArea(access: AdminAccess): string {
   return "/settings"
 }
 
-// useCurrencies lists the currencies with activity in the range (cash,
+// useCurrencies lists the currencies with activity in the range (cash, MRR,
 // usage, credits sold, or credit held in a merchant's own unit), the one
-// with the most cash (in major units) first. Its read reports each PSP's
-// known-through as the widgets' reads beside it do: the note beside the
-// range and the PSP pickers take them from it, so they say what the figures
-// shown knew, and nothing polls them.
-function useCurrencies(
-  range: DashboardRange,
-  enabled: boolean
-): { currencies: string[]; freshness?: PSPKnownThrough[] } {
+// with the most cash (in major units) first, read beside the layout. Its
+// read reports each PSP's known-through as the widgets' reads beside it do:
+// the note beside the range and the PSP pickers take them from it, so they
+// say what the figures shown knew, and nothing polls them. known: both reads
+// have answered, so the page's currency is settled.
+function useCurrencies(range: DashboardRange): {
+  currencies: string[]
+  known: boolean
+  freshness?: PSPKnownThrough[]
+} {
   const { adminQueries } = useAdminServices()
-  const { data } = useQuery({
-    ...adminQueries.widgetMetrics({
-      measures: ["cash", "usage_charged", "credits_sold"],
+  const { data, isPending } = useQuery(
+    adminQueries.widgetMetrics({
+      measures: ["cash", "usage_charged", "credits_sold", "mrr"],
       by: ["currency"],
       range: metricsRange(range),
-    }),
-    enabled,
-  })
-  const { data: held } = useQuery({
-    ...adminQueries.widgetMetrics({
+    })
+  )
+  const { data: held, isPending: holding } = useQuery(
+    adminQueries.widgetMetrics({
       measures: ["balance"],
       by: ["currency"],
       range: metricsRange(range),
       filters: { account: ["customer_units"] },
-    }),
-    enabled,
-  })
+    })
+  )
   const currencies = React.useMemo(() => {
     if (!data) return []
     const cash = data.columns.findIndex((c) => c.name === "cash")
@@ -223,7 +217,11 @@ function useCurrencies(
     }
     return listed
   }, [data, held])
-  return { currencies, freshness: data?.freshness }
+  return {
+    currencies,
+    known: !isPending && !holding,
+    freshness: data?.freshness,
+  }
 }
 
 const COMPARES: { value: Compare; label: string }[] = [
@@ -280,7 +278,7 @@ function MetricsDashboard() {
     !profile.card_payments &&
     !profile.usage &&
     !profile.credits
-  const { currencies, freshness } = useCurrencies(view.range, !!data && !empty)
+  const { currencies, known, freshness } = useCurrencies(view.range)
   // The page's currency: the one picked if it has activity, else the one
   // with the most cash.
   const currency =
@@ -367,7 +365,7 @@ function MetricsDashboard() {
       <h1 className="text-2xl font-semibold tracking-tight">
         <AdminMessage id={"Dashboard"} />
       </h1>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3" data-page-controls="">
         {currencies.length > 1 ? (
           <Select
             items={currencies.map((c) => ({ value: c, label: c }))}
@@ -452,23 +450,17 @@ function MetricsDashboard() {
     [widgets]
   )
 
-  if (loading && !widgets) {
+  if (loading && !widgets)
     return (
-      <div className="flex flex-col gap-4">
-        {header}
-        <PaymentSetup />
-        <div className={TILE_FLOW}>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[164px]" />
-          ))}
-        </div>
-        <div className={CHART_FLOW}>
-          <Skeleton className="h-64" />
-          <Skeleton className="h-64" />
-        </div>
-      </div>
+      <DashboardSkeleton
+        before={
+          <>
+            {header}
+            <PaymentSetup />
+          </>
+        }
+      />
     )
-  }
   if (!widgets)
     return (
       <div className="flex flex-col gap-4">
@@ -492,6 +484,7 @@ function MetricsDashboard() {
       registry={registry}
       psps={psps}
       empty={empty}
+      currencyKnown={known}
       editable={editable}
       onEdit={() => setEditing({ widget: w, added: false })}
       onDelete={() => void removeWidget(w)}

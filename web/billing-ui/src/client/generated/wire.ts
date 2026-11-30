@@ -6,9 +6,91 @@ export type ListPage<T> = {
   next_cursor: string | null
 }
 
+export type AccessAmount = {
+  amount: string
+  currency: string
+}
+
+export type AccessCharge = {
+  transaction_id: string
+  at: string
+  amount: string | null
+  currency: string | null
+}
+
+export type AccessProvider = {
+  source: "ccbill_status" | "nmi_schedule" | "none" | "recorded_charges" | "solana_chain" | "stripe_subscription"
+  object_id: string | null
+  read_at: string | null
+  status: "ended" | "live" | "unknown"
+  raw_status: string | null
+  next_charge_at: string | null
+  paid_through: string | null
+  last_charge: AccessCharge | null
+}
+
+export type AccessRecorded = {
+  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  source: "import" | "provider"
+  access_through: string | null
+  paid_through_claim: string | null
+  end_claim: string | null
+  provider_ended_at: string | null
+  last_charge: AccessCharge | null
+}
+
+export type AccessReport = {
+  status: "completed" | "failed" | "running"
+  requested_by: string
+  started_at: string
+  completed_at: string | null
+  failure: string | null
+  lines: number
+  psps: AccessReportPSP[]
+  totals: AccessReportTotals
+}
+
+export type AccessReportLine = {
+  subscription_id: string
+  customer_id: string
+  psp_id: string
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  verdict: "conflict" | "current" | "ended" | "legacy_claim" | "unread"
+  reason: string
+  recorded: AccessRecorded
+  provider: AccessProvider
+  mrr: string | null
+  currency: string | null
+  change: "end" | "shorten" | null
+  access_ends_at: string | null
+  proposal: string | null
+}
+
+export type AccessReportPSP = {
+  psp_id: string
+  rail: "ccbill" | "nmi" | "solana" | "stripe"
+  subscriptions: number
+  unread: string | null
+}
+
+export type AccessReportTotals = {
+  verdicts: AccessVerdictTotal[]
+  confirmed_mrr: AccessAmount[]
+  unconfirmed_mrr: AccessAmount[]
+  ends: number
+  shortened: number
+  access_lost_now: number
+}
+
 export type AccessTenure = {
   as_of: string
-  seconds: Record<string, number> | null
+  seconds: Record<string, number | null> | null
+}
+
+export type AccessVerdictTotal = {
+  verdict: "conflict" | "current" | "ended" | "legacy_claim" | "unread"
+  count: number
+  mrr: AccessAmount[]
 }
 
 export type AccountingSettings = {
@@ -225,6 +307,7 @@ export type BillingImportResult = {
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
+  reported_attempts: ReportedAttemptCounts
 }
 
 export type BillingPolicy = {
@@ -796,6 +879,7 @@ export type DeclaredBilling = {
   subscriptions?: DeclaredSubscription[]
   transactions?: DeclaredTransaction[]
   transaction_refs?: DeclaredTransactionRef[]
+  reported_attempts?: DeclaredReportedAttempt[]
   admin_grants?: DeclaredAdminGrant[]
   purchases?: DeclaredPurchase[]
   historical_payments?: DeclaredHistoricalPayment[]
@@ -832,6 +916,7 @@ export type DeclaredHistoricalRefund = {
 
 export type DeclaredInvoiceLine = {
   price?: string
+  product?: string
   quantity?: number
   unit_amount?: string
   description?: string
@@ -879,6 +964,18 @@ export type DeclaredPurchase = {
   lines?: DeclaredInvoiceLine[]
   settlement?: DeclaredSettlement
   evidence?: unknown
+}
+
+export type DeclaredReportedAttempt = {
+  source_id?: string
+  customer?: string
+  psp?: PSPRef
+  kind?: "checkout" | "renewal"
+  rail_subscription_id?: string
+  transaction_id?: string
+  outcome?: "approved" | "declined" | "error" | "refused"
+  at?: string
+  currency?: string
 }
 
 export type DeclaredSettlement = {
@@ -960,6 +1057,7 @@ export type DeclaredTransactionRef = {
   customer?: string
   psp?: PSPRef
   transaction_id?: string
+  rail_subscription_id?: string
 }
 
 export type DefaultPaymentMethod = {
@@ -1698,11 +1796,25 @@ export type MeterRateCardParams = {
   allowance?: Allowance
 }
 
+export type MetricsBatchAnswer = {
+  page: MetricsPageAnswer | null
+  id: string | null
+  currency: string | null
+  result: MetricsResult | null
+  error: ErrorDetails | null
+}
+
+export type MetricsBatchQuery = {
+  id?: string
+  query?: QueryMetricsParams
+}
+
 export type MetricsColumn = {
   name: string
   kind: string
   unit?: string
   period?: MetricsResultRange
+  reported?: MetricsReported
 }
 
 export type MetricsDimension = {
@@ -1744,11 +1856,27 @@ export type MetricsOrder = {
   dir?: string
 }
 
+export type MetricsPage = {
+  range?: MetricsRange
+  currency?: string
+}
+
+export type MetricsPageAnswer = {
+  currencies: string[]
+  currency: string | null
+  freshness: PSPKnownThrough[]
+}
+
 export type MetricsRange = {
   from?: string
   to?: string
   last?: string
   next?: string
+}
+
+export type MetricsReported = {
+  renewals: number
+  all: number
 }
 
 export type MetricsResult = {
@@ -2179,12 +2307,14 @@ export type PendingAction = {
 export type PendingActionDecision = {
   decided: PendingAction[]
   skipped: PendingAction[]
+  proposals: ProposalResult[]
 }
 
 export type PendingActionDecisionParams = {
   ids?: string[]
   filter?: PendingActionFilter | null
   expect?: number | null
+  proposals?: string[]
   reason?: string
   dry_run?: boolean
 }
@@ -2368,7 +2498,7 @@ export type ProductAccessGrant = {
   granted_by: string | null
   note: string | null
   status: string
-  starts_at: string
+  starts_at: string | null
   ends_at: string | null
   revoked_at: string | null
   revoke_reason: string | null
@@ -2478,6 +2608,11 @@ export type Quantity = {
   max: number
 }
 
+export type QueryMetricsBatchParams = {
+  page?: MetricsPage | null
+  queries?: MetricsBatchQuery[]
+}
+
 export type QueryMetricsParams = {
   measures: string[]
   by: string[]
@@ -2566,6 +2701,14 @@ export type Renewal = {
   recovered_by: string
   closes_at: string
   attempts: PaymentAttempt[]
+}
+
+export type ReportedAttemptCounts = {
+  placed: number
+  confirmed: number
+  contradicted: number
+  unplaced: number
+  checkouts: number
 }
 
 export type ResolveFindingParams = {
@@ -2785,7 +2928,7 @@ export type SubscriptionAccess = {
   source_id?: string
   subscription_id?: string
   rail?: "ccbill" | "nmi" | "solana" | "stripe"
-  starts_at: string
+  starts_at: string | null
   ends_at?: string
 }
 

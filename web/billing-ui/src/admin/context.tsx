@@ -32,21 +32,15 @@ export function createAdminServices(options: AdminClientOptions) {
 // AdminHost is what the pages read of the host's props.
 export type AdminHost = Pick<
   BillingAdminProps,
-  | "newMerchantHref"
-  | "emptyState"
-  | "settingsTabs"
-  | "customerPanels"
-  | "userHref"
+  "settingsTabs" | "customerPanels" | "userHref"
 > & { theme?: BillingTheme }
 
 // The value changes only when something in it does: every page reads it.
 export interface AdminContextValue {
   host: AdminHost
   services: ReturnType<typeof createAdminServices>
-  merchants: BillingAdminMerchant[]
-  activeMerchant?: BillingAdminMerchant
-  selectMerchant(slug: string): void
-  portal: HTMLElement | null
+  activeMerchant: BillingAdminMerchant
+  basePath: string
 }
 
 export const AdminContext = createContext<AdminContextValue | null>(null)

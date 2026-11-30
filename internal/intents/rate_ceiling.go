@@ -264,7 +264,7 @@ func (c *RateCeiling) checkSystem(ctx context.Context, p CheckParams, now time.T
 // write succeeded — the wall is the safety; the alert is best-effort.
 func (c *RateCeiling) trip(ctx context.Context, p CheckParams, which ceilingKind, counts ceilingCounts, now time.Time) error {
 	fields := []any{"gate", "destructive_rate_ceiling", "ceiling", string(which), "actor", p.Actor, "merchant_id", p.MerchantID, "intent_type", p.IntentType, "origin", string(p.Origin), "actor_count", counts.actor, "merchant_count", counts.merchant, "system_merchant_count", counts.systemMerchant, "per_actor_max", PerActorHourlyCeiling, "per_merchant_max", PerMerchantHourlyCeiling, "system_merchant_max", PerMerchantSystemHourlyCeiling, "window", cadence.FormatDuration(RateCeilingWindow)}
-	c.Log.With(fields...).ErrorContext(ctx, "destructive-operation rate ceiling TRIPPED — refusing op; possible credential compromise or runaway automation, verify before resuming")
+	c.Log.With(fields...).Log(ctx, ceilingLevel(slog.LevelError, "tripped", c.subjectKey(which, p), p, which, now), "destructive-operation rate ceiling TRIPPED — refusing op; possible credential compromise or runaway automation, verify before resuming")
 
 	subjectKey, action := c.trippedSubjectAction(which, p, counts)
 	evidence := c.evidence(which, p, counts, now, true)
@@ -289,10 +289,28 @@ func (c *RateCeiling) warn(ctx context.Context, p CheckParams, which ceilingKind
 		p.MerchantID, which, counts.actor, PerActorHourlyCeiling, counts.merchant, PerMerchantHourlyCeiling,
 		counts.systemMerchant, PerMerchantSystemHourlyCeiling, RateCeilingWindow)
 	evidence := c.evidence(which, p, counts, now, false)
-	c.Log.WarnContext(ctx, "destructive-operation rate ceiling: burst crossing 50% of a ceiling", "gate", "destructive_rate_ceiling", "ceiling", string(which), "actor", p.Actor, "merchant_id", p.MerchantID, "actor_count", counts.actor, "merchant_count", counts.merchant, "system_merchant_count", counts.systemMerchant)
+	c.Log.Log(ctx, ceilingLevel(slog.LevelWarn, "warning", subjectKey, p, which, now), "destructive-operation rate ceiling: burst crossing 50% of a ceiling", "gate", "destructive_rate_ceiling", "ceiling", string(which), "actor", p.Actor, "merchant_id", p.MerchantID, "actor_count", counts.actor, "merchant_count", counts.merchant, "system_merchant_count", counts.systemMerchant)
 	if err := c.emitFinding(ctx, p.MerchantID, RateCeilingWarningFindingType, subjectKey, "high", action, evidence); err != nil {
 		c.Log.WarnContext(ctx, "destructive-rate ceiling: failed to raise early-warning finding", logx.Err(err))
 	}
+}
+
+// ceilingNoted is the window each ceiling last logged in: its first refusal
+// or warning a window logs at level, the rest at debug.
+var ceilingNoted logx.States
+
+type ceilingNote struct {
+	merchant uuid.UUID
+	ceiling  ceilingKind
+	subject  string
+	what     string
+}
+
+func ceilingLevel(level slog.Level, what, subject string, p CheckParams, which ceilingKind, now time.Time) slog.Level {
+	if ceilingNoted.Changed(ceilingNote{p.MerchantID, which, subject, what}, now.Truncate(RateCeilingWindow).Format(time.RFC3339)) {
+		return level
+	}
+	return slog.LevelDebug
 }
 
 // subjectKey keeps ONE standing finding per (merchant, type, subject):

@@ -12,35 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const correctClaimedPeriod = `-- name: CorrectClaimedPeriod :execrows
-UPDATE billing.subscriptions
-SET current_period_starts_at = $1::timestamptz, current_period_ends_at = $2::timestamptz,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = now()
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'unverified' AND deleted_at IS NULL
-`
-
-type CorrectClaimedPeriodParams struct {
-	PeriodStartsAt *time.Time
-	PeriodEndsAt   *time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-}
-
-// A refuted claim: the unverified subscription is paid through what its
-// provider's payments cover, or has no paid period when none does.
-func (q *Queries) CorrectClaimedPeriod(ctx context.Context, arg CorrectClaimedPeriodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, correctClaimedPeriod,
-		arg.PeriodStartsAt,
-		arg.PeriodEndsAt,
-		arg.MerchantID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listCustomerNMISchedules = `-- name: ListCustomerNMISchedules :many
 SELECT s.id, s.rail_subscription_id
 FROM billing.subscriptions s
@@ -75,49 +46,6 @@ func (q *Queries) ListCustomerNMISchedules(ctx context.Context, arg ListCustomer
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCustomerSubscriptionsOnVault = `-- name: ListCustomerSubscriptionsOnVault :many
-SELECT s.id
-FROM billing.subscriptions s
-JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
-WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid AND s.psp_id = $3::uuid
-  AND s.rail = 'nmi' AND s.deleted_at IS NULL AND pm.rail_customer_ref = $4::text
-ORDER BY s.id
-LIMIT 2
-`
-
-type ListCustomerSubscriptionsOnVaultParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	PspID      uuid.UUID
-	Vault      string
-}
-
-// The customer's NMI subscriptions on the PSP whose card is in the vault.
-func (q *Queries) ListCustomerSubscriptionsOnVault(ctx context.Context, arg ListCustomerSubscriptionsOnVaultParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listCustomerSubscriptionsOnVault,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.PspID,
-		arg.Vault,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -209,24 +137,27 @@ func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCanc
 const recoverEndReason = `-- name: RecoverEndReason :execrows
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,
-    canceled_at = COALESCE(canceled_at, LEAST($2::timestamptz, ended_at)),
+    canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
+    cancel_feedback = COALESCE(cancel_feedback || '; ', '') || $3::text,
     lifecycle_rev = lifecycle_rev + 1, updated_at = now()
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND cancel_type = 'unknown'
+WHERE merchant_id = $4::uuid AND id = $5::uuid AND status = 'canceled' AND cancel_type = 'unknown'
 `
 
 type RecoverEndReasonParams struct {
 	CancelType string
 	CanceledAt *time.Time
+	Note       string
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
 
-// An end whose reason was unknown takes the one its provider's records show,
-// and the cancel's decision when they date it.
+// An end whose reason was unknown takes the one its records show (note says
+// whose), and the cancel's decision when they date it.
 func (q *Queries) RecoverEndReason(ctx context.Context, arg RecoverEndReasonParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recoverEndReason,
 		arg.CancelType,
 		arg.CanceledAt,
+		arg.Note,
 		arg.MerchantID,
 		arg.ID,
 	)
@@ -263,6 +194,76 @@ type RecoverMRRCauseParams struct {
 func (q *Queries) RecoverMRRCause(ctx context.Context, arg RecoverMRRCauseParams) error {
 	_, err := q.db.Exec(ctx, recoverMRRCause, arg.Cause, arg.MerchantID, arg.SubscriptionID)
 	return err
+}
+
+const recoverSubscriptionEnd = `-- name: RecoverSubscriptionEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz, lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND last_seen_at IS NOT NULL AND status = 'canceled' AND deleted_at IS NULL
+  AND last_seen_at <= $1::timestamptz AND (canceled_at IS NULL OR canceled_at <= $1::timestamptz)
+`
+
+type RecoverSubscriptionEndParams struct {
+	EndedAt    time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// An end its source did not date, as its provider's record dates it: never
+// before the latest evidence it was live or its cancel's decision.
+func (q *Queries) RecoverSubscriptionEnd(ctx context.Context, arg RecoverSubscriptionEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverSubscriptionEnd,
+		arg.EndedAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const redateDeclaredEnd = `-- name: RedateDeclaredEnd :execrows
+UPDATE billing.subscriptions
+SET ended_at = $1::timestamptz, last_seen_at = $2::timestamptz,
+    canceled_at = $3::timestamptz, cancel_type = $4::text,
+    current_period_starts_at = CASE WHEN current_period_starts_at >= COALESCE($1::timestamptz, $5::timestamptz) THEN NULL ELSE current_period_starts_at END,
+    current_period_ends_at = CASE WHEN current_period_starts_at >= COALESCE($1::timestamptz, $5::timestamptz) THEN NULL
+        WHEN current_period_ends_at > COALESCE($1::timestamptz, $5::timestamptz) THEN COALESCE($1::timestamptz, $5::timestamptz)
+        ELSE current_period_ends_at END,
+    lifecycle_rev = lifecycle_rev + 1, updated_at = $5::timestamptz
+WHERE merchant_id = $6::uuid AND id = $7::uuid AND status = 'canceled' AND deleted_at IS NULL
+`
+
+type RedateDeclaredEndParams struct {
+	EndedAt    *time.Time
+	LastSeenAt *time.Time
+	CanceledAt *time.Time
+	CancelType string
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A book's end of a row an earlier book held live, as the book records it:
+// its end (NULL when undated: it ended by now, last_seen_at bounds it), its
+// decision (NULL when not recorded) and its reason.
+func (q *Queries) RedateDeclaredEnd(ctx context.Context, arg RedateDeclaredEndParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redateDeclaredEnd,
+		arg.EndedAt,
+		arg.LastSeenAt,
+		arg.CanceledAt,
+		arg.CancelType,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const settlePaidThroughClaim = `-- name: SettlePaidThroughClaim :execrows

@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/vault"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // VaultSource keeps each merchant's configuration under
@@ -128,8 +129,11 @@ func (v *VaultSource) Load(ctx context.Context, id billing.MerchantID) (Set, err
 	return set, nil
 }
 
+// badKeyNoted holds the Vault entries already logged as not keys.
+var badKeyNoted logx.States
+
 // keys lists the document keys under dir; a name that is not a key shape is
-// ignored, loudly.
+// ignored, loudly once per path.
 func (v *VaultSource) keys(ctx context.Context, dir string) ([]string, error) {
 	names, err := v.kv.ListDocuments(ctx, dir)
 	if err != nil {
@@ -138,6 +142,9 @@ func (v *VaultSource) keys(ctx context.Context, dir string) ([]string, error) {
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		if !KeyShape.MatchString(name) {
+			if !badKeyNoted.Changed(dir+name, "ignored") {
+				continue
+			}
 			v.Log.WarnContext(ctx, "merchant config: a Vault entry that is not a key is ignored (keys are 1-63 lowercase letters, digits, - or _)", "path", dir+name)
 			continue
 		}

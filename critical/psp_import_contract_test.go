@@ -645,6 +645,47 @@ func TestPSPImport(t *testing.T) {
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1)
 	})
 
+	t.Run("OR-J56-S10/a-datalink-usd-accounting-amount-names-no-price-in-another-currency-and-books-as-none", func(t *testing.T) {
+		iw := newImportWorld(t, "ccbill")
+		_, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "premium", DisplayName: "premium", Entitlements: []string{"member:premium"}})
+		require.NoError(t, err)
+		price := func(key, rbo, currency string) *billing.Price {
+			t.Helper()
+			p, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "premium", Key: key, PSP: "ccbill",
+				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: new(int64(23_000_000)), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
+			require.NoError(t, err)
+			return p
+		}
+		price("ccbill-usd", "0000000023", "USD")
+		eur := price("ccbill-eur", "0000000123", "EUR")
+		rebilled := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		next := rebilled.Add(30 * 24 * time.Hour)
+		id := iw.ccbill.AddMember(ccbillmock.Member{Username: iw.alice.Username, Email: iw.alice.Email, Signup: rebilled.Add(-30 * 24 * time.Hour), Rebill: &next})
+		iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: id, At: rebilled, Amount: "23.00"})
+		since := rebilled.Add(-24 * time.Hour)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
+
+		recs := iw.apply(t, imp.ID)
+		require.Equal(t, billing.PSPImportBlocked, recs[id].State)
+		require.Contains(t, *recs[id].Reason, "USD accounting amount, not a billed amount in EUR", "USD digits match no price beside one in EUR")
+		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
+
+		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{Prices: []billing.PSPImportPriceLink{{Record: recs[id].ID, Price: &eur.ID}}}))
+		recs = iw.apply(t, imp.ID)
+		require.Equal(t, billing.PSPImportImported, recs[id].State, "%v", deref(recs[id].Reason))
+		subs := iw.subscriptions(t, customerOf(iw.alice))
+		require.Len(t, subs, 1)
+		require.Equal(t, eur.ID, *subs[0].PriceID)
+		var rebill billing.PSPImportRecord
+		for _, r := range recs {
+			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == id {
+				rebill = r
+			}
+		}
+		require.Equal(t, billing.PSPImportBlocked, rebill.State, "a USD accounting amount is never booked as EUR")
+		require.Contains(t, *rebill.Reason, "USD accounting amount, not a billed amount in EUR")
+	})
+
 	t.Run("OR-J38-S04/pull-observes-the-whole-catalog-read-only", func(t *testing.T) {
 		iw := newImportWorld(t, "nmi", "stripe")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)

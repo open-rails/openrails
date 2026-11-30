@@ -9,6 +9,7 @@ import {
   ArrowUpRight01Icon,
   Delete02Icon,
   DragDropVerticalIcon,
+  InformationCircleIcon,
   MoreVerticalIcon,
   PencilIcon,
 } from "@hugeicons/core-free-icons"
@@ -23,6 +24,11 @@ import {
   DropdownMenuTrigger,
 } from "#orck/admin/components/ui/dropdown-menu"
 import { Skeleton } from "#orck/admin/components/ui/skeleton"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "#orck/admin/components/ui/popover"
 import {
   Select,
   SelectContent,
@@ -43,17 +49,20 @@ import { cn } from "#orck/admin/lib/utils"
 import {
   churnSplitQuery,
   deepLinkFor,
+  filteredCurrency,
   formatMeasure,
   otherChurn,
   pspNarrowable,
 } from "./lib"
 import { ProgramsView } from "./programs"
 import {
+  collectedQuery,
   rangeDates,
   sparkQuery,
   widgetQuery,
   type DashboardView,
 } from "./range"
+import { tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
 import { WidgetVizView } from "./widget-viz"
@@ -72,6 +81,9 @@ interface TileProps {
   psps?: PSPChoice[]
   // empty: the merchant has no activity yet; tiles read "—" and run nothing.
   empty?: boolean
+  // currencyKnown: the page's currency is settled. A widget whose measures
+  // take one reads only then, so it reads once, with the currency shown.
+  currencyKnown?: boolean
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
   onEdit: () => void
@@ -119,10 +131,11 @@ function ProgramsTile({
 // ALL_PSPS is the PSP picker's choice of every PSP.
 const ALL_PSPS = "all"
 
-// CHURN_WORDS name the churn types a churn tile's caption counts.
-const CHURN_WORDS: Record<string, string> = {
-  unknown: "with an unknown cause",
-  chargeback: "chargebacks",
+// CHURN_WORDS name the churn types a churn tile's row counts: a short label
+// and its definition.
+const CHURN_WORDS: Record<string, [string, string]> = {
+  unknown: ["Unknown cause", "Customers lost with no recorded reason."],
+  chargeback: ["Chargebacks", "Customers lost to a chargeback."],
 }
 
 // isTile: a widget drawn as one figure (a kpi or a stat).
@@ -149,6 +162,7 @@ function QueryTile({
   registry,
   psps = [],
   empty = false,
+  currencyKnown = true,
   editable = true,
   onEdit,
   onDelete,
@@ -160,6 +174,10 @@ function QueryTile({
   const narrowable = pspNarrowable(widget.query, registry.dims)
   const [psp, setPSP] = useWidgetPSP(widget.id)
   const viewed = widgetQuery(widget, view, registry.takesCurrency)
+  // Its query is final once the schema says what it takes and, if it takes a
+  // currency, the page has settled on one.
+  const ready =
+    registry.loaded && (currencyKnown || !registry.takesCurrency(widget.query))
   const query =
     narrowable && psp
       ? { ...viewed, filters: { ...viewed.filters, psp: [psp] } }
@@ -175,23 +193,40 @@ function QueryTile({
     data,
     isPending: loading,
     error,
-  } = useQuery({ ...adminQueries.widgetMetrics(query), enabled: !empty })
+  } = useQuery({
+    ...adminQueries.widgetMetrics(query),
+    enabled: !empty && ready,
+  })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(query)),
-    enabled: !empty && widget.viz === "kpi",
+    enabled: !empty && ready && widget.viz === "kpi",
   })
-  // A churn tile names the churn of the types it and its twin leave out.
+  // A forecast compares with what renewals brought over the page's range.
+  const forecast = widget.viz === "forecast" && !widget.fixed_range
+  const collected = useQuery({
+    ...adminQueries.widgetMetrics(
+      collectedQuery(view, filteredCurrency(query))
+    ),
+    enabled: !empty && ready && forecast,
+  })
+  // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, query)
   const others = useQuery({
     ...adminQueries.widgetMetrics(split ?? query),
-    enabled: !empty && split !== null,
+    enabled: !empty && ready && split !== null,
   })
-  const caption = otherChurn(split ? others.data : undefined)
-    .map(
-      (c) =>
-        `${formatMeasure(c.rate, "ratio")} ${adminText(CHURN_WORDS[c.type] ?? c.type.replaceAll("_", " "))}`
-    )
-    .join(` ${adminText("and")} `)
+  const churn = otherChurn(split ? others.data : undefined).map((c) => {
+    const [label, tip] = CHURN_WORDS[c.type] ?? [
+      c.type.replaceAll("_", " "),
+      "",
+    ]
+    return {
+      key: c.type,
+      label: adminText(label),
+      value: formatMeasure(c.rate, "ratio"),
+      tip: tip ? adminText(tip) : undefined,
+    }
+  })
   const link = deepLinkFor(widget.query, widget.viz)
 
   return (
@@ -207,17 +242,32 @@ function QueryTile({
       />
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
-          <span
-            className={cn(
-              "line-clamp-2",
-              isTile(widget) || widget.viz === "forecast"
-                ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
-                : "text-sm font-medium"
+          <div className="flex min-w-0 items-start gap-1">
+            <span
+              className={cn(
+                "line-clamp-2",
+                isTile(widget) ||
+                  widget.viz === "forecast" ||
+                  widget.viz === "breakdown"
+                  ? "text-xs font-medium tracking-wider text-muted-foreground uppercase"
+                  : "text-sm font-medium"
+              )}
+              title={title}
+            >
+              {widget.title}
+            </span>
+            {empty ? null : (
+              <InfoButton
+                widget={widget}
+                data={data}
+                collected={forecast ? collected.data : undefined}
+                registry={registry}
+                currency={filteredCurrency(query)}
+                extra={churn}
+                asOf={data ? staleAsOf(data) : null}
+              />
             )}
-            title={title}
-          >
-            {widget.title}
-          </span>
+          </div>
           {!empty && narrowable && psps.length > 1 ? (
             <Select
               items={[
@@ -260,23 +310,92 @@ function QueryTile({
               widget={widget}
               data={data ?? null}
               spark={spark.data}
+              collected={forecast ? collected.data : undefined}
               registry={registry}
               query={query}
             />
           )}
         </div>
-        {caption ? (
-          <span
-            className="truncate text-[0.6875rem] text-muted-foreground"
-            data-churn-caption
-            title={caption}
-          >
-            <AdminMessage id={"plus "} />
-            {caption}
-          </span>
-        ) : null}
       </CardContent>
     </Card>
+  )
+}
+
+// InfoButton says what a tile's number is, its window, what it assumes and
+// why a value it cannot know reads "—": on hover, focus or a tap.
+function InfoButton({
+  widget,
+  data,
+  collected,
+  registry,
+  currency,
+  extra = [],
+  asOf,
+}: {
+  widget: Widget
+  data?: MetricsResult
+  collected?: MetricsResult
+  registry: Registry
+  currency?: string
+  // extra are figures the tile reads beside its query (a churn tile's other
+  // causes).
+  extra?: TileInfo["figures"]
+  asOf: string | null
+}) {
+  const { text: adminText } = useAdminUI()
+  const info = tileInfo(widget, data, registry, adminText, currency, collected)
+  const figures = [...info.figures, ...extra]
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={150}
+        aria-label={`${adminText("About")} ${widget.title}`}
+        className="mt-px flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        data-tile-info
+      >
+        <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent data-tile-info-content>
+        <p>{info.what}</p>
+        {info.window ? (
+          <p className="mt-1.5 text-muted-foreground">{info.window}</p>
+        ) : null}
+        {figures.length > 0 ? (
+          <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular-nums">
+            {figures.map((f) => (
+              <div key={f.key} className="contents" data-figure={f.key}>
+                <dt className="text-muted-foreground">
+                  {f.label}
+                  {f.tip ? (
+                    <span className="block text-[0.6875rem] opacity-80">
+                      {f.tip}
+                    </span>
+                  ) : null}
+                </dt>
+                <dd className="text-right font-medium">{f.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {asOf ? (
+          <p className="mt-1.5 text-muted-foreground">
+            <AdminMessage id={"Its provider's record runs to "} />
+            {new Date(asOf).toLocaleDateString(undefined, {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })}
+            <AdminMessage id={": this is the figure as of then."} />
+          </p>
+        ) : null}
+        {info.notes.map((note) => (
+          <p key={note} className="mt-1.5">
+            {note}
+          </p>
+        ))}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -347,6 +466,7 @@ function TileBody({
   widget,
   data,
   spark,
+  collected,
   registry,
   query,
 }: {
@@ -355,6 +475,7 @@ function TileBody({
   widget: Widget
   data: MetricsResult | null
   spark?: MetricsResult
+  collected?: MetricsResult
   registry: Registry
   query: QueryMetricsParams
 }) {
@@ -388,6 +509,7 @@ function TileBody({
       result={data}
       query={query}
       spark={spark}
+      collected={collected}
       registry={registry}
     />
   )

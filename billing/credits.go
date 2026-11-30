@@ -469,9 +469,9 @@ type AccountingSettings struct {
 	// past ones too. Posted books keep their effective instants and never
 	// change.
 	Timezone string `json:"timezone,omitempty"`
-	// Basis is which view of revenue the overview leads with: accrual
-	// (recognised revenue, the default) or cash (cash collected). Both are
-	// read from the same postings; nothing is kept per basis.
+	// Basis is which view of revenue leads the overview's Revenue charts:
+	// accrual (recognised revenue, the default) or cash (cash collected). Both
+	// are read from the same postings; nothing is kept per basis.
 	Basis AccountingBasis `json:"basis,omitempty"`
 }
 

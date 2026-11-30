@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -69,9 +70,9 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	snap := &RemoteSnapshot{
 		Provider:  ProviderNMI,
 		FetchedAt: now,
-		// Per-subscription scope: the v5 GET's E_NOT_FOUND or tombstone IS
-		// authoritative absence at NMI (canceled records are deleted), so this
-		// one-row roster is exhaustive FOR THIS SUBJECT.
+		// Per-subscription scope: the v5 GET's tombstone IS authoritative
+		// absence at NMI (canceled records are deleted), so this one-row
+		// roster is exhaustive FOR THIS SUBJECT; its E_NOT_FOUND is not.
 		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
 		Capabilities: Capabilities{Subscriptions: true, Transactions: subj.PeriodEnd != nil},
 	}
@@ -100,6 +101,10 @@ func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj Prob
 	liveness, err := p.Client.GetRecurringLiveness(ctx, subj.RailSubscriptionID)
 	if err != nil {
 		return nil, err
+	}
+	if !liveness.Found && !liveness.Deleted {
+		// NMI never held it under this key: no evidence of its state.
+		snap.Coverage.SubscriptionsExhaustive, snap.Capabilities.Subscriptions = false, false
 	}
 	if liveness.Found {
 		sub := RemoteSubscription{RailSubscriptionID: subj.RailSubscriptionID, Status: SubscriptionStatusUnknown}
@@ -317,6 +322,14 @@ func (p *CCBillSubscriptionProber) ProbeSubscription(ctx context.Context, subj P
 		// runway end for a canceled one.
 		e := exp
 		sub.NextBillingAt = &e
+	}
+	// An end is the member's only where the read says so; otherwise its
+	// reason is unknown, never a failed payment.
+	if sub.Status == SubscriptionStatusCanceled || sub.Status == SubscriptionStatusExpired {
+		sub.CancelKind = string(models.CancelTypeUnknown)
+		if on, member := ccbillStatusMemberCancel(res); member {
+			sub.CancelKind, sub.CanceledAt = string(models.CancelTypeUser), on
+		}
 	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	return snap, nil

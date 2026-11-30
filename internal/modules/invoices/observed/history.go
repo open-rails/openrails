@@ -60,6 +60,10 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, err
 	}
 	if sub.PriceID == uuid.Nil {
+		if sub.Status.Live() {
+			// A live one's renewal is the provider's to state (ScheduleBill).
+			return History{}, nil
+		}
 		return History{}, ErrPriceUnknown
 	}
 	at := receipt.OccurredAt.UTC().Truncate(time.Microsecond)
@@ -120,7 +124,8 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		return History{}, err
 	}
 	kind := "renewal"
-	if at.Truncate(24 * time.Hour).Equal(sub.StartedAt.UTC().Truncate(24 * time.Hour)) {
+	// A receipt is the initial bill only on a recorded start's day.
+	if sub.StartedAt != nil && at.Truncate(24*time.Hour).Equal(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
 		kind = "initial"
 	}
 	seats := int64(1)

@@ -53,7 +53,8 @@ func (s *Store) HasUsage(ctx context.Context) (bool, error) {
 	}
 	var found bool
 	err = s.query(ctx, "read usage", "SELECT count() > 0 FROM (SELECT 1 FROM {database}.usage_events WHERE merchant_id = "+mid+
-		" LIMIT 1 UNION ALL SELECT 1 FROM {database}.usage_history WHERE merchant_id = "+mid+" LIMIT 1)",
+		" LIMIT 1 UNION ALL SELECT 1 FROM {database}.usage_history WHERE merchant_id = "+mid+
+		" LIMIT 1 UNION ALL SELECT 1 FROM {database}.limit_usage WHERE merchant_id = "+mid+" LIMIT 1)",
 		func(rows interface{ Scan(...any) error }) error { return rows.Scan(&found) })
 	return found, err
 }

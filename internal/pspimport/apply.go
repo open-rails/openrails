@@ -492,6 +492,12 @@ func (l *lander) declare(groups []customerGroup, known map[string]bool) (declara
 			}
 			if data.Currency == "" {
 				price := priced[subRef]
+				if l.scope.Rail == "ccbill" {
+					if reason := ccbillAccountingMismatch(price.currency); reason != "" {
+						d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
+						continue
+					}
+				}
 				amount, reason := denominate(price, data.Decimal)
 				if reason != "" {
 					d.outcomes[r.ID] = outcome{billing.PSPImportBlocked, reason}
@@ -842,9 +848,11 @@ func (t priceTerms) agrees(cadence time.Duration) bool {
 // priceOf is the provider price a subscription lands on, or why it has none.
 // A plan lands on the live provider price mapping it. A plan-less (CCBill)
 // subscription lands on the price picked for it by hand, else on the one
-// recurring provider price of the PSP its latest rebill equals, read in that
-// price's currency, whose interval agrees with the cadence it rebills at
-// when that is known; one that never rebilled, on the terms it signed up for.
+// recurring provider price of the PSP its latest rebill's USD accounting
+// amount equals, whose interval agrees with the cadence it rebills at when
+// that is known; one that never rebilled, on the terms it signed up for. A
+// PSP with a price in another currency matches none: an accounting amount
+// cannot tell which it bills.
 func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *statedTerms, rebill rebills, cadence time.Duration) (priceTerms, string) {
 	if inferred(r.Ref) {
 		return l.inferredPrice(r)
@@ -874,6 +882,9 @@ func (l *lander) priceOf(r gen.BillingPspImportRecord, plan string, stated *stat
 	}
 	var match []priceTerms
 	for _, t := range l.pspPrices {
+		if why := ccbillAccountingMismatch(t.currency); why != "" {
+			return priceTerms{}, why + "; " + pick
+		}
 		minor, err := moneyutil.DecimalToRailMinor(t.currency, rebill.decimal)
 		if err != nil {
 			continue

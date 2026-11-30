@@ -1,10 +1,12 @@
 package billingimport
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -14,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -27,10 +28,23 @@ type attributionReads struct {
 	merchant uuid.UUID
 	now      time.Time
 	ids      map[uuid.UUID][]string
+	read     map[uuid.UUID]map[string]bool
 }
 
 func newAttributionReads(merchant uuid.UUID, now time.Time) *attributionReads {
-	return &attributionReads{merchant: merchant, now: now, ids: map[uuid.UUID][]string{}}
+	return &attributionReads{merchant: merchant, now: now, ids: map[uuid.UUID][]string{}, read: map[uuid.UUID]map[string]bool{}}
+}
+
+// pending reads a pending declaration once.
+func (r *attributionReads) pending(row gen.BillingProviderChargeAttribution) {
+	if row.Status != "pending" || r.read[row.PspID][row.TransactionID] {
+		return
+	}
+	if r.read[row.PspID] == nil {
+		r.read[row.PspID] = map[string]bool{}
+	}
+	r.read[row.PspID][row.TransactionID] = true
+	r.ids[row.PspID] = append(r.ids[row.PspID], row.TransactionID)
 }
 
 // add declares one transaction, of a subscription or of the customer alone,
@@ -41,23 +55,19 @@ func (r *attributionReads) add(ctx context.Context, q *gen.Queries, psp, custome
 		return gen.BillingProviderChargeAttribution{}, err
 	}
 	row, err := q.GetChargeAttribution(ctx, gen.GetChargeAttributionParams{MerchantID: r.merchant, PspID: psp, TransactionID: transaction})
-	if err == nil && row.Status == "pending" && !slices.Contains(r.ids[psp], transaction) {
-		r.ids[psp] = append(r.ids[psp], transaction)
+	if err == nil {
+		r.pending(row)
 	}
 	return row, err
 }
 
 // candidate declares the charge a schedule's mandate would cite once NMI
 // confirms it stored the card.
-func (r *attributionReads) candidate(ctx context.Context, q *gen.Queries, f reconcile.DeclaredSubscriptionFact, mandate gen.BillingMandate, transaction string) error {
+func (r *attributionReads) candidate(ctx context.Context, q *gen.Queries, f reconcile.DeclaredSubscriptionFact, sub gen.BillingSubscription, mandate gen.BillingMandate, transaction string) error {
 	if mandate.InitialTransactionID != nil {
 		return nil
 	}
-	sub, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{MerchantID: r.merchant, PspID: f.PspID, Rail: f.Rail, RailSubscriptionID: f.RailSubscriptionID})
-	if err != nil {
-		return err
-	}
-	_, err = r.add(ctx, q, f.PspID, f.Customer, &sub.ID, &mandate.ID, transaction, nil)
+	_, err := r.add(ctx, q, f.PspID, f.Customer, &sub.ID, &mandate.ID, transaction, nil)
 	return err
 }
 
@@ -119,11 +129,21 @@ func (r *attributionReads) declared() []reconcile.DeclaredAttributions {
 const FindingTransactionRefRefused = "life.import.transaction_ref_refused"
 
 // declareTransactionRefs declares the book's transactions known only by id:
-// each the customer's until NMI's record names its subscription. A ref of
-// another customer's transaction is refused alone, under its source_id (its
-// transaction id when it has none); the rest land.
+// each of the subscription the ref names, else the customer's, until NMI's
+// record ties it to a schedule. A ref of another customer's transaction, or
+// naming a subscription that is not the customer's, is refused alone, under
+// its source_id (its transaction id when it has none); the rest land. Each
+// ref is decided on what the book's other refs do not change, so what they
+// read is read once for all of them and what they declare is written at once.
 func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolver, refs []billing.DeclaredTransactionRef, reads *attributionReads, res *Result) error {
+	type declared struct {
+		ref billing.DeclaredTransactionRef
+		psp uuid.UUID
+		sub *uuid.UUID
+	}
+	all := make([]declared, 0, len(refs))
 	seen := map[string]bool{}
+	byPSP := map[uuid.UUID][]string{}
 	for _, ref := range refs {
 		id := ref.TransactionID
 		if ref.Customer.IsZero() || !providerTransactionID(string(models.RailNMI), id) {
@@ -138,48 +158,171 @@ func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolv
 		} else {
 			seen[key] = true
 		}
-		held, err := heldByAnother(ctx, q, reads.merchant, psp, ref)
-		if err != nil {
-			return err
-		}
-		if held {
-			if err := refuseTransactionRef(ctx, q, reads.merchant, psp, ref, "the transaction is already another customer's", res); err != nil {
+		all = append(all, declared{ref: ref, psp: psp})
+		byPSP[psp] = append(byPSP[psp], id)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	known, err := refHolders(ctx, q, reads.merchant, byPSP)
+	if err != nil {
+		return err
+	}
+	keys := make([]subKey, 0, len(all))
+	for _, d := range all {
+		keys = append(keys, subKey{d.psp, string(models.RailNMI), strings.TrimSpace(d.ref.RailSubscriptionID)})
+	}
+	subs, err := subscriptionsByRef(ctx, q, reads.merchant, keys)
+	if err != nil {
+		return err
+	}
+	var accepted []declared
+	for _, d := range all {
+		if holder, ok := known[refKey{d.psp, d.ref.TransactionID}]; ok && holder != d.ref.Customer.UUID() {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, d.psp, d.ref, "the transaction is already another customer's", res); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := db.EnsureCustomerRowQ(ctx, q, reads.merchant, ref.Customer.UUID()); err != nil {
+		var reason string
+		if named := strings.TrimSpace(d.ref.RailSubscriptionID); named != "" {
+			sub, ok := subs[subKey{d.psp, string(models.RailNMI), named}]
+			switch {
+			case !ok:
+				reason = "rail_subscription_id names no NMI subscription of this PSP: declare the subscription"
+			case sub.CustomerID != d.ref.Customer.UUID():
+				reason = "rail_subscription_id names another customer's subscription"
+			default:
+				d.sub = &sub.ID
+			}
+		}
+		if reason != "" {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, d.psp, d.ref, reason, res); err != nil {
+				return err
+			}
+			continue
+		}
+		accepted = append(accepted, d)
+	}
+	if len(accepted) == 0 {
+		return nil
+	}
+	customers := make([]uuid.UUID, 0, len(accepted))
+	for _, d := range accepted {
+		customers = append(customers, d.ref.Customer.UUID())
+	}
+	slices.SortFunc(customers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	if err := q.EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: reads.merchant, Ids: slices.Compact(customers)}); err != nil {
+		return err
+	}
+	declaredBy := map[uuid.UUID][]declared{}
+	for _, d := range accepted {
+		declaredBy[d.psp] = append(declaredBy[d.psp], d)
+	}
+	rows := map[refKey]gen.BillingProviderChargeAttribution{}
+	for _, psp := range slices.SortedFunc(maps.Keys(declaredBy), func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }) {
+		ds := declaredBy[psp]
+		arg := gen.DeclareChargeAttributionsParams{MerchantID: reads.merchant, PspID: psp, Now: reads.now}
+		for _, d := range ds {
+			sub := uuid.Nil
+			if d.sub != nil {
+				sub = *d.sub
+			}
+			arg.TransactionIds = append(arg.TransactionIds, d.ref.TransactionID)
+			arg.CustomerIds = append(arg.CustomerIds, d.ref.Customer.UUID())
+			arg.SubscriptionIds = append(arg.SubscriptionIds, sub)
+		}
+		if err := q.DeclareChargeAttributions(ctx, arg); err != nil {
 			return err
 		}
-		if _, err := reads.add(ctx, q, psp, ref.Customer.UUID(), nil, nil, id, nil); err != nil {
+		stored, err := q.ListChargeAttributionsByTransaction(ctx, gen.ListChargeAttributionsByTransactionParams{MerchantID: reads.merchant, PspID: psp,
+			TransactionIds: arg.TransactionIds, RowLimit: int32(len(arg.TransactionIds))})
+		if err != nil {
 			return err
 		}
-		if ref.SourceID != "" {
-			res.Imported = append(res.Imported, ref.SourceID)
+		for _, row := range stored {
+			rows[refKey{psp, row.TransactionID}] = row
+		}
+	}
+	for _, d := range accepted {
+		row, ok := rows[refKey{d.psp, d.ref.TransactionID}]
+		if !ok {
+			return fmt.Errorf("transaction ref %s: its declaration was not stored", d.ref.TransactionID)
+		}
+		reads.pending(row)
+		if d.sub != nil && row.Status != "resolved" && row.SubscriptionID != nil && *row.SubscriptionID != *d.sub {
+			if err := refuseTransactionRef(ctx, q, reads.merchant, d.psp, d.ref, "the transaction is already declared on another subscription", res); err != nil {
+				return err
+			}
+			continue
+		}
+		if d.ref.SourceID != "" {
+			res.Imported = append(res.Imported, d.ref.SourceID)
 		}
 	}
 	return nil
 }
 
-// heldByAnother reports whether the ref's transaction is already declared
-// for, or recorded as a payment of, another customer.
-func heldByAnother(ctx context.Context, q *gen.Queries, merchant, psp uuid.UUID, ref billing.DeclaredTransactionRef) (bool, error) {
-	declared, err := q.GetChargeAttribution(ctx, gen.GetChargeAttributionParams{MerchantID: merchant, PspID: psp, TransactionID: ref.TransactionID})
-	switch {
-	case err == nil:
-		return declared.CustomerID != ref.Customer.UUID(), nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		return false, err
+// refKey is a provider id of one PSP.
+type refKey struct {
+	psp uuid.UUID
+	id  string
+}
+
+// refHolders is the customer each of the PSPs' transactions is already
+// declared for, else recorded as a payment of.
+func refHolders(ctx context.Context, q *gen.Queries, merchant uuid.UUID, byPSP map[uuid.UUID][]string) (map[refKey]uuid.UUID, error) {
+	out := map[refKey]uuid.UUID{}
+	for psp, ids := range byPSP {
+		paid, err := q.ListPaymentCustomersByPSPTransactionIDs(ctx, gen.ListPaymentCustomersByPSPTransactionIDsParams{MerchantID: merchant, PspID: psp,
+			Channel: string(models.ChannelRail), Rail: string(models.RailNMI), TransactionIds: ids})
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paid {
+			out[refKey{psp, p.TransactionID}] = p.CustomerID
+		}
+		declared, err := q.ListChargeAttributionsByTransaction(ctx, gen.ListChargeAttributionsByTransactionParams{MerchantID: merchant, PspID: psp,
+			TransactionIds: ids, RowLimit: int32(len(ids))})
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range declared {
+			out[refKey{psp, a.TransactionID}] = a.CustomerID
+		}
 	}
-	rail := string(models.RailNMI)
-	paid, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: merchant, PspID: &psp, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: ref.TransactionID})
-	switch {
-	case err == nil:
-		return paid.CustomerID != ref.Customer.UUID(), nil
-	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
+	return out, nil
+}
+
+// subKey is a provider subscription id of one PSP's rail, as named.
+type subKey struct {
+	psp        uuid.UUID
+	rail, name string
+}
+
+// subscriptionsByRef reads the subscriptions keys name, each by its key.
+func subscriptionsByRef(ctx context.Context, q *gen.Queries, merchant uuid.UUID, keys []subKey) (map[subKey]gen.BillingSubscription, error) {
+	arg := gen.ListSubscriptionsByPSPSubIDsParams{MerchantID: merchant}
+	asked := map[subKey]bool{}
+	for _, k := range keys {
+		if k.name == "" || asked[k] {
+			continue
+		}
+		asked[k] = true
+		arg.PspIds, arg.Rails, arg.Refs = append(arg.PspIds, k.psp), append(arg.Rails, k.rail), append(arg.Refs, k.name)
 	}
-	return false, err
+	out := map[subKey]gen.BillingSubscription{}
+	if len(arg.Refs) == 0 {
+		return out, nil
+	}
+	found, err := q.ListSubscriptionsByPSPSubIDs(ctx, arg)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range found {
+		out[subKey{f.AskedPspID, f.AskedRail, f.AskedRef}] = f.BillingSubscription
+	}
+	return out, nil
 }
 
 // refuseTransactionRef blocks one ref and keeps it as a finding.

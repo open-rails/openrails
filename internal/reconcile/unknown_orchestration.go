@@ -63,6 +63,9 @@ type UnknownReconcileResult struct {
 	Backfilled    int                 // payments imported
 	RailCustomers int                 // psp_customers materialized from a remote customer id
 	RailErrors    map[Provider]string // rails that could not be pulled (their subs stay unknown; caller backs off)
+	// Unarmed are the rows of PSPs that cannot arm: held, logged once, no
+	// failure; they stay unknown until the PSP's configuration changes.
+	Unarmed int
 }
 
 // reconcilableRails returns the rails with PSPs in stable order; each rail
@@ -122,9 +125,14 @@ func ReconcileUnknownCohort(ctx context.Context, database *db.DB, lc *subscripti
 func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, builder MerchantFetcherBuilder, merchantID billing.MerchantID, provider Provider, psp uuid.UUID, rows []gen.ListUnknownSubscriptionsRow, now time.Time, opts UnknownReconcileOptions, res *UnknownReconcileResult) error {
 	q := database.Gen(ctx)
 	rail := string(provider)
-	armed, armedRail, ok := builder.BuildPSP(ctx, merchantID, psp)
+	armed, armedRail, arming := builder.ArmPSP(ctx, merchantID, psp)
 	fetcher, prober := armed.Fetchers[provider], armed.Probers[provider]
-	if !ok || armedRail != provider || (fetcher == nil && prober == nil) {
+	if arming == PSPUnarmed {
+		res.Unarmed += len(rows)
+		res.StillUnknown += len(rows)
+		return nil
+	}
+	if arming != PSPArmed || armedRail != provider || (fetcher == nil && prober == nil) {
 		res.RailErrors[provider] = fmt.Sprintf("PSP %s not armed", psp)
 		res.StillUnknown += len(rows)
 		return nil
@@ -207,10 +215,16 @@ func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions
 		}
 		decision := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window)
 		// NMI's bulk transaction report names no schedule, so the bulk
-		// snapshot can adopt a boundary but never prove its renewal
-		// charge; any non-terminal NMI answer is confirmed by the
-		// per-subscription probe, which reads charges by schedule id.
-		needsProbe := decision.Kind == TransitionNone || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
+		// snapshot can adopt a boundary but never prove its renewal charge,
+		// and its roster omits a deleted schedule and one NMI never held
+		// alike: a non-terminal NMI answer, and an omission, are settled by
+		// the per-subscription probe, which reads the schedule by id.
+		absent := provider == ProviderNMI && decision.Reason == reasonAbsentFromRoster
+		if absent && (prober == nil || r.RailSubscriptionID == nil) {
+			res.StillUnknown++
+			continue
+		}
+		needsProbe := decision.Kind == TransitionNone || absent || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
 		if needsProbe && prober != nil && r.RailSubscriptionID != nil {
 			// The bulk window couldn't decide this row: one targeted probe,
 			// fed to the same decider. A probe failure keeps the row

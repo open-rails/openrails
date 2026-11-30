@@ -32,10 +32,19 @@ SELECT EXISTS (
 );
 
 
--- Raises the invoice-number sequence past the merchant's restored numbers; it
--- never lowers it.
--- name: RaiseInvoiceNumberSequence :exec
-SELECT setval('billing.invoice_number_seq'::regclass, m.top)
-FROM (SELECT max(number) AS top FROM billing.invoices
-      WHERE merchant_id = sqlc.arg(merchant_id)::uuid) m
-WHERE m.top > (SELECT last_value FROM billing.invoice_number_seq);
+-- name: HighestRestoredInvoiceNumber :one
+SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND number IS NOT NULL;
+
+-- The same row lock as begin_billing_restore. Check for a committed receipt
+-- in a separate statement after this lock, so the read sees the latest commit.
+-- name: LockBillingRestoreTarget :one
+SELECT id FROM billing.merchants
+WHERE id = sqlc.arg(merchant_id)::uuid AND status = 'active' AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: HasCompletedBillingRestore :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.maintenance_runs
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'billing_restore' AND status = 'completed'
+);

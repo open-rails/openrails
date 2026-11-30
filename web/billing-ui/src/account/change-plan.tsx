@@ -32,7 +32,8 @@ import {
   type SubscriptionAction,
   type SubscriptionsState,
 } from "#orck/react/hooks"
-import { useScopeProps, useUiSettings } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
+import { useUiSettings } from "#orck/scope-context"
 import { formatDate, formatMoney, intervalLabel, RESET } from "./format"
 import { ErrorState, ListSkeleton } from "./section"
 

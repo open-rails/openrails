@@ -7,14 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -86,6 +83,19 @@ func dunningWindowOf(ctx context.Context, database *db.DB, sub *models.Subscript
 		var err error
 		if policy, err = subscriptions.CasePolicy(ctx, database, sub); err != nil {
 			return 0, err
+		}
+	}
+	// The cycle is the price's: a period's width is no cycle.
+	hours, err := cycleHours(ctx, database, sub)
+	if err != nil {
+		return 0, err
+	}
+	if len(policy.Tiers) == 0 {
+		policy = collection.DefaultPolicy
+	}
+	if hours > 0 {
+		if window, err := policy.Window(hours); err == nil {
+			return window, nil
 		}
 	}
 	return windowOf(policy, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt), nil
@@ -278,33 +288,28 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 	return backfilled, railCustomer, nil
 }
 
-// refundChargesAfterCancel queues the refund of each mirrored provider charge
-// that landed after OpenRails canceled sub for good (a provider stop that has
-// not taken effect). Idempotent per charge.
+// refundChargesAfterCancel proposes the refund of each mirrored provider
+// charge that landed after sub was canceled for good (a provider stop that
+// has not taken effect, or a member's cancel the provider ignored), and
+// makes sure a member's schedule is stopped. Nothing is refunded
+// automatically: a person decides each proposal. Idempotent per charge.
 func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time) error {
 	cancelType := ""
 	if sub.CancelType != nil {
 		cancelType = string(*sub.CancelType)
 	}
+	charged := false
 	for _, t := range txns {
 		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, t.OccurredAt) {
 			continue
 		}
-		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			d := database.NewWithPgxTx(tx)
-			clock := clockwork.NewFakeClockAt(now)
-			payment, err := payments.NewPaymentService(d, clock).GetByPSPTransactionID(ctx, sub.Rail, t.TransactionID)
-			if db.IsNotFound(err) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			return intents.RefundChargeAfterCancel(ctx, d, payment, clock)
-		})
-		if err != nil {
+		if err := ProposeRefundAfterCancel(ctx, database, sub, t.TransactionID, now); err != nil {
 			return err
 		}
+		charged = true
 	}
-	return nil
+	if !charged {
+		return nil
+	}
+	return StopMemberCanceled(ctx, database, sub, now)
 }

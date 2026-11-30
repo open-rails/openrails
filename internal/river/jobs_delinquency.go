@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 )
 
@@ -53,27 +53,23 @@ func (w DelinquencyWorker) Pass(ctx context.Context) error {
 	if w.DB == nil {
 		return nil
 	}
-	logger := w.Log.With("worker", KindDelinquency)
 	svc := delinquency.NewService(w.DB, w.Clock)
 	args := gen.ListDueDelinquencyParams{Now: w.now(), RowLimit: delinquencyBatch}
-	var failed error
+	failed := failures.New("delinquency evaluations")
 	for {
 		due, err := w.DB.GenDirectory().ListDueDelinquency(ctx, args)
 		if err != nil {
-			return errors.Join(failed, fmt.Errorf("list due delinquency: %w", err))
+			return errors.Join(failed.Err(), fmt.Errorf("list due delinquency: %w", err))
 		}
 		for _, row := range due {
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "delinquency evaluation", func(ctx context.Context) error {
 				_, _, err := svc.Evaluate(ctx, row.CustomerID, row.Currency)
 				return err
 			})
-			if err != nil {
-				logger.ErrorContext(ctx, "delinquency: evaluation failed; continuing", logx.Err(err), "merchant_id", row.MerchantID, "customer_id", row.CustomerID, "currency", row.Currency)
-				failed = errors.Join(failed, fmt.Errorf("delinquency: merchant %s customer %s %s: %w", row.MerchantID, row.CustomerID, row.Currency, err))
-			}
+			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
 		}
 		if len(due) < delinquencyBatch {
-			return failed
+			return failed.Err()
 		}
 		last := due[len(due)-1]
 		args.AfterAt, args.AfterMerchantID, args.AfterCustomerID, args.AfterCurrency = &last.NextEvaluationAt, &last.MerchantID, &last.CustomerID, &last.Currency

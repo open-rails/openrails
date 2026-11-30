@@ -36,7 +36,7 @@ type known struct {
 const heldSQL = `SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
-             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND s.started_at < $4
+             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND COALESCE(s.started_at, s.first_seen_at) < $4
                AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
@@ -305,7 +305,7 @@ func (p *Plan) cutAt(at time.Time) *Plan {
 func snapshot(m *Measure) bool {
 	for _, leaf := range m.components() {
 		switch leaf.Family {
-		case FamMRR, FamCommitted, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
+		case FamMRR, FamCommitted, FamUnconfirmed, FamMembers, FamSubsSnapshot, FamEntitlSnapshot, FamRisk, FamBalances:
 		default:
 			return false
 		}
@@ -314,9 +314,10 @@ func snapshot(m *Measure) bool {
 }
 
 // fromPSPs reports a measure any of whose facts PSPs report: usage, limits,
-// findings and webhook health are OpenRails' or the host's own, scheduled
-// MRR, runoff and renewals due look ahead, cohorts read by cohort, and a
-// forecast's rates read the months before its range.
+// findings and webhook health are OpenRails' or the host's own, as are who
+// holds access and what awaits a provider (members, unconfirmed MRR);
+// scheduled MRR, runoff, renewals due and their forecast look ahead, cohorts read by cohort,
+// and a forecast's rates read the months before its range.
 func fromPSPs(m *Measure) bool {
 	for _, leaf := range m.components() {
 		if leaf.Prior {
@@ -324,7 +325,7 @@ func fromPSPs(m *Measure) bool {
 		}
 		switch leaf.Family {
 		case FamUsage, FamUsageCharged, FamLimitsReached, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
-			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue:
+			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
 		default:
 			return true
 		}

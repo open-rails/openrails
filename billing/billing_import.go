@@ -17,8 +17,8 @@ type DeclaredBilling struct {
 	// never wall-clock, so the same book classifies identically whenever it runs.
 	AsOf time.Time `json:"as_of"`
 	// SubscriptionsExhaustive declares that this call covers the merchant's
-	// ENTIRE subscription book, so every local subscription it omits is
-	// canceled. It must be false for batched imports.
+	// entire subscription book. It is checked against ExpectedSubscriptions;
+	// a subscription the book omits is not visited, never canceled.
 	SubscriptionsExhaustive bool `json:"subscriptions_exhaustive,omitempty"`
 	// ExpectedSubscriptions is the typed confirmation required alongside
 	// SubscriptionsExhaustive; a mismatch refuses the whole import.
@@ -36,6 +36,9 @@ type DeclaredBilling struct {
 	// TransactionRefs are provider transactions known only by id, read from
 	// the provider after the import.
 	TransactionRefs []DeclaredTransactionRef `json:"transaction_refs,omitempty"`
+	// ReportedAttempts are charge attempts the source logged, outcome and
+	// time only: renewal evidence until the provider's record replaces it.
+	ReportedAttempts []DeclaredReportedAttempt `json:"reported_attempts,omitempty"`
 	// AdminGrants are comped access windows with no payment behind them.
 	// Re-declarations reconcile imported grants at AsOf; removal is explicit.
 	AdminGrants []DeclaredAdminGrant `json:"admin_grants,omitempty"`
@@ -96,12 +99,15 @@ type DeclaredPurchase struct {
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
-// DeclaredInvoiceLine is one line as sold. UnitAmount is the price it was sold
-// at, not today's catalog price; nil when the purchase's amount is unknown.
+// DeclaredInvoiceLine is one line as sold. Price is the price it was sold at;
+// a sale whose source recorded no price omits it and names the Product sold:
+// exactly one of the two is set. UnitAmount is what the line took, not
+// today's catalog price; nil when the purchase's amount is unknown.
 // AccessEndsAt ends the product's access window; nil takes the price's access
-// duration from PaidAt.
+// duration from PaidAt, and a line without a price then grants no access.
 type DeclaredInvoiceLine struct {
-	Price        PriceID    `json:"price"`
+	Price        PriceID    `json:"price,omitzero"`
+	Product      ProductID  `json:"product,omitzero"`
 	Quantity     *int       `json:"quantity,omitempty"`
 	UnitAmount   *int64     `json:"unit_amount,string,omitempty"`
 	Description  string     `json:"description,omitempty"`
@@ -212,12 +218,14 @@ const (
 )
 
 // DeclaredEnd is a subscription's end as its source recorded it. At is when
-// access ends or ended. CanceledAt is when the cancel was decided, nil when
-// the source did not record it, never after AsOf. ScheduleLive: the
+// access ends or ended, zero when the source recorded that it ended by AsOf
+// but not when: its provider's record dates it, and until then it grants no
+// access and counts in no churn. CanceledAt is when the cancel was decided,
+// nil when the source did not record it, never after AsOf. ScheduleLive: the
 // provider's schedule was not confirmed dead at AsOf, so the end is a claim a
 // read of the provider settles; nothing is stopped at the provider.
 type DeclaredEnd struct {
-	At           time.Time  `json:"at"`
+	At           time.Time  `json:"at,omitzero"`
 	Reason       EndReason  `json:"reason"`
 	CanceledAt   *time.Time `json:"canceled_at,omitempty"`
 	ScheduleLive bool       `json:"schedule_live,omitempty"`
@@ -295,16 +303,58 @@ type DeclaredSubscription struct {
 }
 
 // DeclaredTransactionRef is a provider transaction the source knows only by
-// its id and customer. Its provider's record gives its amount, date, outcome
-// and the subscription it belongs to; an approved charge no imported
-// subscription holds is recorded as the customer's payment, with no access.
-// NMI only.
+// its id and customer. Its provider's record gives its amount, date and
+// outcome. It belongs to the subscription the provider's record names, else
+// to the one RailSubscriptionID names; otherwise an approved charge is
+// recorded as the customer's payment, with no access. NMI only.
 type DeclaredTransactionRef struct {
 	SourceID      string     `json:"source_id,omitempty"`
 	Customer      CustomerID `json:"customer"`
 	PSP           PSPRef     `json:"psp,omitzero"`
 	TransactionID string     `json:"transaction_id"`
+	// RailSubscriptionID is the provider subscription the source recorded
+	// the charge on, omitted when it recorded none.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 }
+
+// DeclaredReportedAttempt is a charge attempt its source logged: its outcome
+// and time, unconfirmed by the provider, and NMI's transaction id when the
+// source kept one. A renewal attempt counts in the renewal outcome measures
+// (evidence host_reported) on the cycle it tried to collect until the
+// provider's record replaces it: the record of its id, or a read of its
+// cycle. A checkout attempt (a new signup's charge) is kept and counts in no
+// renewal measure. Neither records money. NMI only; a charge known by id is
+// also declared as a DeclaredTransactionRef for its money.
+type DeclaredReportedAttempt struct {
+	// SourceID is the source's own record of the attempt, unique per PSP.
+	SourceID string              `json:"source_id"`
+	Customer CustomerID          `json:"customer"`
+	PSP      PSPRef              `json:"psp,omitzero"`
+	Kind     ReportedAttemptKind `json:"kind"`
+	// RailSubscriptionID is the schedule a renewal attempt was for, omitted
+	// when the source recorded none: it is then the customer's one
+	// subscription on the PSP whose life spans At, or unplaced.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
+	// TransactionID is NMI's id, omitted when the source kept none.
+	TransactionID string         `json:"transaction_id,omitempty"`
+	Outcome       AttemptOutcome `json:"outcome"`
+	At            time.Time      `json:"at"`
+	// Currency is the currency the source charged in, when it knows it. A
+	// renewal of a subscription with no price needs it: its attempts make
+	// cycles of their own, with no amount or period, counted in the outcome
+	// rates only.
+	Currency catalog.Currency `json:"currency,omitempty"`
+}
+
+// ReportedAttemptKind is what a reported attempt tried to collect.
+type ReportedAttemptKind string
+
+const (
+	// ReportedRenewal is a subscription's rebill or one of its retries.
+	ReportedRenewal ReportedAttemptKind = "renewal"
+	// ReportedCheckout is a new signup's charge, before any subscription.
+	ReportedCheckout ReportedAttemptKind = "checkout"
+)
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider
 // schedule. FirstDueAt anchors its first renewal; retry dates do not move it.
@@ -327,7 +377,11 @@ type DeclaredAdminGrant struct {
 	Customer CustomerID `json:"customer"`
 	Product  ProductID  `json:"product"`
 	SourceID string     `json:"source_id"`
-	StartsAt time.Time  `json:"starts_at"`
+	// StartsAt is when the comp began, zero when the source did not record
+	// it: the grant then runs from when OpenRails first records it (the
+	// book's AsOf), reads show no start and access tenure through it is
+	// unknown. Nothing fills it in; EndsAt must then be after that AsOf.
+	StartsAt time.Time  `json:"starts_at,omitzero"`
 	EndsAt   *time.Time `json:"ends_at,omitempty"`
 	// Removed ends an imported grant at AsOf. StartsAt and EndsAt are ignored.
 	Removed bool `json:"removed,omitempty"`
@@ -343,6 +397,22 @@ type BillingImportResult struct {
 	Skipped  []string          `json:"skipped"`
 	Blocked  []string          `json:"blocked"`
 	Reasons  map[string]string `json:"reasons"`
+	// ReportedAttempts counts the book's reported attempts and its declared
+	// NMI charges and declines, as renewal outcomes.
+	ReportedAttempts ReportedAttemptCounts `json:"reported_attempts"`
+}
+
+// ReportedAttemptCounts are a book's reported renewal attempts: placed on
+// the rebill cycle they tried to collect; already answered by the provider,
+// whose record confirmed or contradicted them; or unplaced (no subscription
+// to hold them, no cycle terms, before the first renewal or after the end).
+// Checkouts are the checkout attempts kept.
+type ReportedAttemptCounts struct {
+	Placed       int `json:"placed"`
+	Confirmed    int `json:"confirmed"`
+	Contradicted int `json:"contradicted"`
+	Unplaced     int `json:"unplaced"`
+	Checkouts    int `json:"checkouts"`
 }
 
 // DeclaredStripeInvoice is an operator-verified invoice snapshot. All amounts

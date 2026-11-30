@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"context"
+	"slices"
 	"sort"
+	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -16,14 +18,30 @@ import (
 // attempts: NMI's for an NMI-owned subscription, Stripe's or CCBill's for a
 // provider-owned one. The first charge at or after the paid period's end is
 // that cycle's rebill, later ones its retries. OpenRails' own retries share
-// these transaction ids and are recorded when they complete.
+// these transaction ids and are recorded when they complete. The cycles it
+// records on drop what a host reported of them without NMI's id.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
 	owner := attempts.OwnerOf(sub.CollectionPolicy)
-	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(*sub.CurrentPeriodStartsAt) {
+	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	due := sub.CurrentPeriodEndsAt.UTC()
-	period := due.Sub(sub.CurrentPeriodStartsAt.UTC())
+	// The cycle is the period's own, else (its start unknown) its price's.
+	var period time.Duration
+	months := 0
+	switch p := sub.Price; {
+	case sub.CurrentPeriodStartsAt != nil:
+		if !due.After(*sub.CurrentPeriodStartsAt) {
+			return nil
+		}
+		period = due.Sub(sub.CurrentPeriodStartsAt.UTC())
+	case p != nil && p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0:
+		months = *p.BillingIntervalMonths
+	case p != nil && p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0:
+		period = time.Duration(*p.BillingIntervalHours) * time.Hour
+	default:
+		return nil
+	}
 	cutoff := due.Add(-AlignmentSlack(sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt))
 	var charges []RemoteTransaction
 	for _, t := range txns {
@@ -33,6 +51,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	}
 	sort.SliceStable(charges, func(i, j int) bool { return charges[i].OccurredAt.Before(charges[j].OccurredAt) })
 	via := attempts.ObservedFrom(ctx, "pull")
+	var read []time.Time
 	for _, t := range charges {
 		currency := money.NormalizeCurrency(t.Currency)
 		if currency == "" && sub.Price != nil {
@@ -63,9 +82,22 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if err := attempts.Record(ctx, q, a); err != nil {
 			return err
 		}
+		if !slices.Contains(read, due) {
+			read = append(read, due)
+		}
 		if t.Success {
-			due = due.Add(period)
+			if months > 0 {
+				due = due.AddDate(0, months, 0)
+			} else {
+				due = due.Add(period)
+			}
 		}
 	}
-	return nil
+	if len(read) == 0 {
+		return nil
+	}
+	// The provider's record of these cycles replaces what a host reported of
+	// them without NMI's id.
+	_, err := q.SupersedeReportedOnCycles(ctx, gen.SupersedeReportedOnCyclesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAts: read})
+	return err
 }

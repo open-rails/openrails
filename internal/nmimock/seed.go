@@ -109,6 +109,21 @@ func (m *Mock) DeleteSchedule(id string) {
 	m.EditSchedule(id, func(s *Schedule) { s.Deleted = true })
 }
 
+// ForgetSchedule makes the key hold no schedule id: its v5 read answers
+// E_NOT_FOUND, and no report lists it or its sales (another gateway's id).
+func (m *Mock) ForgetSchedule(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.schedules, id)
+	kept := m.sales[:0]
+	for _, s := range m.sales {
+		if s.ScheduleID != id {
+			kept = append(kept, s)
+		}
+	}
+	m.sales = kept
+}
+
 // AddSale records a sale made outside OpenRails (history, or a dashboard
 // charge): approved, or declined with its Declined code, DeclineText and
 // IssuerCode. Empty fields default to: a new transaction id, USD, the vault's

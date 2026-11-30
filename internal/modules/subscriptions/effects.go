@@ -58,7 +58,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			if _, err := ents.PushAccess(ctx, subscriptionAccessForPeriod(sub, e.Start, &e.End)); err != nil {
 				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
 			}
-			if err := pushRenewalGrace(ctx, d, ents, sub, e.Start, e.End); err != nil {
+			if err := pushRenewalGrace(ctx, d, ents, sub, &e.Start, e.End); err != nil {
 				return nil, err
 			}
 
@@ -85,8 +85,8 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 				return nil, err
 			}
 		case lifecycle.ProbeProvider, lifecycle.ReopenAccess:
-			if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-				if err := pushRenewalGrace(ctx, d, ents, sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
+			if sub.CurrentPeriodEndsAt != nil {
+				if err := pushRenewalGrace(ctx, d, ents, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
 					return nil, err
 				}
 			}

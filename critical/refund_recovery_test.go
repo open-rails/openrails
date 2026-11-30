@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func nmiRefundRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/refund")
 }
 
-func nmiRefundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
+func refundOperation(t *testing.T, a *authorityWorld, payment billing.PaymentID, key string, verify bool) gen.BillingProviderIntent {
 	t.Helper()
 	rt := embedded.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
@@ -119,9 +120,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.EqualValues(t, 30_000_000, read.AmountRefunded)
 	})
 	t.Run("OR-J20-S03/lost-refund-response-resolves-original-provider-refund", func(t *testing.T) {
-		// Begun an hour ago: the refund settles when the retry finds it,
-		// twenty minutes on, and a payment is never dated in the future.
-		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-time.Hour) })
+		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-4 * time.Hour) })
 		payment := *invoice.Payment.PaymentID
 		p.mu.Lock()
 		p.lostRefundResponse = true
@@ -143,8 +142,38 @@ func TestRefundRecovery(t *testing.T) {
 		require.Zero(t, before.AmountRefunded, "the fault must leave local refund receipt unresolved")
 		p.mu.Lock()
 		p.lostRefundResponse = false
+		p.refundListResponse = func(*http.Request) string {
+			return `{"object":"list","has_more":false,"data":[]}`
+		}
 		p.mu.Unlock()
+		operation := refundOperation(t, a, payment, "refund-response-lost", false)
+		// Age the journal entry while keeping the fixture's business clock
+		// behind PostgreSQL's wall clock for the payment-date constraint.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+			" SET created_at = now() - interval '30 hours' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), operation.ID)
+		require.NoError(t, err)
 		a.clock.Advance(20 * time.Minute)
+		operation = refundOperation(t, a, payment, "refund-response-lost", true)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, operation.Status)
+		require.NotNil(t, operation.LastFailureReason)
+		require.Contains(t, *operation.LastFailureReason, "safe Stripe replay window has closed")
+		require.Len(t, p.effects(t), 2)
+
+		// The original receipt can still settle after the replay window. Have
+		// Stripe put it after an unrelated item so verification has to page.
+		p.mu.Lock()
+		p.refundListResponse = func(r *http.Request) string {
+			switch r.URL.Query().Get("starting_after") {
+			case "":
+				return `{"object":"list","has_more":true,"data":[{"id":"re_newer"}]}`
+			case "re_newer":
+				return fmt.Sprintf(`{"object":"list","has_more":false,"data":[{"id":%q,"status":"succeeded","metadata":{"openrails_idempotency_key":%q}}]}`, refundID, operation.IdempotencyKey)
+			default:
+				return `{"object":"list","has_more":false,"data":[]}`
+			}
+		}
+		p.mu.Unlock()
+		a.clock.Advance(intents.DefaultBackoff.Cap)
 		fleet := startFleet(t, a.world)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
@@ -191,7 +220,7 @@ func TestRefundRecovery(t *testing.T) {
 					})
 				}
 				refund, err := a.alpha.RefundPayment(t.Context(), "refused", payment, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
-				row := nmiRefundOperation(t, a, payment, "refused", false)
+				row := refundOperation(t, a, payment, "refused", false)
 				require.NotNil(t, row.LastFailureReason)
 				reason := *row.LastFailureReason
 				read, readErr := a.alpha.GetPayment(t.Context(), payment)
@@ -207,7 +236,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, billing.PaymentPending, reservation.Status)
 					a.clock.Advance(time.Hour)
-					row = nmiRefundOperation(t, a, payment, "refused", true)
+					row = refundOperation(t, a, payment, "refused", true)
 					require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 					require.Equal(t, reason, *row.LastFailureReason)
 					return
@@ -253,7 +282,7 @@ func TestRefundRecovery(t *testing.T) {
 					require.EqualValues(t, -5_000_000, refund.Amount)
 					require.Equal(t, billing.PaymentSucceeded, refund.Status)
 				}
-				row = nmiRefundOperation(t, a, payment, "refused", false)
+				row = refundOperation(t, a, payment, "refused", false)
 				require.Equal(t, reason, *row.LastFailureReason)
 			})
 		}
@@ -281,12 +310,12 @@ func TestRefundRecovery(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentPending, refund.Status)
 				p.core.ClearIntercepts()
-				row := nmiRefundOperation(t, a, payment, "unknown", false)
+				row := refundOperation(t, a, payment, "unknown", false)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.NotNil(t, row.LastFailureReason)
 				reason := *row.LastFailureReason
 				a.clock.Advance(time.Hour)
-				row = nmiRefundOperation(t, a, payment, "unknown", true)
+				row = refundOperation(t, a, payment, "unknown", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Equal(t, reason, *row.LastFailureReason)
 				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})

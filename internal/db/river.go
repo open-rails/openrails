@@ -260,6 +260,45 @@ func RetryRiverJobWith(ctx context.Context, q *gen.Queries, id int64) (*rivertyp
 	return inserter.JobRetryTx(ctx, tx, id)
 }
 
+// wakePage is how many jobs WakeRiverJobsWith lists at a time.
+const wakePage = 500
+
+// WakeRiverJobsWith makes the jobs params lists available now, in the
+// transaction q runs in, holding each until q commits. One running, or taken
+// by a producer since the listing, is passed to again to be queued again
+// beside it: its run may have read what changed. It is ErrNoRiverProducer as
+// InsertRiverJobWith is.
+func WakeRiverJobsWith(ctx context.Context, q *gen.Queries, params *river.JobListParams, again func(*rivertype.JobRow) error) error {
+	params = params.First(wakePage)
+	for {
+		page, err := ListRiverJobsWith(ctx, q, params)
+		if err != nil {
+			return err
+		}
+		for _, job := range page.Jobs {
+			if job.State != rivertype.JobStateRunning {
+				retried, err := RetryRiverJobWith(ctx, q, job.ID)
+				if errors.Is(err, rivertype.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if retried.State != rivertype.JobStateRunning {
+					continue
+				}
+			}
+			if err := again(job); err != nil {
+				return fmt.Errorf("wake %d: %w", job.ID, err)
+			}
+		}
+		if len(page.Jobs) < wakePage {
+			return nil
+		}
+		params = params.After(page.LastCursor)
+	}
+}
+
 // riverWith is the producer bound to the DB whose transaction q runs in, and
 // that transaction as River takes it.
 func riverWith(q *gen.Queries) (RiverJobInserter, pgx.Tx, error) {

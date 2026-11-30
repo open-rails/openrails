@@ -13,7 +13,9 @@ type GetAccessTenureParams struct {
 // entitlement. Each value unions product-access windows with the key's own
 // valid-time history. Overlaps count once, future time never counts, and
 // revocation, expiration and key retirement end their respective windows.
+// A value is null, unknown, when a span of the key's access opens on an
+// imported grant whose start its source did not record.
 type AccessTenure struct {
-	AsOf    time.Time        `json:"as_of"`
-	Seconds map[string]int64 `json:"seconds"`
+	AsOf    time.Time         `json:"as_of"`
+	Seconds map[string]*int64 `json:"seconds"`
 }

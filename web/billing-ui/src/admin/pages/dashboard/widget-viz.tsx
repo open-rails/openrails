@@ -1,6 +1,7 @@
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 // Viz renderers: kpi (value, change and sparkline), forecast (a figure and
-// the chain that reaches it), stat, line/area/bar
+// the figures that reach it), breakdown (a count and its parts), stat,
+// line/area/bar
 // (shadcn chart on recharts), donut, table. Input is the raw tabular metrics
 // result; nothing re-queries client-side. Direction and thresholds come from
 // the registry, so any measure draws.
@@ -56,7 +57,9 @@ import { useAdminServices } from "#orck/admin/context"
 import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
 import {
+  changeOf,
   changeText,
+  collectedRevenue,
   comparedWith,
   donutSlices,
   type DonutSlice,
@@ -64,8 +67,10 @@ import {
   exactKey,
   filteredCurrency,
   groupSeries,
+  moved,
   rowCurrency,
-  statDelta,
+  statChange,
+  type StatChange,
   undatedPSPs,
   type Drawn,
   type PivotSeries,
@@ -89,6 +94,7 @@ export function WidgetVizView({
   result,
   query,
   spark,
+  collected,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -96,6 +102,9 @@ export function WidgetVizView({
   query?: QueryMetricsParams
   // spark is a kpi's query by time.
   spark?: MetricsResult
+  // collected is a forecast's comparison: what the same renewals brought
+  // over the page's range.
+  collected?: MetricsResult
   registry?: Registry
 }) {
   const units = useDeclaredUnits()
@@ -106,6 +115,7 @@ export function WidgetVizView({
         result={result}
         query={query}
         spark={spark}
+        collected={collected}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -117,12 +127,14 @@ function WidgetVizBody({
   result,
   query,
   spark,
+  collected,
   registry,
 }: {
   viz: VizType
   result: MetricsResult
   query?: QueryMetricsParams
   spark?: MetricsResult
+  collected?: MetricsResult
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -137,7 +149,16 @@ function WidgetVizBody({
         />
       )
     case "forecast":
-      return <ForecastViz result={result} currency={currency} />
+      return (
+        <ForecastViz
+          result={result}
+          collected={collected}
+          currency={currency}
+          registry={registry}
+        />
+      )
+    case "breakdown":
+      return <BreakdownViz result={result} />
     case "stat":
       return <StatViz result={result} currency={currency} registry={registry} />
     case "line":
@@ -243,38 +264,46 @@ function better(
   }
 }
 
+// Change is a figure's change from its comparison: its direction, its
+// amount and, when the comparison is not zero, its share, coloured by the
+// measure's direction.
 function Change({
-  delta,
+  change,
   unit,
+  currency,
   good,
   against,
 }: {
-  delta: number
+  change: StatChange
   unit?: string
+  currency?: string
   good: boolean | null
   against: string
 }) {
-  // Shown to one decimal: what rounds to 0.0 is no change.
-  const moved = Math.round(delta * 1000) !== 0
+  const units = useUnits()
+  const shown = moved(change, unit)
   const none = unit === "ratio" ? "0.0 pp" : "0.0%"
   return (
     <span
       className={cn(
         "flex items-center gap-1 text-xs font-medium",
-        !moved || good === null
+        !shown || good === null
           ? "text-muted-foreground"
           : good
             ? "text-settled"
             : "text-failed"
       )}
+      data-change
     >
-      {moved && (
+      {shown && (
         <HugeiconsIcon
-          icon={delta > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
-          className="size-3"
+          icon={change.amount > 0 ? AnalyticsUpIcon : AnalyticsDownIcon}
+          className="size-3 shrink-0"
         />
       )}
-      {`${moved ? changeText(delta, unit) : none} vs ${against}`}
+      <span className="truncate">
+        {`${shown ? changeText(change, unit, currency, units) : none} vs ${against}`}
+      </span>
     </span>
   )
 }
@@ -319,7 +348,8 @@ function KpiViz({
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
   const value =
-    !row && primary.unit === "money" && !currency
+    !row &&
+    ((primary.unit === "money" && !currency) || primary.unit === "ratio")
       ? "—"
       : formatMeasure(
           row ? row[primary.index] : 0,
@@ -327,7 +357,7 @@ function KpiViz({
           currency,
           units
         )
-  const delta = row ? statDelta(result, row, primary.index) : null
+  const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
   const passed = reached(levels, reading, direction)
@@ -364,11 +394,12 @@ function KpiViz({
           </span>
         ) : null}
       </div>
-      {delta !== null ? (
+      {change !== null ? (
         <Change
-          delta={delta}
+          change={change}
           unit={primary.unit}
-          good={better(registry, primary.name, delta)}
+          currency={currency}
+          good={better(registry, primary.name, change.amount)}
           against={comparedWith(result)}
         />
       ) : null}
@@ -412,22 +443,45 @@ function KpiViz({
   )
 }
 
-// ForecastViz is the first measure's figure over the result's range, then
-// the chain of the query's other measures that reaches it, each cell as the
-// result gives it: MRR, after scheduled cancels (CMRR), due in the window,
-// after expected cancels and failed payments; then the months the rates
-// read. A measure the chain has no words for reads by its name.
+// Headline is a tile's figure; the tile's info says what it is.
+function Headline({ value, more = 0 }: { value: string; more?: number }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span
+        className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl"
+        data-headline
+      >
+        {value}
+      </span>
+      {more > 0 ? (
+        <span className="text-xs text-muted-foreground">
+          +{more}
+          <AdminMessage id={" more"} />
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+// ForecastViz is the first measure's figure over the result's range ahead,
+// against what the same renewals brought over the page's range (collected);
+// the money that reaches it and the rates it assumes are in the tile's
+// info. A figure without its rates is unknown ("—"), with what it needs.
 function ForecastViz({
   result,
+  collected,
   currency: fallback,
+  registry,
 }: {
   result: MetricsResult
+  collected?: MetricsResult
   currency?: string
+  registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
-  const [figure, ...steps] = idx.measures
+  const figure = idx.measures[0]
   if (!figure) return <Empty label={adminText("no measure")} />
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
@@ -435,83 +489,58 @@ function ForecastViz({
     const m = idx.measures.find((x) => x.name === name)
     return m && row ? row[m.index] : null
   }
-  const shown = (name: string, unit?: string) =>
-    formatMeasure(cell(name), unit, currency, units)
-  const day = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      timeZone: result.timezone ?? "UTC",
-    })
-  const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
-  const rate = (name: string) => idx.measures.some((m) => m.name === name)
-  const chain: string[] = []
-  for (const step of steps) {
-    switch (step.name) {
-      case "mrr":
-        chain.push(`${adminText("MRR")} ${shown("mrr", step.unit)}`)
-        break
-      case "cmrr":
-        chain.push(
-          `${shown("cmrr", step.unit)} ${adminText("after scheduled cancels (CMRR)")}`
-        )
-        break
-      case "renewals_due":
-        chain.push(
-          `${shown("renewals_due", step.unit)} ${adminText("due by")} ${day(last(result.range.to))}`
-        )
-        break
-      case "expected_cancel_rate":
-      case "expected_rebill_rate":
-        break
-      default:
-        chain.push(`${measureLabel(step.name)} ${shown(step.name, step.unit)}`)
-    }
-  }
-  const cancels = cell("expected_cancel_rate")
-  const paid = cell("expected_rebill_rate")
-  const value = shown(figure.name, figure.unit)
-  if (rate("expected_cancel_rate") && rate("expected_rebill_rate")) {
-    chain.push(
-      `${value} ${adminText("after expected cancels")} (${formatMeasure(cancels, "ratio")}) ${adminText("and failed payments")} (${
-        paid === null ? "—" : formatMeasure(1 - Number(paid), "ratio")
-      })`
-    )
-  }
-  const period = idx.measures
-    .map((m) => result.columns[m.index]?.period)
-    .find(Boolean)
+  const value = cell(figure.name)
+  const has = (name: string) => idx.measures.some((m) => m.name === name)
+  const needs = !row
+    ? "Nothing due"
+    : value !== null
+      ? null
+      : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
+        ? "Needs subscriber history"
+        : "Needs renewal history"
+  const change =
+    value !== null && collected
+      ? changeOf(value, collectedRevenue(collected))
+      : null
   return (
-    <div className="flex h-full flex-col justify-between gap-1">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl">
-          {value}
-        </span>
-        {result.rows.length > 1 ? (
-          <span className="text-xs text-muted-foreground">
-            +{result.rows.length - 1}
-            <AdminMessage id={" more"} />
-          </span>
-        ) : null}
-      </div>
-      {chain.length > 0 ? (
-        <p className="text-xs text-muted-foreground tabular-nums" data-chain>
-          {chain.join(" → ")}
-        </p>
+    <div className="flex h-full flex-col gap-1">
+      <Headline
+        value={formatMeasure(value, figure.unit, currency, units)}
+        more={result.rows.length - 1}
+      />
+      {change ? (
+        <Change
+          change={change}
+          unit={figure.unit}
+          currency={currency}
+          good={better(registry, figure.name, change.amount)}
+          against={adminText("collected")}
+        />
       ) : null}
-      {period ? (
-        <p className="text-[0.6875rem] text-muted-foreground" data-period>
-          {cell(figure.name) === null ? (
-            <AdminMessage id={"Not enough history for the rates in "} />
-          ) : (
-            <AdminMessage
-              id={"Cancel rate per month and renewals paid after retries, "}
-            />
-          )}
-          {day(period.from)} – {day(last(period.to))}
-        </p>
+      {needs ? (
+        <span className="text-xs text-muted-foreground" data-unknown-reason>
+          {adminText(needs)}
+        </span>
       ) : null}
     </div>
+  )
+}
+
+// BreakdownViz is a count's total; its count at each value of its one
+// dimension is in the tile's info.
+function BreakdownViz({ result }: { result: MetricsResult }) {
+  const { text: adminText } = useAdminUI()
+  const idx = indexColumns(result.columns)
+  const measure = idx.measures[0]
+  if (!measure) return <Empty label={adminText("no measure")} />
+  const total = result.rows.reduce(
+    (sum, row) => sum + Number(row[measure.index] ?? 0),
+    0
+  )
+  return (
+    <Headline
+      value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
+    />
   )
 }
 
@@ -616,7 +645,7 @@ function StatViz({
     <div className="flex h-full flex-col justify-center gap-1">
       {rows.map((row, i) => {
         const currency = rowCurrency(row, idx, fallback)
-        const delta = statDelta(result, row, primary.index)
+        const change = statChange(result, row, primary.index)
         const dimLabel =
           rows.length > 1
             ? idx.dims
@@ -644,12 +673,13 @@ function StatViz({
             {dimLabel ? (
               <span className="text-xs text-muted-foreground">{dimLabel}</span>
             ) : null}
-            {delta !== null ? (
+            {change !== null ? (
               <span className="basis-full">
                 <Change
-                  delta={delta}
+                  change={change}
                   unit={primary.unit}
-                  good={better(registry, primary.name, delta)}
+                  currency={currency}
+                  good={better(registry, primary.name, change.amount)}
                   against={against}
                 />
               </span>
@@ -802,8 +832,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   const units = useUnits()
   const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
+  const color = (s: PivotSeries, i: number) => s.color ?? chartColor(i)
   series.forEach((s, i) => {
-    config[s.key] = { label: seriesLabel(s), color: chartColor(i) }
+    config[s.key] = { label: seriesLabel(s), color: color(s, i) }
   })
   const unit = series[0]?.unit
   const tickFormatter = (v: number) =>
@@ -1044,7 +1075,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               type="monotone"
-              stroke={chartColor(i)}
+              stroke={color(s, i)}
               strokeWidth={2}
               // A rate's empty buckets are gaps; dots keep a lone value visible.
               connectNulls={s.unit === "ratio"}
@@ -1066,8 +1097,8 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               dataKey={s.key}
               type="monotone"
               stackId={s.measure}
-              stroke={chartColor(i)}
-              fill={chartColor(i)}
+              stroke={color(s, i)}
+              fill={color(s, i)}
               fillOpacity={0.35}
               isAnimationActive={entering}
               onAnimationEnd={entered}
@@ -1084,7 +1115,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               stackId={s.measure}
-              fill={chartColor(i)}
+              fill={color(s, i)}
               radius={2}
               isAnimationActive={entering}
               onAnimationEnd={entered}
@@ -1154,7 +1185,10 @@ const DonutChart = React.memo(function DonutChart({
   const [entering, entered] = useEntrance()
   const config: ChartConfig = {}
   slices.forEach((slice, i) => {
-    config[slice.key] = { label: slice.label, color: chartColor(i) }
+    config[slice.key] = {
+      label: slice.label,
+      color: slice.color ?? chartColor(i),
+    }
   })
   return (
     <section className={several ? "min-h-44 shrink-0" : "h-full"}>
@@ -1190,7 +1224,7 @@ const DonutChart = React.memo(function DonutChart({
             strokeWidth={2}
           >
             {slices.map((slice, i) => (
-              <Cell key={slice.key} fill={chartColor(i)} />
+              <Cell key={slice.key} fill={slice.color ?? chartColor(i)} />
             ))}
           </Pie>
         </PieChart>

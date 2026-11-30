@@ -155,7 +155,7 @@ func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *d
 		return fmt.Errorf("resize access of %s: %w", sub.ID, err)
 	}
 	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-		return pushRenewalGrace(ctx, txDB, ent, sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
+		return pushRenewalGrace(ctx, txDB, ent, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
 	}
 	return nil
 }

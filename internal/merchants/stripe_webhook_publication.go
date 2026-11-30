@@ -6,8 +6,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
@@ -24,21 +26,21 @@ type StripeWebhookCredentialState struct {
 type StripeWebhookPublication struct {
 	service  *Service
 	merchant billing.MerchantID
-	account  string
+	pspID    uuid.UUID
 	scope    PSPScope
 	loaded   bool
 }
 
-func (s *Service) StripeWebhookPublication(id billing.MerchantID, account string) *StripeWebhookPublication {
-	return &StripeWebhookPublication{service: s, merchant: id, account: account}
+func (s *Service) StripeWebhookPublication(id billing.MerchantID, pspID uuid.UUID) *StripeWebhookPublication {
+	return &StripeWebhookPublication{service: s, merchant: id, pspID: pspID}
 }
 
 func (p *StripeWebhookPublication) Load(ctx context.Context) (StripeWebhookCredentialState, error) {
-	scope, ok, err := p.service.PSPScopeByAccountID(ctx, p.merchant, "stripe", p.account)
+	scope, ok, err := p.service.PSPScopeByID(ctx, p.merchant, p.pspID)
 	if err != nil {
 		return StripeWebhookCredentialState{}, err
 	}
-	if !ok || scope.Archived {
+	if !ok || scope.Archived || scope.Rail != string(models.RailStripe) {
 		return StripeWebhookCredentialState{}, ErrPSPNotFound
 	}
 	p.scope, p.loaded = scope, true
@@ -99,7 +101,7 @@ func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, c
 		return err
 	}
 	held, ok := set.PSPs[strings.ToLower(p.scope.Key)]
-	if !ok || held.Revision != p.scope.Revision {
+	if !ok || held.Revision != p.scope.Revision || held.Value.Archived || PspID(held.Value.Rail, held.Value.Environment, held.Value.AccountID) != p.pspID {
 		return ErrRevisionMismatch
 	}
 	next := clonePSP(held.Value)

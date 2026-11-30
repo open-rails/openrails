@@ -95,6 +95,14 @@ ON CONFLICT (merchant_id, finding_type, psp_id, subject_key) DO UPDATE SET
 WHERE NOT (sqlc.arg(defer_to_pull)::boolean AND billing.reconciliation_findings.pull_id IS NOT NULL)
 RETURNING *;
 
+-- name: InsertNewSubscriptionFindings :exec
+-- UpsertReconciliationFinding of PSP-less findings about subscriptions this
+-- transaction created, which no finding can name yet: each inserts.
+INSERT INTO billing.reconciliation_findings (merchant_id, finding_type, subject_key, severity, status, recommended_action, evidence)
+SELECT sqlc.arg(merchant_id)::uuid, f.finding_type, f.subject_key, f.severity, f.status, f.recommended_action, f.evidence
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS f(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+ORDER BY f.ord;
+
 -- name: ClaimReconciliationFindingNotification :execrows
 -- Claim one open episode/escalation in the same transaction as its notification.
 UPDATE billing.reconciliation_findings
@@ -532,14 +540,16 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 -- name: ReconcileMaterializeSubscription :many
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
-    current_period_starts_at, current_period_ends_at, started_at,
+    current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,
-       COALESCE(sqlc.narg(started_at)::timestamptz, now()),
+       sqlc.narg(started_at)::timestamptz,
+       -- A start no source states is unknown: bounded by when OpenRails saw it.
+       CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN COALESCE(sqlc.narg(first_seen_at)::timestamptz, now()) END,
        pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
        COALESCE(NULLIF(sqlc.arg(facts_authority)::text,''),'provider')
 FROM billing.prices pr
@@ -686,8 +696,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND deleted_at IS NULL
   AND collection_policy <> 'engine'
   AND status = 'unverified'
-  -- One without its price waits for it (RecoverUnknowns).
-  AND price_id IS NOT NULL
   AND (sqlc.narg(rail)::text IS NULL OR rail = sqlc.narg(rail)::text)
 ORDER BY current_period_ends_at ASC NULLS FIRST
 LIMIT sqlc.arg(max_rows)::int;
@@ -696,7 +704,8 @@ LIMIT sqlc.arg(max_rows)::int;
 -- running period with a subscription grant but no subscription window (live or
 -- revoked) of its product overlapping the period; a recorded revoke is never
 -- re-granted. Subscriptions without a grant are derive.subscription.missing's.
--- NULL customer_id = merchant-wide.
+-- A period whose start no source recorded is held from now to its end. NULL
+-- customer_id = merchant-wide.
 -- name: ListActiveSubsMissingAccessProjection :many
 SELECT s.id, s.customer_id, s.product_id, s.status,
        s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
@@ -707,8 +716,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.status = 'active'
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at > sqlc.arg(now)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour' > sqlc.arg(now)::timestamptz))
-  AND COALESCE(s.current_period_starts_at, s.started_at) <= sqlc.arg(now)::timestamptz
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') > sqlc.arg(now)::timestamptz))
+  AND COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at) <= sqlc.arg(now)::timestamptz
   AND EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
@@ -722,8 +732,10 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND pa.deleted_at IS NULL
         AND (s.provider_access_default_snapshot AND pa.starts_at < s.current_period_ends_at
              OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-             pa.starts_at < COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour'))
-        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at, s.started_at))
+             pa.starts_at < COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                                     COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour')))
+        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at,
+             CASE WHEN s.current_period_ends_at IS NOT NULL THEN sqlc.arg(now)::timestamptz END, s.started_at, s.first_seen_at))
   )
 ORDER BY s.current_period_ends_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
@@ -748,7 +760,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
         AND g.kind = 'access' AND g.event = 'grant' AND g.source_type = 'subscription'
-        AND g.source_id = s.id::text AND g.starts_at >= s.canceled_at
+        AND g.source_id = s.id::text AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
         AND NOT EXISTS (
             SELECT 1 FROM billing.grants t
             WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -799,7 +811,7 @@ WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
         AND g.customer_id = e.customer_id
         AND g.event = 'grant' AND g.kind = 'access'
         AND (g.id = e.grant_id OR (g.source_id = e.source_id AND g.source_type = e.source_type))
-        AND g.starts_at <= sqlc.arg(now)::timestamptz
+        AND COALESCE(g.starts_at, g.first_seen_at) <= sqlc.arg(now)::timestamptz
         AND (g.ends_at IS NULL OR g.ends_at > sqlc.arg(now)::timestamptz)
         AND NOT EXISTS (
             SELECT 1 FROM billing.grants t
@@ -999,7 +1011,7 @@ SELECT EXISTS (
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL;
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL;
 
 -- CROSS-MERCHANT: route due verification ids. The workers read the owning PSP
 -- and apply decisions inside each merchant's scope.
@@ -1011,7 +1023,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE COALESCE(v.last_read_at, v.unverified_at) <= sqlc.arg(read_before)::timestamptz
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
@@ -1026,7 +1038,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE v.last_read_at IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
 LIMIT sqlc.arg(row_limit)::int;
@@ -1036,7 +1048,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: CountUnverifiedNMISubscriptionsByPSP :many
 SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 GROUP BY psp_id
 ORDER BY psp_id;
 
@@ -1044,7 +1056,7 @@ ORDER BY psp_id;
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 ORDER BY current_period_ends_at NULLS FIRST;
 
 -- name: RecordSubscriptionVerificationReads :exec
@@ -1152,7 +1164,8 @@ UPDATE billing.subscriptions SET facts_authority = 'provider'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND facts_authority = 'host';
 
 -- name: CorrectSubscriptionStart :exec
--- A correction adopts the provider's start date.
+-- A correction adopts the provider's start date (first_seen_at goes with an
+-- unknown one).
 UPDATE billing.subscriptions SET started_at = sqlc.arg(started_at)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
@@ -1164,15 +1177,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- merchant-wide.
 -- name: ListAccessWindowsWiderThanGrant :many
 SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
-       pa.starts_at, pa.ends_at, g.starts_at AS grant_starts_at, g.ends_at AS grant_ends_at,
-       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at))::boolean AS overlaps
+       pa.starts_at, pa.ends_at, COALESCE(g.starts_at, g.first_seen_at)::timestamptz AS grant_starts_at, g.ends_at AS grant_ends_at,
+       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR COALESCE(g.starts_at, g.first_seen_at) < pa.ends_at))::boolean AS overlaps
 FROM billing.product_access pa
 JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR pa.customer_id = sqlc.narg(customer_id)::uuid)
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
+  AND (pa.starts_at < COALESCE(g.starts_at, g.first_seen_at) OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id

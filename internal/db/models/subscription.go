@@ -78,14 +78,10 @@ func (c CancelType) Terminal() bool {
 	return false
 }
 
-// TerminalUnder is Terminal for a subscription collected under policy: a
-// member's cancel on a schedule the provider charges (Stripe, CCBill) is the
-// provider's to undo, and its later charge restores it, unless OpenRails
-// ended it there (ProviderEndedAt).
-func (c CancelType) TerminalUnder(policy CollectionPolicy) bool {
-	if c == CancelTypeUser && policy == CollectionPolicyProvider {
-		return false
-	}
+// TerminalUnder is Terminal under every collection policy: a member's own
+// cancel is final wherever the schedule is charged, so the provider's later
+// charge is refunded, never a restore.
+func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
@@ -115,11 +111,17 @@ type Subscription struct {
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
 	Status SubscriptionStatus `json:"status"`
-	// StartedAt is when it began; while StartUnknown, the earliest evidence
-	// that it had begun (its source recorded no start).
-	StartedAt             time.Time  `json:"started_at"`
-	StartUnknown          bool       `json:"start_unknown,omitempty"`
-	EndedAt               *time.Time `json:"ended_at"`
+	// StartedAt is when it began; nil when no source recorded it, and
+	// FirstSeenAt, the earliest evidence that it had begun, bounds it.
+	StartedAt   *time.Time `json:"started_at"`
+	FirstSeenAt *time.Time `json:"first_seen_at,omitempty"`
+	// EndedAt is when it ended; nil on a canceled row whose source recorded
+	// that it ended, not when: LastSeenAt, the latest evidence that it was
+	// live, bounds it.
+	EndedAt    *time.Time `json:"ended_at"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// CurrentPeriodStartsAt is nil with CurrentPeriodEndsAt set when no source
+	// recorded when the period began: its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
@@ -321,4 +323,16 @@ func (s *Subscription) HistoryDecision() string {
 		return s.decision
 	}
 	return s.historyDecision
+}
+
+// KnownFrom is when the subscription is known to exist from: its start, else
+// the earliest evidence that it had begun. It is never its start.
+func (s *Subscription) KnownFrom() time.Time {
+	if s.StartedAt != nil {
+		return *s.StartedAt
+	}
+	if s.FirstSeenAt != nil {
+		return *s.FirstSeenAt
+	}
+	return time.Time{}
 }

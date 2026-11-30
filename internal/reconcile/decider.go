@@ -636,12 +636,17 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
 				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"})
+		dead := Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead"}
+		if snap.Provider == ProviderCCBill {
+			// CCBill's end carries whose it was only where CCBill says.
+			dead.ProviderKind, dead.ProviderCanceledAt = lifecycle.CancelKind(remoteSub.CancelKind), remoteSub.CanceledAt
+		}
+		return with(dead)
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).
 	if remoteSub == nil && snap.Coverage.SubscriptionsExhaustive {
-		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "absent_from_exhaustive_roster"})
+		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: reasonAbsentFromRoster})
 	}
 	// 7) No conclusive provider evidence.
 	return base
@@ -714,6 +719,11 @@ func renewPaidPeriods(txns []RemoteTransaction, cutoff, declinedAt time.Time, st
 }
 
 const reasonRenewedBeforeDecline = "verified_renewal_before_decline"
+
+// reasonAbsentFromRoster is a subscription an exhaustive roster omits. On NMI,
+// whose roster omits a deleted schedule and one it never held alike, only the
+// schedule's own deletion record confirms it.
+const reasonAbsentFromRoster = "absent_from_exhaustive_roster"
 
 // paidPeriod is the period the verified charges since cutoff paid for: one
 // local cycle per distinct charge, from the local end. The provider's next

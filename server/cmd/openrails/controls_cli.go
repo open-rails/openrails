@@ -86,7 +86,7 @@ func newMerchantCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, forecast what they hold, or purge the merchant"}
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
 	held, released, armed, disarmed := true, false, true, false
-	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(),
+	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(), newMerchantAccessReportCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
 			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
 				"(renewals, retries, proactive deletes) while what a person asks for runs; readonly sends nothing, and is where "+
@@ -134,9 +134,12 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				return err
 			}
 			defer database.Close()
-			// Raised writes wake what they held in the same commit; the
-			// readonly brake never waits on River.
-			if change.Writes != nil && *change.Writes > controls.ReadOnly {
+			// Raised writes, armed destructive actions and released rebills
+			// wake what they held in the same commit; a brake never waits on
+			// River.
+			lifts := change.Writes != nil && *change.Writes > controls.ReadOnly ||
+				change.DestructiveArmed != nil && *change.DestructiveArmed || change.RebillsHeld != nil && !*change.RebillsHeld
+			if lifts {
 				if err := bindCLIRiverProducer(ctx, hostconfig.Engine(ctx), database); err != nil {
 					return err
 				}

@@ -36,15 +36,19 @@ const (
 // ProductAccess is one window [StartsAt, EndsAt) in which a customer holds a
 // product, and so the product's keys. It projects one access grant.
 type ProductAccess struct {
-	ID           uuid.UUID
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	ProductID    uuid.UUID
-	GrantID      uuid.UUID
-	SourceType   AccessSourceType
-	SourceID     string
-	PaymentID    *uuid.UUID
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	GrantID    uuid.UUID
+	SourceType AccessSourceType
+	SourceID   string
+	PaymentID  *uuid.UUID
+	// StartsAt is when the window is known held from: its start, or, while
+	// StartUnknown (its grant's start no source recorded), the earliest
+	// evidence it was held.
 	StartsAt     time.Time
+	StartUnknown bool
 	EndsAt       *time.Time
 	RevokedAt    *time.Time
 	RevokeReason *AccessRevokeReason

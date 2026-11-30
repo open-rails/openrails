@@ -33,6 +33,9 @@ func (m *model) bodyDoc(v any) string {
 	case nil:
 		return "—"
 	case routes.Stream:
+		if body.Item != nil {
+			return "`" + body.ContentType + "` of `" + m.tsType(reflect.TypeOf(body.Item)) + "`"
+		}
 		return "`" + body.ContentType + "`"
 	}
 	return "`" + m.tsType(reflect.TypeOf(v)) + "`"

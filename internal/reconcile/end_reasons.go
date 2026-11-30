@@ -8,12 +8,18 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
-// recoverEndReason gives an end of unknown reason the one its provider's
-// records show: the subscription, its cancellation and the MRR its end
+// Whose records an end reason was recovered from, in its cancel feedback.
+const (
+	recoveredFromProvider = "reason recovered from the provider's declines"
+	recoveredFromReported = "reason recovered from the declines its legacy records report"
+)
+
+// recoverEndReason gives an end of unknown reason the one its records show
+// (note says whose): the subscription, its cancellation and the MRR its end
 // wrote. canceledAt dates the cancel's decision when the records do. It
 // reports whether the row changed.
-func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time) (bool, error) {
-	n, err := q.RecoverEndReason(ctx, gen.RecoverEndReasonParams{CancelType: string(kind), CanceledAt: canceledAt, MerchantID: sub.MerchantID, ID: sub.ID})
+func recoverEndReason(ctx context.Context, q *gen.Queries, sub *models.Subscription, kind models.CancelType, canceledAt *time.Time, note string) (bool, error) {
+	n, err := q.RecoverEndReason(ctx, gen.RecoverEndReasonParams{CancelType: string(kind), CanceledAt: canceledAt, Note: note, MerchantID: sub.MerchantID, ID: sub.ID})
 	if err != nil || n == 0 {
 		return false, err
 	}
@@ -41,17 +47,23 @@ func mrrCancelCause(kind models.CancelType) string {
 }
 
 // failedBeforeEnd reports whether the schedule's charges show the failed
-// payment that ended it: a decline from one cycle before its end to a
-// dunning window after, with no approved charge after the last one.
+// payment that ended it: from one cycle before its end to a dunning window or
+// a cycle after, the schedule's last attempts were declines, more than one
+// (its retries spent, or two cycles unpaid), with no approved charge after
+// them. One decline is no cause: a member may cancel after it.
 func failedBeforeEnd(txns []RemoteTransaction, end time.Time, cycle, window time.Duration) bool {
-	from, to := end.Add(-cycle), end.Add(window)
+	from, to := end.Add(-cycle), end.Add(max(window, cycle)+claimSlack)
 	var declined time.Time
+	declines := 0
 	for _, t := range txns {
-		if !t.Success && chargeAttempt(t.Type) && !t.OccurredAt.Before(from) && !t.OccurredAt.After(to) && t.OccurredAt.After(declined) {
-			declined = t.OccurredAt
+		if !t.Success && chargeAttempt(t.Type) && !t.OccurredAt.Before(from) && !t.OccurredAt.After(to) {
+			declines++
+			if t.OccurredAt.After(declined) {
+				declined = t.OccurredAt
+			}
 		}
 	}
-	if declined.IsZero() {
+	if declines < 2 {
 		return false
 	}
 	for _, t := range txns {

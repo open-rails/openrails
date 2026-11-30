@@ -6,25 +6,30 @@ import {
   type GroupAdminAccess,
   type AdminNavigation,
 } from "@openrails/auth-ui/admin"
-import { useStepUpGuard } from "@openrails/auth-ui"
+import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
 import { billingPermissionHelp } from "@openrails/billing-ui/admin"
-import { Link, Route, Routes } from "react-router-dom"
+import { Route, Routes } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { Redirect } from "@/lib/redirect"
 
-export function AccessPage({
-  auth,
-  baseUrl,
-  navigation,
-  group,
-  access,
-}: {
+interface AccessPageProps {
   auth: AuthClient
   baseUrl: string
   navigation: AdminNavigation
   group: string
   access: GroupAdminAccess
-}) {
+}
+
+// AuthKit's group administration, loaded with this page.
+export function AccessPage(props: AccessPageProps) {
+  return (
+    <StepUpProvider>
+      <Access {...props} />
+    </StepUpProvider>
+  )
+}
+
+function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   const guard = useStepUpGuard()
   if (access.status === "loading")
     return <p role="status">Loading access permissions…</p>
@@ -59,13 +64,6 @@ export function AccessPage({
   return (
     <section className="console-section">
       <h1>Access</h1>
-      <nav aria-label="Access sections" className="console-tabs">
-        {sections.map((section) => (
-          <Link key={section.key} to={`/access/${section.key}`}>
-            {section.label}
-          </Link>
-        ))}
-      </nav>
       <Routes>
         <Route index element={<Redirect to={sections[0].key} />} />
         <Route

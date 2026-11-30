@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -174,7 +175,7 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	windowExpiredCount := 0
 	materializedCount := 0
 	settledCount := 0
-	var workErr error
+	merchantsFailed := failures.New("merchants")
 
 	for _, mid := range merchantIDs {
 		merchantID := billing.MerchantID(mid)
@@ -192,27 +193,29 @@ func (w *DunningWorker) due(ctx context.Context) error {
 			posture := postures.Posture(mctx, mid)
 			if posture.ReadOnly() {
 				total += len(dueSubscriptions)
-				w.Log.WarnContext(mctx, "Readonly: dunning observes due subscriptions only (no charges, no cancellations, no intents)", "count", len(dueSubscriptions), "reason", posture.Reason)
+				w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning observes due subscriptions only (no charges, no cancellations, no intents)", "count", len(dueSubscriptions), "reason", posture.Reason)
 				return nil
 			}
 			materialize := posture.Limited()
 			if materialize {
-				w.Log.WarnContext(mctx, "Limited: dunning materializes decisions — stale subscriptions park as unknown, charge intents enqueue parked", "reason", posture.Reason)
+				w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — stale subscriptions park as unknown, charge intents enqueue parked", "reason", posture.Reason)
+			} else {
+				dunningNoted.Clear(dunningKey{merchantID.UUID(), "posture"})
 			}
 
-			var merchantErr error
+			failed := failures.New("subscriptions")
 			// Page by (due instant, id): a row this pass leaves due is behind
 			// the cursor, so it never hides later due work.
 			for len(dueSubscriptions) > 0 {
 				total += len(dueSubscriptions)
-				w.Log.InfoContext(mctx, "Dunning: processing due subscriptions", "count", len(dueSubscriptions), "merchant_id", merchantID.String())
+				w.Log.DebugContext(mctx, "Dunning: processing due subscriptions", "count", len(dueSubscriptions), "merchant_id", merchantID.String())
 				for _, sub := range dueSubscriptions {
 					outcome, processErr := w.processSubscription(mctx, &sub, lifecycle, materialize)
 					// One subscription's refusal never fails the pass: it becomes a
 					// standing operator finding, and the row is due again at the
 					// next pass; one left a day is the pass's overdue report.
 					if err := w.recordSubscriptionOutcome(mctx, &sub, processErr); err != nil {
-						merchantErr = errors.Join(merchantErr, fmt.Errorf("subscription %s: %w", sub.ID, err))
+						failed.Add(sub.ID.String(), fmt.Errorf("record outcome: %w", err))
 					}
 					if outcome == dunningOutcomeRefused || processErr != nil {
 						failCount++
@@ -236,20 +239,24 @@ func (w *DunningWorker) due(ctx context.Context) error {
 				}
 				cursor := subscriptions.DueDunningCursorOf(&dueSubscriptions[len(dueSubscriptions)-1])
 				if dueSubscriptions, err = repo.ListDueDunningSubscriptions(mctx, nmiRails, now, includeEngine, &cursor); err != nil {
-					return errors.Join(merchantErr, fmt.Errorf("query due subscriptions: %w", err))
+					return errors.Join(failed.Err(), fmt.Errorf("query due subscriptions: %w", err))
 				}
 			}
-			return merchantErr
+			return failed.Err()
 		}); err != nil {
 			// One merchant's failure must not abort the rest of the run.
 			w.Log.ErrorContext(ctx, "Dunning: merchant pass failed; continuing", logx.Err(err), "merchant_id", merchantID.String())
-			workErr = errors.Join(workErr, fmt.Errorf("merchant %s: %w", merchantID, err))
+			merchantsFailed.Add(merchantID.String(), err)
 		}
 	}
 
-	w.Log.InfoContext(ctx, "Dunning: run completed", "merchants", len(merchantIDs), "total", total, "success", successCount, "failed", failCount, "window_expired", windowExpiredCount, "materialized", materializedCount, "settled", settledCount)
+	level := slog.LevelInfo
+	if total == 0 {
+		level = slog.LevelDebug
+	}
+	w.Log.Log(ctx, level, "Dunning: run completed", "merchants", len(merchantIDs), "total", total, "success", successCount, "failed", failCount, "window_expired", windowExpiredCount, "materialized", materializedCount, "settled", settledCount)
 
-	return workErr
+	return merchantsFailed.Err()
 }
 
 // DueScope is what the pass selects: the rails it collects, and whether it
@@ -283,27 +290,25 @@ func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) erro
 	}
 	cutoffs := overdueCutoffs{nmi: now.Add(-reconcile.NMIRebillDeadline), other: now.Add(-reconcile.PeriodGrace)}
 	postures := controls.View{DB: w.DB}
-	var workErr error
+	failed := failures.New("merchants")
 	after := uuid.Nil
 	for {
 		merchantIDs, err := w.DB.GenDirectory().ListOverdueRenewalMerchants(ctx, gen.ListOverdueRenewalMerchantsParams{
 			NmiOverdueBefore: cutoffs.nmi, OverdueBefore: cutoffs.other, AfterMerchantID: after, MerchantLimit: dunningMerchantBatch,
 		})
 		if err != nil {
-			return errors.Join(workErr, fmt.Errorf("overdue renewals: list merchants: %w", err))
+			return errors.Join(failed.Err(), fmt.Errorf("overdue renewals: list merchants: %w", err))
 		}
 		for _, mid := range merchantIDs {
-			if err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "overdue renewals", func(ctx context.Context) error {
+			failed.Add(billing.MerchantID(mid).String(), w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "overdue renewals", func(ctx context.Context) error {
 				if p := postures.Posture(ctx, mid); p.ReadOnly() {
 					return nil
 				}
 				return w.overdueMerchantRenewals(ctx, mid, cutoffs)
-			}); err != nil {
-				workErr = errors.Join(workErr, fmt.Errorf("merchant %s: %w", mid, err))
-			}
+			}))
 		}
 		if len(merchantIDs) < dunningMerchantBatch {
-			return workErr
+			return failed.Err()
 		}
 		after = merchantIDs[len(merchantIDs)-1]
 	}
@@ -349,7 +354,7 @@ func (w *DunningWorker) PlanOverdueRenewals(ctx context.Context, d *db.DB, mid u
 // overdue pages mid's overdue renewals at cutoffs, calling fn for each whose
 // PSP is readable. One fn refuses never stops the others.
 func (w *DunningWorker) overdue(ctx context.Context, d *db.DB, mid uuid.UUID, cutoffs overdueCutoffs, readable func(uuid.UUID) bool, fn func(gen.ListOverdueRenewalsRow) error) error {
-	var merchantErr error
+	failed := failures.New("overdue renewals")
 	var afterAt time.Time
 	afterID := uuid.Nil
 	for {
@@ -357,16 +362,16 @@ func (w *DunningWorker) overdue(ctx context.Context, d *db.DB, mid uuid.UUID, cu
 			MerchantID: mid, NmiOverdueBefore: cutoffs.nmi, OverdueBefore: cutoffs.other, AfterDueAt: afterAt, AfterID: afterID, RowLimit: subscriptions.DueDunningBatch,
 		})
 		if err != nil {
-			return errors.Join(merchantErr, err)
+			return errors.Join(failed.Err(), err)
 		}
 		for _, row := range rows {
 			if !readable(row.PspID) {
 				continue
 			}
-			merchantErr = errors.Join(merchantErr, fn(row))
+			failed.Add(row.ID.String(), fn(row))
 		}
 		if len(rows) < subscriptions.DueDunningBatch {
-			return merchantErr
+			return failed.Err()
 		}
 		last := rows[len(rows)-1]
 		afterAt, afterID = *last.CurrentPeriodEndsAt, last.ID
@@ -397,6 +402,24 @@ func (w *DunningWorker) pspReadable(ctx context.Context, mid, psp uuid.UUID) boo
 	return false
 }
 
+// dunningNoted is each standing dunning state this process logged: a state
+// every hourly pass meets again logs once, and again when it changes.
+var dunningNoted logx.States
+
+// dunningKey is one merchant's or subscription's standing state.
+type dunningKey struct {
+	id   uuid.UUID
+	what string
+}
+
+// noteOnce logs msg at level the first time key is in state, Debug after.
+func (w *DunningWorker) noteOnce(ctx context.Context, key dunningKey, state string, level slog.Level, msg string, args ...any) {
+	if !dunningNoted.Changed(key, state) {
+		level = slog.LevelDebug
+	}
+	w.Log.Log(ctx, level, msg, args...)
+}
+
 // FindingDuePassRefused is a subscription the due pass could not process.
 const FindingDuePassRefused = "life.due_pass.refused"
 
@@ -405,10 +428,11 @@ const FindingDuePassRefused = "life.due_pass.refused"
 func (w *DunningWorker) recordSubscriptionOutcome(ctx context.Context, sub *models.Subscription, processErr error) error {
 	q := w.DB.Gen(ctx)
 	if processErr == nil {
+		dunningNoted.Clear(dunningKey{sub.ID, "refused"})
 		_, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingDuePassRefused, SubjectKey: sub.ID.String()})
 		return err
 	}
-	w.Log.ErrorContext(ctx, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
+	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, failures.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
 	evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "rail": sub.Rail, "status": sub.Status, "error": processErr.Error()})
 	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed this member is neither charged nor extended: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
 	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
@@ -589,14 +613,15 @@ func (w *DunningWorker) processSubscription(
 	case DueEngineCollection:
 		return w.admitEngineCollection(ctx, sub, lifecycle)
 	case DueSkip:
+		// A skip is a standing state of the merchant: logged once per reason.
+		level := slog.LevelWarn
 		if step.Info {
-			logEntry.InfoContext(ctx, "Dunning: "+step.Reason, "rail", sub.Rail)
-		} else {
-			logEntry.WarnContext(ctx, "Dunning: "+step.Reason, "rail", sub.Rail)
+			level = slog.LevelInfo
 		}
+		w.noteOnce(ctx, dunningKey{sub.MerchantID, "skip"}, step.Reason, level, "Dunning: "+step.Reason, "rail", sub.Rail, "subscription_id", sub.ID)
 		return dunningOutcomeRefused, nil
 	case DueUnknownCycle:
-		logEntry.ErrorContext(ctx, "Dunning: subscription has no billing cycle; refusing to rebill", logx.Err(step.Cycle), "price_id", sub.PriceID)
+		w.noteOnce(ctx, dunningKey{sub.ID, "cycle"}, failures.Cause(step.Cycle), slog.LevelError, "Dunning: subscription has no billing cycle; refusing to rebill", logx.Err(step.Cycle), "subscription_id", sub.ID, "price_id", sub.PriceID)
 		if ferr := collection.RecordUnknownCycle(ctx, w.DB.Gen(ctx), sub.MerchantID, sub.ID.String(), "subscription", step.Cycle); ferr != nil {
 			return dunningOutcomeRefused, errors.Join(step.Cycle, ferr)
 		}
@@ -665,11 +690,11 @@ func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.
 		return dunningOutcomeSettled, nil
 	}
 	if err != nil {
-		logEntry.WarnContext(ctx, "Dunning: subscription has no admissible recurring attempt", logx.Err(err))
+		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, failures.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)
 		return dunningOutcomeRefused, nil
 	}
 	if materialize {
-		logEntry.InfoContext(ctx, "Dunning: accepted intent is parked until provider writes are enabled", "intent_id", intent.ID)
+		logEntry.DebugContext(ctx, "Dunning: accepted intent is parked until provider writes are enabled", "intent_id", intent.ID)
 	}
 	return dunningOutcomeMaterialized, nil
 }

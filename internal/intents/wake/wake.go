@@ -6,8 +6,6 @@ package wake
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"math"
 	"time"
 
@@ -88,42 +86,16 @@ func All(ctx context.Context, q *gen.Queries) error {
 	return wakeWhere(ctx, q, river.NewJobListParams())
 }
 
-const wakePage = 500
-
 func wakeWhere(ctx context.Context, q *gen.Queries, params *river.JobListParams) error {
 	// An available job is retried too: the retry holds it until q commits, so
 	// it cannot start against the writes before the change.
-	params = params.Kinds(Kind).First(wakePage).States(rivertype.JobStateAvailable, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled)
-	for {
-		page, err := db.ListRiverJobsWith(ctx, q, params)
-		if err != nil {
+	params = params.Kinds(Kind).States(rivertype.JobStateAvailable, rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled)
+	return db.WakeRiverJobsWith(ctx, q, params, func(job *rivertype.JobRow) error {
+		var args Args
+		if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
 			return err
 		}
-		for _, job := range page.Jobs {
-			if job.State != rivertype.JobStateRunning {
-				retried, err := db.RetryRiverJobWith(ctx, q, job.ID)
-				if errors.Is(err, rivertype.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				// One a producer took since the listing is running now.
-				if retried.State != rivertype.JobStateRunning {
-					continue
-				}
-			}
-			var args Args
-			if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
-				return fmt.Errorf("wake %d: %w", job.ID, err)
-			}
-			if _, err := db.InsertRiverJobWith(ctx, q, args, Opts(time.Time{})); err != nil {
-				return err
-			}
-		}
-		if len(page.Jobs) < wakePage {
-			return nil
-		}
-		params = params.After(page.LastCursor)
-	}
+		_, err := db.InsertRiverJobWith(ctx, q, args, Opts(time.Time{}))
+		return err
+	})
 }

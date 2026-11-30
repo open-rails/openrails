@@ -220,24 +220,88 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of [
-    "Revenue and cash",
-    "Recurring",
-    "Retention",
-    "Payment health",
-  ])
-    await expect(page.getByRole("heading", { name: section })).toBeVisible()
+  for (const section of ["Members", "Revenue", "Retention", "Payment health"])
+    await expect(
+      page.getByRole("heading", { name: section, exact: true })
+    ).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
-  // The overview leads with the renewals it expects and the chain from MRR
-  // that reaches them, then churn by its two causes.
+  // The overview leads with the owner's tiles, each one headline number over
+  // the page's range with its info: the renewals it expects over as long
+  // ahead alone on its tile, and in its info how it is reached (what is
+  // due, less what is scheduled, less what is expected) and the rates it
+  // assumes, or what it needs when unknown.
   const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
-  await expect(forecast.locator("[data-chain]")).toContainText(
-    /^MRR .+ → .+ after scheduled cancels \(CMRR\) → .+ due by .+ → .+ after expected cancels \(.+\) and failed payments \(.+\)$/
+  await expect(forecast.locator("[data-headline]")).toBeVisible()
+  await expect(forecast.locator("[data-figure]")).toHaveCount(0)
+  await expect(forecast).not.toContainText("→")
+  await expect(forecast).not.toContainText("next 30 days")
+  await forecast.locator("[data-tile-info]").hover()
+  const info = page.locator("[data-tile-info-content]")
+  await expect(info).toContainText("Next 30 days")
+  await expect(info.locator("[data-figure] dt")).toContainText([
+    "Due",
+    "Scheduled cancels and downgrades",
+    "Expected cancels and failed payments",
+    "Expected",
+    "Cancel rate",
+    /Renewals paid|Failed payments/,
+    "Collected over the range",
+  ])
+  await page.mouse.move(0, 0)
+  await expect(info).toHaveCount(0)
+  // Titles name no window: the page's range is every tile's.
+  for (const [tile, title] of [
+    ["kpi-members", "Members"],
+    ["kpi-new-customers", "New customers"],
+    ["kpi-reactivated-customers", "Reactivated customers"],
+    ["kpi-voluntary-churn", "Voluntary churn"],
+    ["kpi-involuntary-churn", "Involuntary churn"],
+  ])
+    await expect(
+      page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
+    ).toHaveText(title)
+  // A level says how it moved from the business, against the period before.
+  await expect(
+    page.locator('[data-widget="kpi-mrr"] [data-change]')
+  ).toContainText("vs previous period")
+  // Every tile carries its info, reachable by keyboard and by a tap.
+  const mrr = page.locator('[data-widget="kpi-mrr"]')
+  await mrr.locator("[data-tile-info]").focus()
+  await page.keyboard.press("Enter")
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    "Monthly recurring revenue"
   )
-  await expect(forecast.locator("[data-period]")).toBeVisible()
-  for (const tile of ["kpi-voluntary-churn", "kpi-involuntary-churn"])
-    await expect(page.locator(`[data-widget="${tile}"]`)).toBeVisible()
-  await expect(page.locator('[data-widget="kpi-mrr"]')).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  for (const tile of [
+    "kpi-mrr",
+    "kpi-members",
+    "kpi-new-customers",
+    "kpi-reactivated-customers",
+    "kpi-voluntary-churn",
+    "kpi-involuntary-churn",
+    "kpi-nrr",
+    "kpi-at-risk",
+    "kpi-members-at-risk",
+  ]) {
+    const card = page.locator(`[data-widget="${tile}"]`)
+    await expect(card).toBeVisible()
+    await expect(card.locator("[data-tile-info]")).toBeVisible()
+  }
+  // Members: the breakdown's states add up to Members at the range's end.
+  const breakdown = page.locator('[data-widget="members-by-state"]')
+  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
+  const total = await breakdown.locator("[data-headline]").innerText()
+  await expect(
+    page.locator('[data-widget="kpi-members"] .text-2xl').first()
+  ).toHaveText(total)
+  for (const chart of [
+    "members-today",
+    "members-by-day",
+    "customers-gained-by-day",
+    "mrr",
+  ])
+    await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
+  await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   await expect(
     page
       .locator('[data-widget="cash-by-psp"]')
@@ -715,6 +779,79 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
     "chart changes after reading the same figures again"
   ).toBe(0)
   await expect(note).toContainText("Out of date: nmi")
+})
+
+// shape is a metrics read without the currency it names, its keys in order:
+// one figure, whatever currency it is read in.
+function shape(body: string): string {
+  const query = JSON.parse(body) as { filters?: Record<string, unknown> }
+  if (query.filters) {
+    delete query.filters.currency
+    if (Object.keys(query.filters).length === 0) delete query.filters
+  }
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, v]) => [k, sorted(v)])
+          )
+        : value
+  return JSON.stringify(sorted(query))
+}
+
+test("console-dashboard-reads-each-figure-once", async ({ page }) => {
+  test.setTimeout(120_000)
+  const watch = await idle(page)
+  // Each metrics read sent, and whether OpenRails failed it: a retry of a
+  // failed read is the same read.
+  const sent: { body: string; failed: boolean }[] = []
+  const reads = new Map<object, { body: string; failed: boolean }>()
+  const metrics = (request: { method(): string; url(): string }) =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === "/v1/metrics/query"
+  page.on("request", (request) => {
+    if (!metrics(request)) return
+    const read = { body: request.postData() ?? "", failed: false }
+    reads.set(request, read)
+    sent.push(read)
+  })
+  page.on("response", (response) => {
+    const read = reads.get(response.request())
+    if (read && response.status() >= 500) read.failed = true
+  })
+  // The currencies with activity answer a second late, as over a slow
+  // network: the tiles are on the page before the page knows its currency.
+  await page.route("**/v1/metrics/query", async (route) => {
+    const by = (
+      JSON.parse(route.request().postData() ?? "{}") as { by?: string[] }
+    ).by
+    if (by?.length === 1 && by[0] === "currency")
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await route.continue()
+  })
+  await open(page, "/")
+  await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
+  await watch.settled()
+  // Every widget reads once, in the currency the page shows: none is read
+  // first without it and again with it.
+  const again = sent.filter((read, i) =>
+    sent
+      .slice(0, i)
+      .some(
+        (earlier) =>
+          shape(earlier.body) === shape(read.body) &&
+          !(earlier.failed && earlier.body === read.body)
+      )
+  )
+  console.log(`dashboard metrics reads: ${sent.length}`)
+  soft(
+    again.map((read) => read.body),
+    "figures read more than once"
+  ).toEqual([])
+  soft(sent.length, "metrics reads").toBeGreaterThan(5)
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {

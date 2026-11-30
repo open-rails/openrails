@@ -65,8 +65,12 @@ A retry with the same key reuses the reservation and intent
 (`preparedRefundReplay`); other terms are `idempotency_key_reused`.
 
 - **Stripe** (`StripeRefundHandler`): the intent key is the Stripe
-  `Idempotency-Key`; `Verify` finds the refund by it
-  (`FindRefundByIdempotencyKey`). 4xx is terminal, 429 retryable, 5xx ambiguous.
+  `Idempotency-Key`; `Verify` pages the charge's refunds for it
+  (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with
+  the same key only while Stripe still holds the key (`StripeReplaySafe`,
+  counted from the operation's creation); after that it stays
+  `unknown_needs_verify` until its receipt is found. 4xx is terminal, 429
+  retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
   sends again. A refusal NMI answered (a v5 4xx, a decline, or a response 3 the
   gateway did not process, `nmi.ErrSaleRefused`) releases the reservation and
@@ -97,7 +101,7 @@ System refunds use the same reservation and intents with `OriginSystem`
   now for its latest paid period, otherwise at period end. Provider-owned
   subscriptions and access kept for review keep their renewal. A partial refund
   under `revoke_on_any` revokes access but keeps the membership.
-- Disputes come from Stripe's `charge.dispute.*` events (classified by status and card `case_type`, `disputerules.StripeKind`), the reconcile pull's `/v1/disputes` read (`reconcile.DisputeRecorder`), NMI chargeback batches (every entry, matched or not) and CCBill `Chargeback` notices. Each is recorded; a case is acted on by the kind its notice reports. A chargeback (`ReversalChargeback`) records the reversal on whichever notice says so first, cancels the subscription (`CancelTypeChargeback`) or ends a one-off purchase's access; its response blocks the card the charge was taken from (`payments.payment_method_id`, `disputes.Service.BlockCard`): the method is `disputed` and its mandates end (`disputed`). A charge names its card when OpenRails charged a saved one, when a Stripe Billing invoice's charge names a saved payment method, and when an NMI schedule's sale names the vault of the customer's one card in it; one that names none blocks none, and the customer review says so. An inquiry, a status Stripe had not reported before (`unknown`) and a CE 3.0 block book nothing; an RDR resolution books one refund (`dispute_prevention`), whichever of it and Stripe's refund arrives first: a Stripe refund of the whole charge made no earlier than five minutes before the case, which OpenRails did not ask for, is absorbed, its id recorded on the case (`absorbed_refund_ref`), each refund by one case. Stripe's order of the two is unconfirmed. A won, lost or closed case stays so against a later notice from before the decision, and a chargeback or a prevented case keeps its kind against a stale notice. A reversal it cannot book raises `consistency.ledger.unbooked`; a matched charge still loses access, while an unmatched NMI entry revokes and cancels nothing. NMI matches amount and card last four digits within ±7 days; `openrails disputes attach` lets an operator identify an unmatched entry's charge, book its reversal and end what it bought. An already fully refunded charge takes no second reversal: the finding advises contesting the chargeback with the processor and citing the refund; a lost chargeback is outside OpenRails' books. The customer review names the refund when one already succeeded; otherwise it tells staff that suspending the customer's account belongs in their application. A dispute or fraud report on a charge OpenRails has no record of raises `life.disputes.unknown_charge` and is answered.
+- Disputes come from Stripe's `charge.dispute.*` events (classified by status and card `case_type`, `disputerules.StripeKind`), the reconcile pull's `/v1/disputes` read (`reconcile.DisputeRecorder`), NMI chargeback batches (every entry, matched or not) and CCBill `Chargeback` notices. Each is recorded; a case is acted on by the kind its notice reports. A chargeback (`ReversalChargeback`) records the reversal on whichever notice says so first, cancels the subscription (`CancelTypeChargeback`) or ends a one-off purchase's access; its response blocks the card the charge was taken from (`payments.payment_method_id`, `disputes.Service.BlockCard`): the method is `disputed` and its mandates end (`disputed`). A charge names its card when OpenRails charged a saved one, when a Stripe Billing invoice's charge names a saved payment method, and when an NMI schedule's sale names the vault of the customer's one card in it; one that names none blocks none, and the customer review says so. An inquiry, a status Stripe had not reported before (`unknown`) and a CE 3.0 block book nothing; an RDR resolution books one refund (`dispute_prevention`), whichever of it and Stripe's refund arrives first: a Stripe refund of the whole charge made no earlier than five minutes before the case, which OpenRails did not ask for, is absorbed, its id recorded on the case (`absorbed_refund_ref`), each refund by one case. Stripe's order of the two is unconfirmed. A won, lost or closed case stays so against a later notice from before the decision, and a chargeback or a prevented case keeps its kind against a stale notice. A reversal it cannot book raises `consistency.ledger.unbooked`, one per Stripe dispute or NMI chargeback however often it is reported or attached, closed when a later Stripe notice books the reversal; a matched charge still loses access, while an unmatched NMI entry revokes and cancels nothing. NMI matches amount and card last four digits within ±7 days; `openrails disputes attach` lets an operator identify an unmatched entry's charge, book its reversal and end what it bought. An already fully refunded charge takes no second reversal: the finding advises contesting the chargeback with the processor and citing the refund, or, once a Stripe dispute is lost, booking nothing; a lost chargeback is outside OpenRails' books. The customer review names the refund when one already succeeded; otherwise it tells staff that suspending the customer's account belongs in their application. A dispute or fraud report on a charge OpenRails has no record of raises `life.disputes.unknown_charge` and is answered.
 - A won Stripe dispute (`handleStripeDisputeWon`) records a positive
   `dispute_reversal` whose `metadata.reverses_payment_id` names the chargeback,
   and reactivates a provider-managed subscription this dispute canceled. The
@@ -154,7 +158,7 @@ The reservation and the intent commit before the request is sent; the intent is
 unique per merchant on its key (`provider_intents_idempotency_key_key`). Just
 before the call, `startProtectedEffect` starts the staff admission and fences the
 send to this attempt (`FenceDestructiveProviderSend`). Stripe dedupes on the
-intent key; NMI never resends and needs a captured receipt or a provider-confirmed
+intent key, and a resend waits on its retention; NMI never resends and needs a captured receipt or a provider-confirmed
 resolution. An ambiguous outcome keeps the reservation.
 
 Checks:
@@ -162,9 +166,11 @@ Checks:
   `ReserveRefund`; `issuePreparedAdminRefund` runs only after it commits.
 - `NMIRefundHandler.Execute` calls `recoverReceipt`, never `client.Refund`, when
   `intent.Attempts > 1`.
-- `StripeRefundHandler.Execute` passes `intent.IdempotencyKey` as the Stripe key.
+- `StripeRefundHandler.Execute` passes `intent.IdempotencyKey` as the Stripe key,
+  and verifies instead of resending once `StripeReplaySafe` no longer holds.
 - `finalize` writes the receipt under `LedgerWriteContext` before its transaction.
-- OR-J20-S03: a lost Stripe refund response is found by its key and booked once.
+- OR-J20-S03: a lost Stripe refund response is not resent past the key's
+  retention, and is found by its key on a later page and booked once.
 
 ### 2. Agreement with providers
 Every provider fact is keyed by its transaction id

@@ -172,15 +172,15 @@ type RemoteTransaction struct {
 	Success     bool            `json:"success"`
 	// AmountCents is in rail minor units of Currency. Zero for Solana (base
 	// units, preserved in Raw) and when the amount is not exact in Currency.
-	// Currency is the provider's verbatim; empty when it reports none (CCBill
-	// DataLink), never defaulted.
+	// Currency is the billed currency the provider reported, never defaulted.
 	AmountCents int64  `json:"amount_cents"`
 	Currency    string `json:"currency,omitempty"`
-	// Amount is the provider's verbatim major-unit decimal when it names no
-	// currency: minorIn reads it in the currency the matched local record
-	// denominates the row in (txnCurrency).
-	Amount     string    `json:"amount,omitempty"`
-	OccurredAt time.Time `json:"occurred_at"`
+	// Amount is a provider's major-unit decimal without a stated billed
+	// currency. AccountingCurrency denominates Amount when the provider
+	// supplies its accounting amount instead (CCBill DataLink).
+	Amount             string    `json:"amount,omitempty"`
+	AccountingCurrency string    `json:"accounting_currency,omitempty"`
+	OccurredAt         time.Time `json:"occurred_at"`
 	// DeclineReason carries the rail's failure/decline text for declined
 	// attempts; it is the raw material for the dunning-forensics report.
 	DeclineReason string `json:"decline_reason,omitempty"`
@@ -393,6 +393,9 @@ func (t *RemoteTransaction) setAmount(amount string) {
 // transaction is recorded in: Currency when the provider named one, else the
 // matched local record's. A verbatim amount not exact there is an error.
 func (t *RemoteTransaction) minorIn(currency string) (moneyutil.Cents, error) {
+	if t.AccountingCurrency != "" && !strings.EqualFold(currency, t.AccountingCurrency) {
+		return 0, fmt.Errorf("provider reports an accounting amount in %s without a billed amount in %s", t.AccountingCurrency, currency)
+	}
 	if t.Amount == "" {
 		return moneyutil.Cents(t.AmountCents), nil
 	}
@@ -408,6 +411,15 @@ func (t *RemoteTransaction) nativeIn(currency string) (int64, error) {
 	return moneyutil.RailMinorToNative(currency, minor)
 }
 
+func (t *RemoteTransaction) recordCurrencyProvenance(metadata map[string]any, inherited bool, from string) {
+	if inherited {
+		metadata["currency_provenance"] = from
+	}
+	if t.AccountingCurrency != "" {
+		metadata["accounting_currency"] = t.AccountingCurrency
+	}
+}
+
 // positive reports a positive amount. A verbatim decimal's sign needs no
 // currency: it is positive when unsigned with a non-zero digit.
 func (t *RemoteTransaction) positive() bool {
@@ -420,6 +432,9 @@ func (t *RemoteTransaction) positive() bool {
 // formatAmount names the amount for findings and timelines.
 func (t *RemoteTransaction) formatAmount() string {
 	if t.Amount != "" {
+		if t.AccountingCurrency != "" {
+			return fmt.Sprintf("%s %s (accounting amount)", t.Amount, t.AccountingCurrency)
+		}
 		return fmt.Sprintf("%s (no currency reported)", t.Amount)
 	}
 	if native, err := moneyutil.RailMinorToNative(t.Currency, moneyutil.Cents(t.AmountCents)); err == nil {

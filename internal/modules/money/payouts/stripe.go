@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -71,6 +72,13 @@ type StripeReader struct {
 // Pass reads every payout read due now.
 func (r *StripeReader) Pass(ctx context.Context) error {
 	seen := map[string]bool{}
+	failed := failures.New("Stripe payout reads")
+	// One line a pass for the reads that failed: each row records its own.
+	defer func() {
+		if err := failed.Err(); err != nil {
+			r.Log.WarnContext(ctx, "stripe payouts: read failed; it is read again later", logx.Err(err))
+		}
+	}()
 	for {
 		due, err := r.DB.GenDirectory().ListDueStripePayoutReads(ctx, readBatch)
 		if err != nil {
@@ -86,7 +94,7 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 				continue
 			}
 			seen[key], fresh = true, fresh+1
-			if err := r.read(ctx, row); err != nil {
+			if err := r.read(ctx, row, failed); err != nil {
 				return err
 			}
 		}
@@ -98,7 +106,7 @@ func (r *StripeReader) Pass(ctx context.Context) error {
 
 // read books one payout and settles its row; only a database failure is the
 // pass's.
-func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripePayoutReadsRow) error {
+func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripePayoutReadsRow, failed *failures.Tally) error {
 	mid := billing.MerchantID(row.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
 	p, err := r.fetch(ctx, row)
@@ -116,7 +124,7 @@ func (r *StripeReader) read(ctx context.Context, row gen.ListDueStripePayoutRead
 			return err
 		})
 	}
-	r.Log.WarnContext(ctx, "stripe payouts: read failed; it is read again later", logx.Err(err), "merchant_id", row.MerchantID, "psp_id", row.PspID, "payout_id", row.PayoutID)
+	failed.Add(row.MerchantID.String()+"/"+row.PspID.String()+"/"+row.PayoutID, err)
 	return r.DB.RunInMerchantScope(ctx, mid, "stripe payout read", func(ctx context.Context) error {
 		q := r.DB.Gen(ctx)
 		reason := err.Error()

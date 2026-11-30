@@ -146,8 +146,8 @@ func stateSubject(f *Finding, subs map[uuid.UUID]*LocalSubscription) (uuid.UUID,
 
 // CorrectSubscriptionAction adopts the provider's facts on a held
 // subscription: the price its plan maps to, the recurring record its
-// schedule bills by, the date it started and, on an ended row, the kind and
-// date of its cancel. Unset fields stand.
+// schedule bills by, the date it started, on an ended row the kind and date
+// of its cancel, and what its provider's record covers. Unset fields stand.
 type CorrectSubscriptionAction struct {
 	SubscriptionID uuid.UUID  `json:"subscription_id"`
 	PriceID        *uuid.UUID `json:"price_id,omitempty"`
@@ -157,18 +157,27 @@ type CorrectSubscriptionAction struct {
 	// CancelType and CanceledAt are metadata: the row's access stands.
 	CancelType *string    `json:"cancel_type,omitempty"`
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
+	// PaidThrough is what the provider's record covers: the paid period (an
+	// ended row's end) moves to it and access beyond it ends.
+	PaidThrough *time.Time `json:"paid_through,omitempty"`
+	// End is the decider's end of a live row its provider ended, applied
+	// once its paid period has moved.
+	End *Decision `json:"end,omitempty"`
 }
 
 // adopted is what a correction makes OpenRails record: the price, start,
-// schedule terms (without the schedule's next due date) and cancel.
+// schedule terms (without the schedule's next due date), cancel and
+// paid-through.
 func (c *CorrectSubscriptionAction) adopted() any {
 	out := struct {
-		PriceID    *uuid.UUID `json:"price_id,omitempty"`
-		StartedAt  *time.Time `json:"started_at,omitempty"`
-		Schedule   any        `json:"schedule,omitempty"`
-		CancelType *string    `json:"cancel_type,omitempty"`
-		CanceledAt *time.Time `json:"canceled_at,omitempty"`
-	}{PriceID: c.PriceID, StartedAt: c.StartedAt, CancelType: c.CancelType, CanceledAt: c.CanceledAt}
+		PriceID     *uuid.UUID `json:"price_id,omitempty"`
+		StartedAt   *time.Time `json:"started_at,omitempty"`
+		Schedule    any        `json:"schedule,omitempty"`
+		CancelType  *string    `json:"cancel_type,omitempty"`
+		CanceledAt  *time.Time `json:"canceled_at,omitempty"`
+		PaidThrough *time.Time `json:"paid_through,omitempty"`
+		Ends        bool       `json:"ends,omitempty"`
+	}{PriceID: c.PriceID, StartedAt: c.StartedAt, CancelType: c.CancelType, CanceledAt: c.CanceledAt, PaidThrough: c.PaidThrough, Ends: c.End != nil}
 	if r := c.Schedule; r != nil {
 		out.Schedule = []any{r.RailSubscriptionID, r.PlanID, r.Amount, r.IntervalDays, r.IntervalMonths}
 	}
@@ -222,10 +231,10 @@ func compareFacts(provider Provider, snap *RemoteSnapshot, idx *localIndex, plan
 		to["schedule"] = map[string]any{"source": providerScheduleSource(models.Rail(s.Rail), s.RailSubscriptionID), "amount": r.Amount,
 			"interval_days": r.IntervalDays, "interval_months": r.IntervalMonths, "first_due_at": timeOrNil(r.NextBillingAt)}
 	}
-	if !r.CreatedAt.IsZero() && !sameDay(r.CreatedAt, s.StartedAt) {
+	if !r.CreatedAt.IsZero() && (s.StartedAt == nil || !sameDay(r.CreatedAt, *s.StartedAt)) {
 		started := r.CreatedAt.UTC()
 		act.StartedAt = &started
-		from["started_at"], to["started_at"] = s.StartedAt.UTC().Format(time.RFC3339), started.Format(time.RFC3339)
+		from["started_at"], to["started_at"] = timeOrNil(s.StartedAt), started.Format(time.RFC3339)
 	}
 	// A chargeback's kind and date decide when its access is retracted, and
 	// OpenRails' dispute handling owns them: no correction moves a row into

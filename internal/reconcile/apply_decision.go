@@ -40,6 +40,11 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if !d.ReadAt.IsZero() {
 		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
 	}
+	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionCancel && !d.RemoteGone) {
+		// Without its price OpenRails duns nothing: only the provider's own
+		// renewal or end moves the row.
+		return false, nil
+	}
 	if sub.Rail == models.RailSolana && (d.Kind == TransitionRenew || d.Kind == TransitionAdoptPeriodEnd) {
 		// Only the specialized accepted-intent/positive-receipt settlement may
 		// grant or confirm a paid Solana period. A generic account clock or
@@ -52,7 +57,8 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if d.Kind == TransitionRenew && sub.CollectionPolicy != models.CollectionPolicyEngine && !d.Declared {
 		var verifiedStart, verifiedEnd time.Time
 		for _, receipt := range d.Backfill {
-			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && bill.PeriodEnd.After(verifiedEnd) {
+			// Of bills ending together, the latest charge's is the period.
+			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && (bill.PeriodEnd.After(verifiedEnd) || bill.PeriodEnd.Equal(verifiedEnd) && bill.PeriodStart.After(verifiedStart)) {
 				verifiedStart, verifiedEnd = bill.PeriodStart, bill.PeriodEnd
 			}
 		}
@@ -161,9 +167,14 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			}
 			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
-			// CCBill's own end is a lapse, as its cancel and expiration
-			// webhooks read it: its reactivation or next rebill restores it.
-			return lifecycle.Cancel{Kind: lifecycle.CancelExpired, At: at}
+			// CCBill's own end is its member's only where CCBill says so,
+			// else of unknown reason, never a failed payment: its
+			// reactivation or next rebill restores it.
+			kind := d.ProviderKind
+			if kind == "" {
+				kind = lifecycle.CancelUnknown
+			}
+			return lifecycle.Cancel{Kind: kind, At: at}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
 			// confirmed end is immediate.
