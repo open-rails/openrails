@@ -1150,7 +1150,7 @@
       "TestPSPImportSafeguards/OR-J38-S77/a-price-picked-for-an-import-record-is-never-deleted"
     ],
     "OR-J38-S35": [
-      "TestPSPReconcile/OR-J38-S35/correction-adopts-an-ended-rows-cancel-facts"
+      "TestPSPReconcile/OR-J38-S35/a-providers-end-records-its-cancel-kind-and-date-and-needs-no-correction"
     ],
     "OR-J22-S06": [
       "TestCreditExpiry/OR-J22-S06/a-lapsed-lot-leaves-the-balance-when-its-watch-expires-it"
