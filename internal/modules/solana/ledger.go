@@ -342,6 +342,7 @@ func (l *PayLedger) RaiseReview(ctx context.Context, r Receipt, customerID strin
 	return alerting.RecordLedgerRepair(ctx, l.db, now, alerting.LedgerRepair{
 		Provider:          string(models.RailSolana),
 		Operation:         "solana_pay_" + r.ReviewReason,
+		Action:            fmt.Sprintf("Refund or otherwise settle the transfer, then record how with `openrails solana-pay resolve --merchant NAME --signature %s --resolution TEXT`.", r.Signature),
 		TransactionID:     r.Signature,
 		CustomerID:        customerID,
 		IdempotencyKey:    "solana-pay-review:" + r.Reference + ":" + r.Signature,

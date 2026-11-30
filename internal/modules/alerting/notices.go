@@ -21,7 +21,7 @@ import (
 // the console and the findings API read.
 const (
 	// FindingLedgerUnbooked is a provider event OpenRails could not book; the
-	// merchant repairs the ledger by hand and resolves the finding.
+	// finding names the command that fixes its case, or says to escalate to engineering.
 	FindingLedgerUnbooked reconcile.FindingType = "consistency.ledger.unbooked"
 	// FindingSolanaCrankerLowGas is a Solana cranker wallet low on the SOL its
 	// pulls pay fees with. It resolves itself once a pull pass finds it funded.
@@ -37,8 +37,8 @@ const (
 	FindingWebhookReplayRefused reconcile.FindingType = "life.webhook.replay_refused"
 )
 
-// LedgerRepair is a provider event OpenRails could not book, which the
-// merchant must repair by hand.
+// LedgerRepair is a provider event OpenRails could not book. Its finding names
+// the command that fixes its case, or says to escalate to engineering.
 type LedgerRepair struct {
 	Provider          string
 	Operation         string
@@ -103,10 +103,11 @@ func RecordLedgerRepair(ctx context.Context, database *db.DB, now time.Time, rep
 	if transaction != "" {
 		action += " (transaction " + transaction + ")"
 	}
-	action += " was not booked to the ledger and needs a manual repair."
+	action += " was not booked to the ledger"
 	if repair.Err != nil {
-		action += " " + repair.Err.Error()
+		action += ": " + repair.Err.Error()
 	}
+	action += ". No OpenRails command books it; escalate it to engineering."
 	if repair.Action != "" {
 		action = repair.Action
 	}

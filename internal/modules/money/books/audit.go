@@ -258,7 +258,7 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	reported := map[string][]string{UnpostedFindingType: {}, MisbalancedFindingType: {}}
 	for _, u := range unposted {
 		subject, err := raise(UnpostedFindingType, u.PaymentID, map[string]string{"payment_id": u.PaymentID.String(), "kind": u.Kind, "currency": u.Currency, "amount": strconv.FormatInt(u.Amount, 10)},
-			"The payment was stored without its general-ledger posting. Find the writer that skipped the poster; the books' rebuild posts the payment.")
+			"The payment was stored without its general-ledger posting. No OpenRails command posts it; escalate it to engineering.")
 		if err != nil {
 			return err
 		}
@@ -267,7 +267,7 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	for _, m := range misbalanced {
 		subject, err := raise(MisbalancedFindingType, m.PaymentID, map[string]string{"payment_id": m.PaymentID.String(), "kind": m.Kind, "currency": m.Currency,
 			"amount": strconv.FormatInt(m.Amount, 10), "moved": strconv.FormatInt(m.Moved, 10)},
-			"The reversal's general-ledger postings moved other cash than its amount. Find the poster that split it twice; the books' rebuild reposts it.")
+			"The reversal's general-ledger postings moved other cash than its amount. No OpenRails command reposts it; escalate it to engineering.")
 		if err != nil {
 			return err
 		}
