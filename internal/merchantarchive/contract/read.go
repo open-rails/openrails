@@ -8,10 +8,6 @@ import (
 	"github.com/open-rails/openrails/internal/archivewire"
 )
 
-// Archives before 0.287 carry payments.credit_grant_snapshot here, between
-// discount_metadata and invoice_id. Nothing ever wrote one: restore drops it.
-const retiredPaymentSnapshotIndex = 29
-
 // Read applies the current billing schema and value contracts to the shared
 // wire reader: every table in Profiles order, then the event store section.
 // Callers must roll back writes on any error, including a footer failure or
@@ -38,9 +34,6 @@ func Read(src io.Reader, header func(archivewire.Header) error, row func(Profile
 		p := Profiles[table]
 		if store >= 0 {
 			p = EventStoreProfiles[store]
-		}
-		if p.Name == "payments" && len(r.Values) == len(p.Columns)+1 {
-			r.Values = append(r.Values[:retiredPaymentSnapshotIndex], r.Values[retiredPaymentSnapshotIndex+1:]...)
 		}
 		if err := ValidateValues(p, r.Values); err != nil {
 			return err

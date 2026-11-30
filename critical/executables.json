@@ -1219,7 +1219,7 @@
       "TestMixedInvoiceCreditRefunds/OR-J22-S57/units-a-settled-refund-gives-back-to-an-arrears-customers-lot-still-expire-at-its-lapse"
     ],
     "OR-J22-S59": [
-      "TestCreditBooksEdges/OR-J22-S59/packs-sell-and-read-with-the-payment-snapshot-column-dropped-and-an-archive-carrying-it-restores"
+      "TestCreditBooksEdges/OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column"
     ],
     "OR-J22-S60": [
       "TestCreditLotCounters/OR-J22-S60/an-expired-lot-charged-back-reads-refunded"

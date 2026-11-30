@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -37,7 +35,7 @@ func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S19/a-revocation-retried-under-its-idempotency-key-replays-and-a-lapsed-lot-is-not-reinstated", revocationKeysAndLapsedReinstatement)
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
-	t.Run("OR-J22-S59/packs-sell-and-read-with-the-payment-snapshot-column-dropped-and-an-archive-carrying-it-restores", retiredPaymentSnapshot)
+	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive-without-the-payment-snapshot-column", retiredPaymentSnapshot)
 	t.Run("OR-J22-S61/units-a-won-dispute-returns-to-a-reinstated-lot-stay-on-its-balance-and-still-lapse", wonDisputeOnReinstatedLot)
 	t.Run("OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
 		for _, state := range []string{"revoked", "spent"} {
@@ -581,62 +579,34 @@ func revocationKeysAndLapsedReinstatement(t *testing.T) {
 	})
 }
 
-// The release after 0.287 drops payments.credit_grant_snapshot while 0.287
-// still runs: with the column gone, a pack sells, its payment reads, and the
-// merchant exports. An archive written before still carries the column and
-// restores.
+// payments.credit_grant_snapshot is gone: a pack sells, its payment reads,
+// and the merchant's archive exports and restores without it.
 func retiredPaymentSnapshot(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
+	var columns int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name='payments' AND column_name='credit_grant_snapshot'",
+		w.schema).Scan(&columns))
+	require.Zero(t, columns)
 	price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
-	before, _ := s.buy(t, price, 50_000_000, "before-the-drop")
-	_, err := w.pool.Exec(t.Context(), "ALTER TABLE "+booksTable(w, "payments")+" DROP COLUMN credit_grant_snapshot")
-	require.NoError(t, err)
-	after, _ := s.buy(t, price, 50_000_000, "after-the-drop")
-	for _, payment := range []billing.PaymentID{before, after} {
+	var bought []billing.PaymentID
+	for _, key := range []string{"first-pack", "second-pack"} {
+		payment, _ := s.buy(t, price, 50_000_000, key)
 		read, err := a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 		require.EqualValues(t, 50_000_000, read.Amount)
+		bought = append(bought, payment)
 	}
 	balance(t, a.alpha, s.customer, 110_000_000, 0, 110_000_000)
 
-	archive, widened := withPaymentSnapshot(t, archiveBytes(t, a.alpha))
-	require.Equal(t, 2, widened)
 	_, client := archiveTarget(t, w)
-	_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archiveBytes(t, a.alpha)))
 	require.NoError(t, err)
-	for _, payment := range []billing.PaymentID{before, after} {
+	for _, payment := range bought {
 		_, err := client.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 	}
 	balance(t, client, s.customer, 110_000_000, 0, 110_000_000)
-}
-
-// withPaymentSnapshot rewrites an archive as one from before 0.287: each
-// payments row carries a null credit_grant_snapshot between discount_metadata
-// and invoice_id. It returns the archive and the rows it widened.
-func withPaymentSnapshot(t *testing.T, archive []byte) ([]byte, int) {
-	t.Helper()
-	var out bytes.Buffer
-	var w *archivewire.Writer
-	table, widened := "", 0
-	_, err := archivewire.Read(bytes.NewReader(archive), func(h archivewire.Header) (err error) {
-		w, err = archivewire.NewWriterWithTenant(&out, h.MerchantID, h.TenantID, h.CatalogRevision)
-		return err
-	}, func(r archivewire.Record) error {
-		if r.Kind == "table" {
-			table = r.Table
-			return w.Table(r.Table)
-		}
-		if table == "payments" {
-			r.Values = slices.Insert(r.Values, 29, nil)
-			widened++
-		}
-		return w.Row(r.Values)
-	})
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	return out.Bytes(), widened
 }
 
 // A chargeback takes half of a revoked pack from its revoked units; the pack

@@ -2365,7 +2365,7 @@
     {
       "id": "OR-J22-S59",
       "journey": "J22",
-      "name": "With payments.credit_grant_snapshot dropped, a credit pack sells and its payment reads; an archive that still carries the column restores"
+      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
     },
     {
       "id": "OR-J22-S60",

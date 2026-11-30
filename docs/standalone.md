@@ -1071,8 +1071,6 @@ destructive incidents and pending actions are not in an archive.
 
 An archive carries each PSP's import date but none of the source's reads of it: a restored PSP an import brought is stale from that date until the destination reads the gap.
 
-An archive leaves out `payments.credit_grant_snapshot`, a column nothing writes, which the release after 0.287 drops. An archive written before 0.287 still carries it and restores; the value is dropped.
-
 **Not backups:** the purge inventory (counts and document names only; after a
 purge, PITR is the only way back), a provider read (providers hold no access,
 grants or ledger) and `undo-run` (one operation).

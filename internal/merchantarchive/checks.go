@@ -152,8 +152,7 @@ var omittedColumns = map[string]string{
 	"subscriptions": "destructive_run_class lifecycle_rev row_version rail_subscription_key unverified_reason",
 	// Generated from the recorded columns.
 	"subscription_mrr": "dirty",
-	// The snapshot is retired: nothing wrote it, and its column is dropped next.
-	"payments":         "destructive_run_class credit_grant_snapshot",
+	"payments":         "destructive_run_class",
 	"invoice_attempts": "destructive_run_class",
 	"product_access":   "destructive_run_class",
 	"maintenance_runs": "run_class coverage affected note summary inventory_manifest inventory_total_rows",

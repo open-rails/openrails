@@ -15,6 +15,7 @@ migration 0012_customer_signed_in.up.sql sha256:2ed86a0979471da24d08245fb8d6c375
 migration 0013_restate_passed_end.up.sql sha256:ccf9321674955f7f8f20602044d56e8e83e398e0106cdf00bda13738db9f897e
 migration 0014_renewal_declined_risk.up.sql sha256:370b5515c344ca3c94bdf87665154bb2f04ab7fa887b0c52d37fd06129daa9eb
 migration 0015_import_invents_nothing.up.sql sha256:c7c8d6395c0032730564e5eada5072f94beff3a91972b3e2c2934ee1ec908c06
+migration 0019_drop_payment_credit_snapshot.up.sql sha256:201a37507c488a02f53fb743e2bb588d57e52437c883a6fe570dd83588266255
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -2197,7 +2198,6 @@ table billing.payments
   column destructive_run_id uuid
   column destructive_run_class text GENERATED ALWAYS AS ( CASE WHEN (destructive_run_id IS NOT NULL) THEN 'destructive'::text ELSE NULL::text END) STORED
   column money_movement text NOT NULL DEFAULT 'none'::text
-  column credit_grant_snapshot jsonb
   column invoice_id uuid
   column ledger_transfer_id uuid
   column quantity integer
