@@ -3452,6 +3452,18 @@
     ],
     "OR-J57-S08": [
       "TestReportedAttempts/OR-J57-S08/a-renewal-legacy-reported-declined-is-at-risk-until-an-approval-or-a-provider-read-settles-it"
+    ],
+    "OR-J60-S09": [
+      "TestPSPImportReads/OR-J60-S09/a-create-subscription-takes-stripes-start-not-its-current-periods"
+    ],
+    "OR-J60-S10": [
+      "TestProviderReads/OR-J60-S10/a-resume-leaves-a-period-start-no-source-recorded-unknown"
+    ],
+    "OR-J60-S11": [
+      "TestProviderReads/OR-J60-S11/a-ccbill-decline-states-no-amount-and-its-attempt-records-none"
+    ],
+    "OR-J60-S12": [
+      "TestPSPImportReads/OR-J60-S12/a-paused-stripe-subscription-lands-live-until-stripe-says-otherwise"
     ]
   }
 }
