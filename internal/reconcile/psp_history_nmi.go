@@ -9,13 +9,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/attempts"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 const (
@@ -239,6 +243,29 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 			}
 		}
 	}
+	// A schedule NMI charged on a known customer's vault that OpenRails
+	// holds no subscription of lands from NMI's own record, its charges
+	// with it; one NMI's record cannot land is a finding naming them.
+	for schedule, ids := range unknown {
+		var charges []RemoteTransaction
+		for _, id := range ids {
+			charges = append(charges, byID[id].txns...)
+		}
+		sub, why, err := landNMISchedule(ctx, d, client, merchantID, psp, unknownCustomer[schedule], schedule, charges, now)
+		if err != nil {
+			return err
+		}
+		if sub != uuid.Nil {
+			bySub[sub] = append(bySub[sub], charges...)
+			continue
+		}
+		if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnknownSchedule, "nmi_schedule:"+schedule,
+			map[string]any{"rail_subscription_id": schedule, "customer_id": billing.CustomerID(unknownCustomer[schedule]).String(), "transaction_ids": ids, "provider": why},
+			"NMI charged schedule "+schedule+" on this customer's vault, and OpenRails holds no subscription of it ("+why+"): its charges are not recorded."); err != nil {
+			return err
+		}
+	}
+	var settled []uuid.UUID
 	for sub, txns := range bySub {
 		current, err := repo.GetByID(ctx, sub)
 		if err != nil {
@@ -254,15 +281,91 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 		if err := recordScheduleAttempts(attempts.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 			return err
 		}
+		settled = append(settled, sub)
 	}
-	for schedule, ids := range unknown {
-		if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnknownSchedule, "nmi_schedule:"+schedule,
-			map[string]any{"rail_subscription_id": schedule, "customer_id": billing.CustomerID(unknownCustomer[schedule]).String(), "transaction_ids": ids},
-			"NMI charged schedule "+schedule+" on this customer's vault, and OpenRails holds no subscription of it: its charges are not recorded yet."); err != nil {
-			return err
+	if len(settled) == 0 {
+		return nil
+	}
+	// The charges it recorded are paid periods: their MRR history is written.
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return mrrhistory.Settle(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
+	})
+}
+
+// landNMISchedule lands a schedule NMI charged on a known customer's vault
+// from NMI's own record (read by id: NMI lists no deleted schedule): its
+// start, the PSP's price mapping its plan, its terms and state. A live one
+// is materialized with its access; a deleted one lands ended, its end
+// unknown, live until at least its last approved charge. Without a mapped
+// price it lands nowhere: the reason is answered.
+func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
+	rec, live, err := client.GetSubscription(nmi.Bulk(ctx), schedule)
+	if err != nil {
+		return uuid.Nil, "", fmt.Errorf("nmi schedule %s: %w", schedule, err)
+	}
+	if strings.TrimSpace(rec.ID) == "" {
+		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", nil
+	}
+	terms := nmiTerms(rec, live, now)
+	price, why, err := providerPrice(ctx, d.Gen(ctx), &models.Subscription{MerchantID: merchantID, PspID: psp, Rail: models.RailNMI}, terms)
+	if err != nil || price == nil {
+		return uuid.Nil, why, err
+	}
+	var first, last *time.Time
+	for _, t := range charges {
+		if t.Success && t.Type == TransactionTypeSale {
+			at := t.OccurredAt.UTC()
+			if first == nil || at.Before(*first) {
+				first = &at
+			}
+			if last == nil || at.After(*last) {
+				last = &at
+			}
 		}
 	}
-	return nil
+	start := terms.StartedAt
+	seen := first
+	if start != nil {
+		seen = nil
+	} else if seen == nil {
+		return uuid.Nil, "NMI's record states no start and no approved charge bounds it", nil
+	}
+	var id uuid.UUID
+	if live {
+		status := models.StatusActive
+		if terms.Status == SubscriptionStatusPastDue {
+			status = models.StatusPastDue
+		}
+		res, err := (&PGLocalWriter{DB: d, Now: func() time.Time { return now }}).MaterializeSubscription(ctx, MaterializeSubscriptionAction{Provider: ProviderNMI, PspID: psp,
+			Rail: string(models.RailNMI), RailSubscriptionID: schedule, CustomerID: customer, PriceID: price.ID, ProductID: price.ProductID, Status: status,
+			PeriodEndsAt: terms.NextBillingAt, StartedAt: start, FirstSeenAt: seen})
+		if err != nil {
+			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+		}
+		id = res.SubscriptionID
+	} else {
+		liveUntil := last
+		if liveUntil == nil {
+			liveUntil = start
+		}
+		unknownEnd, one := models.CancelTypeUnknown, 1
+		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
+			RailSubscriptionID: schedule, Status: models.StatusCanceled, CollectionPolicy: models.CollectionPolicyNMISchedule, Quantity: &one,
+			StartedAt: start, FirstSeenAt: seen, LastSeenAt: liveUntil, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
+		}); err != nil {
+			return uuid.Nil, "", fmt.Errorf("land NMI schedule %s: %w", schedule, err)
+		}
+		id = sub.ID
+	}
+	if id == uuid.Nil {
+		return uuid.Nil, "it is already landed", nil
+	}
+	if _, err := WriteProviderTerms(ctx, d.Gen(ctx), merchantID, id, *terms, price.Currency, now); err != nil {
+		return uuid.Nil, "", fmt.Errorf("provider terms: %w", err)
+	}
+	return id, "", nil
 }
 
 // spans reports whether the subscription's life spans at: from its start, or

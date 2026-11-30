@@ -197,3 +197,51 @@ func TestPSPHistoryRead(t *testing.T) {
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
 }
+
+// A schedule NMI's history names on a known customer's vault that the import
+// did not declare lands from NMI's own record, with its charges.
+func TestUndeclaredScheduleLands(t *testing.T) {
+	t.Run("OR-J60-S15/a-schedule-the-history-names-on-a-members-vault-lands-from-nmis-record-with-its-charges", func(t *testing.T) {
+		c := newClaimWorld(t)
+		c.p.core.NameSchedules()
+		start := c.now.Add(-120 * claimDay)
+		m := c.schedule(t, start, c.now.Add(claimDay))
+		vault := c.p.core.Vault(m.vault)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		c.p.core.DeleteSchedule(m.schedule)
+		// The member came back on the same card; legacy recorded only that
+		// renewal's approvals, so the import does not declare it.
+		again := start.Add(60 * claimDay).Truncate(time.Second)
+		later := c.p.core.AddSchedule(nmimock.Schedule{Vault: m.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: again, NextBilling: again.Add(14 * claimDay)})
+		c.p.core.AddScheduleSale(later, again)
+		last := c.p.core.AddScheduleSale(later, again.Add(7*claimDay).Truncate(time.Second))
+		c.p.core.DeleteSchedule(later)
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
+				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
+				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
+				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		quietFleet(t, c.a.world)
+		require.Eventually(t, func() bool {
+			return c.count(t, "subscriptions", "rail_subscription_id = $2", later) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "the undeclared schedule lands")
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'canceled' AND price_id IS NOT NULL AND ended_at IS NULL AND started_at = $4",
+			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, its end unknown")
+		require.Eventually(t, func() bool {
+			return c.count(t, "payments", "subscription_id = (SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2) AND amount = 10000000", later) == 2
+		}, time.Minute, 100*time.Millisecond, "both its charges are its payments, $10.00 each")
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND last_seen_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
+			"it was live until at least its last charge")
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
+		require.Zero(t, c.count(t, "payments", "subscription_id IS NULL"), "no charge of it is a customer payment")
+		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+}
