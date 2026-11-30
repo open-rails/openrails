@@ -253,7 +253,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 // A live imported subscription that names no card and no schedule terms
 // takes both from its NMI read: the vault's card, and NMI's recurring terms.
 func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
-	t.Run("OR-J60-S17/a-live-imported-subscription-takes-its-vaults-card-and-nmis-terms-from-its-read", func(t *testing.T) {
+	t.Run("OR-J60-S19/a-live-imported-subscription-takes-its-vaults-card-and-nmis-terms-from-its-read", func(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))

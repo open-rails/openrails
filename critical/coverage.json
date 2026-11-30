@@ -5543,7 +5543,7 @@
       "name": "A schedule the history names on a member's vault that the import did not declare lands from NMI's record (start, price, ended with its end unknown) with its charges as its payments"
     },
     {
-      "id": "OR-J60-S17",
+      "id": "OR-J60-S19",
       "journey": "J60",
       "name": "A live imported subscription that names no card or schedule terms takes from its NMI read the card its vault bills (created from the vault read) and NMI's recurring terms as an accepted schedule"
     },
