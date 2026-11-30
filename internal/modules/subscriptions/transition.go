@@ -82,8 +82,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		sub.CurrentPeriodEndsAt = &end
 		for _, e := range effects {
 			if g, ok := e.(lifecycle.GrantPeriod); ok {
-				start := g.Start
-				sub.CurrentPeriodStartsAt = &start
+				sub.CurrentPeriodStartsAt = periodStart(g)
 			}
 		}
 	}

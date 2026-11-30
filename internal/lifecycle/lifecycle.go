@@ -201,7 +201,8 @@ func Name(e Event) string { return e.event() }
 // Effect is work the caller performs in the transition's transaction.
 type Effect interface{ effect() string }
 
-// GrantPeriod records paid access for the period.
+// GrantPeriod records paid access for the period; a zero Start is one no
+// evidence dates.
 type GrantPeriod struct{ Start, End time.Time }
 
 // EndAccess ends renewal grace. Revoke also ends paid access, only for an

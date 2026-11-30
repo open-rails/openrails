@@ -78,7 +78,7 @@ type subscriptionData struct {
 	// which price a subscription that never rebilled.
 	Stated *statedTerms `json:"stated,omitempty"`
 	// Inferred is a deleted NMI schedule read from its recurring sales: its
-	// last paid one at LastPaidAt.
+	// start and end unknown, its last paid one at LastPaidAt.
 	Inferred   bool       `json:"inferred,omitempty"`
 	LastPaidAt *time.Time `json:"last_paid_at,omitempty"`
 	// MethodRef is the saved card the provider bills, when it names one.
