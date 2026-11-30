@@ -820,6 +820,119 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Len(t, effects, 1, "the card is never refunded for CCBill's charge")
 		require.Equal(t, "charge", effects[0].Kind)
 	})
+
+	t.Run("OR-J38-S51/a-second-late-sale-on-a-closed-invoice-is-kept-for-refund-beside-the-first", func(t *testing.T) {
+		a, provider := newPaymentWorld(t, func(w *world) {
+			w.clock.Advance(-30 * 24 * time.Hour)
+			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", UnitAmount: 10_000_000, Currency: "USD",
+			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+		require.NoError(t, err)
+		_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
+			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
+		require.NoError(t, err)
+		lines := []billing.InvoiceLineParams{{PriceID: price.ID}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/preview", a.aliceToken, billing.PreviewMyInvoiceParams{Lines: lines})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.InvoicePreview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		var page billing.PSPID
+		for _, option := range preview.PaymentOptions {
+			if option.Rail == "ccbill" {
+				page = option.PSPID
+			}
+		}
+		require.False(t, page.IsZero(), string(raw))
+		reservation := func(raw []byte) string {
+			var invoice billing.Invoice
+			require.NoError(t, json.Unmarshal(raw, &invoice))
+			require.NotNil(t, invoice.Payment.NextAction, string(raw))
+			link, err := url.Parse(*invoice.Payment.NextAction.URL)
+			require.NoError(t, err)
+			return link.Query().Get("reservationId")
+		}
+
+		// Alice opens a CCBill page, lets it lapse, opens another, then
+		// cancels the invoice and buys the membership by card instead.
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)),
+			Payment: &billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-1"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		first := reservation(raw)
+		a.clock.Advance(61 * time.Minute)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayInvoiceParams{ExpectedTotal: 10_000_000,
+			Payment: billing.InvoicePaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page-2"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		second := reservation(raw)
+		require.NotEqual(t, first, second)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices/"+invoice.ID.String()+"/cancel", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, billing.CreateMyInvoiceParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+			Payment: &billing.InvoicePaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var bought billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &bought))
+		require.Equal(t, billing.InvoiceComplete, bought.Status, string(raw))
+
+		// Both pages are completed after all. Each sale is held for refund
+		// with its repair; the second is not refused as a duplicate.
+		alice := customerOf(a.alice)
+		sale := func(reservation, subscription, transaction string) map[string]any {
+			return map[string]any{"subscriptionId": subscription, "transactionId": transaction, "reservationId": reservation,
+				"flexId": "critical-flex", "username": a.alice.Username, "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00", "billedCurrencyCode": "840",
+				"nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"}
+		}
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale(first, "0778899001122334461", "0812233445566778831"))
+		require.Equal(t, http.StatusOK, status, body)
+		a.clock.Advance(time.Second)
+		for range 2 {
+			status, body = ccbillNotice(t, a, "NewSaleSuccess", sale(second, "0778899001122334462", "0812233445566778832"))
+			require.Equal(t, http.StatusOK, status, body)
+			a.clock.Advance(time.Second)
+		}
+		// The first sale replayed changes nothing either.
+		status, body = ccbillNotice(t, a, "NewSaleSuccess", sale(first, "0778899001122334461", "0812233445566778831"))
+		require.Equal(t, http.StatusOK, status, body)
+
+		closed, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceCanceled, closed.Status)
+		listed, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: alice})
+		require.NoError(t, err)
+		held := map[string]billing.Payment{}
+		for _, p := range listed.Items {
+			if p.TransactionID == "0812233445566778831" || p.TransactionID == "0812233445566778832" {
+				_, twice := held[p.TransactionID]
+				require.False(t, twice, "each sale is recorded once: %+v", listed.Items)
+				held[p.TransactionID] = p
+			}
+		}
+		require.Len(t, held, 2, "both sales are recorded: %+v", listed.Items)
+		for _, p := range held {
+			require.Equal(t, invoice.ID, *p.InvoiceID)
+			require.Nil(t, p.SubscriptionID, "a held sale grants nothing")
+		}
+		require.Equal(t, billing.RailStripe, onlySubscription(t, a.alpha, alice).Rail, "the card's membership is the only one")
+		late, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.invoice.late_payment"})
+		require.NoError(t, err)
+		require.Len(t, late.Items, 2, "each sale is to be refunded")
+		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		require.NoError(t, err)
+		require.Len(t, unbooked.Items, 2, "each CCBill subscription is to be canceled")
+		subscriptions := map[any]bool{}
+		for _, repair := range unbooked.Items {
+			require.Equal(t, "ccbill_sale_after_close", repair.Evidence["operation"])
+			subscriptions[repair.Evidence["metadata"].(map[string]any)["rail_subscription_id"]] = true
+		}
+		require.True(t, subscriptions["0778899001122334462"], "the second sale's subscription is named")
+	})
 }
 
 // completeRoster claims the roster it reads is complete. CCBill's never does:

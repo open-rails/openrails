@@ -1429,6 +1429,9 @@
     "OR-J38-S43": [
       "TestCCBillIdentity/OR-J38-S43/a-late-sale-on-an-invoice-paid-by-card-is-kept-for-refund"
     ],
+    "OR-J38-S51": [
+      "TestCCBillIdentity/OR-J38-S51/a-second-late-sale-on-a-closed-invoice-is-kept-for-refund-beside-the-first"
+    ],
     "OR-J38-S41": [
       "TestMerchantConsole/OR-J38-S41/console-cancel-says-what-ends-and-a-cleared-hold-confirms"
     ],

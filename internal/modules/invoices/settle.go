@@ -112,9 +112,9 @@ func (s *Service) Paid(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charg
 }
 
 // PaidAgain records, in d's transaction, a charge on an invoice another payment
-// completed: the payment is recorded against the invoice, grants nothing, and
-// its refund is queued with a finding. It reports whether it recorded the
-// charge; a replay records nothing.
+// completed, or closed holding an earlier late payment: the payment is recorded
+// against the invoice, grants nothing, and its refund is queued with a finding.
+// It reports whether it recorded the charge; a replay records nothing.
 func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, charge Charge) (bool, error) {
 	if d == nil || d.Pool() != nil {
 		return false, errors.New("an invoice is settled in its charge's transaction")
@@ -128,7 +128,8 @@ func (s *Service) PaidAgain(ctx context.Context, d *db.DB, invoiceID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	if invoice.Status != string(billing.InvoiceComplete) || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
+	held := invoice.Status == string(billing.InvoiceComplete) || invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)
+	if !held || invoice.PaymentID == nil || *invoice.PaymentID == charge.PaymentID {
 		return false, fmt.Errorf("invoice %s is not paid by another payment", invoiceID)
 	}
 	if charge.Amount != invoice.Total || !strings.EqualFold(charge.Currency, invoice.Currency) || charge.PaymentID == uuid.Nil {
