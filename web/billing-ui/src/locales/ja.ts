@@ -222,6 +222,12 @@ export const ja: BillingUiMessageBundle = {
       "カードの削除を確認できませんでした。もう一度お試しください。",
     inUse:
       "このカードは有効なサブスクリプションの支払いに使われています。先に別のカードへ切り替えてください。",
+    removePending:
+      "カードの削除は保留中です。このカードは支払いに使用できません。",
+    removeNeedsSupport:
+      "カードの削除を完了するにはサポートの対応が必要です。参照番号 {reference} を添えてサポートにお問い合わせください。",
+    retryRemoval: "削除を再試行",
+    contactSupport: "サポートに問い合わせる",
   },
   purchase: {
     renews: "更新：{period}",

@@ -47,7 +47,12 @@ import (
 // The value is persisted in provider_intents.intent_type, so it never changes.
 const TypeNMIPaymentMethodDelete = "nmi_vault_delete"
 
-const nmiCardDeleteCredentialProof = "nmi_card_delete_credential_proof"
+const (
+	nmiCardDeleteCredentialProof  = "nmi_card_delete_credential_proof"
+	nmiDeleteOriginalVaultMissing = "NMI did not find the card before removal; the original vault could not be confirmed"
+	nmiDeleteCredentialUnproven   = "NMI did not find the card, but the removal credential could not be confirmed"
+	nmiDeleteCredentialRejected   = "NMI rejected the credential for the accepted card removal"
+)
 
 // NMIPaymentMethodDeletePayload freezes the owned target and deletion scope.
 // Recovery re-reads the accepted local fence before verifying this exact target.
@@ -142,11 +147,14 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 
 	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
 	if err != nil {
+		if errors.Is(err, nmi.ErrCredentialsRejected) {
+			return Retryable(nmiDeleteCredentialRejected)
+		}
 		return Retryable("provider read before delete failed: " + err.Error())
 	}
 	if !present || shared && !billingEntryPresent(customer, pm.RailMethodRef) {
 		// An NMI key for another account may also see no such target.
-		return Retryable("NMI did not find the card before removal; the original vault could not be confirmed")
+		return Retryable(nmiDeleteOriginalVaultMissing)
 	}
 
 	// Local aliases alone cannot authorize erasing provider-only addresses.
@@ -174,6 +182,8 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 		switch {
 		case errors.Is(err, nmi.ErrProviderReadOnly):
 			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, nmi.ErrCredentialsRejected):
+			return Retryable(nmiDeleteCredentialRejected)
 		case errors.Is(err, nmi.ErrV5NotFound), nmi.IsTransportAmbiguous(err):
 			// A 404 on the write still needs a read of the exact target.
 			return Ambiguous("vault delete outcome unknown: " + err.Error())
@@ -215,13 +225,16 @@ func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.B
 	shared := p.BillingEntryOnly
 	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
 	if err != nil {
+		if errors.Is(err, nmi.ErrCredentialsRejected) {
+			return Ambiguous(nmiDeleteCredentialRejected)
+		}
 		return Ambiguous("provider read failed: " + err.Error())
 	}
 	if present && (!shared || billingEntryPresent(customer, pm.RailMethodRef)) {
 		return Retryable("vault still present at provider; delete verified not executed")
 	}
 	if !hmac.Equal([]byte(EvidenceString(intent, nmiCardDeleteCredentialProof)), []byte(nmiDeleteCredentialProof(intent, client))) {
-		return Ambiguous("NMI did not find the card, but the removal credential could not be confirmed")
+		return Ambiguous(nmiDeleteCredentialUnproven)
 	}
 	if present {
 		return h.complete(ctx, intent, p, map[string]any{"verified_entry_absent": true, "vault_id": vaultID, "billing_id": pm.RailMethodRef})
@@ -489,6 +502,16 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMe
 		out.InUse = true
 	case StatusFailedTerminal, StatusExpired:
 		out.Terminal = true
+	default:
+		if row.IntentType == TypeNMIPaymentMethodDelete {
+			out.Processing = &paymentmethods.PaymentMethodDeleteProcessingError{Reference: row.ID}
+			if row.Status != StatusInFlight {
+				switch out.Reason {
+				case nmiDeleteOriginalVaultMissing, nmiDeleteCredentialUnproven, nmiDeleteCredentialRejected:
+					out.Processing.NeedsSupport = true
+				}
+			}
+		}
 	}
 	return out
 }

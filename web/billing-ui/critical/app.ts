@@ -1,4 +1,7 @@
 import { createBillingClient, tokenSource } from "@openrails/billing-ui/client"
+import { BillingProvider, PaymentMethodsPanel } from "@openrails/billing-ui"
+import { createElement } from "react"
+import { createRoot } from "react-dom/client"
 
 type Client = ReturnType<typeof createBillingClient>
 export interface Fixture {
@@ -22,6 +25,7 @@ declare global {
     calls: string[]
     makeBilling: (token?: string, fault?: string, baseUrl?: string) => Client
     makeRefreshingBilling: () => Client
+    showPaymentMethods: (client: Client) => void
     refreshes: number
     fault: string
   }
@@ -70,4 +74,14 @@ window.makeRefreshingBilling = () =>
     })
   )
 window.billing = window.makeBilling()
+window.showPaymentMethods = (client) => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  createRoot(container).render(
+    createElement(BillingProvider, {
+      client,
+      children: createElement(PaymentMethodsPanel),
+    })
+  )
+}
 document.body.dataset.ready = "true"

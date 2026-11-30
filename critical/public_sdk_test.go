@@ -144,7 +144,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 		}
 		w.WriteHeader(204)
 	})
-	mux.HandleFunc("GET /__critical/app.js", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, app) })
+	mux.Handle("GET /__critical/", http.StripPrefix("/__critical/", http.FileServer(http.Dir(filepath.Dir(app)))))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html")

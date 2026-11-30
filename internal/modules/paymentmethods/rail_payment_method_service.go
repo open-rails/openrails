@@ -619,6 +619,18 @@ var (
 	ErrPaymentMethodCustodianUnsupported = errors.New("this custodian-held payment method operation is not supported")
 )
 
+// PaymentMethodDeleteProcessingError gives callers the accepted removal status.
+type PaymentMethodDeleteProcessingError struct {
+	Reference    uuid.UUID
+	NeedsSupport bool
+}
+
+func (*PaymentMethodDeleteProcessingError) Error() string {
+	return ErrPaymentMethodDeleteProcessing.Error()
+}
+
+func (*PaymentMethodDeleteProcessingError) Unwrap() error { return ErrPaymentMethodDeleteProcessing }
+
 // PaymentMethodDeleteFailedError means the durable delete reached a terminal
 // provider outcome. Reason is for operator logs; HTTP callers must return a
 // stable, non-leaky message instead of exposing it to the customer.
@@ -642,8 +654,9 @@ type PaymentMethodDeleteOutcome struct {
 	// InUse: the delete was superseded because a live subscription uses it.
 	InUse bool
 	// Terminal: the delete failed permanently; Reason says why.
-	Terminal bool
-	Reason   string
+	Terminal   bool
+	Reason     string
+	Processing *PaymentMethodDeleteProcessingError
 }
 
 // PaymentMethodDeleteExecutor records and executes a manual removal for the
@@ -691,6 +704,8 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 		return ErrPaymentMethodInUse
 	case out.Terminal:
 		return &PaymentMethodDeleteFailedError{Reason: out.Reason}
+	case out.Processing != nil:
+		return out.Processing
 	default:
 		return ErrPaymentMethodDeleteProcessing
 	}

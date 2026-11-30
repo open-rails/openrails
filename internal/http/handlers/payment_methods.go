@@ -534,8 +534,21 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 	fields := []any{"payment_method_id", pm.ID, "user_id", userID, "rail", pm.Rail}
 	switch {
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
-		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed; explicit retry required", logx.Err(err))
-		r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed", logx.Err(err))
+		var processing *paymentmethods.PaymentMethodDeleteProcessingError
+		if !errors.As(err, &processing) {
+			r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+			return
+		}
+		status := "pending"
+		message := "Card removal is pending. You can retry this removal."
+		if processing.NeedsSupport {
+			status = "needs_support"
+			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
+		}
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{
+			"removal": map[string]string{"status": status, "reference": processing.Reference.String()},
+		}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):

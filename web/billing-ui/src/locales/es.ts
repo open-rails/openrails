@@ -225,6 +225,12 @@ export const es: BillingUiMessageBundle = {
       "No se pudo confirmar la eliminación de la tarjeta. Inténtalo de nuevo.",
     inUse:
       "Esta tarjeta paga una suscripción activa. Cambia primero esa suscripción a otra tarjeta.",
+    removePending:
+      "La eliminación está pendiente. La tarjeta no se puede usar para hacer pagos.",
+    removeNeedsSupport:
+      "El equipo de soporte debe completar la eliminación. Ponte en contacto con soporte e indica la referencia {reference}.",
+    retryRemoval: "Reintentar la eliminación",
+    contactSupport: "Contactar con soporte",
   },
   purchase: {
     renews: "Se renueva {period}",

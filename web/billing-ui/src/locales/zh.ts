@@ -204,6 +204,11 @@ export const zh: BillingUiMessageBundle = {
     removed: "银行卡已移除。",
     removeFailed: "无法确认银行卡已移除，请重试。",
     inUse: "这张卡正在为有效订阅付款。请先将该订阅切换到其他银行卡。",
+    removePending: "银行卡正在等待移除，暂时无法用于付款。",
+    removeNeedsSupport:
+      "请联系支持团队完成银行卡移除，并提供参考编号 {reference}。",
+    retryRemoval: "重试移除",
+    contactSupport: "联系支持团队",
   },
   purchase: {
     renews: "{period}续订",
