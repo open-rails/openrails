@@ -2025,17 +2025,17 @@
     {
       "id": "OR-J38-S79",
       "journey": "J38",
-      "name": "A CCBill cancel the pull lands is a lapse, and the member's reactivation and rebill restore access"
+      "name": "A CCBill cancel the pull lands is its member's, and the member's own reactivation lets the next rebill restore access"
     },
     {
       "id": "OR-J38-S80",
       "journey": "J38",
-      "name": "A CCBill Cancellation is a lapse: a reactivation inside the paid period resumes it, and a late rebill past it restores it"
+      "name": "A CCBill Cancellation is its member's: a reactivation inside the paid period resumes it, and a late rebill past it is recorded without restoring it"
     },
     {
       "id": "OR-J38-S81",
       "journey": "J38",
-      "name": "A failed-rebill cancel on a customer's or a chargeback's end tightens it and keeps its kind: a later rebill does not reopen it"
+      "name": "A failed-rebill cancel on a member's or a chargeback's end keeps its kind, and a later rebill restores neither"
     },
     {
       "id": "OR-J22-S06",
@@ -4810,12 +4810,12 @@
     {
       "id": "OR-J15-S89",
       "journey": "J15",
-      "name": "An imported live NMI subscription whose paid-through no declared payment covers lands unverified with its access kept; the verifier's read of NMI corrects its period to what NMI's payments cover, confirms it from that payment and tells the merchant with a finding"
+      "name": "An imported live NMI subscription whose paid-through no declared payment covers lands unverified with its access kept; on an armed merchant the verifier's read of NMI corrects its period to what NMI's payments cover, confirms it from that payment and tells the merchant with a finding"
     },
     {
       "id": "OR-J15-S90",
       "journey": "J15",
-      "name": "A charge an import knows only by id and customer is read from NMI: its amount is NMI's, it lands on the customer's schedule whose order id it carries, and an approved charge no subscription holds is the customer's payment"
+      "name": "A charge an import knows only by id and customer is read from NMI: its amount is NMI's, it lands on the schedule NMI's record ties it to, and an approved charge on the customer's card that NMI ties to no schedule is the customer's payment"
     },
     {
       "id": "OR-J15-S91",
@@ -4976,6 +4976,96 @@
       "id": "OR-J54-S03",
       "journey": "J54",
       "name": "An access report reads each CCBill member by its status: rebilling (2) and not rebilling with time left (1) are current, a member whose time lapsed though the book says paid on is ended with a proposal ending its access, and a member CCBill holds no record of is unread; nothing is canceled at CCBill"
+    },
+    {
+      "id": "OR-J55-S01",
+      "journey": "J55",
+      "name": "An imported sale whose source recorded no price names the product it sold: only the window its source recorded grants access, a USDC sale takes its amount from the chain and its sender is the wallet the token left, not the fee payer, and a transaction the chain dates days from the sale is not taken as its payment"
+    },
+    {
+      "id": "OR-J55-S02",
+      "journey": "J55",
+      "name": "An imported NMI subscription whose schedule NMI answers it never held under the PSP's key is no ended schedule and no refuted claim: the verifier decides nothing, its paid-through claim and access stand, and a finding tells the merchant"
+    },
+    {
+      "id": "OR-J55-S03",
+      "journey": "J55",
+      "name": "A paid-through claim NMI's payments refute is corrected only through the pass's cancel gate: on a merchant whose destructive actions are not armed the claim and its access stand, and the finding says the correction is held"
+    },
+    {
+      "id": "OR-J55-S04",
+      "journey": "J55",
+      "name": "A canceled member's runway past the book's horizon is a claim, its access kept and its derived period start recorded as derived, until NMI's read settles it: a runway NMI's payments do not cover ends where they do (never before now), and one they cover stands"
+    },
+    {
+      "id": "OR-J55-S05",
+      "journey": "J55",
+      "name": "CCBill's renewal of an imported subscription whose price is unknown is the customer's payment at CCBill's amount on a bill naming the product at no price, extends access to CCBill's next renewal date and adds no MRR"
+    },
+    {
+      "id": "OR-J55-S06",
+      "journey": "J55",
+      "name": "NMI's renewal of an imported schedule whose plan maps to no price is read by the verifier, recorded at NMI's amount and extends access, the price staying unknown"
+    },
+    {
+      "id": "OR-J55-S07",
+      "journey": "J55",
+      "name": "On NMI a member's own cancel stands against the provider's later charges: each is recorded, grants nothing, its refund is a proposal and the schedule is stopped; an end for a failed payment is refuted by a later approved charge on that schedule and restored"
+    },
+    {
+      "id": "OR-J55-S08",
+      "journey": "J55",
+      "name": "On CCBill a member's own cancel stands against CCBill's rebill: it is recorded, its refund is a proposal and the schedule is stopped at CCBill; a failed-rebill lapse is restored by the rebill"
+    },
+    {
+      "id": "OR-J55-S09",
+      "journey": "J55",
+      "name": "An ended subscription its source names without a start or an end lands canceled with both unknown, adds no MRR or churn and grants nothing; NMI's record dates its start and its end (its last approved charge's cycle), and its MRR history is written then"
+    },
+    {
+      "id": "OR-J55-S10",
+      "journey": "J55",
+      "name": "A later book that ends a subscription an earlier one held live lands the end at the book's date, decision and reason, not at its horizon, and ends the access the earlier claim gave"
+    },
+    {
+      "id": "OR-J55-S11",
+      "journey": "J55",
+      "name": "One NMI decline before an end of unknown reason is no failed payment: the end stays unknown and no cancel decision is dated from its end"
+    },
+    {
+      "id": "OR-J55-S12",
+      "journey": "J55",
+      "name": "A book's transaction naming a subscription the book does not declare is refused with the book, never dropped"
+    },
+    {
+      "id": "OR-J55-S20",
+      "journey": "J55",
+      "name": "A charge an import knows only by id lands on the schedule NMI's record ties it to, not on the member's newest schedule sharing its legacy order id, and a sale NMI ties to no schedule is the customer's payment at NMI's amount"
+    },
+    {
+      "id": "OR-J55-S21",
+      "journey": "J55",
+      "name": "A transaction ref lands on the schedule its book names where NMI ties it to none; where NMI ties it to another of the customer's schedules NMI's wins and a finding says so; a ref naming another customer's schedule is refused alone"
+    },
+    {
+      "id": "OR-J55-S22",
+      "journey": "J55",
+      "name": "A charge known by id that NMI's record shows on a card the customer does not hold records no payment and stays a finding"
+    },
+    {
+      "id": "OR-J55-S23",
+      "journey": "J55",
+      "name": "A transaction ref NMI did not answer for within its index lag is given up, and a later book declaring it again reopens it and records it once NMI holds it"
+    },
+    {
+      "id": "OR-J55-S24",
+      "journey": "J55",
+      "name": "A charge of a live NMI schedule with no accepted terms is recorded as the customer's payment of no period at NMI's amount, not dropped for want of a schedule"
+    },
+    {
+      "id": "OR-J55-S13",
+      "journey": "J55",
+      "name": "On Stripe a member's own cancel stands against a later paid invoice: the charge is recorded, revives nothing, and its refund is a proposal, never an automatic refund"
     }
   ]
 }

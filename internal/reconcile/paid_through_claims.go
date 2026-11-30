@@ -227,14 +227,16 @@ func correctRefutedClaims(ctx context.Context, database *db.DB, lc *subscription
 		}
 		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := database.NewWithPgxTx(tx)
-			corrected, err := lc.CorrectClaimedPeriod(ctx, txdb, sub.ID, &start, &end, now)
+			// Only a row still unverified on its claim is corrected.
+			cur, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+			if err != nil || cur.Status != models.StatusUnverified {
+				return err
+			}
+			corrected, err := lc.CorrectPaidThrough(ctx, txdb, sub.ID, start, end, now)
 			if err != nil || corrected == nil {
 				return err
 			}
 			if err := recordPaidThroughRefuted(ctx, txdb.Gen(ctx), corrected, claim, &end, false); err != nil {
-				return err
-			}
-			if _, err := txdb.Gen(ctx).SettlePaidThroughClaim(ctx, gen.SettlePaidThroughClaimParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err != nil {
 				return err
 			}
 			*sub = *corrected

@@ -292,7 +292,11 @@ func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.Subscr
 	}
 	q := database.Gen(ctx)
 	if !held {
-		corrected, err := lc.CorrectClaimedEnd(ctx, database, sub.ID, paid, now)
+		corrected, err := CorrectPaidThrough(ctx, database, lc, sub, paid, now)
+		if errors.Is(err, ErrNothingPaid) {
+			// Nothing paid since its start: it ends now.
+			corrected, err = lc.CorrectPaidThrough(ctx, database, sub.ID, sub.StartedAt, now, now)
+		}
 		if err != nil {
 			return err
 		}

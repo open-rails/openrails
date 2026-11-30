@@ -12,35 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const correctClaimedPeriod = `-- name: CorrectClaimedPeriod :execrows
-UPDATE billing.subscriptions
-SET current_period_starts_at = $1::timestamptz, current_period_ends_at = $2::timestamptz,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = now()
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'unverified' AND deleted_at IS NULL
-`
-
-type CorrectClaimedPeriodParams struct {
-	PeriodStartsAt *time.Time
-	PeriodEndsAt   *time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-}
-
-// A refuted claim: the unverified subscription is paid through what its
-// provider's payments cover, or has no paid period when none does.
-func (q *Queries) CorrectClaimedPeriod(ctx context.Context, arg CorrectClaimedPeriodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, correctClaimedPeriod,
-		arg.PeriodStartsAt,
-		arg.PeriodEndsAt,
-		arg.MerchantID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listCustomerNMISchedules = `-- name: ListCustomerNMISchedules :many
 SELECT s.id, s.rail_subscription_id
 FROM billing.subscriptions s
@@ -235,38 +206,6 @@ type SettlePaidThroughClaimParams struct {
 
 func (q *Queries) SettlePaidThroughClaim(ctx context.Context, arg SettlePaidThroughClaimParams) (int64, error) {
 	result, err := q.db.Exec(ctx, settlePaidThroughClaim, arg.MerchantID, arg.SubscriptionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const correctClaimedEnd = `-- name: CorrectClaimedEnd :execrows
-UPDATE billing.subscriptions
-SET ended_at = $1::timestamptz,
-    current_period_starts_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL ELSE current_period_starts_at END,
-    current_period_ends_at = CASE WHEN current_period_starts_at >= $1::timestamptz THEN NULL WHEN current_period_ends_at > $1::timestamptz THEN $1::timestamptz ELSE current_period_ends_at END,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND status = 'canceled' AND deleted_at IS NULL
-  AND ended_at > $1::timestamptz
-`
-
-type CorrectClaimedEndParams struct {
-	EndedAt    time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A refuted runway: the canceled subscription ends where its provider's
-// payments cover it, never before now; its period ends there too.
-func (q *Queries) CorrectClaimedEnd(ctx context.Context, arg CorrectClaimedEndParams) (int64, error) {
-	result, err := q.db.Exec(ctx, correctClaimedEnd,
-		arg.EndedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
 	if err != nil {
 		return 0, err
 	}

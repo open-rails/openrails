@@ -15,14 +15,6 @@ ORDER BY subscription_id;
 DELETE FROM billing.subscription_paid_through_claims
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid;
 
--- name: CorrectClaimedPeriod :execrows
--- A refuted claim: the unverified subscription is paid through what its
--- provider's payments cover, or has no paid period when none does.
-UPDATE billing.subscriptions
-SET current_period_starts_at = sqlc.narg(period_starts_at)::timestamptz, current_period_ends_at = sqlc.narg(period_ends_at)::timestamptz,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'unverified' AND deleted_at IS NULL;
-
 -- name: RecoverEndReason :execrows
 -- An end whose reason was unknown takes the one its provider's records show,
 -- and the cancel's decision when they date it.
@@ -63,17 +55,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
   AND s.rail = 'nmi' AND s.rail_subscription_id IS NOT NULL AND s.deleted_at IS NULL
 ORDER BY s.id
 LIMIT 1000;
-
--- name: CorrectClaimedEnd :execrows
--- A refuted runway: the canceled subscription ends where its provider's
--- payments cover it, never before now; its period ends there too.
-UPDATE billing.subscriptions
-SET ended_at = sqlc.arg(ended_at)::timestamptz,
-    current_period_starts_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL ELSE current_period_starts_at END,
-    current_period_ends_at = CASE WHEN current_period_starts_at >= sqlc.arg(ended_at)::timestamptz THEN NULL WHEN current_period_ends_at > sqlc.arg(ended_at)::timestamptz THEN sqlc.arg(ended_at)::timestamptz ELSE current_period_ends_at END,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND deleted_at IS NULL
-  AND ended_at > sqlc.arg(ended_at)::timestamptz;
 
 -- name: RedateDeclaredEnd :execrows
 -- A book's end of a row an earlier book held live, as the book records it:
