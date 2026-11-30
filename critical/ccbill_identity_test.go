@@ -439,7 +439,7 @@ func TestCCBillIdentity(t *testing.T) {
 		require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 	})
 
-	t.Run("OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-or-a-late-rebill", func(t *testing.T) {
+	t.Run("OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-not-by-a-late-rebill", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		price := ccbillMemberPrice(t, a.alpha)
 		bob, carol := customerOf(a.bob), customerOf(authtest.NewUser(t, a.auth))
@@ -462,7 +462,8 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "the reactivation resumes it")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
-		// Past it, CCBill's late rebill restores it.
+		// Past it, the member's cancel stands: CCBill's late rebill is
+		// recorded, its refund proposed, and nothing restored.
 		cancel("0334455667788990011")
 		lapsed := onlySubscription(t, a.alpha, carol)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), lapsed.Status)
@@ -472,8 +473,9 @@ func TestCCBillIdentity(t *testing.T) {
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": next.Format(time.DateOnly),
 			"cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
-		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, carol).Status, "the late rebill restores it")
-		require.True(t, entitledTo(t, a.alpha, carol, "ccbill:member"))
+		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, carol).Status, "a late rebill revives no member's cancel")
+		require.False(t, entitledTo(t, a.alpha, carol, "ccbill:member"))
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, carol)["0912233445566778803"])
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
@@ -566,14 +568,14 @@ func TestCCBillIdentity(t *testing.T) {
 		status, body := ccbillNotice(t, a, "Chargeback", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0812233445566778803",
 			"amount": "10.00", "currencyCode": "840", "reason": "fraud"})
 		require.Equal(t, http.StatusOK, status, body)
-		// CCBill owns the schedule: its rebill restores a member's cancel, as
-		// its record wins, but never a chargeback.
+		// A member's cancel and a chargeback are decided: CCBill's rebill
+		// restores neither.
 		for _, member := range []struct {
 			customer    billing.CustomerID
 			sub, rebill string
 			kind        string
 			restored    bool
-		}{{alice, ccbillProvider, "0912233445566778801", "user", true}, {carol, "0334455667788990011", "0912233445566778803", "chargeback", false}} {
+		}{{alice, ccbillProvider, "0912233445566778801", "user", false}, {carol, "0334455667788990011", "0912233445566778803", "chargeback", false}} {
 			require.Equal(t, member.kind, *onlySubscription(t, a.alpha, member.customer).CancelType)
 			// CCBill then reports a failed-rebill cancel, and bills again.
 			status, body := ccbillNotice(t, a, "Cancellation", map[string]any{"subscriptionId": member.sub, "reason": "failedRB", "source": "failedRB"})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,9 @@ const (
 	// FindingStartUnknown is an imported subscription whose start its source
 	// did not record: it counts from the earliest evidence the import held.
 	FindingStartUnknown = "life.import.start_unknown"
+	// FindingEndUnknown is an imported subscription its source recorded as
+	// ended without a date: it adds no MRR and no churn until it is dated.
+	FindingEndUnknown = "life.import.end_unknown"
 )
 
 // KindImportRecovery reads what an import's subscriptions did not know from
@@ -73,8 +77,14 @@ func recordImportUnknowns(ctx context.Context, q *gen.Queries, sub *models.Subsc
 		}
 	}
 	if f.StartUnknown {
-		return upsertUnknownFinding(ctx, q, sub, FindingStartUnknown, map[string]any{"counted_from": sub.StartedAt.UTC().Format(time.RFC3339)},
-			"Its source did not record when this subscription started: it counts from the earliest evidence the import held (counted_from) until its provider's record or a later import states the start.")
+		if err := upsertUnknownFinding(ctx, q, sub, FindingStartUnknown, map[string]any{"counted_from": sub.StartedAt.UTC().Format(time.RFC3339)},
+			"Its source did not record when this subscription started: it counts from the earliest evidence the import held (counted_from) until its provider's record or a later import states the start."); err != nil {
+			return err
+		}
+	}
+	if f.EndUnknown && sub.EndedAt != nil {
+		return upsertUnknownFinding(ctx, q, sub, FindingEndUnknown, map[string]any{"counted_to": sub.EndedAt.UTC().Format(time.RFC3339)},
+			"Its source recorded that this subscription ended, not when: it adds no MRR and no churn, and grants nothing after the latest evidence the import held (counted_to), until its provider's record or a later import dates the end.")
 	}
 	return nil
 }
@@ -106,21 +116,26 @@ func fillDeclaredUnknowns(ctx context.Context, database *db.DB, existing gen.Bil
 			return "", err
 		}
 	}
-	var start *time.Time
+	var start, end *time.Time
 	if !existing.StartKnown && !f.StartUnknown {
 		at := f.StartedAt.UTC()
 		start = &at
 	}
-	if price == nil && start == nil {
+	if !existing.EndKnown && f.End != nil && !f.End.At.IsZero() {
+		at := f.End.At.UTC()
+		end = &at
+	}
+	if price == nil && start == nil && end == nil {
 		return "", nil
 	}
-	return FillSubscriptionUnknowns(ctx, database, existing.ID, price, start, now, nil)
+	return FillSubscriptionUnknowns(ctx, database, existing.ID, price, start, end, now, nil)
 }
 
-// FillSubscriptionUnknowns sets a subscription's price or start where its
-// source left them unknown, in d's transaction, and restates its MRR history
-// from its start. A price of another product is refused with the reason.
-func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
+// FillSubscriptionUnknowns sets a subscription's price, start or end where
+// its source left them unknown, in d's transaction, and restates its MRR
+// history from its start. A price of another product is refused with the
+// reason, as is an end before its start or its cancel's decision.
+func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price *models.Price, start, end *time.Time, now time.Time, clock clockwork.Clock) (string, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {
 		return "", err
@@ -156,6 +171,19 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 			}
 			changed = true
 		}
+	}
+	if end != nil && sub.EndUnknown {
+		n, err := q.RecoverSubscriptionEnd(ctx, gen.RecoverSubscriptionEndParams{EndedAt: end.UTC(), Now: now, MerchantID: sub.MerchantID, ID: sub.ID})
+		if err != nil {
+			return "", err
+		}
+		if n == 0 {
+			return fmt.Sprintf("the end %s is before the subscription's start or its cancel's decision", end.UTC().Format(time.RFC3339)), nil
+		}
+		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingEndUnknown, SubjectKey: unknownSubject(sub.ID)}); err != nil {
+			return "", err
+		}
+		changed = true
 	}
 	if changed && sub.PriceID != uuid.Nil {
 		return "", q.RestateMRRHistory(ctx, gen.RestateMRRHistoryParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}, AsOf: now})
@@ -203,10 +231,17 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 			errs = errors.Join(errs, noteRecovery(ctx, q, merchantID, r, "NMI holds no schedule "+*r.RailSubscriptionID))
 			continue
 		}
-		var start *time.Time
+		var start, end *time.Time
 		if !r.StartKnown {
 			if at, err := schedule.Start(); err == nil {
 				start = &at
+			}
+		}
+		endReason := ""
+		if !r.EndKnown {
+			if end, endReason, err = nmiScheduleEnd(ctx, client, r, schedule); err != nil {
+				errs = errors.Join(errs, err)
+				continue
 			}
 		}
 		var price *models.Price
@@ -219,12 +254,17 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 			}
 		}
 		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			refused, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), r.ID, price, start, now, nil)
+			refused, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), r.ID, price, start, end, now, nil)
 			if err != nil {
 				return err
 			}
 			if refused != "" {
 				reason = refused
+			}
+			if endReason != "" {
+				if err := noteEndRecovery(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, r, endReason); err != nil {
+					return err
+				}
 			}
 			if reason != "" {
 				return noteRecovery(ctx, database.NewWithPgxTx(tx).Gen(ctx), merchantID, r, reason)
@@ -236,6 +276,55 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 		}
 	}
 	return errs
+}
+
+// nmiScheduleEnd is when an ended NMI schedule's paid service ended, as NMI
+// records it: its latest approved charge's cycle, by the schedule's own plan.
+// Without one, or without a plan cycle, the end stays unknown and reason says
+// why. A tombstone's next billing date is no proof of payment.
+func nmiScheduleEnd(ctx context.Context, client *nmi.NMIClient, r gen.ListSubscriptionUnknownsRow, schedule nmi.V5Subscription) (*time.Time, string, error) {
+	days, months := 0, 0
+	if p := schedule.Plan; p != nil {
+		days, _ = strconv.Atoi(strings.TrimSpace(p.DayFrequency))
+		months, _ = strconv.Atoi(strings.TrimSpace(p.MonthFrequency))
+	}
+	if days <= 0 && months <= 0 {
+		return nil, "NMI's schedule names no billing cycle", nil
+	}
+	since := r.StartedAt.Add(-claimSlack)
+	if at, err := schedule.Start(); err == nil && at.Before(since) {
+		since = at.Add(-claimSlack)
+	}
+	txns, err := client.ReadCycleTransactions(ctx, nmi.CycleScope{ScheduleID: *r.RailSubscriptionID}, since)
+	if err != nil {
+		return nil, "", fmt.Errorf("nmi charges of schedule %s: %w", *r.RailSubscriptionID, err)
+	}
+	var last time.Time
+	for _, t := range txns {
+		if t.Approved && !t.Reversed && t.Action == "sale" && t.At.After(last) {
+			last = t.At
+		}
+	}
+	if last.IsZero() {
+		return nil, "NMI records no approved charge of schedule " + *r.RailSubscriptionID, nil
+	}
+	end := addCycle(last.UTC(), days*24, months)
+	return &end, "", nil
+}
+
+// noteEndRecovery records on an undated end's finding why its provider's
+// record did not date it.
+func noteEndRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.ListSubscriptionUnknownsRow, reason string) error {
+	sub := &models.Subscription{ID: r.ID, MerchantID: merchantID, PspID: r.PspID, ProductID: r.ProductID, Rail: models.Rail(r.Rail), StartedAt: r.StartedAt}
+	if r.RailSubscriptionID != nil {
+		sub.RailSubscriptionID = *r.RailSubscriptionID
+	}
+	fields := map[string]any{"provider": reason}
+	if r.EndedAt != nil {
+		fields["counted_to"] = r.EndedAt.UTC().Format(time.RFC3339)
+	}
+	return upsertUnknownFinding(ctx, q, sub, FindingEndUnknown, fields,
+		"Its source recorded that this subscription ended, not when, and its provider's record did not date it ("+reason+"): it adds no MRR and no churn until a later import dates the end.")
 }
 
 // nmiSchedulePrice is the provider price an NMI schedule bills: the PSP's

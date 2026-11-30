@@ -78,14 +78,10 @@ func (c CancelType) Terminal() bool {
 	return false
 }
 
-// TerminalUnder is Terminal for a subscription collected under policy: a
-// member's cancel on a schedule the provider charges (Stripe, CCBill) is the
-// provider's to undo, and its later charge restores it, unless OpenRails
-// ended it there (ProviderEndedAt).
-func (c CancelType) TerminalUnder(policy CollectionPolicy) bool {
-	if c == CancelTypeUser && policy == CollectionPolicyProvider {
-		return false
-	}
+// TerminalUnder is Terminal under every collection policy: a member's own
+// cancel is final wherever the schedule is charged, so the provider's later
+// charge is refunded, never a restore.
+func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
@@ -117,10 +113,17 @@ type Subscription struct {
 	Status SubscriptionStatus `json:"status"`
 	// StartedAt is when it began; while StartUnknown, the earliest evidence
 	// that it had begun (its source recorded no start).
-	StartedAt             time.Time  `json:"started_at"`
-	StartUnknown          bool       `json:"start_unknown,omitempty"`
-	EndedAt               *time.Time `json:"ended_at"`
+	StartedAt    time.Time `json:"started_at"`
+	StartUnknown bool      `json:"start_unknown,omitempty"`
+	// EndedAt is when it ended; while EndUnknown, the latest evidence that
+	// it was live (its source recorded the end, not when).
+	EndedAt    *time.Time `json:"ended_at"`
+	EndUnknown bool       `json:"end_unknown,omitempty"`
+	// CurrentPeriodStartsAt is an import's derivation, not a receipt's, while
+	// PeriodStartUnknown: access runs from it, and no reader takes it for a
+	// paid cycle's start.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
+	PeriodStartUnknown    bool       `json:"period_start_unknown,omitempty"`
 	CurrentPeriodEndsAt   *time.Time `json:"current_period_ends_at"`
 
 	// Payment rail information

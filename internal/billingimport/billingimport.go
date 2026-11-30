@@ -320,6 +320,11 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		var unverified, attributed []DeclaredTransaction
 		invoiceSnapshots := map[string][]byte{}
 		for _, t := range opts.Book.Transactions {
+			// Nothing checks or records a charge of a subscription outside
+			// the book: it is refused, never dropped.
+			if _, declared := railOf[t.RailSubscriptionID]; !declared {
+				return apperr.Invalidf("transaction %s names subscription %q, which this book does not declare: declare the subscription in the same book, or the charge as a transaction ref", t.TransactionID, t.RailSubscriptionID).WithParam("transactions")
+			}
 			typ := reconcile.TransactionType(t.Type)
 			if t.Type == "" {
 				typ = reconcile.TransactionTypeSale
@@ -506,7 +511,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		// landed did not know.
 		var unknown []uuid.UUID
 		for _, f := range facts {
-			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown) {
+			if o := outcomes[f.SourceID]; o.SubscriptionID != uuid.Nil && (f.PriceID == uuid.Nil || f.StartUnknown || f.EndUnknown) {
 				unknown = append(unknown, o.SubscriptionID)
 			}
 		}

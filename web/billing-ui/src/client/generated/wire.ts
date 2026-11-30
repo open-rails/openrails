@@ -914,6 +914,7 @@ export type DeclaredHistoricalRefund = {
 
 export type DeclaredInvoiceLine = {
   price?: string
+  product?: string
   quantity?: number
   unit_amount?: string
   description?: string
@@ -1042,6 +1043,7 @@ export type DeclaredTransactionRef = {
   customer?: string
   psp?: PSPRef
   transaction_id?: string
+  rail_subscription_id?: string
 }
 
 export type DefaultPaymentMethod = {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
@@ -32,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 
 	"github.com/google/uuid"
@@ -1512,7 +1514,12 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		params := &subscriptions.RenewMembershipParams{ProviderBill: &bill,
 			Rail: models.RailCCBill, RailSubscriptionID: railSubID, CurrentPeriodStartsAt: &bill.PeriodStart, CurrentPeriodEndsAt: &periodEnd,
 			TransactionID: transactionID, Amount: amount, AmountProvided: true, Currency: currencyValue, PurchasedAt: at}
-		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal {
+		reactivated, err := memberReactivated(ctx, d, sub)
+		if err != nil {
+			return err
+		}
+		params.AllowTerminalReactivation = reactivated
+		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
 			blocked = subscriptions.ErrTerminalTransitionBlocked
 		}
 		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill), Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil}); err != nil {
@@ -1540,7 +1547,39 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 	}); err != nil {
 		return fmt.Errorf("record terminal-blocked CCBill renewal success repair alert: %w", err)
 	}
-	return nil
+	// The cancel stands: the charge's refund is a proposal, and a member's
+	// schedule is stopped at CCBill.
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := db.NewWithPgxTx(s.Log, tx)
+		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		if err := reconcile.ProposeRefundAfterCancel(ctx, d, locked, transactionID, s.now()); err != nil {
+			return err
+		}
+		return reconcile.StopMemberCanceled(ctx, d, locked, s.now())
+	})
+}
+
+// memberReactivated reports a member's own canceled membership that its
+// member reactivated at CCBill after its paid time ran out (the open
+// reactivation finding): CCBill's next rebill restores it, as the member
+// asked. The finding closes with that rebill.
+func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
+	if sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
+		return false, nil
+	}
+	f, err := d.Gen(ctx).GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: sub.MerchantID,
+		FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
+	if db.IsNotFound(err) || err == nil && f.ResolvedAt != nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: ccbillReactivationUnappliedFinding, SubjectKey: "subscription:" + sub.ID.String()})
+	return err == nil, err
 }
 
 // handleRenewalFailure mirrors a declined CCBill rebill. CCBill owns its

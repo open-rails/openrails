@@ -848,11 +848,12 @@ type BillingInvoiceAttempt struct {
 
 // One line of an invoice, frozen at creation: a price, its quantity (seats on a per-seat recurring price, units of a consumable, NULL on any other recurring price) and amounts, the ownership rule it was sold under, and what paying it produced (subscription_id, product_access_id). Retention: deleted with their invoice.
 type BillingInvoiceLine struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	InvoiceID   uuid.UUID
-	CustomerID  uuid.UUID
-	Position    int32
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	InvoiceID  uuid.UUID
+	CustomerID uuid.UUID
+	Position   int32
+	// The price the line was sold at. NULL on a source line, and on an imported sale whose source recorded no price (it names its product).
 	PriceID     *uuid.UUID
 	ProductID   *uuid.UUID
 	Description string
@@ -1805,7 +1806,7 @@ type BillingProviderChargeAttribution struct {
 	PspID         uuid.UUID
 	TransactionID string
 	CustomerID    uuid.UUID
-	// The subscription the charge belongs to: the one its book declared, else, once read, the one its provider's record names; NULL until then, and when none does (it is recorded as the customer's payment).
+	// The subscription the charge belongs to: the one its provider's record ties it to, else the one its book declared; NULL when neither does (it is recorded as the customer's payment).
 	SubscriptionID *uuid.UUID
 	DeclaredAt     *time.Time
 	Status         string
@@ -2397,6 +2398,10 @@ type BillingSubscription struct {
 	ProviderEndedAt *time.Time
 	// false: its source recorded no start. started_at is then the earliest evidence OpenRails holds that it had begun (its first recorded charge, its paid cycle, its cancel or end, else its import's as_of), its MRR history begins there, and the API shows no start; its provider's record or a later book replaces it.
 	StartKnown bool
+	// false: its source recorded that it ended, not when. ended_at is then the latest evidence OpenRails holds that it was live (its last recorded charge attempt, its cancel, else its start); it grants nothing, adds no MRR and no churn, and the API shows no end, until its provider's record or a later book dates it.
+	EndKnown bool
+	// false: current_period_starts_at is what an import derived (the paid-through less one cycle of its price, or the book's as_of for a period the member is in), not a provider receipt's: access runs from it, and no reader takes it for a paid cycle's start. The next write of the period clears it.
+	PeriodStartKnown bool
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
@@ -2539,7 +2544,7 @@ type BillingUnpricedPurchase struct {
 	TransactionID string
 	Currency      string
 	PaidAt        time.Time
-	// The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}].
+	// The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}]; price_id is absent on a line its source recorded no price for.
 	Lines []byte
 	// How the rail settled the sale as its record shows (a Solana transfer's asset, base-unit quantity and wallets), when the source stated it. A token quantity is no fiat amount.
 	Settlement []byte

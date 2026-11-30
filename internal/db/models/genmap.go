@@ -222,6 +222,8 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		StartedAt:             s.StartedAt,
 		StartUnknown:          !s.StartKnown,
 		EndedAt:               s.EndedAt,
+		EndUnknown:            !s.EndKnown,
+		PeriodStartUnknown:    !s.PeriodStartKnown,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		Rail:                  Rail(s.Rail),

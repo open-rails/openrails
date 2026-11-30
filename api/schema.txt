@@ -4,6 +4,7 @@
 migration 0001_schema.up.sql sha256:35750618b106b4e7130bc691d7926ff600bf7b9681cd85cb867815619707ac0d
 migration 0002_access_report.up.sql sha256:6d2ceeaf487ae430b47ea26f53fa13a8e6a3774fed28f1c43f613f221d9a933b
 migration 0003_grant_start_unknown.up.sql sha256:a9bc8a6a57cf8cbe84750a1fd0a0e77eb9a8087cf7a5a04c5f04ff7b74b2f495
+migration 0004_import_evidence.up.sql sha256:f2de813daf2190edb374af21e24717adb8ae523f6ec83151397cc1ead59a1f5c
 
 table billing.access_report_lines
   column merchant_id uuid NOT NULL
@@ -1094,7 +1095,7 @@ table billing.invoice_lines
   constraint invoice_lines_quantified_check CHECK (((quantity IS NOT NULL) OR (billing_interval_hours IS NOT NULL) OR (billing_interval_months IS NOT NULL) OR (source IS NOT NULL)))
   constraint invoice_lines_quantity_check CHECK ((quantity >= 1))
   constraint invoice_lines_seats_check CHECK (((quantity IS NULL) OR (quantity = 1) OR (ownership = 'consumable'::text) OR (billing_interval_hours IS NOT NULL)))
-  constraint invoice_lines_source_check CHECK ((((source IS NULL) = ((price_id IS NOT NULL) AND (product_id IS NOT NULL) AND (ownership IS NOT NULL))) AND (source <> ''::text)))
+  constraint invoice_lines_source_check CHECK ((((source IS NULL) = ((product_id IS NOT NULL) AND (ownership IS NOT NULL))) AND ((source IS NULL) OR (price_id IS NULL)) AND (source <> ''::text)))
   constraint invoice_lines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
   index CREATE UNIQUE INDEX invoice_lines_invoice_id_position_key ON billing.invoice_lines USING btree (merchant_id, invoice_id, "position")
   index CREATE UNIQUE INDEX invoice_lines_pkey ON billing.invoice_lines USING btree (merchant_id, id)
@@ -3465,6 +3466,8 @@ table billing.subscriptions
   column unverified_reason text
   column provider_ended_at timestamp with time zone
   column start_known boolean NOT NULL DEFAULT true
+  column end_known boolean NOT NULL DEFAULT true
+  column period_start_known boolean NOT NULL DEFAULT true
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscriptions_canceled_has_type_check CHECK (((status <> 'canceled'::text) OR (cancel_type IS NOT NULL)))
@@ -3475,6 +3478,7 @@ table billing.subscriptions
   constraint subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint subscriptions_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id)
   constraint subscriptions_destructive_run_id_destructive_run_class_fkey FOREIGN KEY (merchant_id, destructive_run_id, destructive_run_class) REFERENCES billing.maintenance_runs(merchant_id, id, run_class) ON DELETE RESTRICT
+  constraint subscriptions_end_known_canceled_check CHECK ((end_known OR (status = 'canceled'::text)))
   constraint subscriptions_ended_not_before_canceled_check CHECK (((ended_at IS NULL) OR (canceled_at IS NULL) OR (ended_at >= canceled_at)))
   constraint subscriptions_engine_binding_check CHECK (((collection_policy <> 'engine'::text) OR (((rail = ANY (ARRAY['nmi'::text, 'stripe'::text])) AND (rail_subscription_id IS NULL)) OR (rail = 'solana'::text))))
   constraint subscriptions_facts_authority_check CHECK ((facts_authority = ANY (ARRAY['host'::text, 'provider'::text])))
@@ -3539,8 +3543,9 @@ table billing.subscriptions
   trigger CREATE TRIGGER trg_subscriptions_set_tier_group BEFORE INSERT OR UPDATE OF product_id, tier_group, status, deleted_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_set_tier_group()
   trigger CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF status, current_period_ends_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_status_transition()
   trigger CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
-  trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
+  trigger CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, price_id, product_id, quantity, ended_at, current_period_starts_at, current_period_ends_at, deleted_at, cancel_type, end_known ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr()
   trigger CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified()
+  trigger CREATE TRIGGER trg_subscriptions_unknowns_stated BEFORE UPDATE OF current_period_starts_at, ended_at, status ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_unknowns_stated()
 
 table billing.unpriced_purchases
   column merchant_id uuid NOT NULL
@@ -6452,10 +6457,10 @@ function billing.subscriptions_track_mrr()
    SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
   AS $function$
   BEGIN
-      IF NEW.price_id IS NULL OR TG_OP = 'UPDATE' AND ROW(OLD.status, OLD.price_id, OLD.product_id, OLD.quantity, OLD.ended_at,
-              OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type)
+      IF NEW.price_id IS NULL OR NOT NEW.end_known OR TG_OP = 'UPDATE' AND ROW(OLD.status, OLD.price_id, OLD.product_id, OLD.quantity, OLD.ended_at,
+              OLD.current_period_starts_at, OLD.current_period_ends_at, OLD.deleted_at, OLD.cancel_type, OLD.end_known)
           IS NOT DISTINCT FROM ROW(NEW.status, NEW.price_id, NEW.product_id, NEW.quantity, NEW.ended_at,
-              NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type) THEN
+              NEW.current_period_starts_at, NEW.current_period_ends_at, NEW.deleted_at, NEW.cancel_type, NEW.end_known) THEN
           RETURN NULL;
       END IF;
       IF billing.billing_restore_active(NEW.merchant_id) THEN
@@ -6516,6 +6521,25 @@ function billing.subscriptions_track_unverified()
           DELETE FROM billing.subscription_paid_through_claims WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
       END IF;
       RETURN NULL;
+  END;
+  $function$
+
+function billing.subscriptions_unknowns_stated()
+  CREATE OR REPLACE FUNCTION billing.subscriptions_unknowns_stated()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      IF NOT OLD.period_start_known AND NOT NEW.period_start_known
+         AND NEW.current_period_starts_at IS DISTINCT FROM OLD.current_period_starts_at THEN
+          NEW.period_start_known := true;
+      END IF;
+      IF NOT OLD.end_known AND NOT NEW.end_known
+         AND (NEW.status <> 'canceled' OR NEW.ended_at IS DISTINCT FROM OLD.ended_at) THEN
+          NEW.end_known := true;
+      END IF;
+      RETURN NEW;
   END;
   $function$
 

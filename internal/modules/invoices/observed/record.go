@@ -265,8 +265,10 @@ func validate(b Bill) error {
 		if strings.TrimSpace(l.Description) == "" || l.Quantity != nil && (*l.Quantity < 1 || *l.Quantity > math.MaxInt32) || l.UnitAmount < 0 || l.Amount < 0 && l.Source != "provider_adjustment" {
 			return errors.New("invalid provider bill line")
 		}
-		if l.Source == "" && (l.PriceID == nil || l.ProductID == nil) {
-			return errors.New("catalog bill line requires price and product")
+		// A catalog line names its product; an imported sale whose price its
+		// source never recorded names no price.
+		if l.Source == "" && l.ProductID == nil {
+			return errors.New("catalog bill line requires its product")
 		}
 		if l.Source != "" && (l.PriceID != nil || l.ProductID != nil || l.Ownership != "" || l.ClaimKey != "") {
 			return errors.New("provider adjustment must not pretend to be a catalog line")

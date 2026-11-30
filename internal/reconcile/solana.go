@@ -667,22 +667,34 @@ func (f *SolanaFetcher) classifySignature(ctx context.Context, signature string)
 
 // fetchParsedTx fetches and decodes one transaction.
 func (f *SolanaFetcher) fetchParsedTx(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, error) {
+	tx, meta, _, err := f.fetchParsedTxAt(ctx, signature)
+	return tx, meta, err
+}
+
+// fetchParsedTxAt is fetchParsedTx with the transaction's block time, nil
+// when the chain gives none.
+func (f *SolanaFetcher) fetchParsedTxAt(ctx context.Context, signature string) (*solanago.Transaction, *solrpc.TransactionMeta, *time.Time, error) {
 	sig, err := solanago.SignatureFromBase58(signature)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid signature: %w", err)
+		return nil, nil, nil, fmt.Errorf("invalid signature: %w", err)
 	}
 	res, err := f.RPC.GetTransaction(ctx, sig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get transaction: %w", err)
+		return nil, nil, nil, fmt.Errorf("get transaction: %w", err)
 	}
 	if res == nil || res.Transaction == nil {
-		return nil, nil, fmt.Errorf("empty transaction result")
+		return nil, nil, nil, fmt.Errorf("empty transaction result")
 	}
 	tx, err := res.Transaction.GetTransaction()
 	if err != nil || tx == nil {
-		return nil, nil, fmt.Errorf("decode transaction: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode transaction: %w", err)
 	}
-	return tx, res.Meta, nil
+	var at *time.Time
+	if res.BlockTime != nil {
+		t := res.BlockTime.Time().UTC()
+		at = &t
+	}
+	return tx, res.Meta, at, nil
 }
 
 // classifySolanaTx scans the top-level instructions for the subscriptions

@@ -60,8 +60,10 @@ type plannedPurchase struct {
 	lines      []plannedLine
 }
 
+// plannedLine is one line as sold. price is nil when its source recorded
+// none: the line names its product only.
 type plannedLine struct {
-	price       gen.BillingPrice
+	price       *gen.BillingPrice
 	product     gen.BillingProduct
 	quantity    *int
 	unit        int64
@@ -174,19 +176,12 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 		if l.UnitAmount != nil {
 			unit = *l.UnitAmount
 		}
-		priceID, err := q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: merchantID, PublicID: l.Price.String()})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return plan, fmt.Sprintf("line %d: price %s not found", i, l.Price), nil
-		} else if err != nil {
-			return plan, "", err
-		}
-		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchantID, ID: priceID})
-		if err != nil {
-			return plan, "", err
-		}
-		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: price.ProductID})
-		if err != nil {
-			return plan, "", err
+		price, product, reason, err := linePrice(ctx, q, merchantID, l)
+		if err != nil || reason != "" {
+			if reason != "" {
+				reason = fmt.Sprintf("line %d: %s", i, reason)
+			}
+			return plan, reason, err
 		}
 		seats := int64(1)
 		if l.Quantity != nil {
@@ -196,7 +191,7 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 			seats = int64(*l.Quantity)
 		}
 		switch {
-		case price.Currency != plan.currency:
+		case price != nil && price.Currency != plan.currency:
 			return plan, fmt.Sprintf("line %d: price %s is in %s, not %s", i, l.Price, price.Currency, plan.currency), nil
 		case unit < 0 || unit > math.MaxInt64/seats:
 			return plan, fmt.Sprintf("line %d: unit_amount is out of range", i), nil
@@ -205,7 +200,11 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 		}
 		amount := unit * seats
 		next, paid := mulAdd(total, unit, seats)
-		list, listed := mulAdd(plan.listAmount, price.Amount, seats)
+		// A line sold at no recorded price lists at what it took.
+		list, listed := mulAdd(plan.listAmount, unit, seats)
+		if price != nil {
+			list, listed = mulAdd(plan.listAmount, price.Amount, seats)
+		}
 		if !paid || !listed {
 			return plan, fmt.Sprintf("line %d: the line total overflows", i), nil
 		}
@@ -217,6 +216,37 @@ func planPurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID
 		return plan, fmt.Sprintf("amount %s differs from the line total %s", moneyutil.FormatAmount(plan.amount, plan.currency), moneyutil.FormatAmount(total, plan.currency)), nil
 	}
 	return plan, "", nil
+}
+
+// linePrice is the price a line was sold at and the product it sold, or why
+// they cannot be read. A line its source recorded no price for names its
+// product: price is then nil.
+func linePrice(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, l DeclaredInvoiceLine) (*gen.BillingPrice, gen.BillingProduct, string, error) {
+	switch {
+	case !l.Price.IsZero() && !l.Product.IsZero():
+		return nil, gen.BillingProduct{}, "set price or product, not both: a price names its product", nil
+	case l.Price.IsZero() && l.Product.IsZero():
+		return nil, gen.BillingProduct{}, "a line names its price, or the product sold when the source recorded no price", nil
+	}
+	if l.Price.IsZero() {
+		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: l.Product.UUID()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, product, fmt.Sprintf("product %s not found", l.Product), nil
+		}
+		return nil, product, "", err
+	}
+	priceID, err := q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: merchantID, PublicID: l.Price.String()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, gen.BillingProduct{}, fmt.Sprintf("price %s not found", l.Price), nil
+	} else if err != nil {
+		return nil, gen.BillingProduct{}, "", err
+	}
+	price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: merchantID, ID: priceID})
+	if err != nil {
+		return nil, gen.BillingProduct{}, "", err
+	}
+	product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: price.ProductID})
+	return &price, product, "", err
 }
 
 // mulAdd is sum + a*b for nonnegative operands, false when it leaves int64.
@@ -307,19 +337,31 @@ func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plann
 		return false, err
 	}
 	lines := make([]observed.Line, len(p.lines))
+	start := p.decl.PaidAt.UTC().Truncate(time.Microsecond)
 	for i, l := range p.lines {
 		description := l.description
 		if description == "" {
 			description = strings.TrimSpace(l.product.DisplayName)
-			if i < len(accepted.Lines) && accepted.Lines[i].PriceID != nil && *accepted.Lines[i].PriceID == l.price.ID {
+			if i < len(accepted.Lines) && accepted.Lines[i].ProductID != nil && *accepted.Lines[i].ProductID == l.product.ID {
 				description = accepted.Lines[i].Description
 			}
 			if description == "" {
-				description = "Purchase " + l.price.PublicID
+				description = "Purchase"
+				if l.price != nil {
+					description += " " + l.price.PublicID
+				}
 			}
 		}
-		lines[i] = observed.Line{PriceID: &l.price.ID, ProductID: &l.price.ProductID, Description: description, Quantity: l.quantity,
-			UnitAmount: l.unit, Amount: l.amount, AccessDurationHours: models.DerefIntPtr(l.price.AccessDurationHours)}
+		product := l.product.ID
+		line := observed.Line{ProductID: &product, Description: description, Quantity: l.quantity, UnitAmount: l.unit, Amount: l.amount}
+		if l.price != nil {
+			line.PriceID, line.AccessDurationHours = &l.price.ID, models.DerefIntPtr(l.price.AccessDurationHours)
+		} else if w := lineWindow(l, start); w.End != nil {
+			// The service sold is the window its source recorded.
+			hours := int(math.Ceil(w.End.Sub(start).Hours()))
+			line.AccessDurationHours = &hours
+		}
+		lines[i] = line
 	}
 	metadata := map[string]any{"import_source_id": p.decl.SourceID}
 	if s := p.decl.Settlement; s != nil {
@@ -351,9 +393,10 @@ func recordPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID, p plann
 	return result.Created, books.ApplyInvoice(ctx, d, result.Invoice.ID, nil)
 }
 
-// unpricedLine is one line of a sale of unknown amount, as kept.
+// unpricedLine is one line of a sale of unknown amount, as kept; PriceID is
+// nil on a line its source recorded no price for.
 type unpricedLine struct {
-	PriceID      uuid.UUID  `json:"price_id"`
+	PriceID      *uuid.UUID `json:"price_id,omitempty"`
 	ProductID    uuid.UUID  `json:"product_id"`
 	Quantity     *int       `json:"quantity,omitempty"`
 	Description  string     `json:"description,omitempty"`
@@ -373,7 +416,11 @@ func recordUnpricedPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID,
 	}
 	lines := make([]unpricedLine, len(p.lines))
 	for i, l := range p.lines {
-		lines[i] = unpricedLine{PriceID: l.price.ID, ProductID: l.product.ID, Quantity: l.quantity, Description: l.description, AccessEndsAt: l.accessEnds}
+		lines[i] = unpricedLine{ProductID: l.product.ID, Quantity: l.quantity, Description: l.description, AccessEndsAt: l.accessEnds}
+		if l.price != nil {
+			id := l.price.ID
+			lines[i].PriceID = &id
+		}
 	}
 	encoded, err := json.Marshal(lines)
 	if err != nil {
@@ -449,7 +496,8 @@ func unpricedGrantSource(sale, product uuid.UUID) string {
 
 // purchaseWindow is the access a purchase's lines give one product: from
 // paid_at to the latest of its lines' ends (a line without access_ends_at
-// takes its price's access duration), nil when indefinite.
+// takes its price's access duration; one without a price grants none), nil
+// when indefinite.
 type purchaseWindow struct {
 	product uuid.UUID
 	start   time.Time
@@ -467,10 +515,10 @@ func purchaseWindows(p plannedPurchase) []purchaseWindow {
 		if len(l.product.CreditGrant) > 0 && string(l.product.CreditGrant) != "null" {
 			continue
 		}
-		end := l.accessEnds
-		if end == nil {
-			end = grants.AccessWindow(models.DerefIntPtr(l.price.AccessDurationHours), start).End
+		if l.price == nil && l.accessEnds == nil {
+			continue // no recorded window, and no price to take one from
 		}
+		end := lineWindow(l, start).End
 		i, ok := at[l.product.ID]
 		if !ok {
 			i = len(out)
@@ -486,6 +534,19 @@ func purchaseWindows(p plannedPurchase) []purchaseWindow {
 		}
 	}
 	return out
+}
+
+// lineWindow is the access one line sold from start: its access_ends_at,
+// else its price's access duration (nil end: indefinite).
+func lineWindow(l plannedLine, start time.Time) grants.PurchaseWindow {
+	if l.accessEnds != nil {
+		end := l.accessEnds.UTC()
+		return grants.PurchaseWindow{Start: start, End: &end}
+	}
+	if l.price == nil {
+		return grants.PurchaseWindow{Start: start}
+	}
+	return grants.AccessWindow(models.DerefIntPtr(l.price.AccessDurationHours), start)
 }
 
 // grantPurchaseAccess grants each product its lines bought (purchaseWindows).

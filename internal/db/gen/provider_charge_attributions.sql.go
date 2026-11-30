@@ -83,8 +83,14 @@ VALUES ($1::uuid, $2::uuid, $3::text, $4::uuid,
     $5::uuid, $6::uuid, $7::timestamptz, 'pending', 0, $8::timestamptz,
     $8::timestamptz, $8::timestamptz)
 ON CONFLICT (merchant_id, psp_id, transaction_id) DO UPDATE
-SET mandate_id = EXCLUDED.mandate_id, updated_at = EXCLUDED.updated_at
-WHERE provider_charge_attributions.status = 'pending' AND provider_charge_attributions.mandate_id IS NULL AND EXCLUDED.mandate_id IS NOT NULL
+SET subscription_id = COALESCE(provider_charge_attributions.subscription_id, EXCLUDED.subscription_id),
+    mandate_id = COALESCE(provider_charge_attributions.mandate_id, EXCLUDED.mandate_id),
+    status = 'pending', reason = NULL, resolved_at = NULL,
+    next_attempt_at = COALESCE(provider_charge_attributions.next_attempt_at, EXCLUDED.next_attempt_at),
+    updated_at = EXCLUDED.updated_at
+WHERE provider_charge_attributions.status = 'unresolvable'
+   OR provider_charge_attributions.status = 'pending' AND (provider_charge_attributions.mandate_id IS NULL AND EXCLUDED.mandate_id IS NOT NULL
+      OR provider_charge_attributions.subscription_id IS NULL AND EXCLUDED.subscription_id IS NOT NULL)
 `
 
 type InsertChargeAttributionParams struct {
@@ -99,9 +105,10 @@ type InsertChargeAttributionParams struct {
 }
 
 // A declared provider transaction to read, once per provider transaction:
-// of its declared subscription, or of the customer alone until its
-// provider's record names one. A replay changes nothing but naming the
-// mandate a pending one may anchor.
+// of its declared subscription, or of the customer alone. A replay names the
+// subscription and mandate an earlier declaration left unnamed, and reopens
+// one given up as unresolvable: the provider answering nothing proved
+// nothing. A resolved one stands.
 func (q *Queries) InsertChargeAttribution(ctx context.Context, arg InsertChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertChargeAttribution,
 		arg.MerchantID,
@@ -209,7 +216,7 @@ func (q *Queries) MarkChargeAttributionUnresolvable(ctx context.Context, arg Mar
 
 const resolveChargeAttribution = `-- name: ResolveChargeAttribution :execrows
 UPDATE billing.provider_charge_attributions
-SET status = 'resolved', payment_id = $1::uuid, subscription_id = COALESCE(subscription_id, $2::uuid),
+SET status = 'resolved', payment_id = $1::uuid, subscription_id = COALESCE($2::uuid, subscription_id),
     next_attempt_at = NULL, resolved_at = $3::timestamptz, updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND psp_id = $5::uuid AND transaction_id = $6::text
   AND status IN ('pending', 'unresolvable')
@@ -225,8 +232,8 @@ type ResolveChargeAttributionParams struct {
 }
 
 // The attributed charge is recorded as this payment, even one already given up
-// as unresolvable (a provider pull read it after all), on the subscription its
-// provider's record names when it was declared by id.
+// as unresolvable (a provider pull read it after all), of the subscription it
+// was found to belong to (its provider's record wins over its book).
 func (q *Queries) ResolveChargeAttribution(ctx context.Context, arg ResolveChargeAttributionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveChargeAttribution,
 		arg.PaymentID,

@@ -67,7 +67,10 @@ type DeclaredSubscriptionFact struct {
 	StartUnknown bool
 	PaidThrough  *time.Time // the source's paid-through: a claim unless a declared payment covers it
 	// End is the source's end of the subscription, nil while it is live.
-	End                *billing.DeclaredEnd
+	End *billing.DeclaredEnd
+	// EndUnknown: the source recorded the end, not when; End.At is then the
+	// latest evidence the book holds that it was live.
+	EndUnknown         bool
 	DunningLive        bool // legacy dunning schedule still live at AsOf
 	DunningRetries     int  // legacy retry count → retry_attempts (forensics)
 	DunningLastRetryAt *time.Time
@@ -119,11 +122,11 @@ const (
 // book's charges are all in recoverable scope by declaration.
 const declaredImportLookback = 200 * 365 * 24 * time.Hour
 
-// DeclaredCoverage is the importer's absence claim plus its typed
-// confirmation. SubscriptionsExhaustive says "this call is the merchant's
-// entire book": every local subscription not in the batch is canceled, so a
-// batching importer that forgets to clear it cancels everything it did not
-// send. A count tells the two apart where a boolean cannot.
+// DeclaredCoverage is the importer's claim to cover the whole book plus its
+// typed confirmation. SubscriptionsExhaustive says "this call is the
+// merchant's entire book", which a count must confirm, so a batching
+// importer that forgets to clear it is refused. A subscription the batch
+// omits is not visited: no absence cancels anything.
 type DeclaredCoverage struct {
 	SubscriptionsExhaustive bool
 	// ExpectedSubscriptions is required when SubscriptionsExhaustive. It must
@@ -136,13 +139,13 @@ func (c DeclaredCoverage) validate(got int) error {
 		return nil
 	}
 	if got == 0 {
-		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book with zero subscriptions — that is an absence proof that would cancel every local subscription for this merchant. Send the book, or declare it non-exhaustive")
+		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book with zero subscriptions: it claims the merchant has none. Send the book, or declare it non-exhaustive")
 	}
 	if c.ExpectedSubscriptions == nil {
-		return fmt.Errorf("declared import: an EXHAUSTIVE book must declare expected_subscriptions (it cancels every local subscription it omits). This call carries %d", got)
+		return fmt.Errorf("declared import: an EXHAUSTIVE book must declare expected_subscriptions to confirm it is the whole book. This call carries %d", got)
 	}
 	if *c.ExpectedSubscriptions != got {
-		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book — expected_subscriptions says %d but the call carries %d. A partial batch declared exhaustive cancels every subscription it omits", *c.ExpectedSubscriptions, got)
+		return fmt.Errorf("declared import: refusing an EXHAUSTIVE book: expected_subscriptions says %d but the call carries %d, so it is not the whole book", *c.ExpectedSubscriptions, got)
 	}
 	return nil
 }
@@ -318,6 +321,13 @@ func ImportDeclaredSubscriptions(
 			block(reason)
 			continue
 		}
+		if f.End != nil && f.End.At.IsZero() {
+			// An end its source did not date counts to the latest evidence
+			// the book holds that it was live, until its provider dates it.
+			end := *f.End
+			end.At = lastEvidence(f, txns)
+			f.End, f.EndUnknown = &end, true
+		}
 		// A provider-run subscription bills a provider price of its own PSP.
 		if priced && models.ProviderRunRail(models.Rail(f.Rail)) {
 			if !price.ProviderOwned {
@@ -351,6 +361,10 @@ func ImportDeclaredSubscriptions(
 				block(fmt.Sprintf("accepted_schedule is in %s; its price is in %s", currency, price.Currency))
 				continue
 			}
+			if schedule.Quantity != nil && schedule.Amount%int64(*schedule.Quantity) != 0 {
+				block("accepted_schedule's amount is no whole amount per seat of its quantity")
+				continue
+			}
 		}
 
 		// Period pair from facts + catalog: the paid period is one billing cycle
@@ -362,10 +376,15 @@ func ImportDeclaredSubscriptions(
 		if f.PaidThrough != nil && !f.PaidThrough.IsZero() {
 			end := f.PaidThrough.UTC()
 			start := f.StartedAt.UTC()
-			if price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0 {
-				if s := end.Add(-time.Duration(*price.BillingIntervalHours) * time.Hour); s.After(start) {
-					start = s
-				}
+			cycleStart := end
+			switch {
+			case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
+				cycleStart = end.AddDate(0, -int(*price.BillingIntervalMonths), 0)
+			case price.BillingIntervalHours != nil && *price.BillingIntervalHours > 0:
+				cycleStart = end.Add(-time.Duration(*price.BillingIntervalHours) * time.Hour)
+			}
+			if cycleStart.Before(end) && cycleStart.After(start) {
+				start = cycleStart
 			}
 			if at := asOf.UTC(); end.After(at) && start.After(at) {
 				start = maxTime(f.StartedAt.UTC(), at)
@@ -375,10 +394,15 @@ func ImportDeclaredSubscriptions(
 			}
 		}
 
-		// An end on a rail that deletes remotely is the source's claim while
-		// its schedule may still bill, or when it did not record why: a read
-		// settles it before anything is sent, and recovers the reason.
-		claimed := f.End != nil && (f.End.ScheduleLive || f.End.Reason == billing.EndUnknown) && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail))
+		// An end on a rail that deletes remotely is the source's claim, a read
+		// settling it before anything is sent: while its schedule may still
+		// bill; for no recorded reason or a failed payment, which a later
+		// charge on that schedule refutes (the read recovers the reason too);
+		// and for a runway past as_of, which the provider's payments must
+		// cover. A member's own cancel stands. An undated end waits for its
+		// provider to date it instead.
+		claimed := f.End != nil && !f.EndUnknown && rails.RemoteDeleteOnTerminalCancel(models.Rail(f.Rail)) &&
+			(f.End.ScheduleLive || f.End.Reason == billing.EndUnknown || f.End.Reason == billing.EndPaymentFailed || f.End.At.After(asOf))
 		held := claimed && f.End.ScheduleLive
 		// A paid-through no declared payment covers is the source's claim.
 		paidClaim := authority == HostFacts && f.End == nil && !f.DunningLive && f.PaidThrough != nil && !f.PaidThrough.IsZero() &&
@@ -449,7 +473,15 @@ func ImportDeclaredSubscriptions(
 				case f.End != nil:
 					subID, err = insertDeclaredCanceled(ctx, txq, merchantID, f, price, periodStart, periodEnd, authority, asOf)
 				case !priced:
-					subID, err = insertDeclaredUnpriced(ctx, txq, merchantID, f, price, periodStart, periodEnd, authority, asOf)
+					if subID, err = insertDeclaredUnpriced(ctx, txq, merchantID, f, price, periodStart, periodEnd, authority, asOf); err == nil {
+						// Its provider renews it while its price is unknown:
+						// access is held across a renewal as for any row.
+						var locked *models.Subscription
+						txdb := db.NewWithPgxTx(logger, tx)
+						if locked, err = subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID); err == nil {
+							err = lc.EnsureRenewalGrace(ctx, txdb, locked)
+						}
+					}
 				default:
 					subID, err = materializeDeclaredUnknown(ctx, txq, merchantID, f, periodStart, periodEnd, authority)
 				}
@@ -517,7 +549,7 @@ func ImportDeclaredSubscriptions(
 				return out, fmt.Errorf("declared import: retain unresolved schedule %s: %w", f.SourceID, err)
 			}
 		}
-		if outcome == DeclaredImported && (!priced || f.StartUnknown) {
+		if outcome == DeclaredImported && (!priced || f.StartUnknown || f.EndUnknown) {
 			if err := recordImportUnknowns(ctx, database.Gen(ctx), sub, f, txns); err != nil {
 				return out, fmt.Errorf("declared import: record what %s does not know: %w", f.SourceID, err)
 			}
@@ -600,6 +632,13 @@ func ImportDeclaredSubscriptions(
 				}
 				return out, fmt.Errorf("declared import: converge %s: %w", f.SourceID, err)
 			}
+			// A row an earlier book held live lands the end this book
+			// records, as a first import lands it.
+			if f.End != nil && exists && !wasCanceled {
+				if err := redateDeclaredEnd(ctx, database, lc, f, subID, authority, asOf); err != nil {
+					return out, fmt.Errorf("declared import: land the end of %s: %w", f.SourceID, err)
+				}
+			}
 			// A row the book ends while its schedule may still bill is the
 			// source's claim too.
 			if claimed && !wasCanceled {
@@ -613,13 +652,17 @@ func ImportDeclaredSubscriptions(
 				}
 			}
 		}
-		out[f.SourceID] = DeclaredOutcome{Code: outcome}
-		if outcome == DeclaredImported {
-			o := DeclaredOutcome{Code: outcome, SubscriptionID: subID}
-			if f.End != nil {
-				end := f.End.At.UTC()
-				o.ServiceEndedAt = &end
+		if outcome == DeclaredImported && periodStart != nil {
+			// The period's start is the import's derivation, not a receipt's.
+			if err := q.MarkSubscriptionPeriodStartDerived(ctx, gen.MarkSubscriptionPeriodStartDerivedParams{MerchantID: merchantID, ID: subID, PeriodStartsAt: *periodStart}); err != nil {
+				return out, fmt.Errorf("declared import: mark the derived period of %s: %w", f.SourceID, err)
 			}
+		}
+		out[f.SourceID] = DeclaredOutcome{Code: outcome, SubscriptionID: subID}
+		if outcome == DeclaredImported && f.End != nil && !f.EndUnknown {
+			end := f.End.At.UTC()
+			o := out[f.SourceID]
+			o.ServiceEndedAt = &end
 			out[f.SourceID] = o
 		}
 	}
@@ -679,6 +722,7 @@ func insertDeclaredCanceled(
 		UpdatedAt:             updatedAt,
 		PspID:                 f.PspID,
 		FactsAuthority:        string(authority),
+		EndUnknown:            f.EndUnknown,
 	}); err != nil {
 		// A race with a concurrent writer trips the (merchant, rail, sub-id)
 		// unique index — a loud blocked row, never silent corruption.
@@ -768,6 +812,55 @@ func earliestEvidence(f *DeclaredSubscriptionFact, price gen.BillingPrice, txns 
 	return at
 }
 
+// lastEvidence is the latest instant the book shows a subscription whose
+// end it did not date was live: a charge attempt of it or its cancel, else
+// its start. Its paid-through is the source's claim, no evidence.
+func lastEvidence(f *DeclaredSubscriptionFact, txns []RemoteTransaction) time.Time {
+	at := f.StartedAt.UTC()
+	seen := func(t time.Time) {
+		if t.After(at) {
+			at = t.UTC()
+		}
+	}
+	for _, t := range txns {
+		if t.SubscriptionID == f.RailSubscriptionID && chargeAttempt(t.Type) {
+			seen(t.OccurredAt)
+		}
+	}
+	if f.End.CanceledAt != nil {
+		seen(*f.End.CanceledAt)
+	}
+	return at
+}
+
+// redateDeclaredEnd lands the end a book records on a row an earlier book
+// held live, as a first import lands it: ended at end.at (an undated end at
+// the latest evidence, marked unknown), decided when the book says (nil when
+// it does not), of its recorded reason. The decider ended it at the book's
+// horizon; access beyond the recorded end ends with the book's admitted
+// effects.
+func redateDeclaredEnd(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, f *DeclaredSubscriptionFact, subID uuid.UUID, authority FactsAuthority, asOf time.Time) error {
+	sub, err := subscriptions.NewSubscriptionRepo(database).GetByIDForUpdate(ctx, subID)
+	if err != nil || sub.Status != models.StatusCanceled {
+		return err
+	}
+	var canceledAt *time.Time
+	if f.End.CanceledAt != nil {
+		at := f.End.CanceledAt.UTC()
+		canceledAt = &at
+	}
+	end := f.End.At.UTC()
+	if _, err := database.Gen(ctx).RedateDeclaredEnd(ctx, gen.RedateDeclaredEndParams{MerchantID: sub.MerchantID, ID: sub.ID, EndedAt: end, CanceledAt: canceledAt,
+		CancelType: string(declaredCancelType(f.End.Reason, authority)), EndUnknown: f.EndUnknown, Now: asOf}); err != nil {
+		return err
+	}
+	cut := maxTime(end, asOf.UTC())
+	if sub.EndedAt != nil && !sub.EndedAt.After(cut) {
+		return nil
+	}
+	return lc.EndSubscriptionAccessAsOf(ctx, database, sub, cut)
+}
+
 // materializeDeclaredUnknown seeds the ambiguous lane through the pull path's
 // own materialization: spec snapshots from the catalog, idempotent by
 // (rail, rail_subscription_id), born `unknown` for the decider to resolve.
@@ -847,15 +940,15 @@ func invalidEnd(e *billing.DeclaredEnd, started, asOf time.Time) string {
 		return fmt.Sprintf("end.reason %q is none of user_canceled, chargeback, payment_failed or unknown", e.Reason)
 	}
 	switch {
-	case e.At.IsZero():
-		return "end.at is required: when access ends or ended"
-	case e.At.Before(started):
+	case e.At.IsZero() && e.ScheduleLive:
+		return "end.at is required while the schedule may still bill: a held end names when access ends"
+	case !e.At.IsZero() && e.At.Before(started):
 		return "end.at is before started_at"
 	case e.CanceledAt == nil:
 		return ""
 	case e.CanceledAt.After(asOf):
 		return "end.canceled_at is after as_of: a cancel the book has not seen yet"
-	case e.CanceledAt.After(e.At):
+	case !e.At.IsZero() && e.CanceledAt.After(e.At):
 		return "end.canceled_at is after end.at: a cancel recorded after the end did not cause it; declare the end without canceled_at"
 	}
 	return ""

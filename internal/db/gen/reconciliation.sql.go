@@ -479,7 +479,7 @@ func (q *Queries) CountUnknownOperations(ctx context.Context, arg CountUnknownOp
 const countUnverifiedNMISubscriptionsByPSP = `-- name: CountUnverifiedNMISubscriptionsByPSP :many
 SELECT psp_id, count(*)::bigint AS rows FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND rail = 'nmi' AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 GROUP BY psp_id
 ORDER BY psp_id
 `
@@ -1072,7 +1072,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE COALESCE(v.last_read_at, v.unverified_at) <= $1::timestamptz
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY COALESCE(v.last_read_at, v.unverified_at), v.merchant_id, v.subscription_id
 LIMIT $2::int
@@ -1894,8 +1894,6 @@ WHERE merchant_id = $1::uuid
   AND deleted_at IS NULL
   AND collection_policy <> 'engine'
   AND status = 'unverified'
-  -- One without its price waits for it (RecoverUnknowns).
-  AND price_id IS NOT NULL
   AND ($3::text IS NULL OR rail = $3::text)
 ORDER BY current_period_ends_at ASC NULLS FIRST
 LIMIT $4::int
@@ -1961,7 +1959,7 @@ JOIN billing.merchants m ON m.id = v.merchant_id
 WHERE v.last_read_at IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
   AND s.status = 'unverified' AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL AND s.price_id IS NOT NULL
+  AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
   AND s.rail IN ('nmi', 'stripe', 'ccbill')
 ORDER BY v.unverified_at, v.merchant_id, v.subscription_id
 LIMIT $1::int
@@ -2099,7 +2097,7 @@ const listUnverifiedSubscriptionIDsForPSP = `-- name: ListUnverifiedSubscription
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 ORDER BY current_period_ends_at NULLS FIRST
 `
 
@@ -2132,7 +2130,7 @@ const listUnverifiedSubscriptionIDsIn = `-- name: ListUnverifiedSubscriptionIDsI
 SELECT id FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND status = 'unverified' AND deleted_at IS NULL
-  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL AND price_id IS NOT NULL
+  AND collection_policy <> 'engine' AND rail_subscription_id IS NOT NULL
 `
 
 type ListUnverifiedSubscriptionIDsInParams struct {

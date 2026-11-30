@@ -206,14 +206,11 @@ func TestAccessReport(t *testing.T) {
 		require.Len(t, report.PSPs, 1)
 		require.Nil(t, report.PSPs[0].Unread)
 
-		// NMI's E_NOT_FOUND may park the unheld member unverified on another
-		// plane; the report itself moves nothing.
+		// Nor does any other plane act on NMI's E_NOT_FOUND for the unheld.
 		images, moved := rowImages(t, c.a.world, mid)
-		delete(before, subs["unheld"].ID.UUID())
-		delete(images, subs["unheld"].ID.UUID())
 		require.Equal(t, before, images, "the report changes no subscription")
 		for name, sub := range subs {
-			if name != "unheld" && moved[sub.ID.UUID()] != versions[sub.ID.UUID()] {
+			if moved[sub.ID.UUID()] != versions[sub.ID.UUID()] {
 				t.Logf("%s's row moved from version %d to %d during the report", name, versions[sub.ID.UUID()], moved[sub.ID.UUID()])
 			}
 		}
@@ -226,7 +223,13 @@ func TestAccessReport(t *testing.T) {
 		ids := []billing.FindingID{*line("gone").Proposal, *line("early").Proposal, *line("runway").Proposal}
 		open, err := c.a.alpha.ListProposals(t.Context(), billing.ProposalListParams{Source: billing.ProposalSourceVerification, PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
-		require.Len(t, open.Items, 3)
+		require.Len(t, open.Items, 4, "the report's three, and the unheld member's note")
+		for _, f := range open.Items {
+			if f.Type == "pull.subscription.provider_absent" {
+				require.Equal(t, "subscription:"+subs["unheld"].ID.UUID().String(), f.SubjectKey, "NMI holds no such schedule: the merchant is told, nothing is proposed")
+				require.Nil(t, f.Recommendation)
+			}
+		}
 		held, err := c.a.alpha.ApprovePendingActions(t.Context(), billing.PendingActionDecisionParams{Proposals: ids, Reason: "access report"})
 		require.NoError(t, err)
 		for _, r := range held.Proposals {

@@ -1096,7 +1096,7 @@
       "TestProviderTrailing/OR-J15-S18/held-stripe-subscription-ends-only-on-resource-missing"
     ],
     "OR-J15-S19": [
-      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-e-not-found"
+      "TestProviderTrailing/OR-J15-S19/held-nmi-subscription-ends-only-on-its-tombstone"
     ],
     "OR-J15-S20": [
       "TestProviderTrailing/OR-J15-S20/nmi-schedule-with-no-plan-raises-a-finding-and-parks-nothing"
@@ -1439,7 +1439,7 @@
       "TestCCBillIdentity/OR-J38-S79/a-ccbill-cancel-the-pull-lands-is-restored-by-its-rebill"
     ],
     "OR-J38-S80": [
-      "TestCCBillIdentity/OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-or-a-late-rebill"
+      "TestCCBillIdentity/OR-J38-S80/a-ccbill-cancellation-is-undone-by-reactivation-not-by-a-late-rebill"
     ],
     "OR-J38-S81": [
       "TestCCBillIdentity/OR-J38-S81/a-failed-rebill-cancel-on-a-decided-end-keeps-it-decided"
@@ -3113,7 +3113,7 @@
       "TestImportUnknowns/OR-J15-S89/a-paid-through-no-payment-covers-is-unverified-until-nmi-corrects-it"
     ],
     "OR-J15-S90": [
-      "TestImportUnknowns/OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-its-order-names"
+      "TestImportUnknowns/OR-J15-S90/a-charge-known-by-id-is-read-from-nmi-and-lands-on-the-schedule-nmi-ties-it-to"
     ],
     "OR-J15-S91": [
       "TestImportUnknowns/OR-J15-S91/a-mandate-cites-the-agreement-a-book-names-only-once-nmi-confirms-it-stored-the-card"
@@ -3221,6 +3221,63 @@
     ],
     "OR-J54-S03": [
       "TestAccessReport/OR-J54-S03/an-access-report-reads-each-ccbill-member-by-its-status"
+    ],
+    "OR-J55-S01": [
+      "TestImportEvidence/OR-J55-S01/a-historical-sale-of-no-recorded-price-names-its-product-and-takes-its-usdc-amount-and-sender-from-the-chain"
+    ],
+    "OR-J55-S02": [
+      "TestImportEvidence/OR-J55-S02/a-schedule-nmi-says-it-never-held-decides-nothing-its-claim-and-access-stand"
+    ],
+    "OR-J55-S03": [
+      "TestImportEvidence/OR-J55-S03/a-refuted-claim-ends-access-only-through-the-cancel-gate"
+    ],
+    "OR-J55-S04": [
+      "TestImportEvidence/OR-J55-S04/a-canceled-members-runway-is-a-claim-the-provider-read-settles"
+    ],
+    "OR-J55-S05": [
+      "TestImportEvidence/OR-J55-S05/a-ccbill-renewal-of-a-subscription-of-unknown-price-is-recorded-and-extends-access"
+    ],
+    "OR-J55-S06": [
+      "TestImportEvidence/OR-J55-S06/an-nmi-renewal-of-a-schedule-whose-plan-maps-to-no-price-is-recorded-and-extends-access"
+    ],
+    "OR-J55-S07": [
+      "TestImportEvidence/OR-J55-S07/on-nmi-a-members-cancel-stands-against-a-later-charge-and-any-other-end-yields-to-it"
+    ],
+    "OR-J55-S08": [
+      "TestImportEvidence/OR-J55-S08/on-ccbill-a-members-cancel-stands-against-a-rebill-and-a-lapse-yields-to-it"
+    ],
+    "OR-J55-S09": [
+      "TestImportEvidence/OR-J55-S09/an-ended-subscription-its-source-never-dated-adds-no-mrr-until-nmi-dates-it"
+    ],
+    "OR-J55-S10": [
+      "TestImportEvidence/OR-J55-S10/a-later-book-ending-a-row-an-earlier-one-held-live-lands-its-own-dates"
+    ],
+    "OR-J55-S11": [
+      "TestImportEvidence/OR-J55-S11/one-decline-before-an-end-of-unknown-reason-is-no-failed-payment-and-dates-no-cancel"
+    ],
+    "OR-J55-S12": [
+      "TestImportEvidence/OR-J55-S12/a-book-transaction-of-a-subscription-it-does-not-declare-is-refused-not-dropped"
+    ],
+    "OR-J55-S20": [
+      "TestImportTransactionRefs/OR-J55-S20/a-charge-known-by-id-lands-on-the-schedule-nmi-ties-it-to-not-the-newest-schedule-sharing-its-order-id"
+    ],
+    "OR-J55-S21": [
+      "TestImportTransactionRefs/OR-J55-S21/a-ref-lands-on-the-schedule-its-book-names-unless-nmi-ties-it-to-another-and-another-customers-schedule-is-refused"
+    ],
+    "OR-J55-S22": [
+      "TestImportTransactionRefs/OR-J55-S22/a-charge-on-a-card-the-customer-does-not-hold-records-no-payment"
+    ],
+    "OR-J55-S23": [
+      "TestImportTransactionRefs/OR-J55-S23/nmi-answering-nothing-proves-nothing-and-a-later-book-reopens-the-ref"
+    ],
+    "OR-J55-S24": [
+      "TestImportTransactionRefs/OR-J55-S24/a-charge-of-a-live-schedule-with-no-accepted-terms-is-the-customers-payment-of-no-period"
+    ],
+    "OR-J55-S13": [
+      "TestImportEvidence/OR-J55-S13/on-stripe-a-members-cancel-stands-against-a-later-paid-invoice-whose-refund-is-a-proposal"
+    ],
+    "OR-J55-S14": [
+      "TestNMIRoster/OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found"
     ]
   }
 }

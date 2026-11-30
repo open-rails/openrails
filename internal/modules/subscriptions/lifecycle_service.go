@@ -817,6 +817,9 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				return errors.New("provider bill belongs to another subscription")
 			}
 			_, terminal := TerminalCancelReason(subscription)
+			// The member's own reactivation lifts their cancel: the renewal
+			// restores it.
+			terminal = terminal && !params.AllowTerminalReactivation
 			recordParams := params
 			advances := bill.Settled && bill.Kind == "renewal" && (subscription.CurrentPeriodEndsAt == nil || bill.PeriodEnd.After(*subscription.CurrentPeriodEndsAt))
 			if advances && !terminal && !params.KeepCanceled && subscription.Status == models.StatusCanceled {
@@ -922,7 +925,9 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			// interval: their verified bill already supplies both boundaries.
 			var plan *observed.Line
 			for i := range bill.Lines {
-				if bill.Lines[i].PriceID != nil && bill.Lines[i].ProductID != nil {
+				// A subscription whose price is unknown renews on a line of
+				// its product alone, and stays unpriced.
+				if bill.Lines[i].ProductID != nil && (bill.Lines[i].PriceID != nil || subscription.PriceID == uuid.Nil && bill.Lines[i].Source == "") {
 					if plan != nil {
 						return errors.New("provider renewal has ambiguous subscription lines")
 					}
@@ -932,7 +937,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if plan == nil {
 				return errors.New("provider renewal has no verified subscription line")
 			}
-			price = &models.Price{ID: *plan.PriceID, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
+			var planPrice uuid.UUID
+			if plan.PriceID != nil {
+				planPrice = *plan.PriceID
+			}
+			price = &models.Price{ID: planPrice, ProductID: *plan.ProductID, Amount: plan.Amount, Currency: bill.Currency, BillingIntervalHours: plan.BillingIntervalHours, AccessDurationHours: plan.AccessDurationHours, ProviderAccessDefault: plan.ProviderAccessDefault}
 			newProduct = &models.Product{ID: *plan.ProductID, DisplayName: plan.Description}
 			subscription.PriceID, subscription.ProductID = price.ID, price.ProductID
 			subscription.Quantity = CloneQuantity(plan.Quantity)

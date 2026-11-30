@@ -2101,7 +2101,7 @@ pkg openrails/billing, type DeclaredBilling struct, Transactions []DeclaredTrans
 pkg openrails/billing, type DeclaredCustomer struct
 pkg openrails/billing, type DeclaredCustomer struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredEnd struct
-pkg openrails/billing, type DeclaredEnd struct, At time.Time `json:"at"`
+pkg openrails/billing, type DeclaredEnd struct, At time.Time `json:"at,omitzero"`
 pkg openrails/billing, type DeclaredEnd struct, CanceledAt *time.Time `json:"canceled_at,omitempty"`
 pkg openrails/billing, type DeclaredEnd struct, Reason EndReason `json:"reason"`
 pkg openrails/billing, type DeclaredEnd struct, ScheduleLive bool `json:"schedule_live,omitempty"`
@@ -2122,7 +2122,8 @@ pkg openrails/billing, type DeclaredHistoricalRefund struct, TransactionID strin
 pkg openrails/billing, type DeclaredInvoiceLine struct
 pkg openrails/billing, type DeclaredInvoiceLine struct, AccessEndsAt *time.Time `json:"access_ends_at,omitempty"`
 pkg openrails/billing, type DeclaredInvoiceLine struct, Description string `json:"description,omitempty"`
-pkg openrails/billing, type DeclaredInvoiceLine struct, Price PriceID `json:"price"`
+pkg openrails/billing, type DeclaredInvoiceLine struct, Price PriceID `json:"price,omitzero"`
+pkg openrails/billing, type DeclaredInvoiceLine struct, Product ProductID `json:"product,omitzero"`
 pkg openrails/billing, type DeclaredInvoiceLine struct, Quantity *int `json:"quantity,omitempty"`
 pkg openrails/billing, type DeclaredInvoiceLine struct, UnitAmount *int64 `json:"unit_amount,string,omitempty"`
 pkg openrails/billing, type DeclaredPSPCustomer struct
@@ -2225,6 +2226,7 @@ pkg openrails/billing, type DeclaredTransaction struct, Type string `json:"type,
 pkg openrails/billing, type DeclaredTransactionRef struct
 pkg openrails/billing, type DeclaredTransactionRef struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredTransactionRef struct, PSP PSPRef `json:"psp,omitzero"`
+pkg openrails/billing, type DeclaredTransactionRef struct, RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, SourceID string `json:"source_id,omitempty"`
 pkg openrails/billing, type DeclaredTransactionRef struct, TransactionID string `json:"transaction_id"`
 pkg openrails/billing, type DeclineCause string

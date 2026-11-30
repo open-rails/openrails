@@ -220,20 +220,14 @@ Checks:
 
 ### 2. Agreement with providers
 
-Stripe and NMI subscription and charge events only wake a fetch, so a late,
-repeated or reordered one cannot write stale state; refund, void, dispute and
-chargeback notices are applied from the verified payload, once per event id.
-Missing callbacks are caught by reads driven by evidence (verification,
-attributions, refreshes). A subscription ends only on the
-provider's own terminal answer (Stripe `resource_missing`, NMI `E_NOT_FOUND`);
-no evidence keeps it `unverified` with access, and what converge cannot land
-parks for a person.
+Stripe and NMI subscription and charge events only wake a fetch, so a late, repeated or reordered one cannot write stale state; refund, void, dispute and chargeback notices are applied from the verified payload, once per event id. Missing callbacks are caught by reads driven by evidence (verification, attributions, refreshes). A subscription ends only on the provider's own terminal answer (Stripe `resource_missing`, NMI's deletion tombstone). NMI's `E_NOT_FOUND`, and its roster's omission, which looks the same for a deleted schedule and one the key never held, are no evidence: the per-id read tells them apart and `pull.subscription.provider_absent` reports the second. No evidence keeps it `unverified` with access, and what converge cannot land parks for a person.
 
 Checks:
 - `markSubscriptionDirty` (`internal/modules/webhooks/converge.go`) only enqueues; state changes go through `ApplyDecision`.
 - OR-J28-S04 (duplicate, out-of-order) and OR-J28-S05 (callback during a fetch).
 - OR-J15-S01 to S04, S76: a missing callback repaired from the Query API, a lagging or failed read never charging again, a skipped cycle collected only after proven absence, a reversed or unrecorded charge never recollected, a gone schedule ended; OR-J15-S70 and OR-J16-S72: NMI's renewal deadline is a day, Stripe's and CCBill's two.
-- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact.
+- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact; NMI's `E_NOT_FOUND` ends nothing.
+- OR-J55-S14: a schedule the whole roster omits ends on its tombstone; one the key holds no record of keeps its claim and access.
 
 ### 3. Exact money
 

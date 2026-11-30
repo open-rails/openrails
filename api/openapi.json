@@ -19051,6 +19051,9 @@
           "price": {
             "type": "string"
           },
+          "product": {
+            "type": "string"
+          },
           "quantity": {
             "type": "integer"
           },
@@ -19443,6 +19446,9 @@
             "$ref": "#/components/schemas/PSPRef"
           },
           "transaction_id": {
+            "type": "string"
+          },
+          "rail_subscription_id": {
             "type": "string"
           }
         }

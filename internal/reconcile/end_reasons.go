@@ -41,17 +41,23 @@ func mrrCancelCause(kind models.CancelType) string {
 }
 
 // failedBeforeEnd reports whether the schedule's charges show the failed
-// payment that ended it: a decline from one cycle before its end to a
-// dunning window after, with no approved charge after the last one.
+// payment that ended it: from one cycle before its end to a dunning window or
+// a cycle after, the schedule's last attempts were declines, more than one
+// (its retries spent, or two cycles unpaid), with no approved charge after
+// them. One decline is no cause: a member may cancel after it.
 func failedBeforeEnd(txns []RemoteTransaction, end time.Time, cycle, window time.Duration) bool {
-	from, to := end.Add(-cycle), end.Add(window)
+	from, to := end.Add(-cycle), end.Add(max(window, cycle)+claimSlack)
 	var declined time.Time
+	declines := 0
 	for _, t := range txns {
-		if !t.Success && chargeAttempt(t.Type) && !t.OccurredAt.Before(from) && !t.OccurredAt.After(to) && t.OccurredAt.After(declined) {
-			declined = t.OccurredAt
+		if !t.Success && chargeAttempt(t.Type) && !t.OccurredAt.Before(from) && !t.OccurredAt.After(to) {
+			declines++
+			if t.OccurredAt.After(declined) {
+				declined = t.OccurredAt
+			}
 		}
 	}
-	if declined.IsZero() {
+	if declines < 2 {
 		return false
 	}
 	for _, t := range txns {

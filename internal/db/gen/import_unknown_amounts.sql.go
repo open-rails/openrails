@@ -117,10 +117,10 @@ func (q *Queries) InsertUnpricedPurchase(ctx context.Context, arg InsertUnpriced
 }
 
 const listSubscriptionUnknowns = `-- name: ListSubscriptionUnknowns :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, start_known, started_at, end_known, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
-  AND (price_id IS NULL OR NOT start_known)
+  AND (price_id IS NULL OR NOT start_known OR NOT end_known)
 ORDER BY id
 `
 
@@ -140,9 +140,11 @@ type ListSubscriptionUnknownsRow struct {
 	Status             string
 	StartKnown         bool
 	StartedAt          time.Time
+	EndKnown           bool
+	EndedAt            *time.Time
 }
 
-// The named subscriptions whose price or start is still unknown.
+// The named subscriptions whose price, start or end is still unknown.
 func (q *Queries) ListSubscriptionUnknowns(ctx context.Context, arg ListSubscriptionUnknownsParams) ([]ListSubscriptionUnknownsRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionUnknowns, arg.MerchantID, arg.Ids)
 	if err != nil {
@@ -163,6 +165,8 @@ func (q *Queries) ListSubscriptionUnknowns(ctx context.Context, arg ListSubscrip
 			&i.Status,
 			&i.StartKnown,
 			&i.StartedAt,
+			&i.EndKnown,
+			&i.EndedAt,
 		); err != nil {
 			return nil, err
 		}

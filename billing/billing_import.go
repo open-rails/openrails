@@ -17,8 +17,8 @@ type DeclaredBilling struct {
 	// never wall-clock, so the same book classifies identically whenever it runs.
 	AsOf time.Time `json:"as_of"`
 	// SubscriptionsExhaustive declares that this call covers the merchant's
-	// ENTIRE subscription book, so every local subscription it omits is
-	// canceled. It must be false for batched imports.
+	// entire subscription book. It is checked against ExpectedSubscriptions;
+	// a subscription the book omits is not visited, never canceled.
 	SubscriptionsExhaustive bool `json:"subscriptions_exhaustive,omitempty"`
 	// ExpectedSubscriptions is the typed confirmation required alongside
 	// SubscriptionsExhaustive; a mismatch refuses the whole import.
@@ -96,12 +96,15 @@ type DeclaredPurchase struct {
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
-// DeclaredInvoiceLine is one line as sold. UnitAmount is the price it was sold
-// at, not today's catalog price; nil when the purchase's amount is unknown.
+// DeclaredInvoiceLine is one line as sold. Price is the price it was sold at;
+// a sale whose source recorded no price omits it and names the Product sold:
+// exactly one of the two is set. UnitAmount is what the line took, not
+// today's catalog price; nil when the purchase's amount is unknown.
 // AccessEndsAt ends the product's access window; nil takes the price's access
-// duration from PaidAt.
+// duration from PaidAt, and a line without a price then grants no access.
 type DeclaredInvoiceLine struct {
-	Price        PriceID    `json:"price"`
+	Price        PriceID    `json:"price,omitzero"`
+	Product      ProductID  `json:"product,omitzero"`
 	Quantity     *int       `json:"quantity,omitempty"`
 	UnitAmount   *int64     `json:"unit_amount,string,omitempty"`
 	Description  string     `json:"description,omitempty"`
@@ -212,12 +215,14 @@ const (
 )
 
 // DeclaredEnd is a subscription's end as its source recorded it. At is when
-// access ends or ended. CanceledAt is when the cancel was decided, nil when
-// the source did not record it, never after AsOf. ScheduleLive: the
+// access ends or ended, zero when the source recorded that it ended by AsOf
+// but not when: its provider's record dates it, and until then it grants no
+// access and counts in no churn. CanceledAt is when the cancel was decided,
+// nil when the source did not record it, never after AsOf. ScheduleLive: the
 // provider's schedule was not confirmed dead at AsOf, so the end is a claim a
 // read of the provider settles; nothing is stopped at the provider.
 type DeclaredEnd struct {
-	At           time.Time  `json:"at"`
+	At           time.Time  `json:"at,omitzero"`
 	Reason       EndReason  `json:"reason"`
 	CanceledAt   *time.Time `json:"canceled_at,omitempty"`
 	ScheduleLive bool       `json:"schedule_live,omitempty"`
@@ -295,15 +300,18 @@ type DeclaredSubscription struct {
 }
 
 // DeclaredTransactionRef is a provider transaction the source knows only by
-// its id and customer. Its provider's record gives its amount, date, outcome
-// and the subscription it belongs to; an approved charge no imported
-// subscription holds is recorded as the customer's payment, with no access.
-// NMI only.
+// its id and customer. Its provider's record gives its amount, date and
+// outcome. It belongs to the subscription the provider's record names, else
+// to the one RailSubscriptionID names; otherwise an approved charge is
+// recorded as the customer's payment, with no access. NMI only.
 type DeclaredTransactionRef struct {
 	SourceID      string     `json:"source_id,omitempty"`
 	Customer      CustomerID `json:"customer"`
 	PSP           PSPRef     `json:"psp,omitzero"`
 	TransactionID string     `json:"transaction_id"`
+	// RailSubscriptionID is the provider subscription the source recorded
+	// the charge on, omitted when it recorded none.
+	RailSubscriptionID string `json:"rail_subscription_id,omitempty"`
 }
 
 // DeclaredProviderSchedule is the accepted recurring obligation of a provider
