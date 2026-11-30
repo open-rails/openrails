@@ -111,7 +111,7 @@ func twoProducts(t *testing.T) {
 	require.Equal(t, mrr[basic]+mrr[premium], narrowed.cell(t, "mrr", nil, "mrr"))
 	require.EqualValues(t, 2, narrowed.cell(t, "members", map[string]string{"product_group": plans}, "members"))
 	require.Len(t, narrowed.Answers["members"].Result.Rows, 1, "members of the plans alone")
-	require.Nil(t, narrowed.Answers["attempts"].Products, "attempts take no product")
+	require.Empty(t, narrowed.Answers["attempts"].Products, "attempts take no product")
 
 	_, err = a.alpha.CancelSubscription(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
