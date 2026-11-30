@@ -23,7 +23,7 @@ func (s *Service) markReported(ctx context.Context, plan *Plan, cols []Column) e
 		mark, ok := counted[prior]
 		if !ok {
 			sub := Plan{Measures: []*Measure{rebills}, Dims: []string{"evidence"}, From: plan.From, To: plan.To, Zone: plan.Zone, AsOf: plan.AsOf,
-				Filters: map[string][]string{}}
+				Filters: map[string][]string{}, Limit: 2}
 			if prior {
 				sub.From, sub.To = priorWindow(plan)
 			}
