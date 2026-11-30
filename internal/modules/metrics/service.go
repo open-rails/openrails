@@ -419,7 +419,7 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 	if err := s.runForecast(ctx, plan, groups); err != nil {
 		return nil, err
 	}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, st := range stmts {
 			if err := scanStmt(ctx, tx, plan, st, groups); err != nil {
 				return fmt.Errorf("metrics %s: %w", st.family, err)
@@ -441,6 +441,35 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 		rows = rows[:plan.Limit]
 	}
 	return rows, nil
+}
+
+// readTx is the merchant's transaction the plan's statements read in.
+func (s *Service) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	return s.db.MerchantTx(ctx, fn)
+}
+
+// Explain is EXPLAIN (ANALYZE, FORMAT JSON) of each of the plan's
+// statements (Statements) as Execute runs them, in the transaction it reads
+// in: what a slow read costs.
+func (s *Service) Explain(ctx context.Context, plan *Plan) ([]string, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(stmts))
+	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		for i, st := range stmts {
+			if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+st.sql, st.args...).Scan(&out[i]); err != nil {
+				return fmt.Errorf("metrics %s: %w", st.family, err)
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // rawRow is one scanned SQL row before merging.

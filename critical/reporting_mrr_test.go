@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"slices"
@@ -17,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/sqlschema"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -33,6 +36,47 @@ func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J42-S30/every-mrr-measure-reads-its-facts-in-one-index-only-range-scan-bounded-by-their-instant", mrrOnFacts)
 	t.Run("OR-J42-S32/mrr-leaving-a-product-a-currency-and-a-customer-settles", mrrLeaves)
 	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
+	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
+}
+
+// A metrics read compiles nothing: on connections where PostgreSQL JIT-
+// compiles every plan, the cohort read (whose estimate is the board's
+// costliest) runs without it as Execute runs it, while the same statement
+// on its own is compiled.
+func metricsWithoutJIT(t *testing.T) {
+	a, _, _ := purchasedMembership(t)
+	cfg := a.pool.Config().Copy()
+	for name, value := range map[string]string{"jit": "on", "jit_above_cost": "0", "jit_inline_above_cost": "0", "jit_optimize_above_cost": "0"} {
+		cfg.ConnConfig.RuntimeParams[name] = value
+	}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	database, err := db.NewWithPGXPool(slog.Default(), pool, a.schema)
+	require.NoError(t, err)
+	q := billing.QueryMetricsParams{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start", "basis"},
+		Range: &billing.MetricsRange{Last: "12m"}}
+	plan, refused := metrics.ValidateIn(&q, a.clock.Now(), time.UTC)
+	require.Nil(t, refused)
+	jitted := func(explained string) bool {
+		var plans []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(explained), &plans))
+		_, ok := plans[0]["JIT"]
+		return ok
+	}
+	statements, err := metrics.Statements(plan, a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	require.Len(t, statements, 1)
+	sql, err := sqlschema.Rewrite(statements[0].SQL, a.schema)
+	require.NoError(t, err)
+	var alone string
+	require.NoError(t, pool.QueryRow(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, statements[0].Args...).Scan(&alone))
+	require.True(t, jitted(alone), "these connections JIT-compile every plan: %s", alone)
+	explained, err := metrics.NewService(database).Explain(merchant.WithID(t.Context(), a.alpha.MerchantID()), plan)
+	require.NoError(t, err)
+	require.Len(t, explained, 1)
+	require.False(t, jitted(explained[0]), "a metrics read compiled its plan: %s", explained[0])
 }
 
 // distinctCustomers is the merchant's customers with MRR now, each once: the

@@ -3249,6 +3249,9 @@
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
     ],
+    "OR-J42-S51": [
+      "TestReportingMRR/OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],
