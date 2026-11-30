@@ -1941,7 +1941,7 @@
       "TestForwardRevenue/OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant"
     ],
     "OR-J53-S14": [
-      "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before"
+      "TestForwardRevenue/OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before"
     ],
     "OR-J53-S16": [
       "TestChurnByPSP/OR-J53-S16/churn-per-psp-is-each-psps-subscriptions-and-a-move-between-psps-is-churn-on-neither"
@@ -1950,7 +1950,7 @@
       "TestOverviewObserved/OR-J53-S17/a-provider-renewal-nothing-recorded-is-unobserved-never-lost-and-in-no-rate"
     ],
     "OR-J53-S18": [
-      "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-is-unknown"
+      "TestOverviewObserved/OR-J53-S18/a-forecast-whose-only-renewal-history-is-unobserved-assumes-the-involuntary-churn-for-failed-payments"
     ],
     "OR-J53-S19": [
       "TestOverviewObserved/OR-J53-S19/imported-cancels-at-period-end-are-committed-until-their-end"
@@ -1966,6 +1966,15 @@
     ],
     "OR-J53-S23": [
       "TestOverviewObserved/OR-J53-S23/a-start-an-import-did-not-record-is-no-new-customer-and-no-first-month"
+    ],
+    "OR-J53-S24": [
+      "TestOverviewRange/OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day"
+    ],
+    "OR-J53-S25": [
+      "TestOverviewRange/OR-J53-S25/a-levels-comparison-across-an-import-counts-only-real-movements"
+    ],
+    "OR-J53-S26": [
+      "TestOverviewRange/OR-J53-S26/a-forecast-without-renewal-outcomes-takes-the-churn-of-the-months-before"
     ],
     "OR-J43-S01": [
       "TestConfigurationHistory/OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together"

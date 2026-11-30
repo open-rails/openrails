@@ -5,7 +5,6 @@ package critical_test
 import (
 	"encoding/json"
 	"math"
-	"math/big"
 	"net/http"
 	"testing"
 	"time"
@@ -18,12 +17,11 @@ import (
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
-// Forward revenue: committed MRR as known at each instant, the renewals
-// expected in the next 30 days with the rates they assume, and the
-// overview's new top row reaching saved layouts nobody customised.
+// Forward revenue: committed MRR as known at each instant, and the renewals
+// expected in the next 30 days with the rates they assume.
 func TestForwardRevenue(t *testing.T) {
 	t.Run("OR-J53-S13/committed-mrr-is-mrr-less-the-cancels-and-downgrades-scheduled-as-known-at-each-instant", committedMRR)
-	t.Run("OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-at-the-voluntary-cancel-and-rebill-rates-of-the-three-months-before", expectedRenewals)
+	t.Run("OR-J53-S14/expected-renewal-revenue-is-the-renewals-due-less-scheduled-cancels-at-the-cancel-and-rebill-rates-of-the-three-months-before", expectedRenewals)
 }
 
 // Alice holds plans A and High, Bob plan B, $10 a month each. An hour apart:
@@ -86,26 +84,37 @@ func committedMRR(t *testing.T) {
 	require.Equal(t, map[string]int64{"USD": 14_000_000}, byCurrency)
 }
 
-// Alice, Bob and Carol subscribe at $10 every 30 days two days before the
-// three calendar months that end at the start of last month's first day.
-// Alice cancels at once at her period's end: the one voluntary churn of a
-// base of three, a monthly rate of 1 - (2/3)^(1/3). Bob renews three times
-// in those months; Carol's card declines at her first renewal and its
-// dunning closes it lost: a rebill rate of 3/4. Dave subscribes five days
-// before the range and cancels at his period's end, so his renewal is not
-// due. Bob's next renewal falls in the 30 days from the range's start.
+// Alice, Bob, Carol and Erin subscribe at $10 every 30 days two days before
+// the three calendar months that end at the start of last month's first day.
+// Erin cancels at once, before those months: her renewal was taken off as
+// scheduled as they began, so her churn counts in no rate. Alice cancels
+// three days into them: the one voluntary churn of a base of three, a monthly
+// rate of 1 - (2/3)^(1/3). Bob renews three times in those months; Carol's
+// card declines at her first renewal and its dunning closes it lost: a
+// rebill rate of 3/4, and as involuntary churn the same rate as Alice's.
+// Dave subscribes five days before the range and cancels at his period's
+// end, so his renewal is due but scheduled off. Bob's next renewal falls in
+// the 30 days from the range's start.
 func expectedRenewals(t *testing.T) {
 	now := time.Now().UTC()
 	start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, time.UTC)
 	window := start.AddDate(0, -3, 0)
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(window.Add(-36 * time.Hour).Sub(w.clock.Now())) })
 	plan := mrrPlan(t, a.alpha, "forecast-monthly", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
-	carol, dave := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
-	carolToken, daveToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken
+	carol, dave, erin := authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth), authtest.NewUser(t, a.auth)
+	carolToken, daveToken, erinToken := signIn(t, a.auth, carol).AccessToken, signIn(t, a.auth, dave).AccessToken, signIn(t, a.auth, erin).AccessToken
+	cancel := func(token string, sub *billing.Subscription) {
+		t.Helper()
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", token, map[string]any{"reason": "stops renewing"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+	}
 	alice := buyCard(t, a, p, a.aliceToken, plan, "forecast-alice", "1111")
 	bob := buyCard(t, a, p, a.bobToken, plan, "forecast-bob", "2222")
 	buyCard(t, a, p, carolToken, plan, "forecast-carol", "3333")
+	erins := buyCard(t, a, p, erinToken, plan, "forecast-erin", "5555")
 	a.clock.Advance(time.Hour)
+	cancel(erinToken, erins)
+	a.clock.Advance(window.Add(3 * 24 * time.Hour).Sub(a.clock.Now()))
 	customerCancel(t, a, alice.ID)
 
 	p.core.SetDecline("3333", "insufficient_funds")
@@ -126,8 +135,7 @@ func expectedRenewals(t *testing.T) {
 	renew()
 	a.clock.Advance(start.AddDate(0, 0, -5).Sub(a.clock.Now()))
 	daves := buyCard(t, a, p, daveToken, plan, "forecast-dave", "4444")
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+daves.ID.String()+"/cancel", daveToken, map[string]any{"reason": "Dave stops renewing"})
-	require.Equal(t, http.StatusOK, status, string(raw))
+	cancel(daveToken, daves)
 	renew()
 	a.clock.Advance(start.Add(12 * time.Hour).Sub(a.clock.Now()))
 	next, err := a.alpha.GetSubscription(t.Context(), bob.ID)
@@ -135,8 +143,7 @@ func expectedRenewals(t *testing.T) {
 	require.True(t, next.CurrentPeriodEndsAt.After(a.clock.Now()) && next.CurrentPeriodEndsAt.Before(start.AddDate(0, 0, 30)), "Bob renews in the 30 days")
 
 	usd := map[string][]string{"currency": {"USD"}}
-	query := billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "mrr", "cmrr", "renewals_due", "expected_cancel_rate", "expected_rebill_rate"},
-		Range: &billing.MetricsRange{Next: "30d"}, Filters: usd}
+	query := billing.QueryMetricsParams{Measures: append([]string{"mrr", "cmrr"}, forecastMeasures...), Range: &billing.MetricsRange{Next: "30d"}, Filters: usd}
 	result, err := a.alpha.QueryMetrics(t.Context(), query)
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
@@ -161,15 +168,18 @@ func expectedRenewals(t *testing.T) {
 		}
 	}
 	rates := window.Format(time.RFC3339) + "/" + start.Format(time.RFC3339)
-	require.Equal(t, map[string]string{"expected_renewal_revenue": rates, "expected_cancel_rate": rates, "expected_rebill_rate": rates}, periods,
-		"the rates name the three months before the range")
-	require.EqualValues(t, 10_000_000, whole(t, cells["renewals_due"]), "Bob's renewal alone: Dave's is canceled")
+	require.Equal(t, map[string]string{"expected_renewal_revenue": rates, "expected_renewal_loss": rates, "expected_cancel_rate": rates, "expected_rebill_rate": rates,
+		"expected_involuntary_rate": rates}, periods, "the rates name the three months before the range")
+	require.EqualValues(t, 20_000_000, whole(t, cells["renewals_due"]), "Bob's renewal and Dave's at their price")
+	require.EqualValues(t, 10_000_000, whole(t, cells["scheduled_renewal_loss"]), "Dave's is canceled")
 	require.InDelta(t, 0.75, fraction(t, cells["expected_rebill_rate"]), 1e-12)
-	cancel := -math.Expm1(math.Log1p(-1.0/3) / 3)
-	require.InDelta(t, cancel, fraction(t, cells["expected_cancel_rate"]), 1e-12)
-	stay := new(big.Rat).Sub(big.NewRat(1, 1), new(big.Rat).SetFloat64(cancel))
-	expected := new(big.Rat).Mul(big.NewRat(10_000_000*3, 4), stay)
-	require.EqualValues(t, roundHalfAway(expected), whole(t, cells["expected_renewal_revenue"]), "$10 × (2/3)^(1/3) × 3/4")
+	cancel1 := -math.Expm1(math.Log1p(-1.0/3) / 3)
+	require.InDelta(t, cancel1, fraction(t, cells["expected_cancel_rate"]), 1e-12, "Alice of Alice, Bob and Carol: Erin's cancel was scheduled before")
+	require.InDelta(t, cancel1, fraction(t, cells["expected_involuntary_rate"]), 1e-12, "Carol's failed payment")
+	months := next.CurrentPeriodEndsAt.Sub(a.clock.Now()).Seconds() / 2629746
+	expected := 10_000_000 * math.Pow(1-cancel1, months) * 0.75
+	require.InDelta(t, expected, float64(whole(t, cells["expected_renewal_revenue"])), 2, "$10 × (2/3)^(months to Bob's renewal / 3) × 3/4: the rebill rate, known, is what fails")
+	require.Equal(t, 10_000_000-whole(t, cells["expected_renewal_revenue"]), whole(t, cells["expected_renewal_loss"]))
 	held := mrrTotals(t, a.world, a.alpha, "USD", a.clock.Now())[0]
 	require.EqualValues(t, held, whole(t, cells["mrr"]))
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
@@ -185,7 +195,7 @@ func expectedRenewals(t *testing.T) {
 	for _, id := range []string{"kpi-voluntary-churn", "kpi-involuntary-churn"} {
 		require.NotEmpty(t, answers[id], id)
 	}
-	require.EqualValues(t, held, whole(t, only(t, answers["kpi-mrr"])["mrr"]), "MRR has its own tile beside the chain")
+	require.EqualValues(t, held, whole(t, only(t, answers["kpi-mrr"])["mrr"]), "MRR has its own tile beside the forecast")
 }
 
 // buyCard is the customer signed in with token buying price with a new card
@@ -202,15 +212,4 @@ func buyCard(t *testing.T, a *authorityWorld, provider *providerLedger, token st
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	return sub
-}
-
-// roundHalfAway is q to a whole unit, half away from zero.
-func roundHalfAway(q *big.Rat) int64 {
-	twice := new(big.Int).Abs(q.Num())
-	twice.Mul(twice, big.NewInt(2)).Add(twice, q.Denom())
-	out := twice.Quo(twice, new(big.Int).Mul(q.Denom(), big.NewInt(2))).Int64()
-	if q.Sign() < 0 {
-		return -out
-	}
-	return out
 }

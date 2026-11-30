@@ -3490,7 +3490,7 @@
     {
       "id": "OR-J53-S14",
       "journey": "J53",
-      "name": "Three $10 monthly subscribers two days before the three calendar months before the range: one cancels at period end (a voluntary monthly cancel rate of 1 - (2/3)^(1/3)), one renews three times, one's renewal declines and is lost (a rebill rate of 3/4); a fourth subscribes five days before and cancels: the renewals due in the next 30 days are the one renewal, expected renewal revenue is it times both rates, each rate's column names the three months it read, committed MRR leaves out the pending cancel, and the overview leads with the same query"
+      "name": "Alice, Bob, Carol and Erin subscribe monthly before the three months ending at last month's start; Erin cancels before them, Alice three days in, Bob renews three times and Carol's renewal is lost; Dave cancels five days before the range: renewals_due counts Bob's and Dave's renewals, scheduled_renewal_loss Dave's, expected_cancel_rate is Alice of three (Erin's cancel, scheduled as the months began, in no rate), expected_involuntary_rate Carol of three, expected_rebill_rate 3/4, and expected_renewal_revenue Bob's renewal kept at the cancel rate to it and paid at 3/4; the rate columns and the forecast name those months, and the overview's forecast reads the same"
     },
     {
       "id": "OR-J53-S16",
@@ -3505,7 +3505,7 @@
     {
       "id": "OR-J53-S18",
       "journey": "J53",
-      "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate and expected_renewal_revenue are null, never zero, while renewals due, MRR and a zero cancel rate are known, and the overview's forecast reads the same"
+      "name": "A member's only renewal history in the three months before the next 30 days is two unobserved renewals: expected_rebill_rate is null, expected_involuntary_rate and expected_cancel_rate are known and zero, so expected_renewal_revenue is the renewal due in full, known, and the overview's forecast reads the same"
     },
     {
       "id": "OR-J53-S19",
@@ -3531,6 +3531,21 @@
       "id": "OR-J53-S23",
       "journey": "J53",
       "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's first month reads tenure unknown"
+    },
+    {
+      "id": "OR-J53-S24",
+      "journey": "J53",
+      "name": "Carol subscribes fifty days ago and churns twenty days ago, Alice subscribes then, Carol comes back ten days ago and Bob three: the overview's top-row tiles follow the page's range against the period before, titled without a window; over 30 days two new customers against Carol's first start before, one reactivated, voluntary churn and MRR and Members compared by their change; over 7 days Bob alone; and Members draws who joined and came back each day"
+    },
+    {
+      "id": "OR-J53-S25",
+      "journey": "J53",
+      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half, and a level by a dimension its change does not take has no comparison"
+    },
+    {
+      "id": "OR-J53-S26",
+      "journey": "J53",
+      "name": "Six legacy CCBill members and no renewal outcome known: two renew in the next 30 days, one's cancel ends her in them, and in the three months before one canceled, one was lost to a failed payment and one ended on a cancel decided before them: expected_rebill_rate is null, the cancel and involuntary rates are one of the five not already scheduled, and expected_renewal_revenue is what is due less the scheduled end less those rates applied to each renewal, read the same by the overview"
     },
     {
       "id": "OR-J43-S01",
