@@ -4978,6 +4978,11 @@
       "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
     },
     {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
+    },
+    {
       "id": "OR-J54-S01",
       "journey": "J54",
       "name": "An access report reads every NMI subscription holding access and sorts it by NMI's record: a live schedule with its next charge ahead is current, a deleted one ended with a proposal to end it at its paid time, a next charge before the book's paid-through a conflict proposing NMI's date, and a runway no payment covers ended with a proposal ending its access at once; it counts confirmed MRR and the changes, changes no subscription and sends NMI nothing, and its proposals, held while destructive actions are disarmed, apply through the pending actions"

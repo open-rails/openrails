@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -20,9 +22,10 @@ import (
 )
 
 // invoicePaymentBrowser opens alice's open Solana invoice in the built
-// InvoicePayment, against the real router, and runs the browser case; given,
-// the page holds the invoice as its creation answered it.
-func invoicePaymentBrowser(t *testing.T, browserCase string, given ...bool) (*solanaWorld, billing.InvoiceID) {
+// InvoicePayment, against the real router, and runs the browser case. The
+// page holds the invoice as its creation answered it ("given"), or buys its
+// price with a BuyButton ("buy").
+func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*solanaWorld, billing.InvoiceID) {
 	t.Helper()
 	directory, err := filepath.Abs("../web/billing-ui")
 	require.NoError(t, err)
@@ -48,8 +51,11 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, given ...bool) (*so
 	mux.HandleFunc("GET /__fixture/config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		config := map[string]any{"invoiceId": invoice.ID.String(), "token": s.aliceToken}
-		if len(given) > 0 && given[0] {
+		switch {
+		case slices.Contains(mode, "given"):
 			config["invoice"] = created
+		case slices.Contains(mode, "buy"):
+			config["buy"] = price.ID.String()
 		}
 		_ = json.NewEncoder(w).Encode(config)
 	})
@@ -121,8 +127,15 @@ func TestInvoicePaymentBrowser(t *testing.T) {
 		require.NotEqual(t, billing.InvoiceComplete, current.Status, "no wallet paid")
 	})
 	t.Run("OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again", func(t *testing.T) {
-		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", true)
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-04", "given")
 		require.Zero(t, invoiceAttempts(t, s.world, invoice), "showing it pays nothing")
+	})
+	t.Run("OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again", func(t *testing.T) {
+		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-05", "buy")
+		require.Zero(t, invoiceAttempts(t, s.world, invoice), "opening the payment pays nothing")
+		page, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: billing.CustomerID(uuid.MustParse(s.alice.ID))})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1, "the button paid the customer's open invoice of its price, making no other")
 	})
 	t.Run("OR-J04-S97/an-invoice-awaiting-its-wallet-is-read-one-request-at-a-time-not-while-hidden-and-not-past-its-wait", func(t *testing.T) {
 		s, invoice := invoicePaymentBrowser(t, "OR-ORDERPAY-03")

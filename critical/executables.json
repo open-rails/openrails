@@ -3222,6 +3222,9 @@
     "OR-J04-S98": [
       "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
     ],
+    "OR-J04-S99": [
+      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
+    ],
     "OR-J54-S01": [
       "TestAccessReport/OR-J54-S01/an-access-report-sorts-nmi-subscriptions-by-nmis-record-changes-nothing-and-its-proposals-apply-through-pending-actions"
     ],
