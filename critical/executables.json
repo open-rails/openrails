@@ -1195,7 +1195,7 @@
       "TestUsageBillingContracts/OR-J26-S53/usage-pass-queues-the-charge-without-waiting-on-the-gateway"
     ],
     "OR-J22-S50": [
-      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-stays-in-the-balance-until-its-look-but-no-view-offers-it"
+      "TestCreditExpiry/OR-J22-S50/a-lapsed-lot-counts-until-its-look-expires-it"
     ],
     "OR-J22-S51": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S51/a-refused-refund-gives-its-credit-back"

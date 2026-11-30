@@ -2335,7 +2335,7 @@
     {
       "id": "OR-J22-S50",
       "journey": "J22",
-      "name": "A lapsed lot stays in the balance until its look expires it, but from its lapse no view offers it: a view offers the live lots and the lapsed lot still pays the usage from before its lapse"
+      "name": "A lapsed lot counts in the balance and its views until its look expires it"
     },
     {
       "id": "OR-J22-S51",
@@ -2675,7 +2675,7 @@
     {
       "id": "OR-J04-S44",
       "journey": "J04",
-      "name": "A credit lot lapsing at 00:00 UTC is offered until its lapse and no longer from it; that hour's billing pass books its lapse"
+      "name": "A credit lot lapsing at 00:00 UTC counts until that hour's billing pass books its lapse"
     },
     {
       "id": "OR-J04-S45",
