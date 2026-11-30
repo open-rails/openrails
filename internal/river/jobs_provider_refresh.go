@@ -280,13 +280,10 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			if psp != uuid.Nil && account.ID != psp {
 				continue
 			}
-			provider := reconcile.Provider(account.Rail)
-			accountBuilder := builder
-			accountBuilder.AccountIDs = map[reconcile.Provider]string{provider: account.AccountID}
-			armed := accountBuilder.Build(tctx, billing.MerchantID(mid))
+			armed, provider, arming := builder.ArmPSP(tctx, billing.MerchantID(mid), account.ID)
 			fetcher, ok := armed.Fetchers[provider]
 			switch {
-			case !ok && armed.Unavailable[provider]:
+			case arming == reconcile.PSPArmingUnavailable:
 				// Configuration unreadable is not "not armed": read it again.
 				stats.ProviderErrors++
 				continue
@@ -296,10 +293,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				stats.Unarmed++
 				logger.DebugContext(ctx, "Provider Refresh: PSP not armed; not refreshable", "psp_id", account.ID, "rail", account.Rail)
 				continue
-			case armed.Coverage[provider].Binding.ID != account.ID:
-				stats.ProviderErrors++
-				continue
 			}
+			binding := armed.Coverage[provider].Binding
+			armed.Coverage[provider] = builder.RailCoverage(tctx, billing.MerchantID(mid), binding)
 			accountOverwrite := overwrite
 			mutations := &reconcile.LocalMutationPolicy{Insert: true, Overwrite: accountOverwrite}
 			var accountResult providerRefreshMerchantResult
@@ -312,7 +308,7 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				continue
 			case reconcile.Paced(fetcher):
 				var wait time.Duration
-				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, armed.Coverage[provider].Binding, fetcher)
+				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, binding, fetcher)
 				stats.Wait = max(stats.Wait, wait)
 			default:
 				accountResult = w.runEventRefresh(tctx, mid, reconcile.ModeEnforce, mutations, armed.Coverage, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher})
