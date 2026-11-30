@@ -326,7 +326,8 @@ func (e *Engine) Run(ctx context.Context, params RunParams) (*RunResult, error) 
 		if perr != nil {
 			rep.Error = perr.Error()
 			providerErrs = append(providerErrs, fmt.Errorf("%s: %w", p, perr))
-			e.Log.ErrorContext(ctx, "reconcile: provider run failed", logx.Err(perr), "provider", p)
+			// Returned to the caller, which logs it.
+			e.Log.DebugContext(ctx, "reconcile: provider run failed", logx.Err(perr), "provider", p)
 		}
 		summary.Totals.Findings += rep.NewFindings + rep.UpdatedFindings
 		summary.Totals.RequiresReview += rep.RequiresReview
