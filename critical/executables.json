@@ -1991,8 +1991,8 @@
     "OR-J53-S30": [
       "TestProductPicker/OR-J53-S30/a-two-product-merchants-revenue-sums-its-products-and-each-products-members-stand-alone"
     ],
-    "OR-J38-S140": [
-      "TestPlans/OR-J38-S140/console-plans-section-reads-net-expansion-with-its-change-and-info"
+    "OR-J38-S61": [
+      "TestPlans/OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info"
     ],
     "OR-J53-S40": [
       "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
