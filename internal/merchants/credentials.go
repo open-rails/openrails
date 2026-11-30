@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
@@ -153,6 +156,14 @@ func (s *Service) ActivePSPSecretRef(ctx context.Context, id billing.MerchantID,
 	return ref, true, nil
 }
 
+// activePSPsNoted is the active PSP count last logged per merchant rail.
+var activePSPsNoted logx.States
+
+type activePSPsKey struct {
+	merchant billing.MerchantID
+	rail     string
+}
+
 // ActivePSPScope resolves the PSP new work on a merchant rail uses: the
 // newest live one. A rail whose PSPs are all archived is ErrNoActivePSP.
 func (s *Service) ActivePSPScope(ctx context.Context, id billing.MerchantID, rail string) (PSPScope, bool, error) {
@@ -165,8 +176,14 @@ func (s *Service) ActivePSPScope(ctx context.Context, id billing.MerchantID, rai
 		return PSPScope{}, false, fmt.Errorf("load active PSP %s: %w", rail, err)
 	}
 	live := j.live(rail)
-	if len(live) > 1 {
-		s.Log.WarnContext(ctx, "multiple active PSPs configured; using newest for new work", "merchant_id", id.String(), "rail", rail, "active_count", len(live))
+	if key := (activePSPsKey{id, rail}); len(live) > 1 {
+		level := slog.LevelDebug
+		if activePSPsNoted.Changed(key, strconv.Itoa(len(live))) {
+			level = slog.LevelWarn
+		}
+		s.Log.Log(ctx, level, "multiple active PSPs configured; using newest for new work", "merchant_id", id.String(), "rail", rail, "active_count", len(live))
+	} else {
+		activePSPsNoted.Clear(key)
 	}
 	if len(live) == 0 {
 		for _, p := range j.psps {

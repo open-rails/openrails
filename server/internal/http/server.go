@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/middleware"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/iputil"
@@ -60,6 +61,9 @@ type Server struct {
 	runtime                 *app.Runtime
 	// draining fails readiness while the process stops (Drain).
 	draining atomic.Bool
+	// noted is the readiness and job-health failures last logged: a probe
+	// or scrape logs one only when it changes.
+	noted logx.States
 	// auth is AuthKit's Authenticator: who every request is.
 	auth         billingauth.Authenticator
 	controlPlane *controlplane.ControlPlane

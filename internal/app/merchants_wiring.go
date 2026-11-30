@@ -287,6 +287,7 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 		}
 	}
 	if known {
+		configNoted.Clear(configNote{id, "accounting.timezone"})
 		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone"})
 		return true, err
 	}
@@ -299,10 +300,19 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 		MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone",
 		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
-	if err == nil {
+	if err == nil && configNoted.Changed(configNote{id, "accounting.timezone"}, zone) {
 		logger.WarnContext(ctx, "merchant config: PostgreSQL lacks the accounting timezone; dating the books in UTC", "merchant_id", id.String(), "timezone", zone)
 	}
 	return false, err
+}
+
+// configNoted is the finding each merchant's configuration load last logged:
+// a load that finds the same one again logs nothing.
+var configNoted logx.States
+
+type configNote struct {
+	merchant billing.MerchantID
+	subject  string
 }
 
 // checkMessages refuses a messages document a message of which does not
@@ -430,6 +440,7 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 	}
 	missing, err := q.FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: id.UUID(), Names: names})
 	if errors.Is(err, pgx.ErrNoRows) {
+		configNoted.Clear(configNote{id, "billing_policies"})
 		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies"})
 		return err
 	}
@@ -441,7 +452,7 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 		MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies",
 		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing)),
 	})
-	if err == nil {
+	if err == nil && configNoted.Changed(configNote{id, "billing_policies"}, missing) {
 		logger.WarnContext(ctx, "merchant config: customers are assigned an undeclared billing policy", "merchant_id", id.String(), "policy", missing)
 	}
 	return err

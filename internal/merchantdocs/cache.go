@@ -66,6 +66,8 @@ type entry struct {
 	failedAt   time.Time
 	refreshing atomic.Bool
 	again      atomic.Bool
+	// reloadFailing is a background reload failing since the last success.
+	reloadFailing atomic.Bool
 }
 
 // loading is one load of a merchant's configuration, which its callers wait
@@ -380,8 +382,15 @@ func (c *Cache) refresh(id billing.MerchantID, e *entry) {
 			ctx, cancel := context.WithTimeout(c.base, loadTimeout)
 			_, err := c.load(ctx, id, e, true)
 			cancel()
-			if err != nil {
+			// The first failure warns, its repeats are debug, the next
+			// success says so once.
+			switch {
+			case err != nil && !e.reloadFailing.Swap(true):
 				c.Log.WarnContext(ctx, "merchant config: reload failed; serving the cached configuration", logx.Err(err), "merchant_id", id.String())
+			case err != nil:
+				c.Log.DebugContext(ctx, "merchant config: reload failed; serving the cached configuration", logx.Err(err), "merchant_id", id.String())
+			case e.reloadFailing.Swap(false):
+				c.Log.InfoContext(ctx, "merchant config: reloads again", "merchant_id", id.String())
 			}
 		}
 	}()
