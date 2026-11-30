@@ -638,7 +638,7 @@ func (s *PriceMigrationService) Record(ctx context.Context, pending *PendingMigr
 			params.FromProductID, params.FromPriceKey = &plan.product.ID, &plan.key
 		}
 		if pending.Action != nil {
-			// The command's row invoices identical requests: the second finds
+			// The command's row orders identical requests: the second finds
 			// the first's migration. One already ended records nothing.
 			locked, err := q.LockDestructiveAction(ctx, gen.LockDestructiveActionParams{MerchantID: mid.UUID(), ID: pending.Action.ID})
 			if err != nil {
@@ -1026,11 +1026,10 @@ func (s *PriceMigrationService) pushStripe(ctx context.Context, sub *models.Subs
 	if deferredPushRequired(change.EffectiveAt, sub) {
 		return fmt.Errorf("stripe_deferred_push_required: effective_at %s is beyond the current period end %s", change.EffectiveAt.UTC().Format(time.RFC3339), sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339))
 	}
-	periodStart := sub.StartedAt
-	if sub.CurrentPeriodStartsAt != nil && !sub.CurrentPeriodStartsAt.IsZero() {
-		periodStart = *sub.CurrentPeriodStartsAt
+	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
+		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
 	}
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, periodStart, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, change.ID.String(), railSubID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
 }
 
 // applyNow moves the subscription to the target now and marks the change

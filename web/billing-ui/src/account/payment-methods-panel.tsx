@@ -29,8 +29,9 @@ import { useMessages } from "#orck/i18n/context"
 import type { Translator } from "#orck/i18n/messages"
 import { useCustomerConfig } from "#orck/react/config"
 import { usePaymentMethods } from "#orck/react/hooks"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 import { canSavePaymentMethod, cardRetryAfter, routedPsps } from "#orck/psp"
+import { visibleDelay } from "#orck/lib/visible"
 import { SavePaymentMethod } from "#orck/save-payment-method"
 import { cardText, RESET } from "./format"
 import { EmptyState, ErrorState, ListSkeleton, Section } from "./section"
@@ -101,8 +102,12 @@ export function PaymentMethodsPanel({
   const { refetch: refetchConfig } = config
   React.useEffect(() => {
     if (retryAfter === null) return
-    const timer = setTimeout(refetchConfig, retryAfter * 1000)
-    return () => clearTimeout(timer)
+    const abort = new AbortController()
+    visibleDelay(retryAfter * 1000, abort.signal).then(
+      refetchConfig,
+      () => undefined
+    )
+    return () => abort.abort()
   }, [retryAfter, refetchConfig, config.config])
   const [pspId, setPspId] = React.useState<string>()
   const psp = savable.find((item) => item.psp_id === pspId) ?? savable[0]

@@ -222,7 +222,12 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 
 	err = w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
 
-	logger.InfoContext(ctx, "Provider Refresh: pass completed", "merchants", stats.Merchants, "windows", stats.Windows, "providers", stats.Providers, "applied_changes", stats.AppliedChanges, "new_findings", stats.NewFindings, "updated_findings", stats.UpdatedFindings, "watermark_errors", stats.WatermarkErrors, "provider_errors", stats.ProviderErrors, "converge_errors", stats.ConvergeErrors, "lane_errors", stats.LaneErrors, "gated", stats.Gated, "held", stats.Held, "unarmed", stats.Unarmed)
+	// A pass that changed nothing is routine.
+	level := slog.LevelDebug
+	if stats.AppliedChanges+stats.NewFindings+stats.UpdatedFindings > 0 {
+		level = slog.LevelInfo
+	}
+	logger.Log(ctx, level, "Provider Refresh: pass completed", "merchants", stats.Merchants, "windows", stats.Windows, "providers", stats.Providers, "applied_changes", stats.AppliedChanges, "new_findings", stats.NewFindings, "updated_findings", stats.UpdatedFindings, "watermark_errors", stats.WatermarkErrors, "provider_errors", stats.ProviderErrors, "converge_errors", stats.ConvergeErrors, "lane_errors", stats.LaneErrors, "gated", stats.Gated, "held", stats.Held, "unarmed", stats.Unarmed)
 	if err != nil {
 		return fmt.Errorf("provider refresh: merchant %s: %w", mid, err)
 	}
@@ -275,13 +280,10 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 			if psp != uuid.Nil && account.ID != psp {
 				continue
 			}
-			provider := reconcile.Provider(account.Rail)
-			accountBuilder := builder
-			accountBuilder.AccountIDs = map[reconcile.Provider]string{provider: account.AccountID}
-			armed := accountBuilder.Build(tctx, billing.MerchantID(mid))
+			armed, provider, arming := builder.ArmPSP(tctx, billing.MerchantID(mid), account.ID)
 			fetcher, ok := armed.Fetchers[provider]
 			switch {
-			case !ok && armed.Unavailable[provider]:
+			case arming == reconcile.PSPArmingUnavailable:
 				// Configuration unreadable is not "not armed": read it again.
 				stats.ProviderErrors++
 				continue
@@ -291,10 +293,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				stats.Unarmed++
 				logger.DebugContext(ctx, "Provider Refresh: PSP not armed; not refreshable", "psp_id", account.ID, "rail", account.Rail)
 				continue
-			case armed.Coverage[provider].Binding.ID != account.ID:
-				stats.ProviderErrors++
-				continue
 			}
+			binding := armed.Coverage[provider].Binding
+			armed.Coverage[provider] = builder.RailCoverage(tctx, billing.MerchantID(mid), binding)
 			accountOverwrite := overwrite
 			mutations := &reconcile.LocalMutationPolicy{Insert: true, Overwrite: accountOverwrite}
 			var accountResult providerRefreshMerchantResult
@@ -307,7 +308,7 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 				continue
 			case reconcile.Paced(fetcher):
 				var wait time.Duration
-				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, armed.Coverage[provider].Binding, fetcher)
+				accountResult.providerRefreshProviderResult, wait = w.runPacedWindow(tctx, mid, provider, mutations, armed.Coverage, binding, fetcher)
 				stats.Wait = max(stats.Wait, wait)
 			default:
 				accountResult = w.runEventRefresh(tctx, mid, reconcile.ModeEnforce, mutations, armed.Coverage, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher})
@@ -400,7 +401,7 @@ func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uui
 		w.Log.WarnContext(ctx, "Provider Refresh: unknown-cohort cancellations held by the cancel gate (kill switch, arming or budget); the rows stay unverified", "merchant_id", mid, "held", res.Held)
 	}
 	if res.Renewed+res.Adopted+res.PastDue+res.Canceled+res.Backfilled > 0 || len(res.RailErrors) > 0 {
-		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors))
+		w.Log.InfoContext(ctx, "Provider Refresh: unknown-cohort reconcile", "merchant_id", mid, "renewed", res.Renewed, "adopted", res.Adopted, "past_due", res.PastDue, "canceled", res.Canceled, "still_unknown", res.StillUnknown, "probed", res.Probed, "backfilled", res.Backfilled, "psp_customers", res.RailCustomers, "rail_errors", len(res.RailErrors), "unarmed", res.Unarmed)
 	}
 	return err
 }
@@ -629,7 +630,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	}
 	res, err := engine.Run(ctx, params)
 	if wait, paced := ccbill.PacedFor(err); paced {
-		w.Log.InfoContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)
+		w.Log.DebugContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)
 		return out, wait
 	}
 	if err != nil {

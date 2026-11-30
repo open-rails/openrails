@@ -11,20 +11,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/open-rails/openrails/internal/destructive"
 	"io"
-	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/destructive"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
@@ -167,13 +166,32 @@ func (iw *importWorld) premium(t *testing.T, plans ...string) map[string]*billin
 // hostBook lands a host's legacy book of NMI memberships.
 func (iw *importWorld) hostBook(t *testing.T, asOf time.Time, subs ...billing.DeclaredSubscription) billing.BillingImportResult {
 	t.Helper()
-	book := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Subscriptions: subs}
+	return iw.hostBookPaid(t, asOf, nil, subs...)
+}
+
+// hostBookPaid is hostBook with the charges the book recorded.
+func (iw *importWorld) hostBookPaid(t *testing.T, asOf time.Time, charges []billing.DeclaredTransaction, subs ...billing.DeclaredSubscription) billing.BillingImportResult {
+	t.Helper()
+	book := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Subscriptions: subs, Transactions: charges}
 	for _, s := range subs {
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: s.Customer})
 	}
 	res, err := iw.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
 	return *res
+}
+
+// signup is a legacy book's record of a member's NMI signup sale, as NMI
+// holds it: the charge that paid the schedule's first cycle.
+func (iw *importWorld) signup(t *testing.T, schedule string, amount int64) billing.DeclaredTransaction {
+	t.Helper()
+	for _, s := range iw.nmi.Sales() {
+		if s.ScheduleID == schedule && s.Approved() {
+			return billing.DeclaredTransaction{RailSubscriptionID: schedule, TransactionID: s.TransactionID, Type: "sale", Success: true, Amount: amount, Currency: "USD", OccurredAt: s.At}
+		}
+	}
+	t.Fatalf("NMI holds no sale of schedule %s", schedule)
+	return billing.DeclaredTransaction{}
 }
 
 func TestPSPReconcile(t *testing.T) {
@@ -309,9 +327,10 @@ func TestPSPReconcile(t *testing.T) {
 		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
 		ended := iw.nmiMember(t, iw.bob.Email, "current19", "19.00", start)
 		iw.nmi.DeleteSchedule(ended)
-		// The book's paid-through is stale: NMI bills next later.
+		// The book's paid-through is stale: NMI bills next later. The book
+		// recorded each member's signup charge.
 		stale, live := iw.clock.Now().Add(5*24*time.Hour), start.Add(30*24*time.Hour)
-		res := iw.hostBook(t, start.Add(24*time.Hour),
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000), iw.signup(t, ended, 19_000_000)},
 			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID, Rail: "nmi", RailSubscriptionID: schedule,
 				StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &stale},
 			billing.DeclaredSubscription{SourceID: "legacy-bob", Customer: customerOf(iw.bob), Price: prices["current19"].ID, Rail: "nmi", RailSubscriptionID: ended,
@@ -326,7 +345,7 @@ func TestPSPReconcile(t *testing.T) {
 		require.False(t, correct.Change.Effects.EndsAccess, "the same product keeps access")
 		require.Equal(t, prices["current19"].ID.String(), correct.Change.To["price_id"])
 		require.NotNil(t, correct.Change.To["schedule"])
-		require.NotNil(t, correct.Change.To["started_at"])
+		require.NotContains(t, correct.Change.To, "started_at", "a start its book recorded is never corrected to NMI's schedule date")
 		bob := subscriptionOf(t, iw, customerOf(iw.bob), ended)
 		cancel := proposalOf(t, open, billing.ChangeCancelSubscription, bob.ID.String())
 
@@ -338,7 +357,7 @@ func TestPSPReconcile(t *testing.T) {
 		row := iw.held(t, schedule)
 		require.Equal(t, prices["current19"].ID.String(), row.Price, "the provider's mapped price")
 		require.Equal(t, "nmi_subscription:"+schedule, row.Schedule, "the provider's schedule terms")
-		require.True(t, row.Started.Equal(start), "the provider's start: %s", row.Started)
+		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "the recorded start stands: %s", row.Started)
 		require.Equal(t, "provider", row.Authority)
 		require.WithinDuration(t, stale, *row.PeriodEnd, time.Second, "the period moves only on a renewal charge; findings %s", iw.findingDump(t))
 		require.Equal(t, "active", row.Status)
@@ -360,9 +379,9 @@ func TestPSPReconcile(t *testing.T) {
 			iw.alpha.MerchantID().UUID(), customerOf(iw.bob).UUID(), live).Scan(&grace, &beyond))
 		require.Zero(t, grace+beyond, "approving the cancel ends access at the paid-through date: %s", iw.accessDump(t, customerOf(iw.bob)))
 
-		// Undoing Apply's approval run restores the corrected row's price and
-		// start. The provider schedule it accepted stays: accepted schedule
-		// versions are immutable.
+		// Undoing Apply's approval run restores the corrected row's price. The
+		// provider schedule it accepted stays: accepted schedule versions are
+		// immutable.
 		undo := func(args ...string) string {
 			return hostCLI(t, iw.world, append([]string{"undo-run", "--merchant", "id:" + iw.alpha.MerchantID().String(), "--run", applied.ApprovalRunID.String()}, args...)...)
 		}
@@ -371,7 +390,7 @@ func TestPSPReconcile(t *testing.T) {
 		undo("--apply", "--expect-rows", rows[1])
 		row = iw.held(t, schedule)
 		require.Equal(t, prices["legacy23"].ID.String(), row.Price, "undo restores the price")
-		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "undo restores the start: %s", row.Started)
+		require.True(t, row.Started.Equal(start.Add(5*24*time.Hour)), "the start never moved: %s", row.Started)
 		require.Equal(t, "nmi_subscription:"+schedule, row.Schedule, "the accepted provider schedule stays")
 		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:premium"))
 	})
@@ -390,17 +409,22 @@ func TestPSPReconcile(t *testing.T) {
 
 		older := start.Add(3 * 24 * time.Hour)
 		carol := authtest.NewUser(t, iw.auth)
+		// The member canceled before the book's as_of, access running to
+		// the paid-through.
+		decided := start.Add(12 * time.Hour)
 		res := iw.hostBook(t, start.Add(24*time.Hour),
 			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["current19"].ID, Rail: "nmi", RailSubscriptionID: schedule,
-				StartedAt: start, PaidThrough: &older, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: older}})
+				StartedAt: start, PaidThrough: &older, End: declaredEnd("user_canceled", &older, decided, false)})
 		require.Equal(t, []string{"legacy-alice"}, res.Skipped)
 		require.Equal(t, "provider_authority", res.Reasons["legacy-alice"])
 		require.Equal(t, before, iw.book(t), "a host book never rewrites a provider row: row, schedule, charges and access")
 		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:premium"))
 
 		paid := iw.clock.Now().Add(20 * 24 * time.Hour)
-		res = iw.hostBook(t, iw.clock.Now(), billing.DeclaredSubscription{SourceID: "legacy-carol", Customer: customerOf(carol), Price: prices["current19"].ID, Rail: "nmi",
-			RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &paid})
+		// The book recorded carol's signup charge.
+		signup := billing.DeclaredTransaction{RailSubscriptionID: "7000001", TransactionID: "8000000001", Type: "sale", Success: true, Amount: 19_000_000, Currency: "USD", OccurredAt: start}
+		res = iw.hostBookPaid(t, iw.clock.Now(), []billing.DeclaredTransaction{signup}, billing.DeclaredSubscription{SourceID: "legacy-carol", Customer: customerOf(carol),
+			Price: prices["current19"].ID, Rail: "nmi", RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &paid})
 		require.Equal(t, []string{"legacy-carol"}, res.Imported, "%v", res.Reasons)
 		require.Equal(t, "host", iw.held(t, "7000001").Authority, "a row new to OpenRails lands the host's")
 
@@ -412,7 +436,7 @@ func TestPSPReconcile(t *testing.T) {
 		iw.nmiNotice(t, "evt_carol", "7000001")
 		require.Eventually(t, func() bool { return iw.held(t, "7000001").Authority == "provider" }, 30*time.Second, 50*time.Millisecond)
 		res = iw.hostBook(t, iw.clock.Now(), billing.DeclaredSubscription{SourceID: "legacy-carol", Customer: customerOf(carol), Price: prices["current19"].ID, Rail: "nmi",
-			RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &older, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: older}})
+			RailSubscriptionID: "7000001", StartedAt: start, PaidThrough: &older, End: declaredEnd("user_canceled", &older, older, false)})
 		require.Equal(t, "provider_authority", res.Reasons["legacy-carol"])
 		require.Equal(t, "active", iw.held(t, "7000001").Status)
 	})
@@ -428,8 +452,9 @@ func TestPSPReconcile(t *testing.T) {
 		require.Equal(t, billing.PSPImportLinked, iw.records(t, imp.ID)[schedule].State)
 
 		stale := start.Add(9 * 24 * time.Hour)
-		res := iw.hostBook(t, start.Add(24*time.Hour), billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-			Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &stale})
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
+			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
+				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &stale})
 		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
 
 		recs := iw.apply(t, imp.ID)
@@ -523,14 +548,14 @@ func TestPSPReconcile(t *testing.T) {
 		correct := proposalOf(t, iw.proposals(t, imp.ID), billing.ChangeCorrectSubscription, held.ID.String())
 		require.True(t, correct.Change.Effects.EndsAccess, "another product ends the old one's access")
 		iw.apply(t, imp.ID)
-		require.Equal(t, prices["basic"].ID, subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID, "Apply leaves a product change open")
+		require.Equal(t, prices["basic"].ID, *subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID, "Apply leaves a product change open")
 		require.Len(t, iw.proposals(t, imp.ID), 1)
 
 		enableLifecycleMaintenance(t, iw.authorityWorld)
 		out, err := iw.alpha.ApproveProposals(t.Context(), "move-alice", billing.ApproveProposalsParams{IDs: []billing.FindingID{correct.ID}})
 		require.NoError(t, err)
 		require.Equal(t, billing.ProposalApproved, out.Data[0].Outcome, "%+v", out.Data[0].Error)
-		require.Equal(t, prices["pro"].ID, subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID)
+		require.Equal(t, prices["pro"].ID, *subscriptionOf(t, iw, customerOf(iw.alice), sub).PriceID)
 		var grace int
 		require.NoError(t, iw.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT count(*) FROM %s a JOIN %s p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
 			WHERE a.merchant_id = $1 AND a.customer_id = $2 AND a.source_type = 'grace' AND a.revoked_at IS NULL AND a.deleted_at IS NULL AND p.key = 'basic'`,
@@ -723,8 +748,9 @@ func TestPSPReconcile(t *testing.T) {
 		prices := iw.premium(t, "legacy23", "current19", "current17")
 		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
 		paid := start.AddDate(0, 0, 30)
-		res := iw.hostBook(t, start.Add(24*time.Hour), billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-			Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start, PaidThrough: &paid})
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
+			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
+				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start, PaidThrough: &paid})
 		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
 		imp := iw.manual(t, "nmi")
 		alice := subscriptionOf(t, iw, customerOf(iw.alice), schedule)
@@ -764,8 +790,9 @@ func TestPSPReconcile(t *testing.T) {
 		prices := iw.premium(t, "legacy23", "current19")
 		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
 		stale := iw.clock.Now().Add(5 * 24 * time.Hour)
-		res := iw.hostBook(t, start.Add(24*time.Hour), billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-			Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &stale})
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
+			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
+				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &stale})
 		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
 		imp := iw.manual(t, "nmi")
 		before := iw.pulled(t, imp.ID)
@@ -835,7 +862,7 @@ func TestPSPReconcile(t *testing.T) {
 		_, err = iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers: []billing.DeclaredCustomer{{Customer: customers["dave"]}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-dave", Customer: customers["dave"], Price: price.ID, Rail: "stripe", RailSubscriptionID: subs["dave"],
-				StartedAt: start, PaidThrough: &paid, Cancel: billing.CancelEvidence{Kind: "chargeback", At: disputed}}}})
+				StartedAt: start, PaidThrough: &paid, End: declaredEnd("chargeback", &paid, disputed, false)}}})
 		require.NoError(t, err)
 		since := start.Add(-24 * time.Hour)
 		iw.apply(t, iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since}).ID)
@@ -1035,7 +1062,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		native, err := a.alpha.CreateProductAccess(t.Context(), "native-staff", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}})
 		require.NoError(t, err)
 		require.Len(t, native, 1)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		// Purchase/subscription sources can share a textual id with a comp.
@@ -1098,7 +1125,6 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		}
 		for _, invalid := range []billing.DeclaredAdminGrant{
 			{Customer: customer, Product: product.ID, SourceID: "invalid-window", StartsAt: start, EndsAt: &start},
-			{Customer: customer, Product: product.ID, SourceID: "missing-start"},
 			{Product: product.ID, SourceID: "removed-without-customer", Removed: true},
 			{Customer: customer, SourceID: "removed-without-product", Removed: true},
 			{Customer: customer, Product: product.ID, Removed: true},

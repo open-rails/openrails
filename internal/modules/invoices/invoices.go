@@ -31,12 +31,9 @@ import (
 )
 
 const (
-	// CustomerTTL is how long a customer's own invoice takes payment.
+	// CustomerTTL is how long a customer's own purchase takes payment
+	// (Stripe Checkout's session); no other invoice expires.
 	CustomerTTL = 24 * time.Hour
-	// MerchantTTL is a merchant invoice's default lifetime, MaxMerchantTTL its
-	// longest (Stripe's invoice ceiling).
-	MerchantTTL    = 30 * 24 * time.Hour
-	MaxMerchantTTL = 120 * 24 * time.Hour
 	// MaxQuantity bounds one line.
 	MaxQuantity = 10_000
 )
@@ -244,9 +241,14 @@ func (o *Invoice) View(nextAction *billing.NextAction, options []billing.Invoice
 	for _, l := range o.Lines {
 		line := billing.InvoiceLine{ID: billing.InvoiceLineID(l.ID), Description: l.Description, Quantity: intPtr(l.Quantity), UnitAmount: l.UnitAmount, Amount: l.Amount,
 			BillingIntervalHours: intPtr(l.BillingIntervalHours), BillingIntervalMonths: intPtr(l.BillingIntervalMonths), AccessDurationHours: intPtr(l.AccessDurationHours), Source: l.Source}
-		if l.PriceID != nil && l.ProductID != nil && l.Ownership != nil {
-			price, product, ownership := o.PriceReferences[*l.PriceID], billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
-			line.PriceID, line.ProductID, line.Ownership = &price, &product, &ownership
+		if l.ProductID != nil && l.Ownership != nil {
+			product, ownership := billing.ProductID(*l.ProductID), catalog.Ownership(*l.Ownership)
+			line.ProductID, line.Ownership = &product, &ownership
+			// An imported sale its source recorded no price for has none.
+			if l.PriceID != nil {
+				price := o.PriceReferences[*l.PriceID]
+				line.PriceID = &price
+			}
 		}
 		if l.SubscriptionID != nil {
 			id := billing.SubscriptionID(*l.SubscriptionID)

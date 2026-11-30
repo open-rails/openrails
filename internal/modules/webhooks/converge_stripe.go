@@ -117,6 +117,11 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		if reloaded, rerr := s.SubscriptionService.GetByPSPSubscriptionID(ctx, string(models.RailStripe), railSubID); rerr == nil {
 			sub = reloaded
 		}
+		// A charge Stripe made after a final cancel is a refund proposal,
+		// and a member's subscription is stopped there.
+		if err := reconcile.ProposeRefundsAfterCancel(ctx, s.DB, sub, now); err != nil {
+			return sub.CustomerID, fmt.Errorf("stripe converge: charges after cancel: %w", err)
+		}
 	}
 
 	snap := reconcile.StripeSnapshotFromLiveness(railSubID, rec, now)
@@ -203,9 +208,11 @@ func (s *StripeConvergeService) createFromFetchedRecord(ctx context.Context, rai
 		// No transaction ID here: all cash, including multiple partial
 		// settlements, is recorded from the verified invoice payments below.
 		var err error
+		// It began when Stripe says, which may be long before this period.
 		sub, _, err = s.SubscriptionLifecycleService.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{
 			UserID: userID, PriceID: priceID, Rail: models.RailStripe, RailSubscriptionID: &railSubID,
 			CurrentPeriodStartsAt: zeroTimePtr(rec.CurrentPeriodStart), CurrentPeriodEndsAt: zeroTimePtr(rec.CurrentPeriodEnd),
+			StartedAt: zeroTimePtr(rec.StartedAt), StartUnknown: rec.StartedAt.IsZero(),
 			AmountProvided: true, Currency: invoice.Currency,
 		})
 		if err != nil {

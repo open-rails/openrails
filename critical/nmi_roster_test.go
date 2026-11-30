@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -68,7 +69,7 @@ func TestNMIRoster(t *testing.T) {
 			require.Never(t, func() bool {
 				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 				return err != nil || len(subs.Items) != 1 || subs.Items[0].Status != unverified || !subs.Items[0].CurrentPeriodEndsAt.Equal(paid)
-			}, 3*time.Second, 100*time.Millisecond, "a cut-short roster is no evidence: nothing is adopted or cancelled")
+			}, 3*time.Second, 100*time.Millisecond, "a cut-short roster is no evidence: nothing is adopted or canceled")
 		}
 		old.TruncateRoster(0)
 		old.ClearIntercepts()
@@ -85,6 +86,43 @@ func TestNMIRoster(t *testing.T) {
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 30*time.Second, 50*time.Millisecond, "the next pass reads the roster whole and resolves the rows")
 		}
+	})
+
+	t.Run("OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found", func(t *testing.T) {
+		a, old, book, now := lapsedNMIBook(t, members)
+		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		// NMI deleted one schedule; the key holds no record of another.
+		gone, unheld, kept := book.Subscriptions[0], book.Subscriptions[1], book.Subscriptions[members-1]
+		old.DeleteSchedule(gone.RailSubscriptionID)
+		old.ForgetSchedule(unheld.RailSubscriptionID)
+		fleet := quietFleet(t, a.world)
+		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh", MaxAttempts: 5})
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			current, err := fleet.JobGet(t.Context(), job.Job.ID)
+			return err == nil && current.State == rivertype.JobStateCompleted
+		}, 2*time.Minute, 50*time.Millisecond, "the refresh reads the whole roster")
+		only := func(customer billing.CustomerID) billing.Subscription {
+			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Len(t, subs.Items, 1)
+			return subs.Items[0]
+		}
+		require.Eventually(t, func() bool {
+			return only(kept.Customer).Status == billing.SubscriptionActive && only(gone.Customer).Status == billing.SubscriptionCanceled
+		}, 30*time.Second, 50*time.Millisecond, "the roster resolves its members, and the tombstone ends its schedule")
+		require.True(t, only(kept.Customer).CurrentPeriodEndsAt.After(now))
+
+		sub := only(unheld.Customer)
+		require.Equal(t, unverified, sub.Status, "a schedule NMI holds no record of is no ended schedule: its claim stands")
+		require.True(t, sub.CurrentPeriodEndsAt.Equal(*unheld.PaidThrough))
+		require.True(t, entitled(t, a.alpha, unheld.Customer, "nmi:member"), "and keeps its access")
+		var absent int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+			" WHERE merchant_id = $1 AND finding_type = 'pull.subscription.provider_absent' AND subject_key = $2", a.alpha.MerchantID().UUID(), "subscription:"+sub.ID.UUID().String()).Scan(&absent))
+		require.NotZero(t, absent, "the merchant is told NMI holds no such schedule")
 	})
 }
 

@@ -456,6 +456,9 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 	if t.Currency != "" {
 		ev["currency"] = t.Currency
 	}
+	if t.AccountingCurrency != "" {
+		ev["accounting_currency"] = t.AccountingCurrency
+	}
 	if t.DeclineReason != "" {
 		ev["decline_reason"] = t.DeclineReason
 	}
@@ -463,8 +466,8 @@ func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 }
 
 // txnCurrency is the currency a remote transaction is recorded in: the
-// provider's when it reports one, else the matched local record's (CCBill
-// DataLink reports none). inherited marks the borrow for the row's provenance.
+// provider's when it reports one, else the matched local record's. minorIn
+// checks any accounting currency before an inherited amount can be recorded.
 func txnCurrency(t *RemoteTransaction, local string) (currency string, inherited bool) {
 	if c := moneyutil.NormalizeCurrency(t.Currency); c != "" {
 		return c, false
@@ -745,12 +748,17 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		CustomerEmail:      strings.TrimSpace(r.Email),
 		IdentityVia:        identityVia,
 	}
-	if r.LastBilledAt != nil {
-		action.StartedAt = r.LastBilledAt
-		// subscriptions_valid_period_check: only carry the period start when it precedes the end.
-		if r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt) {
-			action.PeriodStartsAt = r.LastBilledAt
-		}
+	// The start is the provider's own statement of it; the current period's
+	// start (Stripe's) is no start. Without one the earliest evidence bounds it.
+	if r.StartedAt != nil {
+		at := r.StartedAt.UTC()
+		action.StartedAt = &at
+	} else {
+		action.FirstSeenAt = remoteFirstSeen(snap, r)
+	}
+	// subscriptions_valid_period_check: only carry the period start when it precedes the end.
+	if r.LastBilledAt != nil && (r.NextBillingAt == nil || r.LastBilledAt.Before(*r.NextBillingAt)) {
+		action.PeriodStartsAt = r.LastBilledAt
 	}
 	if t := latestChargeForRemoteSub(snap, r); t != nil {
 		currency, inherited := txnCurrency(t, link.price.Currency)
@@ -773,9 +781,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 					"provider":              string(provider),
 				},
 			}
-			if inherited {
-				action.Backfill.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-			}
+			t.recordCurrencyProvenance(action.Backfill.Metadata, inherited, "inherited_from_subscription_price")
 		}
 	}
 
@@ -854,6 +860,30 @@ func resolvePS1Plan(r *RemoteSubscription, planIdx map[string][]planLink) (planL
 // matching vault/customer breadcrumb).
 func latestChargeForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) *RemoteTransaction {
 	var best *RemoteTransaction
+	for _, t := range chargesForRemoteSub(snap, r) {
+		if best == nil || t.OccurredAt.After(best.OccurredAt) {
+			best = t
+		}
+	}
+	return best
+}
+
+// remoteFirstSeen is the earliest evidence a remote subscription had begun:
+// its earliest approved charge in the read, else the read itself.
+func remoteFirstSeen(snap *RemoteSnapshot, r *RemoteSubscription) *time.Time {
+	at := snap.FetchedAt.UTC()
+	for _, t := range chargesForRemoteSub(snap, r) {
+		if t.OccurredAt.Before(at) {
+			at = t.OccurredAt.UTC()
+		}
+	}
+	return &at
+}
+
+// chargesForRemoteSub are the read's approved charges of a remote
+// subscription: those naming it, else those of its sole customer.
+func chargesForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) []*RemoteTransaction {
+	var out []*RemoteTransaction
 	for i := range snap.Transactions {
 		t := &snap.Transactions[i]
 		if t.Type != TransactionTypeSale || !t.Success || t.TransactionID == "" || !t.positive() {
@@ -878,14 +908,11 @@ func latestChargeForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) *Remo
 			bc := decodeBreadcrumbs(t.Raw)
 			matched = bc.CustomerVaultID == r.CustomerID || bc.Customer == r.CustomerID
 		}
-		if !matched {
-			continue
-		}
-		if best == nil || t.OccurredAt.After(best.OccurredAt) {
-			best = t
+		if matched {
+			out = append(out, t)
 		}
 	}
-	return best
+	return out
 }
 
 // perSubscriptionSnapshot narrows a bulk snapshot to one subscription's
@@ -1384,9 +1411,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		if remote := corr.remote.subByPSID[sub.RailSubscriptionID]; action.NextBillingAt == nil && remote != nil {
 			action.NextBillingAt = remote.NextBillingAt
 		}
-		if inherited {
-			action.Metadata["currency_provenance"] = "inherited_from_subscription_price"
-		}
+		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
 		var afterCancel *Finding
 		if chargedAfterCancel(sub.Status, sub.CancelType, sub.CanceledAt, t.OccurredAt) {
 			action.Metadata["refund_review"] = "charged after cancellation"
@@ -1405,12 +1430,14 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 		// Restore the paid access promise independently of its billing cadence;
 		// a provider default without its verified service end grants nothing.
 		if sub.IsLive() && (!sub.ProviderAccessDefaultSnapshot || sub.CurrentPeriodEndsAt != nil) {
-			start := sub.StartedAt
-			if start.IsZero() {
-				start = t.OccurredAt
-			}
-			if sub.CurrentPeriodStartsAt != nil {
+			// From the period's start; a period of unknown start, from the
+			// charge that paid it, never from the subscription's start.
+			start := t.OccurredAt
+			switch {
+			case sub.CurrentPeriodStartsAt != nil:
 				start = *sub.CurrentPeriodStartsAt
+			case sub.CurrentPeriodEndsAt == nil && sub.StartedAt != nil:
+				start = *sub.StartedAt
 			}
 			var accessEnd *time.Time
 			if sub.ProviderAccessDefaultSnapshot {
@@ -1423,7 +1450,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 				SubscriptionID: sub.ID,
 				CustomerID:     sub.CustomerID,
 				ProductID:      sub.ProductID,
-				StartsAt:       start,
+				StartsAt:       &start,
 				EndsAt:         accessEnd,
 			}
 			f.RecommendedAction += "; missing subscription access is restored from the accepted access duration"
@@ -1638,9 +1665,7 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 			"provider":                  string(provider),
 		},
 	}
-	if inherited {
-		action.Metadata["currency_provenance"] = "inherited_from_refunded_payment"
-	}
+	t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_refunded_payment")
 	if sub := original.SubscriptionID; sub != nil {
 		if s, ok := corr.local.byID[*sub]; ok && s.PriceID != nil {
 			action.PriceID = *s.PriceID

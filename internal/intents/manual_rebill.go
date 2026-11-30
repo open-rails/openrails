@@ -83,7 +83,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	if h.Config == nil {
 		return Parked("rebill execution mode is not configured")
 	}
-	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, Origin(in.Origin)); blocked {
+	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, ActingOrigin(in)); blocked {
 		return Parked(reason)
 	}
 	if reason := RebillHold(ctx, controls.View{DB: h.DB}, in); reason != "" {
@@ -141,7 +141,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	}
 	if errors.Is(err, nmi.ErrDuplicateTransaction) {
 		// The matching recent charge on this card and amount may be NMI's own
-		// schedule paying this period. Stay unknown: no new invoice is sent until
+		// schedule paying this period. Stay unknown: no new order is sent until
 		// a provider read or an operator settles it.
 		return Ambiguous("NMI refused the recovery as a duplicate of a recent charge on this card and amount; verify whether that charge paid this period")
 	}
@@ -155,7 +155,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 		if !response.Declined || response.ResponseCode <= 0 || nmi.UncertainResponseCode(response.ResponseCode) {
 			return Ambiguous("rebill response requires provider verification")
 		}
-		refusal := RecurringDecline{ResponseCode: response.ResponseCode, Reference: response.TransactionID, At: h.now()}
+		refusal := RecurringDecline{ResponseCode: response.ResponseCode, Text: response.ResponseText, Reference: response.TransactionID, At: h.now()}
 		refusal.Issuer = readIssuerAnswer(ctx, h.DB.Log, client, response.TransactionID, p.Initiator == charge.InitiatorCustomer)
 		if err := h.retainDecline(ctx, in, refusal); err != nil {
 			return Ambiguous("retain rebill refusal: " + err.Error())

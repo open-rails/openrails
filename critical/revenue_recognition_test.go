@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,7 +20,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -273,7 +271,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// replayed.
 		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "reconciliation_findings")+" SET status='fixed', resolution='auto_vanished', resolved_at=now() WHERE merchant_id=$1 AND finding_type='books.adjustment.unapplied'", mid)
 		require.NoError(t, err)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -354,7 +352,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// The rebuild's replay of the invoice posts nothing again.
 		count = scheduleLegCount(t, a.world)
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -412,7 +410,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// A payment's applications never exceed what it brought.
 		first := customer.UUID()
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -526,7 +524,9 @@ func TestRevenueRecognition(t *testing.T) {
 		a.clock.Advance(revoked.Sub(a.clock.Now()))
 		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		require.Equal(t, &revoked, scheduleOfLine(t, a.world, line).EndedAt)
-		fleet := startFleet(t, a.world)
+		// A reinstatement is dated by the pass that takes it back: no pass of
+		// the fleet's own schedule may run between this scenario's steps.
+		fleet := quietFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
 		earned := recognized(sched.ID, line, "recognition", revoked, revoked.Add(-time.Microsecond), 1_500_000)
 		forfeited := recognized(sched.ID, line, "termination", revoked, revoked.Add(-time.Microsecond), 7_500_000)
@@ -551,6 +551,9 @@ func TestRevenueRecognition(t *testing.T) {
 			return glRow{Type: "revenue_recognized", Operation: "reinstatement", Source: "revenue_schedule", SourceID: sched.ID.String() + "@" + revoked.Format(time.RFC3339Nano) + "#" + strconv.Itoa(gen),
 				Debit: "one_time_revenue", Amount: 7_500_000, At: at, InvoiceLine: &line, Schedule: &sched.ID}
 		}
+		passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass"))
+		require.NoError(t, err)
+		require.Len(t, passes.Jobs, 5, "only the scenario's five passes ran")
 		require.Equal(t, []glRow{earned, forfeited, reinstated(1, undone.Add(time.Hour)), inGeneration(forfeited, 1), reinstated(2, undone.Add(3*time.Hour)),
 			recognized(sched.ID, line, "recognition", june, june.Add(-time.Microsecond), 4_975_000)}, recognitions(t, a.world, sched.ID))
 		done := scheduleOfLine(t, a.world, line)
@@ -668,7 +671,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		// Applied for good with no access granted: a finding, and the audit
 		// names the line.
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -748,7 +751,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// The provider's complete record lacks both charges and the
 		// subscription.
 		since, until := now.Add(-time.Hour), now.Add(time.Hour)
-		database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		var pruned reconcile.PruneResult
@@ -876,7 +879,7 @@ func TestRevenueRecognition(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+booksTable(a.world, "invoices")+" SET payment_id=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), invoice, own)
 		require.NoError(t, err)
 		other := rawReceipt(t, a.world, customer, invoice, 15_000_000, now.Add(-time.Hour))
-		database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -924,8 +927,8 @@ func TestRevenueRecognition(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		paid := start.Add(-240 * time.Hour)
 		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: 9_000_000, PaidAt: paid,
-				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: 9_000_000}}}}})
+			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: ptr[int64](9_000_000), PaidAt: paid,
+				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: ptr[int64](9_000_000)}}}}})
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked)
 
@@ -1252,7 +1255,7 @@ func railPSP(t *testing.T, w *world, rail string) uuid.UUID {
 // leave it: canceled and ended at ended when ended is set.
 func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp uuid.UUID, rail, policy string, start, end time.Time, ended *time.Time) uuid.UUID {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	var id uuid.UUID
@@ -1278,7 +1281,7 @@ func fixtureSubscription(t *testing.T, w *world, customer, product, price, psp u
 // recordBill records a verified provider bill as each rail's observer does.
 func recordBill(t *testing.T, w *world, bill observed.Bill, now time.Time) observed.Result {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), w.pool, w.schema)
+	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 	var result observed.Result

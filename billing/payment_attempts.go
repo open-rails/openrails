@@ -97,7 +97,8 @@ type PaymentAttemptListParams struct {
 }
 
 // Renewal is one paid period that came due (#1111) and what its attempts
-// decided. Outcome is collected, lost (closed without a collection) or open;
+// decided. Outcome is collected, unobserved (its provider collects it and no
+// attempt or miss is recorded), lost (closed without a collection) or open;
 // a cycle closes when collected, when its subscription is canceled, or 15
 // days past due.
 type Renewal struct {

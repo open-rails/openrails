@@ -1,6 +1,21 @@
 import "./index.css"
 
-export { BillingAdmin } from "./billing-admin"
+export {
+  BillingAdmin,
+  BillingAdminProvider,
+  BillingAdminPages,
+  BillingNotifications,
+  BillingPageSkeleton,
+  useBillingNav,
+} from "./billing-admin"
+export { billingNav } from "./navigation"
+export {
+  AdminShell,
+  type AdminShellProps,
+  type AdminShellAccount,
+  type AdminNavItem,
+  type AdminNavSection,
+} from "./shell/admin-shell"
 export { AdminConsole, type AdminConsoleProps } from "./console"
 export type {
   BillingAdminProps,
@@ -22,5 +37,6 @@ export type {
   BillingCustomerSummaryProps,
   BillingConfirmWarningsOptions,
 } from "./summary"
+export type { AdminAccess } from "../client/generated/wire"
 
 export { billingAdminMessages } from "./messages"

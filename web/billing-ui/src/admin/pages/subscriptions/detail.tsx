@@ -187,15 +187,23 @@ export function SubscriptionDetailPage() {
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Started")}>{formatDate(sub.started_at)}</Fact>
+        <Fact label={adminText("Started")}>
+          {sub.started_at ? formatDate(sub.started_at) : adminText("Unknown")}
+        </Fact>
         <Fact label={adminText("Current period")}>
-          {formatDate(sub.current_period_starts_at)} →{" "}
-          {formatDate(sub.current_period_ends_at)}
+          {sub.current_period_starts_at || !sub.current_period_ends_at
+            ? formatDate(sub.current_period_starts_at)
+            : adminText("Unknown")}{" "}
+          → {formatDate(sub.current_period_ends_at)}
         </Fact>
         <Fact label={adminText("Price")}>
           <div className="flex flex-col gap-1">
             <span className="flex items-center gap-2">
-              {sub.price?.unit_amount !== undefined && sub.price?.currency ? (
+              {!sub.price_id ? (
+                <span className="text-muted-foreground">
+                  <AdminMessage id={"Price unknown"} />
+                </span>
+              ) : sub.price?.unit_amount !== undefined && sub.price?.currency ? (
                 <Link
                   className="underline-offset-2 hover:underline"
                   to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
@@ -210,7 +218,7 @@ export function SubscriptionDetailPage() {
                   className="text-xs underline-offset-2 hover:underline"
                   to={`/catalog/prices/${encodeURIComponent(sub.price_id)}`}
                 >
-                  {shortId(sub.price_id ?? "—", 13)}
+                  {shortId(sub.price_id, 13)}
                 </Link>
               )}
               {sub.price?.archived && (
@@ -258,7 +266,7 @@ export function SubscriptionDetailPage() {
               {formatDate(sub.canceled_at)}
               {sub.cancel_type && (
                 <span className="block text-xs text-muted-foreground">
-                  {adminText(cancelledBy[sub.cancel_type] ?? sub.cancel_type)}
+                  {adminText(canceledBy[sub.cancel_type] ?? sub.cancel_type)}
                 </span>
               )}
             </>
@@ -334,8 +342,8 @@ export function SubscriptionDetailPage() {
   )
 }
 
-// cancelledBy says who ended a subscription, by its cancel_type.
-const cancelledBy: Record<string, string> = {
+// canceledBy says who ended a subscription, by its cancel_type.
+const canceledBy: Record<string, string> = {
   user: "By the customer",
   merchant: "By staff",
   expired: "Not renewed",

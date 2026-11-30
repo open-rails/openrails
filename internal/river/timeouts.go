@@ -4,21 +4,23 @@ import (
 	"slices"
 	"time"
 
+	"github.com/open-rails/openrails/internal/accessreport"
 	"github.com/open-rails/openrails/internal/disputejob"
 
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/internal/balancelook"
 
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/alerting"
-	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
@@ -45,10 +47,10 @@ var kinds = map[string]time.Duration{
 	disputejob.MonitorKind:               DefaultTimeout,
 	disputejob.ResponseKind:              DefaultTimeout,
 	alerting.DeliveryKind:                DefaultTimeout,
-	messages.KindSend:                    DefaultTimeout,
-	messages.KindDispatch:                DefaultTimeout,
+	billingfact.SendKind:                 DefaultTimeout,
 	wake.Kind:                            DefaultTimeout,
 	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
+	webhooks.KindNMICardUpdate:           DefaultTimeout,
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,
 	destructive.DrainErasuresKind:        DefaultTimeout,
@@ -57,12 +59,14 @@ var kinds = map[string]time.Duration{
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,
-	KindNMIHistory:                       time.Hour,
 	reconcile.KindChargeAttributions:     time.Hour,
+	reconcile.KindImportRecovery:         time.Hour,
+	KindCCBillHistory:                    time.Hour,
+	reconcile.KindPSPCatchUp:             time.Hour,
 	KindStripeWebhookReconcile:           DefaultTimeout,
-	KindMRRRisk:                          DefaultTimeout,
 	KindBillingPass:                      BillingPassTimeout(),
 	KindPSPImport:                        2 * time.Hour,
+	accessreport.JobKind:                 time.Hour,
 }
 
 // Timeout is kind's budget; zero for a kind that is not OpenRails'.

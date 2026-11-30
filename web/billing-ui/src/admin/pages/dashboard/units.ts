@@ -14,12 +14,12 @@ export const MerchantUnitsContext = React.createContext<MerchantUnits>({})
 export function useDeclaredUnits(): MerchantUnits {
   const { adminQueries } = useAdminServices()
   const readable = useMerchantConfig()
-  const { data } = useQuery({
+  const currencies = useQuery({
     ...adminQueries.merchantConfiguration(),
     enabled: readable,
     retry: false,
-  })
-  return React.useMemo(() => merchantUnits(data?.currencies), [data])
+  }).data?.currencies
+  return React.useMemo(() => merchantUnits(currencies), [currencies])
 }
 
 // useUnits are the units of the widget being drawn.

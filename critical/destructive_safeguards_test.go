@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/open-rails/openrails/internal/destructive"
 	"hash/crc32"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -18,12 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/destructive"
+
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -74,10 +73,11 @@ func TestDestructiveSafeguards(t *testing.T) {
 				for i, customer := range members {
 					sub := b.live(customer, schedule(i))
 					if i < canceled {
-						sub.AcceptedSchedule, sub.Cancel = nil, billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Minute)}
+						sub.AcceptedSchedule, sub.End = nil, declaredEnd("user_canceled", sub.PaidThrough, asOf.Add(-time.Minute), false)
 					}
 					out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 					out.Subscriptions = append(out.Subscriptions, sub)
+					out.Transactions = append(out.Transactions, b.paid(schedule(i)))
 				}
 				return out
 			}
@@ -126,15 +126,16 @@ func TestDestructiveSafeguards(t *testing.T) {
 			asOf := b.started.Add(10 * 24 * time.Hour)
 
 			// A declined charge that spends the dunning schedule is one admitted
-			// cancel; its provider stop carries the action.
+			// cancel; the book sends nothing to NMI: its end is a claim.
 			dunned := billing.CustomerID(uuid.New())
 			b.land(b.a.alphaRemote, b.dunnedBook(asOf, dunned, "staff-dunned"))
 			require.Equal(t, billing.SubscriptionCanceled, b.status(dunned))
-			require.Len(t, b.stops(t), 1, "the canceled schedule's provider stop is the book's action")
+			require.Zero(t, b.deletes(t), "a book queues no provider write")
+			require.Equal(t, 1, b.claims(t), "the canceled schedule's end is a claim a read settles")
 
-			// Forty owed provider stops spend the merchant's budget, not the
+			// Forty spent schedules spend the merchant's budget, not the
 			// actor's.
-			forty := b.owed(asOf, 40, "owed")
+			forty := b.spent(asOf, 40, "spent")
 			// A landing that fails after its admission leaves no action
 			// spending the budget.
 			lost := errors.New("landing lost before its commit")
@@ -151,17 +152,18 @@ func TestDestructiveSafeguards(t *testing.T) {
 			abandoned := b.actions(t, "no_effect")
 			require.Len(t, abandoned, 40, "the abandoned landing's actions had no effect")
 			b.land(b.a.alphaRemote, forty)
-			require.Len(t, b.stops(t), 41)
-			started := b.actions(t, "started")
-			require.Len(t, started, 41, "each stop waits for its provider effect")
-			for _, got := range started {
+			require.Zero(t, b.deletes(t))
+			require.Equal(t, 41, b.claims(t))
+			done := b.actions(t, "succeeded")
+			require.Len(t, done, 41, "each cancel is done: no provider effect waits")
+			for _, got := range done {
 				require.Equal(t, "staff", got.origin)
 				require.NotEqual(t, "openrails:host", got.issuer, "the application's own name")
 			}
 
 			// Ten more pass the merchant's hour: refused for later, nothing
 			// admitted, and no incident freezes the merchant.
-			_, err = b.a.alphaRemote.ImportBilling(t.Context(), b.owed(asOf, 10, "late"))
+			_, err = b.a.alphaRemote.ImportBilling(t.Context(), b.spent(asOf, 10, "late"))
 			status, code := refusalCode(t, err)
 			require.Equal(t, http.StatusTooManyRequests, status)
 			require.Equal(t, billing.CodeRateLimitExceeded, code)
@@ -169,7 +171,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, "3600", refused.RetryAfter, "it may be tried again within the hour")
 			require.Len(t, b.actions(t, ""), 81, "a refused book reserves nothing")
-			require.Len(t, b.stops(t), 41)
+			require.Equal(t, 41, b.claims(t))
 			holds, err := b.a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 			require.NoError(t, err)
 			require.Empty(t, holds.Items, "a book too large for the budget is no anomaly")
@@ -188,22 +190,25 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Len(t, findings.Items, 1)
 		require.NotNil(t, findings.Items[0].RecommendedAction)
 		require.Contains(t, *findings.Items[0].RecommendedAction, "Arm the merchant's destructive actions", "the action names what lets it end")
-		require.Empty(t, b.stops(t))
+		require.Zero(t, b.claims(t))
 
-		// With it on, the cancel is the book's action and so is its stop.
+		// With it on, the cancel is the book's action; its end is a claim,
+		// never a provider write.
 		armDestructive(t, b.a, true)
 		ended := billing.CustomerID(uuid.New())
 		b.land(b.a.alpha, b.dunnedBook(asOf, ended, "ended-dunned"))
 		require.Equal(t, billing.SubscriptionCanceled, b.status(ended))
-		require.Len(t, b.stops(t), 1)
-		started := b.actions(t, "started")
-		require.Len(t, started, 1)
-		require.True(t, strings.HasSuffix(started[0].target, "/nmi/ended-dunned"), started[0].target)
+		require.Zero(t, b.deletes(t))
+		require.Equal(t, 1, b.claims(t))
+		done := b.actions(t, "succeeded")
+		require.Len(t, done, 1)
+		require.True(t, strings.HasSuffix(done[0].target, "/nmi/ended-dunned"), done[0].target)
 	})
 
 	t.Run("OR-J34-S36/a-lost-admission-answer-leaves-no-action-spending-the-budget", func(t *testing.T) {
 		b := newNMIBook(t)
-		book := b.owed(b.started.Add(10*24*time.Hour), 3, "lost")
+		armDestructive(t, b.a, true)
+		book := b.spent(b.started.Add(10*24*time.Hour), 3, "lost")
 		// The admission commits; its answer never reaches the import.
 		lost := errors.New("admission answer lost")
 		remove := failpoint.Set(func(_ context.Context, site failpoint.Site) error {
@@ -218,15 +223,17 @@ func TestDestructiveSafeguards(t *testing.T) {
 		remove()
 		require.Empty(t, b.actions(t, "started"), "an action whose admission answer was lost stays counted for nothing")
 		require.Len(t, b.actions(t, "no_effect"), 3)
-		require.Empty(t, b.stops(t))
+		require.Zero(t, b.claims(t))
 		b.land(b.a.alphaRemote, book)
-		require.Len(t, b.actions(t, "started"), 3)
-		require.Len(t, b.stops(t), 3)
+		require.Len(t, b.actions(t, "succeeded"), 3)
+		require.Equal(t, 3, b.claims(t))
+		require.Zero(t, b.deletes(t))
 	})
 
 	t.Run("OR-J34-S37/a-merchants-books-land-one-at-a-time", func(t *testing.T) {
 		b := newNMIBook(t)
-		book := b.owed(b.started.Add(10*24*time.Hour), 3, "race")
+		armDestructive(t, b.a, true)
+		book := b.spent(b.started.Add(10*24*time.Hour), 3, "race")
 		// A pauses between its admission and its landing; B lands the same
 		// book and loses its landing. The in-process handle carries no
 		// context value to the engine, so the attempts are told apart by
@@ -299,14 +306,15 @@ func TestDestructiveSafeguards(t *testing.T) {
 		}
 		require.Error(t, bErr)
 		remove()
-		require.Len(t, b.actions(t, "started"), 3, "A's stops each wait for their provider effect")
-		require.Len(t, b.stops(t), 3)
+		require.Len(t, b.actions(t, "succeeded"), 3, "A's cancels each landed")
+		require.Equal(t, 3, b.claims(t))
 	})
 
 	t.Run("OR-J34-S38/an-abandon-waiting-on-its-actions-stalls-no-other-admission", func(t *testing.T) {
 		b := newNMIBook(t)
+		armDestructive(t, b.a, true)
 		method := b.saveCard(t)
-		book := b.owed(b.started.Add(10*24*time.Hour), 1, "stalled")
+		book := b.spent(b.started.Add(10*24*time.Hour), 1, "stalled")
 		// While the landing holds its action, another transaction queues for
 		// it; the landing is lost, and that transaction keeps the action from
 		// the import's abandon.
@@ -385,8 +393,15 @@ func TestDestructiveSafeguards(t *testing.T) {
 
 	t.Run("OR-J34-S42/an-archive-export-beside-a-pending-destructive-action-is-refused", func(t *testing.T) {
 		b := newNMIBook(t)
-		b.land(b.a.alpha, b.owed(b.started.Add(10*24*time.Hour), 1, "pending"))
-		require.Len(t, b.actions(t, "started"), 1, "the owed stop waits for its provider effect")
+		member := billing.CustomerID(uuid.New())
+		b.land(b.a.alpha, billing.DeclaredBilling{AsOf: b.started, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: member}}, Subscriptions: []billing.DeclaredSubscription{b.live(member, "pending")},
+			Transactions: []billing.DeclaredTransaction{b.paid("pending")}})
+		armDestructive(t, b.a, true)
+		sub := onlySubscription(t, b.a.alpha, member)
+		status, raw := b.a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", b.a.alphaKey.Secret, map[string]any{"reason": "Stop future renewals"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, b.actions(t, "started"), 1, "the staff cancel's NMI delete waits for its provider effect")
 		var out bytes.Buffer
 		err := b.a.alpha.ExportBillingArchive(t.Context(), &out)
 		var refused *billing.StatusError
@@ -407,7 +422,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 
 		// A prune of the restored book ends now, by the target's clock: the
 		// record its undo reads.
-		database, err := db.NewWithPGXPool(slog.Default(), target.pool, target.schema)
+		database, err := producerDB(target.pool, target.schema)
 		require.NoError(t, err)
 		mid := client.MerchantID().UUID()
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
@@ -432,6 +447,31 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.True(t, replay.AlreadyImported)
 	})
 
+	t.Run("OR-J34-S44/a-claimed-end-of-a-customer-holding-the-product-blocks-its-row-not-the-book", func(t *testing.T) {
+		b := newNMIBook(t)
+		asOf := b.started.Add(10 * 24 * time.Hour)
+		// The customer holds the product on a live schedule.
+		holder := billing.CustomerID(uuid.New())
+		b.land(b.a.alpha, billing.DeclaredBilling{AsOf: b.started, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: holder}}, Subscriptions: []billing.DeclaredSubscription{b.live(holder, "holder-live")},
+			Transactions: []billing.DeclaredTransaction{b.paid("holder-live")}})
+
+		// A later book declares the customer's earlier schedule canceled and
+		// still live at NMI, beside another customer's.
+		book := b.owed(asOf, 1, "owed")
+		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: holder})
+		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "holder-earlier", Customer: holder, Price: b.price, Rail: "nmi",
+			RailSubscriptionID: "holder-earlier", StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
+		res, err := b.a.alpha.ImportBilling(t.Context(), book)
+		require.NoError(t, err, "one held product fails no book")
+		require.Equal(t, []string{"owed-00"}, res.Imported)
+		require.Equal(t, []string{"holder-earlier"}, res.Blocked)
+		require.Equal(t, "lifecycle conflict: subscriptions_customer_id_product_id_key", res.Reasons["holder-earlier"])
+		require.Equal(t, 1, b.claims(t), "only the landed row's end is claimed")
+		require.Zero(t, b.deletes(t))
+		require.Equal(t, billing.SubscriptionActive, b.status(holder), "the held product is untouched")
+	})
+
 	t.Run("OR-J34-S34/a-staff-card-removal-spends-no-customer-action-budget", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -454,13 +494,13 @@ func TestDestructiveSafeguards(t *testing.T) {
 		method := save()
 		status, raw := a.request(t, http.MethodDelete, "/v1/admin/customers/"+method.CustomerID.String()+"/payment-methods/"+method.ID.String(), a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Zero(t, count("user_destructive_reservations", "true"), "a staff removal is no customer action")
+		require.Zero(t, count("customer_destructive_reservations", "true"), "a staff removal is no customer action")
 		require.Equal(t, 1, count("destructive_actions", "kind = 'delete_payment_method'"), "it is the staff member's admitted action")
 
 		own := save()
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+own.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
-		require.Equal(t, 1, count("user_destructive_reservations", "kind = 'delete_payment_method'"), "the customer's own removal spends the customer budget")
+		require.Equal(t, 1, count("customer_destructive_reservations", "kind = 'delete_payment_method'"), "the customer's own removal spends the customer budget")
 		require.Equal(t, 1, count("destructive_actions", "kind = 'delete_payment_method'"))
 	})
 }
@@ -489,7 +529,7 @@ func newNMIBook(t *testing.T, configure ...func(*world)) *nmiBook {
 }
 
 // owed declares n schedules canceled an hour before asOf whose NMI
-// schedules are still live: each owes a provider stop.
+// schedules may still be live: each end is a claim a read settles.
 func (b *nmiBook) owed(asOf time.Time, n int, prefix string) billing.DeclaredBilling {
 	out := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	for i := range n {
@@ -497,7 +537,7 @@ func (b *nmiBook) owed(asOf time.Time, n int, prefix string) billing.DeclaredBil
 		ref := fmt.Sprintf("%s-%02d", prefix, i)
 		out.Customers = append(out.Customers, billing.DeclaredCustomer{Customer: customer})
 		out.Subscriptions = append(out.Subscriptions, billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: b.price, Rail: "nmi",
-			RailSubscriptionID: ref, StartedAt: b.started, Cancel: billing.CancelEvidence{Kind: "user_canceled", At: asOf.Add(-time.Hour), ScheduleLive: true}})
+			RailSubscriptionID: ref, StartedAt: b.started, End: declaredEnd("user_canceled", nil, asOf.Add(-time.Hour), true)})
 	}
 	return out
 }
@@ -528,6 +568,13 @@ func (b *nmiBook) waitingOn(marker string) bool {
 func (b *nmiBook) live(customer billing.CustomerID, ref string) billing.DeclaredSubscription {
 	return billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: b.price, Rail: "nmi", RailSubscriptionID: ref, StartedAt: b.started, PaidThrough: &b.due,
 		AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: ref, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: b.due}}
+}
+
+// paid is the book's record of the signup charge that paid a live
+// schedule's first week: its paid-through is a fact, not a claim.
+func (b *nmiBook) paid(ref string) billing.DeclaredTransaction {
+	return billing.DeclaredTransaction{RailSubscriptionID: ref, TransactionID: fmt.Sprintf("8%09d", crc32.ChecksumIEEE([]byte(ref))%1_000_000_000), Type: "sale", Success: true,
+		Amount: 10_000_000, Currency: "USD", OccurredAt: b.started}
 }
 
 // dunnedBook declares a schedule two declines into its three, whose renewal
@@ -575,17 +622,33 @@ func (b *nmiBook) actions(t *testing.T, state string) []bookAction {
 	return out
 }
 
-// stops are the queued NMI schedule deletes, each bound to its action.
-func (b *nmiBook) stops(t *testing.T) []string {
+// deletes are the queued NMI schedule deletes.
+func (b *nmiBook) deletes(t *testing.T) int {
 	t.Helper()
-	rows, err := b.a.pool.Query(t.Context(), "SELECT id::text FROM "+pgx.Identifier{b.a.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription' AND destructive_action_id IS NOT NULL", b.a.alpha.MerchantID().UUID())
-	require.NoError(t, err)
-	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	require.NoError(t, err)
-	var unbound int
+	var n int
 	require.NoError(t, b.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{b.a.schema, "provider_intents"}.Sanitize()+
-		" WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription' AND destructive_action_id IS NULL", b.a.alpha.MerchantID().UUID()).Scan(&unbound))
-	require.Zero(t, unbound, "every provider stop names its admitted action")
+		" WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription'", b.a.alpha.MerchantID().UUID()).Scan(&n))
+	return n
+}
+
+// claims are the merchant's end claims.
+func (b *nmiBook) claims(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, b.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{b.a.schema, "subscription_end_claims"}.Sanitize()+
+		" WHERE merchant_id = $1", b.a.alpha.MerchantID().UUID()).Scan(&n))
+	return n
+}
+
+// spent declares n schedules whose declines spent their dunning: each end is
+// one of the book's admitted cancels.
+func (b *nmiBook) spent(asOf time.Time, n int, prefix string) billing.DeclaredBilling {
+	out := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+	for i := range n {
+		one := b.dunnedBook(asOf, billing.CustomerID(uuid.New()), fmt.Sprintf("%s-%02d", prefix, i))
+		out.Customers = append(out.Customers, one.Customers...)
+		out.Subscriptions = append(out.Subscriptions, one.Subscriptions...)
+		out.Transactions = append(out.Transactions, one.Transactions...)
+	}
 	return out
 }

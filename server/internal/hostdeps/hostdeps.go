@@ -234,10 +234,11 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 }
 
 // pingUntil pings until what (database, clickhouse) answers or ctx ends: one
-// that is failing over is waited for, never a boot failure.
+// that is failing over is waited for, never a boot failure. The first failed
+// ping warns; the retries are debug.
 func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(context.Context) error) error {
 	started, delay := time.Now(), connectBaseDelay
-	for {
+	for attempt := 0; ; attempt++ {
 		pingCtx, cancel := context.WithTimeout(ctx, connectPingTimeout)
 		err := ping(pingCtx)
 		cancel()
@@ -245,7 +246,11 @@ func pingUntil(ctx context.Context, logger *slog.Logger, what string, ping func(
 			return nil
 		}
 		waited := time.Since(started).Round(time.Second)
-		logger.WarnContext(ctx, what+" ping failed; retrying", logx.Err(err), "waiting_for", waited.String(), "retry_in", delay.String())
+		level := slog.LevelDebug
+		if attempt == 0 {
+			level = slog.LevelWarn
+		}
+		logger.Log(ctx, level, what+" ping failed; retrying", logx.Err(err), "waiting_for", waited.String(), "retry_in", delay.String())
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

@@ -306,12 +306,23 @@ func (s *PurchaseService) nmiFactory() *railresolve.NMIFactory {
 	return &railresolve.NMIFactory{Postures: controls.View{DB: d}, Log: s.Log}
 }
 
+// resolveCCBillClient is the merchant's FlexForm signer: readonly while the
+// merchant's posture is, or unknown.
 func (s *PurchaseService) resolveCCBillClient(ctx context.Context) (*ccbill.CCBillClient, error) {
 	cfg, err := s.resolveCCBillConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ccbill.NewClient(cfg)
+	client, err := ccbill.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client.ReadOnly = s.Posture == nil || s.Posture.Posture(ctx, mid.UUID()).ReadOnly()
+	return client, nil
 }
 
 func (s *PurchaseService) resolveCCBillConfig(ctx context.Context) (*config.CCBillConfig, error) {

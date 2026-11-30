@@ -54,6 +54,7 @@ export type OpenRailsErrorCode =
   | "entitlement_required"
   | "event_cursor_expired"
   | "event_store_required"
+  | "expected_count_mismatch"
   | "finding_action_failed"
   | "finding_not_actionable"
   | "finding_requires_merchant_config"
@@ -265,6 +266,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
   event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, meters, limits, usage rate cards, spend windows, failed-usage windows and usage history are off." },
+  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again." },
   finding_action_failed: { status: 502, type: "api_error", meaning: "Running the finding's recommendation failed; the finding stays open with the error in its notes." },
   finding_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The finding carries no recommendation to approve; ignore it or fix it out of band." },
   finding_requires_merchant_config: { status: 409, type: "invalid_request_error", meaning: "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config." },
@@ -348,10 +350,10 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   product_not_found: { status: 404, type: "invalid_request_error", meaning: "The product does not exist." },
   product_tier_group_conflict: { status: 409, type: "invalid_request_error", meaning: "A customer holds live subscriptions to more than one product of the tier group." },
   product_tier_group_in_use: { status: 409, type: "invalid_request_error", meaning: "The tier group cannot change while a subscription has a plan change in flight." },
-  provider_cancel_held: { status: 409, type: "invalid_request_error", meaning: "Cancelling needs a destructive provider action that is not armed for this merchant." },
+  provider_cancel_held: { status: 409, type: "invalid_request_error", meaning: "Canceling needs a destructive provider action that is not armed for this merchant." },
   provider_outcome_unknown: { status: 409, type: "api_error", meaning: "The provider did not confirm the outcome; read the resource before retrying." },
   provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for the provider price's terms; retry." },
-  provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)." },
+  provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment." },
   provider_writes_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open." },
   psp_claim_requires_proof: { status: 403, type: "authorization_error", meaning: "Claiming a provider account needs credentials that prove control of it." },
   psp_credentials_rejected: { status: 400, type: "invalid_request_error", meaning: "The provider rejected the credentials, or answered that they are not in the PSP's declared environment." },

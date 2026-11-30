@@ -26,9 +26,12 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -276,9 +279,11 @@ func TestPSPControls(t *testing.T) {
 		client := factory.Client(0)
 		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
 		declared, own, foreign := "acct_declared"+suffix, "sk_live_acct_declared"+suffix, "rk_live_acct_other"+suffix
+		// Each key is registered as its PSP's configuration loads it.
+		mid := uuid.New()
 		write := func(key string) error {
 			t.Helper()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
+			req, err := http.NewRequestWithContext(merchant.WithID(t.Context(), billing.MerchantID(mid)), http.MethodPost, stripeapi.APIBase+"/v1/customers", strings.NewReader("email=alice%40critical.invalid"))
 			require.NoError(t, err)
 			req.Header.Set("Authorization", "Bearer "+key)
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -288,10 +293,8 @@ func TestPSPControls(t *testing.T) {
 			}
 			return err
 		}
-		// Each key is registered as its PSP's configuration loads it.
-		merchant := uuid.New()
-		factory.RegisterPosture("own", merchant, uuid.New(), declared, own)
-		factory.RegisterPosture("foreign", merchant, uuid.New(), declared, foreign)
+		factory.RegisterPosture("own", mid, uuid.New(), declared, own)
+		factory.RegisterPosture("foreign", mid, uuid.New(), declared, foreign)
 		require.NoError(t, write(own), "the declared account's live key goes through the gate")
 		require.Len(t, stripe.Submitted("/v1/customers"), 1)
 		err := write(foreign)
@@ -309,10 +312,15 @@ func TestPSPControls(t *testing.T) {
 				_, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
 				require.NoError(t, err, "read-only credential probes are allowed in both postures")
 				if mode == "readonly" {
+					const reason = "processor maintenance window"
+					operator(t, a.world, "writes", "full", "alpha", "prepare payment refusal")
+					operator(t, a.world, "writes", "readonly", "alpha", reason)
 					input := saleInput(t, a, p.provider)
 					status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "readonly-purchase"})
 					require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 					require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
+					require.NotContains(t, string(raw), reason)
+					require.NotContains(t, string(raw), "openrails merchant writes")
 					require.Empty(t, p.provider.effects(t))
 					// Writes are one merchant's: alpha's are full while beta's stay readonly.
 					operator(t, a.world, "writes", "full", "alpha", "reviewed")
@@ -349,7 +357,8 @@ func TestPSPControls(t *testing.T) {
 			status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "copied-book-purchase"})
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			require.Contains(t, string(raw), `"code":"provider_writes_disabled"`)
-			require.Contains(t, string(raw), "copy of the billing book", "a full merchant posture does not lift the copy's fence")
+			require.NotContains(t, string(raw), "copy of the billing book")
+			require.NotContains(t, string(raw), "openrails book arm")
 			require.Empty(t, p.provider.effects(t))
 			hostCLI(t, a.world, "book", "arm", "--by", "critical verified operator")
 			input.Payment.Token = p.provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
@@ -532,10 +541,12 @@ func TestPSPControls(t *testing.T) {
 	})
 }
 
-// stripeWebhookPasses are the River jobs of one Stripe PSP's endpoint pass.
+// stripeWebhookPasses are the River jobs of pspInput's endpoint pass.
 func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.JobState) []*rivertype.JobRow {
 	t.Helper()
-	params := river.NewJobListParams().Kinds("openrails.stripe_webhook_reconcile")
+	in := pspInput()
+	psp := merchants.PspID(string(in.Rail), string(in.Environment), in.AccountID)
+	params := river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile)
 	if len(states) > 0 {
 		params = params.States(states...)
 	}
@@ -543,7 +554,8 @@ func stripeWebhookPasses(t *testing.T, fleet *river.Client[pgx.Tx], states ...ri
 	require.NoError(t, err)
 	var out []*rivertype.JobRow
 	for _, job := range jobs.Jobs {
-		if strings.Contains(string(job.EncodedArgs), `"acct_e2e"`) {
+		var args riverjobs.StripeWebhookReconcileArgs
+		if json.Unmarshal(job.EncodedArgs, &args) == nil && args.PSPID == psp {
 			out = append(out, job)
 		}
 	}
@@ -674,7 +686,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 			"the pass that ran on the old key queues the next at once, not at the daily backstop")
 		require.Len(t, p.provider.core.WebhookEndpoints("acct_e2e"), 1)
 	})
-	t.Run("OR-J06-S62/an-unresolved-undeclared-account-alerts-again-once-a-day", func(t *testing.T) {
+	t.Run("OR-J06-S87/an-unresolved-undeclared-account-alerts-once-and-stays-open", func(t *testing.T) {
 		mail := &alertMailbox{}
 		w := undeclaredAccountWorld(t, mail)
 		fleet := hostFleet(t, w)
@@ -683,13 +695,16 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool { return mail.count("undeclared_account") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the configuration load that finds the account alerts its operator")
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alertsSettled(t, fleet)
-		require.Equal(t, 1, mail.count("undeclared_account"), "not again within a day")
-		w.clock.Advance(24*time.Hour + time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		alertsSettled(t, fleet)
-		require.Equal(t, 2, mail.count("undeclared_account"), "a day later it alerts again, once however many passes run")
+		for range 3 {
+			w.clock.Advance(24*time.Hour + time.Minute)
+			runRegistered(t, fleet, "openrails.billing_pass", 2)
+			alertsSettled(t, fleet)
+		}
+		require.Equal(t, 1, mail.count("undeclared_account"), "days of passes alert it no more")
+		var open int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "reconciliation_findings"}.Sanitize()+
+			" WHERE finding_type = 'consistency.merchant_config.undeclared_account' AND status = 'requires_review' AND resolved_at IS NULL").Scan(&open))
+		require.Equal(t, 1, open, "the finding stays open in the review queue")
 	})
 	t.Run("OR-J06-S64/a-finding-alert-whose-delivery-fails-is-delivered-on-retry-once", func(t *testing.T) {
 		mail := &alertMailbox{refuse: 1}

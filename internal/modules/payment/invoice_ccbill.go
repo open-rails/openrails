@@ -57,7 +57,7 @@ var ErrCCBillIdentityRequired = apperr.New(http.StatusBadRequest, billing.CodeCu
 
 // CCBillIdentityMissing is what a FlexForm still needs to name user:
 // "verified_email" and "username", each when absent. Empty when it can.
-func CCBillIdentityMissing(user *UserIdentity) []string {
+func CCBillIdentityMissing(user *CustomerIdentity) []string {
 	var missing []string
 	if user.Email == nil || strings.TrimSpace(*user.Email) == "" {
 		missing = append(missing, "verified_email")
@@ -131,6 +131,9 @@ func (s *InvoiceAttemptService) payInvoiceCCBill(ctx context.Context, in Invoice
 		Username: username, Email: strings.TrimSpace(*in.User.Email), FlexID: flex,
 		ReservationID: billing.InvoiceAttemptID(attemptID).String(), Currency: invoice.Currency,
 	})
+	if errors.Is(err, ccbill.ErrReadOnly) {
+		return ErrProviderWritesDisabled
+	}
 	if err != nil {
 		return err
 	}

@@ -91,17 +91,6 @@ func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID
 	return count, err
 }
 
-const countMerchantRowsNMIHistoryMonths = `-- name: CountMerchantRowsNMIHistoryMonths :one
-SELECT count(*) FROM billing.nmi_history_months WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsNMIHistoryMonths(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsNMIHistoryMonths, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsNetworkActivity = `-- name: CountMerchantRowsNetworkActivity :one
 SELECT count(*) FROM billing.network_activity_daily WHERE merchant_id = $1
 `
@@ -256,6 +245,17 @@ func (q *Queries) CountMerchantRowsStripeFeeReads(ctx context.Context, merchantI
 	return count, err
 }
 
+const countMerchantRowsStripePayoutReads = `-- name: CountMerchantRowsStripePayoutReads :one
+SELECT count(*) FROM billing.stripe_payout_reads WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsStripePayoutReads(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsStripePayoutReads, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsSubscriptions = `-- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1
 `
@@ -327,15 +327,6 @@ DELETE FROM billing.money_settings WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsMoneyAccounts, merchantID)
-	return err
-}
-
-const purgeMerchantRowsNMIHistoryMonths = `-- name: PurgeMerchantRowsNMIHistoryMonths :exec
-DELETE FROM billing.nmi_history_months WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsNMIHistoryMonths(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsNMIHistoryMonths, merchantID)
 	return err
 }
 
@@ -462,6 +453,15 @@ DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsStripeFeeReads(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsStripeFeeReads, merchantID)
+	return err
+}
+
+const purgeMerchantRowsStripePayoutReads = `-- name: PurgeMerchantRowsStripePayoutReads :exec
+DELETE FROM billing.stripe_payout_reads WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsStripePayoutReads(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsStripePayoutReads, merchantID)
 	return err
 }
 

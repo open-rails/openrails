@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -442,7 +443,7 @@ func TestPSPImport(t *testing.T) {
 		subs := iw.subscriptions(t, customerOf(iw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, billing.SubscriptionActive, subs[0].Status)
-		require.Equal(t, price.ID, subs[0].PriceID)
+		require.Equal(t, price.ID, *subs[0].PriceID)
 		require.Equal(t, gold, *subs[0].RailSubscriptionID)
 		require.True(t, iw.entitled(t, customerOf(iw.alice), "member:gold"))
 
@@ -500,7 +501,7 @@ func TestPSPImport(t *testing.T) {
 		subs := iw.subscriptions(t, customerOf(iw.alice))
 		require.Len(t, subs, 1, "%+v", recs)
 		require.Equal(t, billing.SubscriptionActive, subs[0].Status)
-		require.Equal(t, prices["basic"].ID, subs[0].PriceID)
+		require.Equal(t, prices["basic"].ID, *subs[0].PriceID)
 		_, err := iw.alphaRemote.LinkPSPImport(t.Context(), imp.ID, billing.LinkPSPImportParams{Prices: []billing.PSPImportPriceLink{{Record: recs[*subs[0].RailSubscriptionID].ID, Price: &prices["pro"].ID}}})
 		status, code := refusalCode(t, err)
 		require.Equal(t, http.StatusBadRequest, status, "a Stripe subscription lands on its own price, never a pick")
@@ -588,14 +589,14 @@ func TestPSPImport(t *testing.T) {
 
 		recs := iw.apply(t, imp.ID)
 		require.Equal(t, billing.PSPImportImported, recs[m23].State, "%v", deref(recs[m23].Reason))
-		require.Equal(t, premium.ID, iw.subscriptions(t, customerOf(iw.alice))[0].PriceID, "the weekly 23.00 price does not rebill every 30 days")
+		require.Equal(t, premium.ID, *iw.subscriptions(t, customerOf(iw.alice))[0].PriceID, "the weekly 23.00 price does not rebill every 30 days")
 		require.Equal(t, billing.PSPImportImported, recs[m19].State, "%v", deref(recs[m19].Reason))
-		require.Equal(t, legacy.ID, iw.subscriptions(t, customerOf(iw.bob))[0].PriceID, "an archived price of another product still matches")
+		require.Equal(t, legacy.ID, *iw.subscriptions(t, customerOf(iw.bob))[0].PriceID, "an archived price of another product still matches")
 		require.True(t, iw.entitled(t, customerOf(iw.bob), "member:premium-legacy"))
 		require.Equal(t, billing.PSPImportImported, recs[m5].State, "%v", deref(recs[m5].Reason))
-		require.Equal(t, lite.ID, iw.subscriptions(t, customerOf(erin))[0].PriceID, "a one-off price at the same amount never matches a rebill")
+		require.Equal(t, lite.ID, *iw.subscriptions(t, customerOf(erin))[0].PriceID, "a one-off price at the same amount never matches a rebill")
 		require.Equal(t, billing.PSPImportImported, recs[undated].State, "%v", deref(recs[undated].Reason))
-		require.Equal(t, lite.ID, iw.subscriptions(t, customerOf(gina))[0].PriceID, "only recurring prices match, whatever the cadence")
+		require.Equal(t, lite.ID, *iw.subscriptions(t, customerOf(gina))[0].PriceID, "only recurring prices match, whatever the cadence")
 		require.Equal(t, billing.PSPImportBlocked, recs[m999].State)
 		require.Contains(t, *recs[m999].Reason, "2 match")
 		require.Equal(t, billing.PSPImportBlocked, recs[m14].State)
@@ -637,11 +638,52 @@ func TestPSPImport(t *testing.T) {
 		require.Equal(t, legacy.ID, *recs[none].ManualPrice)
 		subs := iw.subscriptions(t, customerOf(dave))
 		require.Len(t, subs, 1)
-		require.Equal(t, legacy.ID, subs[0].PriceID)
+		require.Equal(t, legacy.ID, *subs[0].PriceID)
 		require.Equal(t, billing.PSPImportBlocked, recs[m14].State, "a cleared pick lands nothing")
 		require.Empty(t, iw.subscriptions(t, customerOf(frank)))
 		require.Equal(t, billing.PSPImportBlocked, recs[m999].State)
 		require.Len(t, iw.subscriptions(t, customerOf(iw.alice)), 1)
+	})
+
+	t.Run("OR-J56-S10/a-datalink-usd-accounting-amount-names-no-price-in-another-currency-and-books-as-none", func(t *testing.T) {
+		iw := newImportWorld(t, "ccbill")
+		_, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "premium", DisplayName: "premium", Entitlements: []string{"member:premium"}})
+		require.NoError(t, err)
+		price := func(key, rbo, currency string) *billing.Price {
+			t.Helper()
+			p, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "premium", Key: key, PSP: "ccbill",
+				FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: rbo, UnitAmount: new(int64(23_000_000)), Currency: catalog.Currency(currency), BillingIntervalHours: new(720)})
+			require.NoError(t, err)
+			return p
+		}
+		price("ccbill-usd", "0000000023", "USD")
+		eur := price("ccbill-eur", "0000000123", "EUR")
+		rebilled := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		next := rebilled.Add(30 * 24 * time.Hour)
+		id := iw.ccbill.AddMember(ccbillmock.Member{Username: iw.alice.Username, Email: iw.alice.Email, Signup: rebilled.Add(-30 * 24 * time.Hour), Rebill: &next})
+		iw.ccbill.AddRebill(ccbillmock.Rebill{SubscriptionID: id, At: rebilled, Amount: "23.00"})
+		since := rebilled.Add(-24 * time.Hour)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
+
+		recs := iw.apply(t, imp.ID)
+		require.Equal(t, billing.PSPImportBlocked, recs[id].State)
+		require.Contains(t, *recs[id].Reason, "USD accounting amount, not a billed amount in EUR", "USD digits match no price beside one in EUR")
+		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))
+
+		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{Prices: []billing.PSPImportPriceLink{{Record: recs[id].ID, Price: &eur.ID}}}))
+		recs = iw.apply(t, imp.ID)
+		require.Equal(t, billing.PSPImportImported, recs[id].State, "%v", deref(recs[id].Reason))
+		subs := iw.subscriptions(t, customerOf(iw.alice))
+		require.Len(t, subs, 1)
+		require.Equal(t, eur.ID, *subs[0].PriceID)
+		var rebill billing.PSPImportRecord
+		for _, r := range recs {
+			if r.Kind == billing.PSPImportTransaction && r.SubscriptionRef != nil && *r.SubscriptionRef == id {
+				rebill = r
+			}
+		}
+		require.Equal(t, billing.PSPImportBlocked, rebill.State, "a USD accounting amount is never booked as EUR")
+		require.Contains(t, *rebill.Reason, "USD accounting amount, not a billed amount in EUR")
 	})
 
 	t.Run("OR-J38-S04/pull-observes-the-whole-catalog-read-only", func(t *testing.T) {
@@ -1337,7 +1379,7 @@ func TestPSPImport(t *testing.T) {
 			require.Equal(t, billing.PSPImportImported, recs[ref].State, "%s: %v", want.plan, deref(recs[ref].Reason))
 			subs := iw.subscriptions(t, want.customer)
 			require.Len(t, subs, 1)
-			require.Equal(t, prices[want.plan].ID, subs[0].PriceID)
+			require.Equal(t, prices[want.plan].ID, *subs[0].PriceID)
 			currency, total := accepted(ref)
 			require.Equal(t, want.currency, currency, "%s: the schedule bills its price's currency", want.plan)
 			require.Equal(t, want.amount, total, "%s: NMI's decimal read in that currency", want.plan)
@@ -1369,5 +1411,75 @@ func TestPSPImport(t *testing.T) {
 		currency, total := accepted("host-yen")
 		require.Equal(t, "JPY", currency)
 		require.EqualValues(t, 10_000_000, total)
+	})
+
+	t.Run("OR-J38-S98/nmi-plan-declared-terms-stand-in-until-nmi-answers", func(t *testing.T) {
+		iw := newImportWorld(t, "nmi")
+		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
+		iw.nmi.AddPlan(nmimock.Plan{ID: "silver", Name: "Silver", Amount: "10.00", Days: 30})
+		var down atomic.Bool
+		down.Store(true)
+		iw.nmi.Intercept(func(r *http.Request) bool { return strings.Contains(r.URL.Path, "/plans/") }, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if down.Load() {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+			}
+			return serve(), nil
+		})
+		apply := func(planTerms string) *billing.CatalogApplicationReceipt {
+			document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  gold:\n    display_name: Gold\n    entitlements: [member:gold]\n    provider_prices:\n" + planTerms))
+			require.NoError(t, err)
+			receipt, err := iw.alphaRemote.ApplyCatalog(t.Context(), document, billing.ApplyCatalogParams{})
+			require.NoError(t, err)
+			return receipt
+		}
+		price := func(key string) billing.Price {
+			prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "gold", Key: key})
+			require.NoError(t, err)
+			require.Len(t, prices.Items, 1, key)
+			return prices.Items[0]
+		}
+
+		// NMI does not answer: a plan declaring its terms takes them,
+		// unconfirmed, with a warning.
+		receipt := apply("      nmi-gold: {psp: nmi, plan_id: gold, amount: 20 USD, billing_interval: 30 days, archived: true}\n")
+		require.Len(t, receipt.Warnings, 1)
+		require.False(t, receipt.Warnings[0].Refused)
+		require.Equal(t, "nmi-gold", receipt.Warnings[0].Key)
+		require.Contains(t, receipt.Warnings[0].Message, "declared terms")
+		gold := price("nmi-gold")
+		require.EqualValues(t, 20_000_000, gold.UnitAmount)
+		require.Equal(t, catalog.Currency("USD"), gold.Currency)
+		require.Equal(t, 720, *gold.BillingIntervalHours)
+		require.Equal(t, "gold", gold.Provider.IDs["plan_id"])
+		verified, err := iw.alphaRemote.VerifyPrice(t.Context(), gold.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SyncStatusUnknown, verified.Provider.SyncStatus, "unconfirmed until NMI answers")
+		// A plan stating no terms is still refused.
+		_, err = iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-silver", PSP: "nmi", PlanID: "silver"})
+		requireCode(t, err, billing.CodeProviderPriceUnreadable)
+
+		// NMI answers: the declared terms are confirmed in place.
+		down.Store(false)
+		verified, err = iw.alphaRemote.VerifyPrice(t.Context(), gold.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
+		require.Empty(t, verified.Provider.Drift)
+
+		// NMI's terms win over a declaration that differs, which is reported.
+		receipt = apply("      nmi-gold: {psp: nmi, plan_id: gold, amount: 20 USD, billing_interval: 30 days, archived: true}\n" +
+			"      nmi-silver: {psp: nmi, plan_id: silver, amount: 12 USD, billing_interval: 30 days, archived: true}\n")
+		require.Len(t, receipt.Warnings, 1)
+		require.False(t, receipt.Warnings[0].Refused)
+		require.Equal(t, "nmi-silver", receipt.Warnings[0].Key)
+		require.Contains(t, receipt.Warnings[0].Message, "12.00")
+		silver := price("nmi-silver")
+		require.EqualValues(t, 10_000_000, silver.UnitAmount)
+		require.Equal(t, gold.ID, price("nmi-gold").ID, "confirmed terms keep the declared price")
+
+		// An NMI plan states no trial.
+		_, err = iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-trial", PSP: "nmi", PlanID: "gold",
+			UnitAmount: new(int64(20_000_000)), Currency: "USD", BillingIntervalHours: new(720), TrialUnitAmount: new(int64(1_000_000)), TrialDurationHours: new(168)})
+		requireCode(t, err, billing.CodeInvalidParam)
+		require.Empty(t, iw.nmi.Unexpected())
 	})
 }

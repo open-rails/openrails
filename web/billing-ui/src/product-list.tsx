@@ -19,7 +19,7 @@ import {
   CardTitle,
 } from "#orck/components/ui/card"
 import { useMessages } from "#orck/i18n/context"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 
 export interface ProductListProps {
   /**

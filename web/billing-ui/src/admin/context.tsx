@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react"
+import type { BillingTheme } from "../appearance"
 import type { BillingAdminMerchant, BillingAdminProps } from "./types"
 import { createAdminClient, type AdminClientOptions } from "./lib/api/client"
 import { createAdminAPI } from "./lib/api"
@@ -28,13 +29,18 @@ export function createAdminServices(options: AdminClientOptions) {
   }
 }
 
+// AdminHost is what the pages read of the host's props.
+export type AdminHost = Pick<
+  BillingAdminProps,
+  "settingsTabs" | "customerPanels" | "userHref"
+> & { theme?: BillingTheme }
+
+// The value changes only when something in it does: every page reads it.
 export interface AdminContextValue {
-  props: BillingAdminProps
+  host: AdminHost
   services: ReturnType<typeof createAdminServices>
-  merchants: BillingAdminMerchant[]
-  activeMerchant?: BillingAdminMerchant
-  selectMerchant(slug: string): void
-  portal: HTMLElement | null
+  activeMerchant: BillingAdminMerchant
+  basePath: string
 }
 
 export const AdminContext = createContext<AdminContextValue | null>(null)

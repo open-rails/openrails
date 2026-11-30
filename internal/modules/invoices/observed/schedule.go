@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // SeedSchedule freezes the future recurring agreement when an accepted initial
@@ -132,7 +133,7 @@ func DeclareSchedule(ctx context.Context, d *db.DB, source string, bill Bill, fi
 	}
 	q := d.Gen(ctx)
 	// Serialize accepted amendments. A second confirmed change for the same
-	// future cycle supersedes the first by durable acceptance invoice; source
+	// future cycle supersedes the first by durable acceptance order; source
 	// replay keeps its original version and cannot become current again.
 	locked, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid.UUID(), ID: *bill.SubscriptionID})
 	if err != nil {
@@ -269,6 +270,11 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 			}
 			matches++
 			schedule, due, selected = candidate, candidateDue, attempt
+		}
+		if len(schedules) == 0 && sub.PriceID == uuid.Nil {
+			// No price and so no accepted terms: the provider's own receipt
+			// is the renewal.
+			return unpricedRenewal(ctx, q, sub, receipt)
 		}
 		if matches != 1 {
 			return Bill{}, errors.New("provider receipt cannot prove exactly one accepted schedule version")
@@ -556,4 +562,50 @@ func scheduleReceiptCycle(firstDue time.Time, cadenceHours, cadenceMonths int, r
 		return time.Time{}, errors.New("provider receipt and schedule cannot prove one accepted cycle")
 	}
 	return due, nil
+}
+
+// SourceUnpricedRenewal is the bill identity of a provider renewal of a
+// subscription whose price is unknown: one bill per provider transaction.
+const SourceUnpricedRenewal = "provider_unpriced_renewal"
+
+// unpricedRenewalCap bounds the period a provider's next billing date gives an
+// unpriced renewal: no rail rebills less often than yearly.
+const unpricedRenewalCap = 366 * 24 * time.Hour
+
+// unpricedRenewalLead is how long after the paid-through a charge still
+// renews from it: a provider bills a cycle at or just before its boundary.
+const unpricedRenewalLead = 7 * 24 * time.Hour
+
+// unpricedRenewal is the bill of an approved provider renewal of a
+// subscription whose price its source did not record: the provider's amount
+// on a line naming the product alone, paying from the charge to the
+// provider's next billing date. It adds no MRR (no price) and no schedule is
+// inferred from it. A decline, or a receipt without a next billing date,
+// stays unknown.
+func unpricedRenewal(ctx context.Context, q *gen.Queries, sub *models.Subscription, receipt ScheduleReceipt) (Bill, error) {
+	next := receipt.NextBillingAt.UTC().Truncate(time.Microsecond)
+	if !receipt.Approved || receipt.Amount <= 0 || receipt.Currency == "" || !next.After(receipt.OccurredAt) {
+		return Bill{}, ErrPriceUnknown
+	}
+	if limit := receipt.OccurredAt.Add(unpricedRenewalCap); next.After(limit) {
+		next = limit
+	}
+	description := "Subscription"
+	if product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: sub.ProductID}); err == nil && strings.TrimSpace(product.DisplayName) != "" {
+		description = product.DisplayName
+	} else if err != nil && !db.IsNotFound(err) {
+		return Bill{}, err
+	}
+	// A charge near the paid-through renews from it; one after a gap pays
+	// from the charge.
+	start := receipt.OccurredAt
+	if end := sub.CurrentPeriodEndsAt; end != nil && end.Before(next) && !end.Before(receipt.OccurredAt.Add(-unpricedRenewalLead)) {
+		start = end.UTC().Truncate(time.Microsecond)
+	}
+	product := sub.ProductID
+	return Bill{PSPID: sub.PspID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, Owner: string(sub.CollectionPolicy), Kind: "renewal",
+		SourceKind: SourceUnpricedRenewal, SourceKey: receipt.TransactionID, ProviderReference: sub.RailSubscriptionID,
+		Currency: moneyutil.NormalizeCurrency(receipt.Currency), Total: receipt.Amount,
+		PeriodStart: start, PeriodEnd: next, DueAt: start,
+		Lines: []Line{{ProductID: &product, Description: description, UnitAmount: receipt.Amount, Amount: receipt.Amount, ProviderAccessDefault: true}}}, nil
 }

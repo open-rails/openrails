@@ -88,7 +88,9 @@ type Subscription struct {
 	// absent when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 	ProductID       ProductID        `json:"product_id"`
-	PriceID         PriceID          `json:"price_id"`
+	// PriceID is what it bills; null on a provider-run subscription whose
+	// price its source did not record (it adds no MRR until it is known).
+	PriceID *PriceID `json:"price_id"`
 	// Quantity is the seats of a per-seat price: each period bills the unit
 	// amount times Quantity. Null unless the price is sold per seat.
 	Quantity *int `json:"quantity"`
@@ -103,13 +105,16 @@ type Subscription struct {
 	Rail               Rail               `json:"rail"`
 	RailSubscriptionID *string            `json:"rail_subscription_id"`
 	Status             SubscriptionStatus `json:"status"`
+	// UnverifiedReason is why an unverified subscription is; null otherwise.
+	UnverifiedReason *UnverifiedReason `json:"unverified_reason"`
 	// ScheduledChange is the change waiting for the next renewal, or null.
 	ScheduledChange *ScheduledChange `json:"scheduled_change"`
 	PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
 	// MandateID is the agreement the subscription renews under; null when it
 	// has none (a provider-owned subscription, or one waiting for a card).
-	MandateID             *MandateID      `json:"mandate_id"`
-	StartedAt             time.Time       `json:"started_at"`
+	MandateID *MandateID `json:"mandate_id"`
+	// StartedAt is null when its source recorded no start.
+	StartedAt             *time.Time      `json:"started_at"`
 	EndedAt               *time.Time      `json:"ended_at"`
 	CurrentPeriodStartsAt *time.Time      `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`
@@ -186,6 +191,10 @@ const (
 	MRRRiskNeedsPaymentMethod MRRRiskReason = "needs_payment_method"
 	// MRRRiskUnverified is a subscription whose provider state is unknown.
 	MRRRiskUnverified MRRRiskReason = "unverified"
+	// MRRRiskRenewalDeclined is a renewal a host's legacy records report
+	// declined, nothing approving it since, until a provider read settles it
+	// (evidence host_reported). Display only.
+	MRRRiskRenewalDeclined MRRRiskReason = "renewal_declined"
 	// MRRRiskCardExpiring is a card OpenRails charges that expires before the
 	// renewal it pays for.
 	MRRRiskCardExpiring MRRRiskReason = "card_expiring"
@@ -197,7 +206,7 @@ const (
 // MRRRiskReasons is every MRRRiskReason, in the order a subscription lists
 // them.
 func MRRRiskReasons() []MRRRiskReason {
-	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskCardExpiring, MRRRiskDelinquent}
+	return []MRRRiskReason{MRRRiskPastDue, MRRRiskNeedsPaymentMethod, MRRRiskUnverified, MRRRiskRenewalDeclined, MRRRiskCardExpiring, MRRRiskDelinquent}
 }
 
 // MRRRisk is a subscription's MRR at risk: its reasons now, and the case
@@ -247,8 +256,9 @@ type SubscriptionAccess struct {
 	SourceID       string         `json:"source_id,omitempty"`
 	SubscriptionID SubscriptionID `json:"subscription_id,omitzero"`
 	Rail           Rail           `json:"rail,omitempty"`
-	StartsAt       time.Time      `json:"starts_at"`
-	EndsAt         *time.Time     `json:"ends_at,omitempty"`
+	// StartsAt is null when no source recorded when the access began.
+	StartsAt *time.Time `json:"starts_at"`
+	EndsAt   *time.Time `json:"ends_at,omitempty"`
 }
 
 // ProductSummary names the product a subscription or payment is for. It is

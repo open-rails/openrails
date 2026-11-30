@@ -35,6 +35,16 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if d.Kind == TransitionNone || d.stale(sub) {
 		return false, nil
 	}
+	// A decision on a read of the provider rests on it; a declared book or
+	// first-party evidence on what OpenRails knows of the PSP.
+	if !d.ReadAt.IsZero() {
+		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
+	}
+	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionCancel && !d.RemoteGone) {
+		// Without its price OpenRails duns nothing: only the provider's own
+		// renewal or end moves the row.
+		return false, nil
+	}
 	if sub.Rail == models.RailSolana && (d.Kind == TransitionRenew || d.Kind == TransitionAdoptPeriodEnd) {
 		// Only the specialized accepted-intent/positive-receipt settlement may
 		// grant or confirm a paid Solana period. A generic account clock or
@@ -47,7 +57,8 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if d.Kind == TransitionRenew && sub.CollectionPolicy != models.CollectionPolicyEngine && !d.Declared {
 		var verifiedStart, verifiedEnd time.Time
 		for _, receipt := range d.Backfill {
-			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && bill.PeriodEnd.After(verifiedEnd) {
+			// Of bills ending together, the latest charge's is the period.
+			if bill := receipt.ObservedBill; bill != nil && bill.Kind != "adjustment" && bill.Settled && (bill.PeriodEnd.After(verifiedEnd) || bill.PeriodEnd.Equal(verifiedEnd) && bill.PeriodStart.After(verifiedStart)) {
 				verifiedStart, verifiedEnd = bill.PeriodStart, bill.PeriodEnd
 			}
 		}
@@ -90,13 +101,25 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if sub.Status != models.StatusUnverified {
 			return false, nil
 		}
+		// A live schedule confirms no paid-through its source only claimed:
+		// the claim's settlement reads the provider's payments.
+		if claimed, err := claimedPaidThrough(ctx, database.Gen(ctx), sub); err != nil || claimed {
+			return false, err
+		}
 		return transition(ctx, database, lc, sub, d, now)
+
+	case TransitionAwaitMethod:
+		return applyAdvisedCard(ctx, lc, sub, d)
 
 	case TransitionCancel:
 		if book := declaredBookOf(ctx); book != nil {
 			return book.cancel(ctx, database, lc, sub, d, now)
 		}
-		if cancelHeld(ctx, database, sub, d) {
+		held, err := cancelHeld(ctx, database, sub, d, now)
+		if err != nil {
+			return false, err
+		}
+		if held {
 			if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 				return false, nil
 			}
@@ -120,11 +143,11 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		}
 		return lifecycle.RenewalDeclined{PeriodStart: paidThroughOf(cur), Bucket: lifecycle.Retry, At: at}
 	case TransitionRenew:
+		// From where the paid period ended, or where the evidence says; with
+		// neither, no evidence dates it (zero).
 		start := paidThroughOf(cur)
 		if d.NewPeriodStart != nil && d.NewPeriodStart.Before(*d.NewPeriodEnd) {
 			start = d.NewPeriodStart.UTC()
-		} else if start.IsZero() {
-			start = now
 		}
 		return lifecycle.RenewalPaid{PeriodStart: start, PeriodEnd: d.NewPeriodEnd.UTC()}
 	case TransitionAdoptPeriodEnd:
@@ -135,10 +158,23 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			at = now
 		}
 		switch {
+		case d.RemoteGone && d.Declared:
+			// A host's book saying it ended is no provider's word: a lapse,
+			// which a later charge restores, of the reason the book recorded.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: true, Kind: d.DeclaredKind}
+			if d.KeepsPaidTime && d.PaidThrough != nil {
+				ev.PaidThrough = d.PaidThrough.UTC()
+			}
+			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
-			// CCBill's own end is a lapse, as its cancel and expiration
-			// webhooks read it: its reactivation or next rebill restores it.
-			return lifecycle.Cancel{Kind: lifecycle.CancelExpired, At: at}
+			// CCBill's own end is its member's only where CCBill says so,
+			// else of unknown reason, never a failed payment: its
+			// reactivation or next rebill restores it.
+			kind := d.ProviderKind
+			if kind == "" {
+				kind = lifecycle.CancelUnknown
+			}
+			return lifecycle.Cancel{Kind: kind, At: at}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
 			// confirmed end is immediate.
@@ -146,8 +182,9 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		case d.RemoteGone:
 			// The schedule ended (NMI), or only its rebilling (a CCBill
 			// cancellation): paid time is kept, through the provider's own
-			// paid-through when it states one. A stopped rebill is a lapse.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime}
+			// paid-through when it states one. A stopped rebill is a lapse
+			// unless the provider says whose cancel it was.
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime, Kind: d.ProviderKind}
 			if d.KeepsPaidTime && d.PaidThrough != nil {
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
@@ -176,10 +213,11 @@ func declineFailureID(subscription uuid.UUID, decline *RemoteTransaction) uuid.U
 // (never "now") and tells the customer. A decline already counted, or a row
 // that moved since the decision, is ignored.
 func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
-	code := normalize.Trim(d.Decline.DeclineCode)
 	// The issuer's own code (NMI's Query API) may forbid a retry the rail's
-	// catch-all code would allow.
-	action := decline.ClassifyEvidence(decline.Evidence{Rail: string(sub.Rail), Code: code, IssuerCode: d.Decline.Answer.IssuerCode}).Action
+	// catch-all code would allow, and the response text names what that code
+	// does not.
+	verdict := decline.ClassifyEvidence(d.Decline.dunningAnswer(string(sub.Rail)))
+	code, reason, action := normalize.Trim(d.Decline.DeclineCode), string(verdict.Reason), verdict.Action
 	certainty := ""
 	if action == decline.NonRecoverable {
 		// The same certainty leg OpenRails' own rebills use.
@@ -202,6 +240,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		SubscriptionID:    &sub.ID,
 		FailureID:         declineFailureID(sub.ID, d.Decline),
 		FailureCode:       normalize.OptionalString(code),
+		FailureReason:     &reason,
 		DeclinedAt:        d.Decline.OccurredAt,
 		Decline:           action,
 		AttemptRecorded:   true,
@@ -223,6 +262,32 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		return true, err
 	}
 	return true, book.finish(ctx, database, destructive.OutcomeSucceeded)
+}
+
+// applyAdvisedCard hands an NMI schedule's renewal its updater paused to
+// FailMembership as a fix-card decline of that period: the row waits for
+// another card, access kept through the dunning window, and the customer is
+// told. Nothing was charged, so nothing is counted.
+func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision) (bool, error) {
+	if sub.CurrentPeriodEndsAt == nil || d.CardAdvice == "" {
+		return false, nil
+	}
+	due := sub.CurrentPeriodEndsAt.UTC()
+	reason := string(d.CardAdvice)
+	applied := false
+	err := lc.FailMembership(ctx, &subscriptions.FailMembershipParams{
+		Rail:           sub.Rail,
+		SubscriptionID: &sub.ID,
+		FailureID:      uuidutil.DerivedV7(due, sub.ID, "updater_paused:"+due.Format(time.RFC3339Nano)),
+		FailureReason:  &reason,
+		DeclinedAt:     due,
+		Decline:        decline.FixPaymentMethod,
+		Expect: func(cur *models.Subscription) bool {
+			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) && cur.NextRetryAt == nil
+			return applied
+		},
+	})
+	return applied && err == nil, err
 }
 
 // transition applies one event to the locked row and carries out its
@@ -268,6 +333,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
 			feedback := "provider-confirmed: " + d.Reason
 			cur.CancelFeedback = &feedback
+			// The cancel was decided when the provider says, not when it was read.
+			if at := d.ProviderCanceledAt; at != nil && cur.CanceledAt != nil && at.Before(*cur.CanceledAt) {
+				decided := at.UTC()
+				cur.CanceledAt = &decided
+			}
 		}
 		if err := repo.UpdateAt(ctx, cur, now); err != nil {
 			if errors.Is(err, subscriptions.ErrSubscriptionMoved) {

@@ -6,7 +6,7 @@
 INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
     status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata, credit_grant_snapshot,
+    discount_reason, discount_metadata,
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
@@ -18,7 +18,7 @@ INSERT INTO billing.payments (
     sqlc.arg(status)::text,
     sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(discount_code), sqlc.narg(discount_reason),
-    sqlc.narg(discount_metadata), sqlc.narg(credit_grant_snapshot),
+    sqlc.narg(discount_metadata),
     sqlc.narg(metadata),
     COALESCE(NULLIF(sqlc.arg(purchased_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
@@ -33,7 +33,7 @@ INSERT INTO billing.payments (
 INSERT INTO billing.payments (
     id, merchant_id, channel, rail, transaction_id, amount, list_amount, currency,
     status, subscription_id, refunded_payment_id, discount_code,
-    discount_reason, discount_metadata, credit_grant_snapshot,
+    discount_reason, discount_metadata,
     metadata, purchased_at, created_at, card_brand,
     card_last4, customer_id, psp_id,
     attempt_kind, failure_code, failure_reason, reversal_kind, token_type,
@@ -45,7 +45,7 @@ INSERT INTO billing.payments (
     sqlc.arg(status)::text,
     sqlc.narg(subscription_id), sqlc.narg(refunded_payment_id),
     sqlc.narg(discount_code), sqlc.narg(discount_reason),
-    sqlc.narg(discount_metadata), sqlc.narg(credit_grant_snapshot),
+    sqlc.narg(discount_metadata),
     sqlc.narg(metadata),
     COALESCE(NULLIF(sqlc.arg(purchased_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
@@ -81,6 +81,15 @@ WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid
   AND purch.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid
   AND purch.channel = sqlc.arg(channel)::text AND purch.rail IS NOT DISTINCT FROM sqlc.narg(rail)::text
   AND purch.transaction_id = sqlc.arg(transaction_id)::text
+  AND purch.deleted_at IS NULL;
+
+-- name: ListPaymentCustomersByPSPTransactionIDs :many
+-- The customers of the PSP's payments among these provider transactions
+-- (GetPaymentByPSPTransactionID for many).
+SELECT purch.transaction_id, purch.customer_id FROM billing.payments purch
+WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.psp_id = sqlc.arg(psp_id)::uuid
+  AND purch.channel = sqlc.arg(channel)::text AND purch.rail = sqlc.arg(rail)::text
+  AND purch.transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
   AND purch.deleted_at IS NULL;
 
 -- name: DeletePayment :execrows
@@ -201,6 +210,26 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.status = 'succeeded' AND p.amount > 0
   AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
   AND p.deleted_at IS NULL;
+
+-- name: GetPeriodChargedAndKept :one
+-- What a subscription's charges for one paid period took, and what they keep
+-- after their refunds, chargebacks and won disputes. A pending refund counts
+-- as given back.
+WITH charges AS (
+    SELECT p.id, p.amount FROM billing.payments p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND p.currency = sqlc.arg(currency)::text
+      AND p.metadata ->> 'period_start' = sqlc.arg(period_start)::text
+      AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+      AND p.refunded_payment_id IS NULL AND p.reversal_kind IS NULL
+      AND p.deleted_at IS NULL
+)
+SELECT COALESCE((SELECT sum(c.amount) FROM charges c), 0)::bigint AS charged,
+       GREATEST(COALESCE((SELECT sum(c.amount) FROM charges c), 0)
+         + COALESCE((SELECT sum(r.amount) FROM billing.payments r JOIN charges c ON r.refunded_payment_id = c.id
+                     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
+                       AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0), 0)::bigint AS kept;
 
 -- name: MarkPaymentFailed :exec
 UPDATE billing.payments SET status = 'failed' WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1

@@ -5,7 +5,6 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -22,7 +21,6 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
@@ -311,8 +309,9 @@ func TestRoutePermissions(t *testing.T) {
 		prices := iw.premium(t, "legacy23", "current19")
 		schedule := iw.nmiMember(t, iw.alice.Email, "current19", "19.00", start)
 		paid := iw.clock.Now().Add(5 * 24 * time.Hour)
-		res := iw.hostBook(t, start.Add(24*time.Hour), billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
-			Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &paid})
+		res := iw.hostBookPaid(t, start.Add(24*time.Hour), []billing.DeclaredTransaction{iw.signup(t, schedule, 19_000_000)},
+			billing.DeclaredSubscription{SourceID: "legacy-alice", Customer: customerOf(iw.alice), Price: prices["legacy23"].ID,
+				Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start.Add(5 * 24 * time.Hour), PaidThrough: &paid})
 		require.Equal(t, []string{"legacy-alice"}, res.Imported, "%v", res.Reasons)
 		imp := iw.manual(t, "nmi")
 		correct := proposalOf(t, iw.proposals(t, imp.ID), billing.ChangeCorrectSubscription, subscriptionOf(t, iw, customerOf(iw.alice), schedule).ID.String())
@@ -727,7 +726,7 @@ func TestDirectoryAuthority(t *testing.T) {
 // raiseRecommendation opens a finding of alpha's that recommends rec.
 func raiseRecommendation(t *testing.T, a *authorityWorld, subject string, rec recommend.Recommendation) billing.FindingID {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	var finding reconcile.FindingRecord
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -743,7 +742,7 @@ func raiseRecommendation(t *testing.T, a *authorityWorld, subject string, rec re
 // its kind before anything runs.
 func raiseProposal(t *testing.T, a *authorityWorld, kind billing.ChangeKind) billing.FindingID {
 	t.Helper()
-	database, err := db.NewWithPGXPool(slog.Default(), a.pool, a.schema)
+	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	var finding reconcile.FindingRecord
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

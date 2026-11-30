@@ -28,7 +28,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // merchantOwnedTables are the openrails.* tables that carry the persisted
 // merchant_id column, IN PURGE ORDER: children before the rows they reference.
 //
-// The invoice is load-bearing, not cosmetic. prices→products, subscriptions→prices
+// The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
 // and invoice_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
@@ -39,10 +39,10 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	"notification_events", "customer_messages",
-	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates", "nmi_history_months",
+	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
-	"invoice_attempts", "product_access", "stripe_fee_reads", "disputes", "fraud_reports", "payments", "customer_paid_totals", "network_activity_daily", "subscriptions",
+	"invoice_attempts", "product_access", "stripe_fee_reads", "stripe_payout_reads", "disputes", "fraud_reports", "payments", "customer_paid_totals", "network_activity_daily", "subscriptions",
 	"money_settings", "payment_methods", "psp_customers",
 	// The directory's copy of the merchant's customers and the tokens it
 	// pushes them with.
@@ -75,6 +75,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.CountMerchantRowsStripeFeeReads(ctx, id)
+	case "stripe_payout_reads":
+		return q.CountMerchantRowsStripePayoutReads(ctx, id)
 	case "fraud_reports":
 		return q.CountMerchantRowsFraudReports(ctx, id)
 	case "network_activity_daily":
@@ -89,8 +91,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
-	case "nmi_history_months":
-		return q.CountMerchantRowsNMIHistoryMonths(ctx, id)
 	case "solana_pay_receipts":
 		return q.CountMerchantRowsSolanaPayReceipts(ctx, id)
 	case "solana_pay_references":
@@ -133,6 +133,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsDisputes(ctx, id)
 	case "stripe_fee_reads":
 		return q.PurgeMerchantRowsStripeFeeReads(ctx, id)
+	case "stripe_payout_reads":
+		return q.PurgeMerchantRowsStripePayoutReads(ctx, id)
 	case "fraud_reports":
 		return q.PurgeMerchantRowsFraudReports(ctx, id)
 	case "network_activity_daily":
@@ -147,8 +149,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsPaymentMethodVersions(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
-	case "nmi_history_months":
-		return q.PurgeMerchantRowsNMIHistoryMonths(ctx, id)
 	case "solana_pay_receipts":
 		return q.PurgeMerchantRowsSolanaPayReceipts(ctx, id)
 	case "solana_pay_references":
@@ -181,7 +181,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, grants, credit_grants, credit_grant_events, " +
+		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts and the bank_accounts they name, grants, credit_grants, credit_grant_events, " +
 			"subscription_status_transitions and the configuration history (change_log) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -581,8 +581,9 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	return out, nil
 }
 
-// postUsage posts the merchant's usage the ledger has not taken, whose money
-// the purge keeps, and answers the event store its usage is deleted from.
+// postUsage posts the merchant's usage and running charges the ledger has
+// not taken, whose money the purge keeps, and answers the event store its
+// usage is deleted from.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -594,11 +595,11 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 		}
 		usage := db.UsageLedgerOf(q)
 		if usage == nil {
-			return errors.New("no usage ledger is bound: its pending usage cannot post")
+			return errors.New("no usage ledger is bound: its pending usage and running charges cannot post")
 		}
 		now := time.Now().UTC()
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, "purge"); err != nil {
+			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, "purge"); err != nil {
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
 		}

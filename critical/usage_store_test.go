@@ -22,6 +22,9 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -322,12 +325,13 @@ func TestUsageStore(t *testing.T) {
 			require.NoError(t, err)
 			settleUsage(t, w.alpha, lease, numbered(2, usageInput(customer, "new-card", 1))...)
 			fleet := startFleet(t, w)
+			used := w.clock.Now()
 			nextMonth(w)
 			postDays(t, fleet)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
 			require.EqualValues(t, -500, deductions[0].Amount)
-			require.Equal(t, []billing.UsageDeductionLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 500}}, deductions[0].Usage.Lines)
+			require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 3, Amount: 500}}, periodless(t, used, deductions[0].Usage.Lines))
 		})
 	})
 
@@ -352,13 +356,14 @@ func TestUsageStore(t *testing.T) {
 		require.Equal(t, [2]int64{2, 0}, [2]int64{unposted, posted}, "each gate's usage is its lease's running total")
 
 		fleet := startFleet(t, w)
+		used := w.clock.Now()
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 890, 0, 890)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -110, deductions[0].Amount, "the posting took what was pending")
-		require.Equal(t, []billing.UsageDeductionLine{{MeterKey: "compute", Requests: 2, Quantity: 12, Amount: 110}}, deductions[0].Usage.Lines)
+		require.Equal(t, []billing.UsageReceiptLine{{MeterKey: "compute", Requests: 2, Quantity: 12, Amount: 110}}, periodless(t, used, deductions[0].Usage.Lines))
 		unposted, posted, quantity := rows()
 		require.Equal(t, [3]int64{0, 1, 12}, [3]int64{unposted, posted, quantity}, "it folded the gates' totals into the period's posted row")
 		var queued int
@@ -601,12 +606,37 @@ products:
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.Error(t, err, "a merchant with usage in the store is not empty")
 
+		limitsOnly, client := archiveTarget(t, source)
+		require.NoError(t, limitsOnly.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+limitsOnly.schema+"`.limit_usage (merchant_id, customer_id, limit_key, window_starts_at, units) VALUES (toUUID(?), toUUID(?), 'compute', now64(6), 7)",
+			source.alpha.MerchantID().String(), customer.String()))
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		var refusedArchive *billing.StatusError
+		require.ErrorAs(t, err, &refusedArchive)
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refusedArchive.Code, "a usage rollup alone occupies the destination")
+
 		target, client := archiveTarget(t, source)
+		merchant := "toUUID('" + source.alpha.MerchantID().String() + "')"
+		events := "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = " + merchant
+		otherMerchantUsage := "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"
+		require.NoError(t, target.deps.ClickHouse.Exec(t.Context(), "INSERT INTO `"+target.schema+"`.usage_events (merchant_id, event_id, customer_id, currency, event_type, outcome, occurred_at, admitted_at, ingested_at) VALUES (toUUID(?), generateUUIDv4(), toUUID(?), 'USD', 'compute', 'succeeded', now64(6), now64(6), now64(6))",
+			target.alpha.MerchantID().String(), customer.String()))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = db.WithCommitGuard(ctx, func(context.Context, pgx.Tx) error {
+			require.EqualValues(t, 1, storeCount(t, target, events), "the batch has reached ClickHouse before PostgreSQL commits")
+			cancel()
+			return context.Canceled
+		})
+		runtime := engine.Graph(target.engine).Runtime
+		_, err = merchantarchive.Restore(ctx, runtime.DB, runtime.Clock, client.MerchantID(), bytes.NewReader(archive))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, storeCount(t, target, events), "a canceled restore leaves no imported usage")
+		require.EqualValues(t, 1, storeCount(t, target, otherMerchantUsage), "cleanup preserves another merchant's usage")
+
 		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
 		balance(t, client, customer, 700, 300, 1000)
-		merchant := "toUUID('" + source.alpha.MerchantID().String() + "')"
-		require.EqualValues(t, 1, storeCount(t, target, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = "+merchant))
+		require.EqualValues(t, 1, storeCount(t, target, events))
 		// The rollups arrive as the source held them, not derived again.
 		for _, q := range []string{
 			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE meter = '' AND merchant_id = ",

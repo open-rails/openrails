@@ -1,6 +1,6 @@
 "use client"
 import { AdminMessage } from "#orck/admin/ui-context"
-import { useAdminContext } from "#orck/admin/context"
+import { usePortal } from "#orck/admin/ui-context"
 
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
@@ -20,7 +20,7 @@ function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
   return (
     <DialogPrimitive.Portal
-      container={useAdminContext().portal}
+      container={usePortal()}
       data-slot="dialog-portal"
       {...props}
     />

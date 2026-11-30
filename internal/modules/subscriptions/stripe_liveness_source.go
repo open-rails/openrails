@@ -31,6 +31,9 @@ type StripeLivenessRecord struct {
 	CanceledAt         time.Time
 	CurrentPeriodStart time.Time
 	CurrentPeriodEnd   time.Time
+	// StartedAt is when the subscription began, as Stripe states it
+	// (start_date); zero when it states none.
+	StartedAt time.Time
 	// CustomerID is Stripe's cus_… id; Metadata is the subscription metadata
 	// (purchase stamps user_id / internal_price_id / invoice_attempt_id there).
 	// PriceID is the first item's Stripe price id. Identity for converge comes
@@ -88,6 +91,7 @@ type stripeLivenessSubscriptionEnvelope struct {
 	CanceledAt         int64             `json:"canceled_at"`
 	CurrentPeriodStart int64             `json:"current_period_start"`
 	CurrentPeriodEnd   int64             `json:"current_period_end"`
+	StartDate          int64             `json:"start_date"`
 	Customer           string            `json:"customer"`
 	Metadata           map[string]string `json:"metadata"`
 	// Since API 2025-03-31 (and so on the pinned version) the billing period
@@ -156,6 +160,9 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 	}
 	if env.CanceledAt > 0 {
 		rec.CanceledAt = time.Unix(env.CanceledAt, 0).UTC()
+	}
+	if env.StartDate > 0 {
+		rec.StartedAt = time.Unix(env.StartDate, 0).UTC()
 	}
 	if env.CurrentPeriodStart > 0 {
 		rec.CurrentPeriodStart = time.Unix(env.CurrentPeriodStart, 0).UTC()
@@ -252,6 +259,9 @@ func (p *HTTPStripeLivenessProber) ProbeSubscription(ctx context.Context, railSu
 		}
 		if resp.StatusCode == http.StatusNotFound && json.Unmarshal(body, &envelope) == nil && envelope.Error.Code == "resource_missing" {
 			return StripeLivenessRecord{Found: false}, nil
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %w: %s", resp.StatusCode, stripeapi.ErrKeyRefused, ParseStripeAPIError(body))
 		}
 		return StripeLivenessRecord{}, fmt.Errorf("stripe subscription probe failed (%d): %s", resp.StatusCode, ParseStripeAPIError(body))
 	}

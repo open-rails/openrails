@@ -85,8 +85,9 @@ type Env struct {
 	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
 	// providers is ProviderRoutes resolved.
 	providers routesurface.ProviderRoutes
-	// admit pins a customer to the issuer of its subject (db.AdmitCustomer);
-	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string) error
+	// admit pins a customer to the issuer of its subject and records its own
+	// sign-in (db.AdmitCustomer);
+	admit func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error
 	// live reports an active merchant of the directory.
 	live func(context.Context, billing.MerchantID) (bool, error)
 	// scim is the assembly's SCIM server, built once.
@@ -516,14 +517,14 @@ func RegisterCustomerRoutes(rr *router.Router, rt *app.Runtime, m CustomerMount)
 }
 
 // admitCustomer pins the customer to its verified issuer without hosted account enrollment.
-func admitCustomer(rt *app.Runtime) func(context.Context, billing.MerchantID, billing.CustomerID, string) error {
-	return func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string) error {
+func admitCustomer(rt *app.Runtime) func(context.Context, billing.MerchantID, billing.CustomerID, string, bool) error {
+	return func(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, signedIn bool) error {
 		if rt == nil || rt.DB == nil {
 			return errors.Join(auth.ErrUnavailable, errors.New("no database admits customers"))
 		}
 		if err := requireCustomerTenant(ctx, rt, mid, id); err != nil {
 			return err
 		}
-		return db.AdmitCustomer(ctx, rt.DB.Gen(ctx), mid.UUID(), id.UUID(), issuer)
+		return db.AdmitCustomer(ctx, rt.DB.Gen(ctx), mid.UUID(), id.UUID(), issuer, signedIn)
 	}
 }

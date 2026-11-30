@@ -37,6 +37,12 @@ SELECT count(*) FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsStripeFeeReads :exec
 DELETE FROM billing.stripe_fee_reads WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsStripePayoutReads :one
+SELECT count(*) FROM billing.stripe_payout_reads WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsStripePayoutReads :exec
+DELETE FROM billing.stripe_payout_reads WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsFraudReports :one
 SELECT count(*) FROM billing.fraud_reports WHERE merchant_id = $1;
 
@@ -78,12 +84,6 @@ SELECT count(*) FROM billing.payment_method_versions WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsPaymentMethodVersions :exec
 DELETE FROM billing.payment_method_versions WHERE merchant_id = $1;
-
--- name: CountMerchantRowsNMIHistoryMonths :one
-SELECT count(*) FROM billing.nmi_history_months WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsNMIHistoryMonths :exec
-DELETE FROM billing.nmi_history_months WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsSolanaPayReceipts :one
 SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1;

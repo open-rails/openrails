@@ -23,7 +23,7 @@ import { Spinner } from "#orck/components/ui/spinner"
 import { Textarea } from "#orck/components/ui/textarea"
 import { useMessages } from "#orck/i18n/context"
 import type { SubscriptionAction } from "#orck/react/hooks"
-import { useScopeProps } from "#orck/scope-context"
+import { useScopeProps } from "#orck/scope-props"
 import { RESET } from "./format"
 
 // Key it per subscription so each opening starts blank.
@@ -34,7 +34,7 @@ export interface CancelSubscriptionDialogProps {
   name: string
   /** Offers an optional on-chain cancellation when a wallet is available. */
   onChain?: boolean
-  /** In-flight stage, when cancelling. */
+  /** In-flight stage, when canceling. */
   pending?: SubscriptionAction
   /** Resolves null on success; the dialog then closes. */
   onConfirm: (reason: string, revokeOnChain: boolean) => Promise<BillingError | null>

@@ -2,6 +2,8 @@ package nmimock
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -26,6 +28,14 @@ func (m *Mock) SetDecline(last4, code string) {
 			}
 		}
 	}
+}
+
+// SetDeclineText sets the responsetext of future declines of every card
+// ending in last4; "" restores "DECLINE".
+func (m *Mock) SetDeclineText(last4, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.texts[last4] = text
 }
 
 // SetIssuerCode sets the issuer's code the Query API reports behind future
@@ -146,8 +156,9 @@ func (m *Mock) Reveal() {
 }
 
 type failure struct {
-	match  func(*http.Request) bool
-	status int
+	match func(*http.Request, int) bool
+	// answer is what the caller receives; the gateway does not act.
+	answer func() *httptest.ResponseRecorder
 	mu     sync.Mutex
 	left   int
 }
@@ -165,9 +176,41 @@ func (f *failure) take() bool {
 // FailRequests answers the next n matching requests with status (a 5xx)
 // and an empty body, without the gateway acting.
 func (m *Mock) FailRequests(match func(*http.Request) bool, status, n int) {
+	m.fail(func(r *http.Request, _ int) bool { return match(r) }, n, func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(status)
+		return rec
+	})
+}
+
+// RateLimitPayments answers the next n Direct Post requests with NMI's
+// Payment API rate limit (response 3, code 301), without the gateway acting.
+func (m *Mock) RateLimitPayments(n int) {
+	m.fail(func(_ *http.Request, kind int) bool { return kind == routeDirectPost }, n, func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		_, _ = rec.WriteString("response=3&responsetext=Rate+limit+exceeded&authcode=&transactionid=&avsresponse=&cvvresponse=&orderid=&type=&response_code=301")
+		return rec
+	})
+}
+
+// TooManyRequests answers the next n matching requests HTTP 429, NMI's
+// system-wide rate limit, without the gateway acting; a positive retryAfter
+// is named in Retry-After, in whole seconds.
+func (m *Mock) TooManyRequests(match func(*http.Request) bool, n int, retryAfter time.Duration) {
+	m.fail(func(r *http.Request, _ int) bool { return match(r) }, n, func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		if retryAfter > 0 {
+			rec.Header().Set("Retry-After", strconv.Itoa(int((retryAfter+time.Second-1)/time.Second)))
+		}
+		rec.WriteHeader(http.StatusTooManyRequests)
+		return rec
+	})
+}
+
+func (m *Mock) fail(match func(*http.Request, int) bool, n int, answer func() *httptest.ResponseRecorder) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.failures = append(m.failures, &failure{match: match, status: status, left: n})
+	m.failures = append(m.failures, &failure{match: match, answer: answer, left: n})
 }
 
 // An Interceptor decides when, and whether, the gateway acts on a request

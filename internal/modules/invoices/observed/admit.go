@@ -89,10 +89,6 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		params.PeriodStartsAt = nil
 		params.PeriodEndsAt = nil
 		params.DueAt = nil
-		if b.Owner == OwnerEngine {
-			expiry := now.Add(24 * time.Hour)
-			params.ExpiresAt = &expiry
-		}
 	}
 	invoice, err := q.CreateObservedInvoice(ctx, params)
 	if err != nil {
@@ -137,7 +133,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 }
 
 func createLine(ctx context.Context, q *gen.Queries, o gen.BillingInvoice, sub *uuid.UUID, position int, l Line, now time.Time) error {
-	if l.Source == "" {
+	if l.Source == "" && l.PriceID != nil {
 		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: o.MerchantID, ID: *l.PriceID})
 		if err != nil {
 			return err
@@ -179,8 +175,8 @@ func freezeLineOwnership(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if l.Source != "" {
 		return nil
 	}
-	if l.PriceID == nil || l.ProductID == nil {
-		return errors.New("accepted catalog line requires price and product")
+	if l.ProductID == nil {
+		return errors.New("accepted catalog line requires its product")
 	}
 	if l.Source == "" && l.Ownership == "" {
 		p, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: merchantID, ID: *l.ProductID})

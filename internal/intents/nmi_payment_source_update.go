@@ -444,7 +444,12 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		} else if err := subscriptions.ForgetAdvice(ctx, h.DB.NewWithPgxTx(tx), sub); err != nil {
 			return err
 		}
-		return repo.UpdateAt(ctx, sub, now)
+		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The new card is on the schedule: whoever paused it on the old one,
+		// NMI or OpenRails, it may bill again. The resume reads first.
+		return NewProviderCancelScheduler(h.DB.NewWithPgxTx(tx), nil, Origin(intent.Origin), "a new card is on the NMI schedule").HoldNMISchedule(ctx, sub, false, intent.ID.String(), now)
 	})
 }
 

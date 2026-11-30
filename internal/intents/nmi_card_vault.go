@@ -142,7 +142,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		if !attended {
 			return reenterCard("the request that carried the card ended before it was sent")
 		}
-		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, Origin(intent.Origin)); blocked {
+		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, ActingOrigin(intent)); blocked {
 			return Parked(reason)
 		}
 		if client.ReadOnly {
@@ -196,7 +196,7 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 		if saved {
 			return Succeeded(map[string]any{"vault_id": vault, "billing_id": billingEntry, "confirmation": "payment_method_saved", "intent_id": intent.ID})
 		}
-		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, Origin(intent.Origin)); blocked {
+		if blocked, reason := GateExecution(ctx, h.Posture, intent.MerchantID, ActingOrigin(intent)); blocked {
 			return Parked(reason)
 		}
 		if err := client.DeleteCustomerVault(ctx, nmi.DeleteCustomerVaultData{CustomerVaultID: vault}); err != nil {

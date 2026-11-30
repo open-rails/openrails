@@ -33,7 +33,9 @@ const (
 var ErrV5NotFound = errors.New("nmi: resource not found")
 
 // ErrV5Missing marks a 404 whose body is NMI's own answer that the resource
-// is missing (E_NOT_FOUND), not a route or proxy 404: evidence of deletion.
+// is missing (E_NOT_FOUND), not a route or proxy 404. NMI answers it for an
+// id it never held under this key, so it is no evidence of deletion: a
+// deleted schedule answers a tombstone.
 var ErrV5Missing = errors.New("nmi: resource missing")
 
 // ErrV5Refused marks any other v5 4xx: NMI answered and refused the request.
@@ -86,52 +88,86 @@ func centsJSONAmount(cents moneyutil.Cents) json.RawMessage {
 // read-only guard exactly like sendDirectRequest. out may be nil (delete
 // endpoints). A non-2xx status decodes the modern error envelope; 404 wraps
 // ErrV5NotFound so callers can treat "gone at NMI" as a state, not a failure.
-func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body any, out any) (err error) {
+// A 429 is ErrRateLimited: a read is sent again once the account's backoff
+// ends; a mutation is also ErrNotDispatched.
+func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body any, out any) error {
 	if method != http.MethodGet && c.ReadOnly {
 		c.Log.WarnContext(ctx, "NMI v5 request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "method", method, "path", path)
 		return ErrProviderReadOnly
 	}
 
-	var reqBody io.Reader
+	var encoded []byte
 	if body != nil {
-		encoded, merr := json.Marshal(body)
-		if merr != nil {
+		var merr error
+		if encoded, merr = json.Marshal(body); merr != nil {
 			return fmt.Errorf("encode v5 request: %w", merr)
 		}
-		reqBody = bytes.NewReader(encoded)
 	}
 
 	// Non-GET is a mutation: failures past the send may have executed and are
 	// wrapped transport-ambiguous; parsed 4xx envelopes stay clean. The flag
 	// also picks the deadline.
 	mutating := method != http.MethodGet
-
-	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, mutating)
-	if err != nil {
-		return fmt.Errorf("build v5 request: %w", err)
+	if mutating {
+		if err := c.requireArmed(ctx, c.v5BaseURL()+path); err != nil {
+			return err
+		}
 	}
-	defer cancel()
-	// The bare private key is the whole header value — no Bearer/ApiKey scheme.
-	req.Header.Set("Authorization", c.SecurityKey)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	pace := c.pacer()
+	for attempt := 1; ; attempt++ {
+		header, err := c.v5Once(ctx, pace, method, path, encoded, out)
+		var refusal *V5Error
+		if !errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests {
+			if err == nil {
+				pace.answered()
+			}
+			return err
+		}
+		wait := pace.limited(ctx, header)
+		c.noteBackoff(ctx, pace, "api", "v5", "method", method, "path", path, "backoff", wait, "attempt", attempt)
+		if mutating {
+			return errors.Join(ErrNotDispatched, err)
+		}
+		if attempt == readAttempts {
+			return err
+		}
 	}
+}
 
+func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string, encoded []byte, out any) (_ http.Header, err error) {
+	mutating := method != http.MethodGet
 	classify := func(err error) error {
 		if mutating {
 			return ambiguous(err)
 		}
 		return err
 	}
-
-	if mutating {
-		if err := c.requireArmed(ctx, req.URL.String()); err != nil {
-			return err
+	release, err := pace.admit(ctx, mutating)
+	if err != nil {
+		if mutating {
+			return nil, errors.Join(ErrNotDispatched, err)
 		}
+		return nil, err
 	}
+	defer release()
+	var reqBody io.Reader
+	if encoded != nil {
+		reqBody = bytes.NewReader(encoded)
+	}
+	req, cancel, err := c.newRequest(ctx, method, c.v5BaseURL()+path, reqBody, mutating)
+	if err != nil {
+		return nil, fmt.Errorf("build v5 request: %w", err)
+	}
+	defer cancel()
+	// The bare private key is the whole header value — no Bearer/ApiKey scheme.
+	req.Header.Set("Authorization", c.SecurityKey)
+	if encoded != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return classify(fmt.Errorf("send v5 request: %w", err))
+		return nil, classify(fmt.Errorf("send v5 request: %w", err))
 	}
 	defer func() {
 		cerr := resp.Body.Close()
@@ -142,7 +178,7 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return classify(fmt.Errorf("read v5 response: %w", err))
+		return nil, classify(fmt.Errorf("read v5 response: %w", err))
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -152,31 +188,32 @@ func (c *NMIClient) sendV5Request(ctx context.Context, method, path string, body
 				ErrorCode string `json:"error_code"`
 			}
 			if json.Unmarshal(raw, &envelope) == nil && envelope.ErrorCode == "E_NOT_FOUND" {
-				return fmt.Errorf("%w: %w: status %d", ErrV5NotFound, ErrV5Missing, resp.StatusCode)
+				return nil, fmt.Errorf("%w: %w: status %d", ErrV5NotFound, ErrV5Missing, resp.StatusCode)
 			}
-			return fmt.Errorf("%w: status %d", ErrV5NotFound, resp.StatusCode)
+			return nil, fmt.Errorf("%w: status %d", ErrV5NotFound, resp.StatusCode)
 		}
 		if resp.StatusCode >= 500 {
-			return classify(fmt.Errorf("nmi v5 request failed: status %d: %w", resp.StatusCode, transient.ErrUnavailable))
+			return nil, classify(fmt.Errorf("nmi v5 request failed: status %d: %w", resp.StatusCode, transient.ErrUnavailable))
 		}
 		refusal := &V5Error{Status: resp.StatusCode}
 		_ = json.Unmarshal(raw, refusal) // a refusal without NMI's envelope keeps only its status
 		switch resp.StatusCode {
 		case http.StatusTooManyRequests:
-			refusal.cause = transient.ErrUnavailable
+			refusal.cause = ErrRateLimited
+			return resp.Header, refusal
 		case http.StatusUnauthorized, http.StatusForbidden:
 			refusal.cause = ErrCredentialsRejected
 		}
-		return refusal
+		return nil, refusal
 	}
 
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
 			// 2xx arrived: the mutation executed; only the result is unreadable.
-			return classify(fmt.Errorf("decode v5 response: %w", err))
+			return nil, classify(fmt.Errorf("decode v5 response: %w", err))
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (c *NMIClient) v5BaseURL() string {
@@ -417,6 +454,19 @@ func (c *NMIClient) GetCustomerForErasure(ctx context.Context, id string) (V5Cus
 	return c.getCustomer(ctx, id, ErrV5Missing)
 }
 
+// VaultGone reports whether a sale refusal on a saved card means NMI no
+// longer holds its vault: a 300 "Invalid Customer Vault Id" confirmed by
+// NMI's own answer that the vault is missing. A failed or unclear lookup is
+// not proof. The lookup uses the same credentials as the sale, so a key for a
+// different gateway account still reads as a missing vault.
+func (c *NMIClient) VaultGone(ctx context.Context, refusal *CustomerVaultError, vaultID string) bool {
+	if refusal == nil || refusal.ResponseCode != 300 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(refusal.ResponseText)), "invalid customer vault id") {
+		return false
+	}
+	_, found, err := c.GetCustomerForErasure(ctx, vaultID)
+	return err == nil && !found
+}
+
 func (c *NMIClient) getCustomer(ctx context.Context, id string, absent error) (V5Customer, bool, error) {
 	var customer V5Customer
 	if err := c.checkConfiguration(); err != nil {
@@ -522,10 +572,11 @@ func (c *NMIClient) ListSubscriptionsPage(ctx context.Context, cursor string, pe
 }
 
 // GetSubscription fetches one subscription by id. found=false only when NMI
-// says it is gone: E_NOT_FOUND (ErrV5Missing) or a deletion tombstone (200
-// with delayed_condition=inactive; live-verified). Any other 404, such as
-// E_ROUTE_NOT_FOUND, is an error, never evidence it is gone. found means a
-// live recurring record, so absence is terminal.
+// holds no live one: E_NOT_FOUND (ErrV5Missing, sub left empty: NMI never
+// held it under this key) or a deletion tombstone (200 with
+// delayed_condition=inactive, live-verified; sub is the tombstone). Only the
+// tombstone is evidence it ended. Any other 404, such as E_ROUTE_NOT_FOUND,
+// is an error.
 func (c *NMIClient) GetSubscription(ctx context.Context, subscriptionID string) (V5Subscription, bool, error) {
 	var sub V5Subscription
 	if err := c.checkConfiguration(); err != nil {

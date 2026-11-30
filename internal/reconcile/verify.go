@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -220,11 +221,16 @@ func (v *Verifier) runBatch(mid billing.MerchantID, ids []uuid.UUID) {
 		ctx, cancel := context.WithTimeout(v.ctx, verifyReadTimeout)
 		err := recovered(func() error { return v.verifyBatch(ctx, mid, ids) })
 		cancel()
+		if err == nil {
+			verifyNoted.Clear(mid)
+		}
 		if err == nil || v.ctx.Err() != nil {
 			return
 		}
 		if attempt+1 >= v.Retries {
-			v.Log.WarnContext(ctx, "verify: provider read failed; the rows stay unverified for the next pass", logx.Err(err), "merchant_id", mid.String())
+			if verifyNoted.Changed(mid, failures.Cause(err)) {
+				v.Log.WarnContext(ctx, "verify: provider read failed; the rows stay unverified for the next pass", logx.Err(err), "merchant_id", mid.String())
+			}
 			return
 		}
 		select {
@@ -315,8 +321,12 @@ func (v *Verifier) lifecycle() *subscriptions.SubscriptionLifecycleService {
 	return lc
 }
 
+// verifyNoted is each merchant's verify failure last logged.
+var verifyNoted logx.States
+
 // verifyBatch reads and resolves one batch of one merchant's rows, each with
-// the PSP that owns it.
+// the PSP that owns it. A PSP that cannot arm is recorded unread and is no
+// failure: it is held, logged once, and a retry reads nothing more.
 func (v *Verifier) verifyBatch(ctx context.Context, mid billing.MerchantID, ids []uuid.UUID) error {
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		now := v.Clock.Now().UTC()
@@ -327,41 +337,57 @@ func (v *Verifier) verifyBatch(ctx context.Context, mid billing.MerchantID, ids 
 		lc := v.lifecycle()
 		var readErr error
 		for _, group := range byPSP(subs) {
-			readErr = errors.Join(readErr, v.verifyPSP(ctx, mid, lc, group, now))
+			err := v.verifyPSP(ctx, mid, lc, group, now)
+			recordReads(ctx, v.DB, mid, group, now, err)
+			if !errors.Is(err, ErrPSPNotArmed) {
+				readErr = errors.Join(readErr, err)
+			}
 		}
-		recordReads(ctx, v.DB, mid, subs, now, readErr)
 		return readErr
 	})
 }
 
 // verifyPSP reads one PSP's rows with that PSP's own credentials, archived or
-// not. A PSP that cannot arm reads nothing, so nothing is decided.
+// not, and records the read of the PSP. A PSP that cannot arm reads nothing,
+// so nothing is decided.
 func (v *Verifier) verifyPSP(ctx context.Context, mid billing.MerchantID, lc *subscriptions.SubscriptionLifecycleService, subs []*models.Subscription, now time.Time) error {
 	psp := subs[0].PspID
-	armed, provider, ok := v.Builder.BuildPSP(ctx, mid, psp)
-	if !ok {
-		return fmt.Errorf("verify: PSP %s is not armed; its rows stay unverified", psp)
+	armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
+	if arming == PSPArmingUnavailable {
+		return fmt.Errorf("verify: PSP %s: merchant configuration unavailable; its rows stay unverified", psp)
 	}
+	var err error
+	if arming == PSPUnarmed {
+		err = fmt.Errorf("verify: PSP %s: %w; its rows stay unverified", psp, ErrPSPNotArmed)
+	} else {
+		err = readPSP(ctx, v.DB, lc, armed, provider, psp, subs, now)
+	}
+	recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
+	return err
+}
+
+// readPSP reads one armed PSP's rows and applies what the provider says.
+func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, armed MerchantPullClients, provider Provider, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
 	if provider == ProviderNMI {
 		reader, _ := NMIReader(armed)
-		return resolveNMIBatch(ctx, v.DB, lc, reader, psp, subs, now)
+		return resolveNMIBatch(ctx, database, lc, reader, psp, subs, now)
 	}
 	prober := armed.Probers[provider]
 	if prober == nil {
 		return fmt.Errorf("verify: PSP %s has no %s prober; its rows stay unverified", psp, provider)
 	}
-	var readErr error
+	failed := failures.New("subscriptions")
 	snaps := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
 	for _, sub := range subs {
 		snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
 			PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
 		if err != nil {
-			readErr = errors.Join(readErr, err)
+			failed.Add(billing.SubscriptionID(sub.ID).String(), fmt.Errorf("%s probe: %w", provider, err))
 			continue
 		}
 		snaps[sub.ID] = snap
 	}
-	return errors.Join(readErr, applyVerified(ctx, v.DB, lc, provider, psp, subs, snaps, now))
+	return errors.Join(failed.Err(), applyVerified(ctx, database, lc, provider, psp, subs, snaps, now, nil))
 }
 
 // byPSP groups rows by the PSP that owns them, in first-seen order.
@@ -399,7 +425,8 @@ func loadUnverified(ctx context.Context, database *db.DB, mid billing.MerchantID
 	return out, nil
 }
 
-// recordReads stamps the provider reads on the rows' verification records.
+// recordReads stamps the provider reads on the rows' verification records. A
+// read that succeeded leaves a row it could not settle unconfirmed.
 func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, subs []*models.Subscription, now time.Time, readErr error) {
 	ids := make([]uuid.UUID, 0, len(subs))
 	for _, s := range subs {
@@ -407,7 +434,7 @@ func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, s
 	}
 	var msg *string
 	if readErr != nil {
-		m := readErr.Error()
+		m := failures.Cause(readErr)
 		msg = &m
 	}
 	if err := database.Gen(ctx).RecordSubscriptionVerificationReads(ctx, gen.RecordSubscriptionVerificationReadsParams{
@@ -415,18 +442,25 @@ func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, s
 	}); err != nil {
 		database.Log.WarnContext(ctx, "verify: could not record the reads", logx.Err(err))
 	}
+	if readErr != nil {
+		return
+	}
+	if _, err := database.Gen(ctx).MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: ids, ReadAt: now}); err != nil {
+		database.Log.WarnContext(ctx, "verify: could not mark the reads unconfirmed", logx.Err(err))
+	}
 }
 
 // Pass verifies the merchant's unverified NMI rows as part of a manual
 // refresh. Large PSPs use the bulk read. The other PSPs use scoped batches
-// and return read failures to the operator's job. Must run merchant-scoped.
+// and return read failures to the operator's job, a count per cause; a PSP
+// that cannot arm is held, not a failure. Must run merchant-scoped.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
 	counts, err := v.DB.Gen(ctx).CountUnverifiedNMISubscriptionsByPSP(ctx, mid.UUID())
 	if err != nil {
 		return fmt.Errorf("verify pass: count unverified: %w", err)
 	}
-	var errs error
+	failed := failures.New("verify batches")
 	bulk := false
 	for _, c := range counts {
 		if c.Rows > int64(v.BulkThreshold) {
@@ -439,14 +473,14 @@ func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 		}
 		for len(ids) > 0 {
 			n := min(len(ids), verifyBatchSize)
-			errs = errors.Join(errs, v.verifyBatch(ctx, mid, ids[:n]))
+			failed.Add(billing.SubscriptionID(ids[0]).String(), v.verifyBatch(ctx, mid, ids[:n]))
 			ids = ids[n:]
 		}
 	}
 	if bulk {
-		errs = errors.Join(errs, v.Bulk(ctx, mid))
+		failed.Add("bulk", v.Bulk(ctx, mid))
 	}
-	return errs
+	return failed.Err()
 }
 
 // cover drops pending requests for the rows a running bulk read covers.

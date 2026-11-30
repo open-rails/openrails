@@ -1,9 +1,10 @@
 // Package controls is each merchant's operator controls, one row of
 // billing.merchant_controls: how much OpenRails writes to its providers, the
 // rebill brake on the charges OpenRails initiates for it, and whether its
-// destructive convergence runs. A merchant with no row writes fully, rebills
-// and stays disarmed. A database the billing book was never armed in writes
-// nothing: two live copies of one book would bill its customers twice.
+// destructive convergence runs. A merchant with no row, as every new one, is
+// readonly, rebills held and disarmed until an operator changes them. A
+// database the billing book was never armed in writes nothing: two live copies
+// of one book would bill its customers twice.
 package controls
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -173,7 +175,11 @@ func (v View) Read(ctx context.Context, merchantID uuid.UUID) (Posture, error) {
 
 // ErrRebillsHeld refuses a merchant-initiated charge of a merchant whose
 // rebills are held: it waits for their release.
-var ErrRebillsHeld = errors.New("the merchant's rebills are held")
+var ErrRebillsHeld = errors.New(RebillsHeldPrefix)
+
+// RebillsHeldPrefix begins the reason held rebills wait with: their release
+// lifts that hold.
+const RebillsHeldPrefix = "the merchant's rebills are held"
 
 // RebillHold is why merchantID's merchant-initiated charges wait: empty when
 // they may run. A customer-initiated charge never asks.
@@ -190,7 +196,7 @@ func (v View) RebillHold(ctx context.Context, merchantID uuid.UUID) string {
 
 // RebillsHeldReason says why held rebills wait.
 func RebillsHeldReason(c Controls) string {
-	reason := "the merchant's rebills are held"
+	reason := RebillsHeldPrefix
 	if c.Reason != "" {
 		reason += " (" + c.Reason + ")"
 	}
@@ -247,6 +253,13 @@ func Set(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, change Chang
 	}); err != nil {
 		return Controls{}, false, err
 	}
+	// What the change lifts runs now: raised writes, armed destructive
+	// actions, released rebills.
+	if after.Writes > before.Writes || after.DestructiveArmed && !before.DestructiveArmed || before.RebillsHeld && !after.RebillsHeld {
+		if err := wakeHeld(wake.Merchant(ctx, q, merchantID)); err != nil {
+			return Controls{}, false, err
+		}
+	}
 	provenance := history.ProvenanceAt(ctx, after.ChangedAt)
 	provenance.Reason = reason
 	if err := history.Record(ctx, q, history.ChangeLog, merchantID, provenance, history.Entry{
@@ -282,10 +295,24 @@ func BookArmed(ctx context.Context, q *gen.Queries) (bool, error) {
 	return q.GetBookArmed(ctx)
 }
 
-// ArmBook records this database as the billing book's one live copy.
+// ArmBook records this database as the billing book's one live copy, in q's
+// transaction.
 func ArmBook(ctx context.Context, q *gen.Queries, by string, at time.Time) error {
 	if by == "" {
 		return fmt.Errorf("arming the book needs who armed it")
 	}
-	return q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: by, ArmedAt: at.UTC()})
+	if err := q.ArmBook(ctx, gen.ArmBookParams{ArmedBy: by, ArmedAt: at.UTC()}); err != nil {
+		return err
+	}
+	return wakeHeld(wake.All(ctx, q))
+}
+
+// wakeHeld is the outcome of waking the operations writes held, which wait for
+// a change of writes with no timer but a daily recheck. Without a River
+// producer in the transaction they wake on that recheck.
+func wakeHeld(err error) error {
+	if err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+		return fmt.Errorf("wake held operations: %w", err)
+	}
+	return nil
 }

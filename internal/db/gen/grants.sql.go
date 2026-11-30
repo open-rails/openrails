@@ -20,7 +20,7 @@ SELECT EXISTS (
     WHERE g.merchant_id = $1::uuid AND g.id = $2::uuid
       AND g.kind = 'access' AND g.event = 'grant' AND g.source_type = 'subscription'
       AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-      AND g.starts_at >= s.canceled_at
+      AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
       AND NOT EXISTS (
           SELECT 1 FROM billing.grants t
           WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -52,7 +52,7 @@ SELECT EXISTS (
       AND g.kind = 'access' AND g.event = 'grant'
       AND g.source_type = $4::text
       AND g.source_id = $5::text
-      AND g.starts_at = $6::timestamptz
+      AND g.starts_at IS NOT DISTINCT FROM $6::timestamptz
       AND g.ends_at IS NOT DISTINCT FROM $7::timestamptz
 ) AS exists
 `
@@ -63,7 +63,7 @@ type AccessGrantWindowExistsParams struct {
 	ProductID  uuid.UUID
 	SourceType string
 	SourceID   string
-	StartsAt   time.Time
+	StartsAt   *time.Time
 	EndsAt     *time.Time
 }
 
@@ -112,7 +112,7 @@ func (q *Queries) CountUnpaidEngineRenewalGrants(ctx context.Context, merchantID
 }
 
 const getAccessGrantByIdempotencyKey = `-- name: GetAccessGrantByIdempotencyKey :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND kind = 'access' AND event = 'grant'
   AND source_type = 'grant' AND source_id = $2::text AND grant_reason <> 'migration'
   AND import_root_id IS NULL
@@ -147,12 +147,13 @@ func (q *Queries) GetAccessGrantByIdempotencyKey(ctx context.Context, arg GetAcc
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
 
 const getAccessGrantByPurchase = `-- name: GetAccessGrantByPurchase :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND kind = 'access' AND event = 'grant'
   AND source_type = 'purchase' AND payment_id = $2::uuid AND product_id = $3::uuid
 `
@@ -187,12 +188,13 @@ func (q *Queries) GetAccessGrantByPurchase(ctx context.Context, arg GetAccessGra
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -225,12 +227,13 @@ func (q *Queries) GetGrant(ctx context.Context, arg GetGrantParams) (BillingGran
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
 
 const getGrantTermination = `-- name: GetGrantTermination :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND supersedes_id = $2::uuid
   AND event IN ('revoke', 'expire', 'supersede')
 `
@@ -264,12 +267,13 @@ func (q *Queries) GetGrantTermination(ctx context.Context, arg GetGrantTerminati
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
 
 const getLatestImportedGrant = `-- name: GetLatestImportedGrant :one
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND source_type = 'grant'
   AND source_id = $2::text AND kind = 'access' AND event = 'grant'
   AND grant_reason = 'import' AND actor = 'import'
@@ -306,8 +310,34 @@ func (q *Queries) GetLatestImportedGrant(ctx context.Context, arg GetLatestImpor
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
+}
+
+const getSubscriptionPeriodBill = `-- name: GetSubscriptionPeriodBill :one
+SELECT b.period_starts_at::timestamptz AS period_starts_at
+FROM billing.invoices b
+WHERE b.merchant_id = $1::uuid AND b.subscription_id = $2::uuid
+  AND b.origin = 'subscription' AND b.status = 'complete'
+  AND b.period_starts_at < $3::timestamptz AND b.period_ends_at >= $3::timestamptz
+ORDER BY b.period_starts_at DESC
+LIMIT 1
+`
+
+type GetSubscriptionPeriodBillParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PeriodEndsAt   time.Time
+}
+
+// The start of a paid bill of the subscription's period ending at
+// period_ends_at: evidence that period was held. No row without one.
+func (q *Queries) GetSubscriptionPeriodBill(ctx context.Context, arg GetSubscriptionPeriodBillParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getSubscriptionPeriodBill, arg.MerchantID, arg.SubscriptionID, arg.PeriodEndsAt)
+	var period_starts_at time.Time
+	err := row.Scan(&period_starts_at)
+	return period_starts_at, err
 }
 
 const hasInitialMembershipGrant = `-- name: HasInitialMembershipGrant :one
@@ -332,15 +362,15 @@ func (q *Queries) HasInitialMembershipGrant(ctx context.Context, arg HasInitialM
 const insertAccessGrantOnce = `-- name: InsertAccessGrantOnce :one
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
-    event, starts_at, ends_at, reason, actor, grant_reason, quantity
+    event, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     'access', $4::text, $5::text, $6::uuid,
-    'grant', $7::timestamptz, $8::timestamptz,
-    $9::text, $10::text, $11::text, $12::int
+    'grant', $7::timestamptz, $8::timestamptz, $9::timestamptz,
+    $10::text, $11::text, $12::text, $13::int
 )
 ON CONFLICT DO NOTHING
-RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id
+RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at
 `
 
 type InsertAccessGrantOnceParams struct {
@@ -350,7 +380,8 @@ type InsertAccessGrantOnceParams struct {
 	SourceType  string
 	SourceID    string
 	PaymentID   *uuid.UUID
-	StartsAt    time.Time
+	StartsAt    *time.Time
+	FirstSeenAt *time.Time
 	EndsAt      *time.Time
 	Reason      *string
 	Actor       *string
@@ -369,6 +400,7 @@ func (q *Queries) InsertAccessGrantOnce(ctx context.Context, arg InsertAccessGra
 		arg.SourceID,
 		arg.PaymentID,
 		arg.StartsAt,
+		arg.FirstSeenAt,
 		arg.EndsAt,
 		arg.Reason,
 		arg.Actor,
@@ -397,6 +429,7 @@ func (q *Queries) InsertAccessGrantOnce(ctx context.Context, arg InsertAccessGra
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
@@ -405,15 +438,15 @@ const insertGrant = `-- name: InsertGrant :one
 
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
-    event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, actor, grant_reason, quantity
+    event, supersedes_id, spec_snapshot, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::text, $5::text, NULLIF($6::text, ''), $7::uuid,
     $8::text, $9::uuid, $10::jsonb,
-    $11::timestamptz, $12::timestamptz, $13::text,
-    $14::text, $15::text, $16::int
+    $11::timestamptz, $12::timestamptz, $13::timestamptz, $14::text,
+    $15::text, $16::text, $17::int
 )
-RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id
+RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at
 `
 
 type InsertGrantParams struct {
@@ -427,7 +460,8 @@ type InsertGrantParams struct {
 	Event        string
 	SupersedesID *uuid.UUID
 	SpecSnapshot []byte
-	StartsAt     time.Time
+	StartsAt     *time.Time
+	FirstSeenAt  *time.Time
 	EndsAt       *time.Time
 	Reason       *string
 	Actor        *string
@@ -451,6 +485,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Billi
 		arg.SupersedesID,
 		arg.SpecSnapshot,
 		arg.StartsAt,
+		arg.FirstSeenAt,
 		arg.EndsAt,
 		arg.Reason,
 		arg.Actor,
@@ -479,6 +514,7 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Billi
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
@@ -486,15 +522,15 @@ func (q *Queries) InsertGrant(ctx context.Context, arg InsertGrantParams) (Billi
 const insertImportedGrant = `-- name: InsertImportedGrant :one
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, kind, source_type, source_id, event,
-    starts_at, ends_at, actor, grant_reason, import_as_of, import_root_id
+    starts_at, first_seen_at, ends_at, actor, grant_reason, import_as_of, import_root_id
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     'access', 'grant', $4::text, 'grant',
-    $5::timestamptz, $6::timestamptz, 'import', 'import',
-    $7::timestamptz, $8::uuid
+    $5::timestamptz, $6::timestamptz, $7::timestamptz, 'import', 'import',
+    $8::timestamptz, $9::uuid
 )
 ON CONFLICT DO NOTHING
-RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id
+RETURNING id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at
 `
 
 type InsertImportedGrantParams struct {
@@ -502,7 +538,8 @@ type InsertImportedGrantParams struct {
 	CustomerID   uuid.UUID
 	ProductID    uuid.UUID
 	SourceID     string
-	StartsAt     time.Time
+	StartsAt     *time.Time
+	FirstSeenAt  *time.Time
 	EndsAt       *time.Time
 	ImportAsOf   time.Time
 	ImportRootID *uuid.UUID
@@ -515,6 +552,7 @@ func (q *Queries) InsertImportedGrant(ctx context.Context, arg InsertImportedGra
 		arg.ProductID,
 		arg.SourceID,
 		arg.StartsAt,
+		arg.FirstSeenAt,
 		arg.EndsAt,
 		arg.ImportAsOf,
 		arg.ImportRootID,
@@ -541,6 +579,7 @@ func (q *Queries) InsertImportedGrant(ctx context.Context, arg InsertImportedGra
 		&i.Quantity,
 		&i.ImportAsOf,
 		&i.ImportRootID,
+		&i.FirstSeenAt,
 	)
 	return i, err
 }
@@ -567,11 +606,11 @@ func (q *Queries) IsGrantTerminated(ctx context.Context, arg IsGrantTerminatedPa
 }
 
 const listAccessGrantsAt = `-- name: ListAccessGrantsAt :many
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND product_id = $3::uuid AND kind = 'access' AND event = 'grant'
   AND source_type = $4::text AND source_id = $5::text
-  AND starts_at = $6::timestamptz
+  AND starts_at IS NOT DISTINCT FROM $6::timestamptz
 ORDER BY id
 `
 
@@ -581,7 +620,7 @@ type ListAccessGrantsAtParams struct {
 	ProductID  uuid.UUID
 	SourceType string
 	SourceID   string
-	StartsAt   time.Time
+	StartsAt   *time.Time
 }
 
 // The access grant of one source period, read back after a concurrent replay.
@@ -622,6 +661,7 @@ func (q *Queries) ListAccessGrantsAt(ctx context.Context, arg ListAccessGrantsAt
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -634,7 +674,7 @@ func (q *Queries) ListAccessGrantsAt(ctx context.Context, arg ListAccessGrantsAt
 }
 
 const listGrantsByCustomer = `-- name: ListGrantsByCustomer :many
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id = $1::uuid
   AND customer_id = $2::uuid
   AND event = 'grant'
@@ -678,6 +718,7 @@ func (q *Queries) ListGrantsByCustomer(ctx context.Context, arg ListGrantsByCust
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -690,7 +731,7 @@ func (q *Queries) ListGrantsByCustomer(ctx context.Context, arg ListGrantsByCust
 }
 
 const listInitialMembershipGrants = `-- name: ListInitialMembershipGrants :many
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id=$1::uuid AND source_type='subscription'
   AND source_id=$2::uuid::text AND event='grant'
   AND starts_at < $3::timestamptz
@@ -741,6 +782,7 @@ func (q *Queries) ListInitialMembershipGrants(ctx context.Context, arg ListIniti
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -753,7 +795,7 @@ func (q *Queries) ListInitialMembershipGrants(ctx context.Context, arg ListIniti
 }
 
 const listLiveGrantsBySource = `-- name: ListLiveGrantsBySource :many
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id FROM billing.grants g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id, g.first_seen_at FROM billing.grants g
 WHERE g.merchant_id = $1::uuid AND g.customer_id = $2::uuid
   AND g.kind = $3::text AND g.event = 'grant'
   AND g.source_type = ANY($4::text[]) AND g.source_id = $5::text
@@ -808,6 +850,7 @@ func (q *Queries) ListLiveGrantsBySource(ctx context.Context, arg ListLiveGrants
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -820,7 +863,7 @@ func (q *Queries) ListLiveGrantsBySource(ctx context.Context, arg ListLiveGrants
 }
 
 const listLiveGrantsMissingEffects = `-- name: ListLiveGrantsMissingEffects :many
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id FROM billing.grants g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id, g.first_seen_at FROM billing.grants g
 WHERE g.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR g.customer_id = $2::uuid)
   AND g.event = 'grant'
@@ -833,7 +876,7 @@ WHERE g.merchant_id = $1::uuid
       WHERE g.kind = 'access' AND g.source_type = 'subscription'
         AND s.merchant_id = g.merchant_id AND s.customer_id = g.customer_id AND s.id::text = g.source_id
         AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-        AND g.starts_at >= s.canceled_at
+        AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
   )
   AND g.kind = 'access' AND NOT (g.import_root_id IS NOT NULL AND g.ends_at IS NOT NULL AND g.ends_at <= g.import_as_of)
   AND NOT EXISTS (
@@ -881,6 +924,7 @@ func (q *Queries) ListLiveGrantsMissingEffects(ctx context.Context, arg ListLive
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -960,7 +1004,7 @@ func (q *Queries) ListLiveGrantsWithRefundedPayment(ctx context.Context, arg Lis
 }
 
 const listRenewalGrantsForArchive = `-- name: ListRenewalGrantsForArchive :many
-SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id FROM billing.grants
+SELECT id, merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id, event, supersedes_id, spec_snapshot, starts_at, ends_at, reason, created_at, actor, grant_reason, quantity, import_as_of, import_root_id, first_seen_at FROM billing.grants
 WHERE merchant_id=$1::uuid AND source_type='subscription'
   AND source_id=$2::uuid::text AND event='grant'
   AND starts_at=$3::timestamptz
@@ -1009,6 +1053,7 @@ func (q *Queries) ListRenewalGrantsForArchive(ctx context.Context, arg ListRenew
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1095,21 +1140,31 @@ WHERE s.merchant_id = $1::uuid
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $3::timestamptz
+  AND s.last_seen_at IS NULL
+  -- A period of unknown start that ended by held_at with no paid bill of it
+  -- grants nothing: derive declines it, so it is no finding.
+  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= $3::timestamptz
+       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
+                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
+                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
+  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $4::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at, s.started_at) + s.access_duration_hours_snapshot * interval '1 hour' >= $3::timestamptz))
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= $4::timestamptz))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
-ORDER BY COALESCE(s.current_period_starts_at, s.started_at), s.id
-LIMIT $4::int
+ORDER BY COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id
+LIMIT $5::int
 `
 
 type ListUngrantedSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	CustomerID *uuid.UUID
+	HeldAt     time.Time
 	ScanSince  time.Time
 	RowLimit   int32
 }
@@ -1121,7 +1176,7 @@ type ListUngrantedSubscriptionsRow struct {
 	Status                        string
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
@@ -1131,11 +1186,14 @@ type ListUngrantedSubscriptionsRow struct {
 // subscription-sourced grant; derive-1 materializes the grant and its window
 // (computed Go-side). A chargeback cancel grants no runway. scan_since skips
 // windows that ended long ago. A provider-default window ends at the paid
-// period end; dunning access is grace's. NULL customer_id = merchant-wide.
+// period end; dunning access is grace's. A period whose start no source
+// recorded runs to its end; an end no source dated grants nothing. NULL
+// customer_id = merchant-wide.
 func (q *Queries) ListUngrantedSubscriptions(ctx context.Context, arg ListUngrantedSubscriptionsParams) ([]ListUngrantedSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUngrantedSubscriptions,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.HeldAt,
 		arg.ScanSince,
 		arg.RowLimit,
 	)
@@ -1146,6 +1204,95 @@ func (q *Queries) ListUngrantedSubscriptions(ctx context.Context, arg ListUngran
 	var items []ListUngrantedSubscriptionsRow
 	for rows.Next() {
 		var i ListUngrantedSubscriptionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.Status,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.AccessDurationHoursSnapshot,
+			&i.ProviderAccessDefaultSnapshot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUngrantedSubscriptionsOfCustomers = `-- name: ListUngrantedSubscriptionsOfCustomers :many
+SELECT s.id, s.customer_id, s.product_id, s.status,
+       s.current_period_starts_at, s.current_period_ends_at,
+       s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.customer_id = ANY($2::uuid[])
+  AND s.deleted_at IS NULL
+  -- Engine card access is authored only by its atomic accepted-payment writer.
+  AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
+  AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
+  AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
+  AND s.last_seen_at IS NULL
+  -- A period of unknown start that ended by held_at with no paid bill of it
+  -- grants nothing: derive declines it, so it is no finding.
+  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= $3::timestamptz
+       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
+                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
+                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
+  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $4::timestamptz
+       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
+                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= $4::timestamptz))
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.grants g
+      WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
+        AND g.source_type = 'subscription' AND g.source_id = s.id::text
+  )
+ORDER BY s.customer_id, COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id
+`
+
+type ListUngrantedSubscriptionsOfCustomersParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	HeldAt      time.Time
+	ScanSince   time.Time
+}
+
+type ListUngrantedSubscriptionsOfCustomersRow struct {
+	ID                            uuid.UUID
+	CustomerID                    uuid.UUID
+	ProductID                     uuid.UUID
+	Status                        string
+	CurrentPeriodStartsAt         *time.Time
+	CurrentPeriodEndsAt           *time.Time
+	StartedAt                     *time.Time
+	EndedAt                       *time.Time
+	AccessDurationHoursSnapshot   *int32
+	ProviderAccessDefaultSnapshot bool
+}
+
+// ListUngrantedSubscriptions of these customers, by customer.
+func (q *Queries) ListUngrantedSubscriptionsOfCustomers(ctx context.Context, arg ListUngrantedSubscriptionsOfCustomersParams) ([]ListUngrantedSubscriptionsOfCustomersRow, error) {
+	rows, err := q.db.Query(ctx, listUngrantedSubscriptionsOfCustomers,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.HeldAt,
+		arg.ScanSince,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUngrantedSubscriptionsOfCustomersRow
+	for rows.Next() {
+		var i ListUngrantedSubscriptionsOfCustomersRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.CustomerID,
@@ -1245,7 +1392,7 @@ func (q *Queries) ListUngrantedWalletPayments(ctx context.Context, arg ListUngra
 }
 
 const listUnretractedTerminations = `-- name: ListUnretractedTerminations :many
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id FROM billing.grants g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.kind, g.source_type, g.source_id, g.payment_id, g.event, g.supersedes_id, g.spec_snapshot, g.starts_at, g.ends_at, g.reason, g.created_at, g.actor, g.grant_reason, g.quantity, g.import_as_of, g.import_root_id, g.first_seen_at FROM billing.grants g
 WHERE g.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR g.customer_id = $2::uuid)
   AND g.event = 'grant'
@@ -1307,6 +1454,7 @@ func (q *Queries) ListUnretractedTerminations(ctx context.Context, arg ListUnret
 			&i.Quantity,
 			&i.ImportAsOf,
 			&i.ImportRootID,
+			&i.FirstSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1316,6 +1464,21 @@ func (q *Queries) ListUnretractedTerminations(ctx context.Context, arg ListUnret
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAccessGrantKey = `-- name: LockAccessGrantKey :exec
+SELECT pg_advisory_xact_lock(hashtextextended('access-grant-key:' || $1::uuid::text || ':' || $2::text, 0))
+`
+
+type LockAccessGrantKeyParams struct {
+	MerchantID     uuid.UUID
+	IdempotencyKey string
+}
+
+// Requests under one product-access Idempotency-Key run one at a time.
+func (q *Queries) LockAccessGrantKey(ctx context.Context, arg LockAccessGrantKeyParams) error {
+	_, err := q.db.Exec(ctx, lockAccessGrantKey, arg.MerchantID, arg.IdempotencyKey)
+	return err
 }
 
 const lockImportedGrantSource = `-- name: LockImportedGrantSource :exec

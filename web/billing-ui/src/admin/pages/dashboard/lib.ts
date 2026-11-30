@@ -102,6 +102,95 @@ export interface PivotSeries {
   dimensions: MetricsCell[]
   unit?: string
   currency?: string
+  // color is the series' own when its value has one (a member state).
+  color?: string
+}
+
+// DimValue is how a dimension's value reads: a short label, its definition
+// and, where a chart keeps it apart by meaning, its colour.
+export interface DimValue {
+  value: string
+  label: string
+  tip: string
+  color?: string
+}
+
+// DIM_VALUES are the dimensions whose values read in their own words, in
+// their order: member_state in its precedence.
+export const DIM_VALUES: Record<string, DimValue[]> = {
+  member_state: [
+    {
+      value: "at_risk",
+      label: "At risk",
+      tip: "In dunning or delinquent, or their card expires before the renewal.",
+      color: "var(--failed)",
+    },
+    {
+      value: "cancel_scheduled",
+      label: "Canceling",
+      tip: "Access runs to its end; the cancel is decided.",
+      color: "var(--held)",
+    },
+    {
+      value: "unconfirmed",
+      label: "Unconfirmed",
+      tip: "Their provider has not confirmed the subscription yet. Not at risk.",
+      color: "var(--inactive)",
+    },
+    {
+      value: "first_month_new",
+      label: "New",
+      tip: "First month of their first subscription.",
+      color: "var(--chart-1)",
+    },
+    {
+      value: "first_month_returning",
+      label: "Returning",
+      tip: "First month of a subscription; they held access before.",
+      color: "var(--chart-2)",
+    },
+    {
+      value: "tenure_unknown",
+      label: "Tenure unknown",
+      tip: "A first month whose start, or an earlier one's, was not recorded.",
+      color: "var(--chart-5)",
+    },
+    {
+      value: "established",
+      label: "Established",
+      tip: "Second month or later, no billing issue.",
+      color: "var(--settled)",
+    },
+    {
+      value: "no_subscription",
+      label: "No subscription",
+      tip: "Access from a grant, a comp or a one-off purchase.",
+      color: "var(--chart-4)",
+    },
+  ],
+}
+
+// dimValue is a dimension value's own words, when it has them.
+export function dimValue(
+  dim: string,
+  value: MetricsCell
+): DimValue | undefined {
+  return DIM_VALUES[dim]?.find((v) => v.value === String(value ?? ""))
+}
+
+// ownOrder sorts series whose one dimension has its own values into their
+// order, each in its colour; any other series keeps its order.
+export function ownOrder<T extends PivotSeries>(
+  series: T[],
+  dims: string[]
+): T[] {
+  const own = dims.length === 1 ? DIM_VALUES[dims[0]] : undefined
+  if (!own) return series
+  const rank = (s: T) =>
+    own.findIndex((v) => v.value === String(s.dimensions[0] ?? ""))
+  return [...series]
+    .sort((a, b) => rank(a) - rank(b))
+    .map((s) => ({ ...s, color: own[rank(s)]?.color }))
 }
 
 export function filteredCurrency(
@@ -121,14 +210,23 @@ export function rowCurrency(
     : fallback
 }
 
-// Absolute bucket dates differ between periods; stat deltas are defined only
-// for a single value per dimension tuple. Never sum ratios or unlike monies.
-// A ratio's change is its difference in points; anything else's is relative.
-export function statDelta(
+// StatChange is how far a figure moved from its comparison: amount in the
+// figure's unit (points for a ratio), share relative to the comparison, null
+// when that is zero.
+export interface StatChange {
+  amount: number
+  share: number | null
+}
+
+// statChange is a figure's change from its comparison row: defined only for
+// a single value per dimension tuple, and only when the comparison is known
+// (a level's comparison is the level less its change, so the amount is its
+// net movement). Never sum ratios or unlike monies.
+export function statChange(
   result: MetricsResult,
   row: MetricsCell[],
   measureIndex: number
-): number | null {
+): StatChange | null {
   if (!result.compare_rows || row[measureIndex] === null) return null
   const idx = indexColumns(result.columns)
   const key = (r: MetricsCell[]) =>
@@ -136,24 +234,57 @@ export function statDelta(
   const currentKey = key(row)
   if (result.rows.filter((r) => key(r) === currentKey).length !== 1) return null
   const previous = result.compare_rows.filter((r) => key(r) === currentKey)
-  if (previous.length !== 1 || previous[0][measureIndex] === null) return null
-  const prev = Number(previous[0][measureIndex])
-  const cur = Number(row[measureIndex])
-  if (!Number.isFinite(prev) || !Number.isFinite(cur)) return null
-  if (idx.measures.find((m) => m.index === measureIndex)?.unit === "ratio")
-    return cur - prev
-  return prev !== 0 ? (cur - prev) / Math.abs(prev) : null
+  if (previous.length > 1) return null
+  // A flow the window before holds nothing of was none; a rate unknown.
+  const unit = idx.measures.find((m) => m.index === measureIndex)?.unit
+  if (previous.length === 0)
+    return unit === "ratio" ? null : changeOf(row[measureIndex], 0)
+  return changeOf(row[measureIndex], previous[0][measureIndex])
 }
 
-// changeText says a change: points for a ratio, a percentage otherwise.
-export function changeText(delta: number, unit?: string): string {
-  const sign = delta > 0 ? "+" : ""
+// changeOf is cur's change from prev, null when either is unknown.
+export function changeOf(
+  cur: MetricsCell,
+  prev: MetricsCell
+): StatChange | null {
+  if (cur === null || cur === undefined || prev === null || prev === undefined)
+    return null
+  const now = Number(cur)
+  const before = Number(prev)
+  if (!Number.isFinite(now) || !Number.isFinite(before)) return null
+  return {
+    amount: now - before,
+    share: before !== 0 ? (now - before) / Math.abs(before) : null,
+  }
+}
+
+// changeText says a change: its amount in the figure's unit (points for a
+// ratio) and, when known, its share; what rounds to nothing is no change.
+export function changeText(
+  change: StatChange,
+  unit?: string,
+  currency?: string,
+  units?: MerchantUnits
+): string {
+  const sign = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "")
+  const amount =
+    unit === "ratio"
+      ? `${sign(change.amount)}${(Math.abs(change.amount) * 100).toFixed(1)} pp`
+      : `${sign(change.amount)}${formatMeasure(String(Math.abs(Math.round(change.amount))), unit, currency, units)}`
+  if (change.share === null) return amount
+  return `${amount} · ${sign(change.share)}${(Math.abs(change.share) * 100).toFixed(1)}%`
+}
+
+// moved reports a change that shows: its share or, without one, its amount
+// rounds to something.
+export function moved(change: StatChange, unit?: string): boolean {
+  if (change.share !== null) return Math.round(change.share * 1000) !== 0
   return unit === "ratio"
-    ? `${sign}${(delta * 100).toFixed(1)} pp`
-    : `${sign}${(delta * 100).toFixed(1)}%`
+    ? Math.round(change.amount * 1000) !== 0
+    : Math.round(change.amount) !== 0
 }
 
-// comparedWith names the period a stat's delta compares with: a one-day
+// comparedWith names the period a stat's change compares with: a one-day
 // range compares with yesterday, a window a year before with last year.
 export function comparedWith(result: MetricsResult): string {
   if (!result.compare_range) return "previous period"
@@ -161,6 +292,18 @@ export function comparedWith(result: MetricsResult): string {
     Date.parse(result.compare_range.to) - Date.parse(result.compare_range.from)
   if (result.compare_range.to !== result.range.from) return "last year"
   return span === 86_400_000 ? "yesterday" : "previous period"
+}
+
+// collectedRevenue is the renewal revenue a read collected over its range,
+// null unless its providers' records reach the range's end: a figure
+// known only part way is no comparison.
+export function collectedRevenue(collected: MetricsResult): string | null {
+  if (collected.known_through) return null
+  const idx = indexColumns(collected.columns)
+  const measure = idx.measures[0]
+  if (!measure) return null
+  const row = collected.rows[0]
+  return row ? String(row[measure.index] ?? 0) : "0"
 }
 
 // One axis (or donut total) may only combine the same measurement unit and
@@ -194,6 +337,21 @@ export interface Pivoted {
   series: PivotSeries[]
 }
 
+// Drawn is what a chart draws of a result. A refetch telling the same figures
+// keeps each of its parts (the query cache shares what did not change),
+// though the read's freshness moves: a current PSP is known through each
+// read's own instant.
+export interface Drawn {
+  columns: MetricsColumn[]
+  rows: MetricsCell[][]
+  grain?: string
+  timezone?: string
+  range: { from: string; to: string }
+  known_through?: string | null
+  // undated: a stale PSP with data has no known-through.
+  undated: boolean
+}
+
 // exactKey names the pivoted row field that keeps a series' exact wire cell
 // (a money decimal string) beside the Number recharts plots, so tooltips
 // format the exact value rather than a Number-coerced one.
@@ -216,19 +374,29 @@ const IDENTIFIER_DIMS = new Set([
 
 export function dimValueLabel(dim: string, value: MetricsCell): string {
   const text = String(value ?? "")
+  const own = dimValue(dim, value)
+  if (own) return own.label
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
+}
+
+// undatedPSPs is the keys of the stale PSPs with data and no known-through:
+// the result is incomplete over its whole range for them.
+export function undatedPSPs(result: MetricsResult): string[] {
+  return (result.freshness ?? [])
+    .filter((f) => f.has_data && !f.current && !f.known_through)
+    .map((f) => f.key)
 }
 
 // pivotTimeSeries turns tabular rows into recharts rows keyed by bucket, one
 // series per measure × dimension-value combination. Server-zero-filled
 // buckets render as-is; combos absent for a bucket fill 0 so stacks align.
-// A ratio with nothing to divide by is no data, not 0%: it stays null.
-export function pivotTimeSeries(
-  result: MetricsResult,
-  currency?: string
-): Pivoted {
+// A ratio with nothing to divide by is no data, not 0%: it stays null; so
+// does a value the server reports missing past a stale PSP's known-through,
+// or anywhere while one it sums has none.
+export function pivotTimeSeries(result: Drawn, currency?: string): Pivoted {
   const idx = indexColumns(result.columns)
   if (idx.time < 0) return { data: [], series: [] }
+  const { undated } = result
   const buckets = new Map<string, Record<string, number | string | null>>()
   const series = new Map<string, PivotSeries>()
   for (const row of result.rows) {
@@ -265,7 +433,9 @@ export function pivotTimeSeries(
         series.set(identity, item)
       }
       const cell = row[m.index]
-      const empty = m.unit === "ratio" ? null : 0
+      const missing =
+        undated || (!!result.known_through && t >= result.known_through)
+      const empty = m.unit === "ratio" || missing ? null : 0
       entry[item.key] = cell === null ? empty : Number(cell)
       entry[exactKey(item.key)] = cell ?? empty
     }
@@ -273,7 +443,10 @@ export function pivotTimeSeries(
   const data = [...buckets.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([, entry]) => entry)
-  const keys = [...series.values()]
+  const keys = ownOrder(
+    [...series.values()],
+    idx.dims.map((d) => d.name)
+  )
   for (const entry of data) {
     for (const s of keys)
       if (!(s.key in entry)) {
@@ -295,14 +468,14 @@ export type DonutSlice = PivotSeries & {
 // donutSlices turns the result's rows into slices for the primary measure,
 // dropping zero slices.
 export function donutSlices(
-  result: MetricsResult,
+  result: Pick<MetricsResult, "columns" | "rows">,
   currency?: string,
   pspKey: (id: string) => string = (id) => id
 ): DonutSlice[] {
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
   if (!primary) return []
-  return result.rows
+  const slices = result.rows
     .map((row, i) => {
       const key = `slice-${i}`
       const cell = row[primary.index]
@@ -330,6 +503,10 @@ export function donutSlices(
       }
     })
     .filter((slice) => slice.value !== 0)
+  return ownOrder(
+    slices,
+    idx.dims.map((d) => d.name)
+  )
 }
 
 // chartColor cycles the shadcn --chart-N tokens.
@@ -347,7 +524,6 @@ const HEALTH_MEASURES = new Set([
   "rebill_rate",
   "first_try_rebill_approval_rate",
   "dunning_recovery_rate",
-  "nmi_history_authorizations",
 ])
 
 // deepLinkFor maps a widget to the admin page carrying the same filter: health
@@ -359,7 +535,7 @@ export function deepLinkFor(
 ): string | null {
   const measures = query.measures ?? []
   if (measures.some((m) => HEALTH_MEASURES.has(m))) return "/payments/health"
-  if (viz !== "stat" && viz !== "kpi") return null
+  if (viz !== "stat" && viz !== "kpi" && viz !== "breakdown") return null
   const has = (...names: string[]) => names.some((n) => measures.includes(n))
   if (has("mrr_at_risk")) return "/subscriptions?view=at_risk"
   if (has("mrr", "subscribers", "arpa")) return "/subscriptions"
@@ -367,7 +543,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers")) return "/customers"
+  if (has("entitled_customers", "members")) return "/customers"
   return null
 }
 
@@ -376,10 +552,10 @@ export function ownRange(range: MetricsRange | undefined): string {
   if (!range) return "its saved range"
   if (range.from && range.to) return `${range.from} to ${range.to}`
   const ahead = !range.last && !!range.next
-  const m = /^(\d+)([dwmy])$/.exec((ahead ? range.next : range.last) ?? "")
+  const m = /^(\d+)([hdwmy])$/.exec((ahead ? range.next : range.last) ?? "")
   if (!m) return "its saved range"
   if (m[1] === "1" && m[2] === "d") return "today"
-  const unit = { d: "day", w: "week", m: "month", y: "year" }[m[2]]!
+  const unit = { h: "hour", d: "day", w: "week", m: "month", y: "year" }[m[2]]!
   return `the ${ahead ? "next" : "last"} ${m[1]} ${unit}${m[1] === "1" ? "" : "s"}`
 }
 
@@ -412,7 +588,12 @@ export function funnelSteps(
   let reached = 0
   for (let i = keys.length - 1; i >= 0; i--) {
     reached += at.get(keys[i]) ?? 0
-    steps.unshift({ key: keys[i], value: reached, ofFirst: null, fromPrevious: null })
+    steps.unshift({
+      key: keys[i],
+      value: reached,
+      ofFirst: null,
+      fromPrevious: null,
+    })
   }
   const first = steps[0]?.value ?? 0
   steps.forEach((step, i) => {
@@ -421,4 +602,65 @@ export function funnelSteps(
     step.fromPrevious = i > 0 && before > 0 ? step.value / before : null
   })
   return steps
+}
+
+// SHOWN_CHURN are the churn types the overview's churn tiles show; the
+// caption names the rest.
+const SHOWN_CHURN = ["voluntary", "involuntary"]
+
+// churnSplitQuery is a churn tile's query by churn_type and unfiltered by
+// it, for its caption; null for any other widget.
+export function churnSplitQuery(
+  viz: string,
+  query: QueryMetricsParams
+): QueryMetricsParams | null {
+  if (
+    viz !== "kpi" ||
+    query.measures.length !== 1 ||
+    query.measures[0] !== "subscriber_churn_rate" ||
+    !query.filters?.churn_type
+  )
+    return null
+  const filters = { ...query.filters }
+  delete filters.churn_type
+  return {
+    ...query,
+    filters,
+    by: [...(query.by ?? []), "churn_type"],
+    compare: undefined,
+  }
+}
+
+// otherChurn is the churn of the types neither churn tile shows, each with
+// its rate, when not zero: an unknown cause, chargebacks.
+export function otherChurn(
+  result: MetricsResult | undefined
+): { type: string; rate: number }[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const dim = idx.dims.find((d) => d.name === "churn_type")
+  const rate = idx.measures[0]
+  if (!dim || !rate) return []
+  const out: { type: string; rate: number }[] = []
+  for (const row of result.rows) {
+    const type = String(row[dim.index] ?? "")
+    const value = Number(row[rate.index] ?? 0)
+    if (!SHOWN_CHURN.includes(type) && value > 0)
+      out.push({ type, rate: value })
+  }
+  return out
+}
+
+// pspNarrowable is a widget the PSP picker narrows: every measure takes psp
+// and its own query neither groups nor filters by it.
+export function pspNarrowable(
+  query: QueryMetricsParams,
+  dims: (measures: string[]) => string[]
+): boolean {
+  return (
+    query.measures.length > 0 &&
+    dims(query.measures).includes("psp") &&
+    !query.by?.includes("psp") &&
+    !query.filters?.psp
+  )
 }

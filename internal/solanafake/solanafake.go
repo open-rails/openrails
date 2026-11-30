@@ -50,9 +50,9 @@ func (e *programError) Error() string { return e.msg }
 
 // Custom codes the fake answers with; any other refusal is Custom 1.
 const (
-	codeTokenOwnerMismatch    = 4
-	codeSubscriptionCancelled = 508
-	codePeriodAlreadyPaid     = 400
+	codeTokenOwnerMismatch   = 4
+	codeSubscriptionCanceled = 508
+	codePeriodAlreadyPaid    = 400
 )
 
 type Node struct {
@@ -115,7 +115,10 @@ type snapshot struct {
 
 // Transfer is one synthesized payment a test lands with Pay.
 type Transfer struct {
-	Payer     solanago.PublicKey
+	Payer solanago.PublicKey
+	// Sender owns the token account a token transfer debits, Payer paying
+	// only the fee; zero, Payer sends. Its balance shows in the meta.
+	Sender    solanago.PublicKey
 	Recipient string // wallet
 	Mint      string // SPL or Token-2022 mint; empty or the SOL mint pays lamports
 	Amount    uint64
@@ -650,7 +653,7 @@ func (n *Node) pullSubscription(address solanago.PublicKey, amount uint64, block
 	now := uint64(blockTime.Unix()) // #nosec G115 -- the fake's clock is after 1970
 	expires := binary.LittleEndian.Uint64(stored.data[subExpiresAtOffset:])
 	if expires != 0 && now >= expires {
-		return &programError{codeSubscriptionCancelled, "transfer_subscription refused: subscription canceled"}
+		return &programError{codeSubscriptionCanceled, "transfer_subscription refused: subscription canceled"}
 	}
 	start := binary.LittleEndian.Uint64(stored.data[subPeriodStartOffset:])
 	period := 3600 * binary.LittleEndian.Uint64(stored.data[subPeriodHoursOffset:])
@@ -832,11 +835,15 @@ func (n *Node) Pay(t Transfer) (string, error) {
 				ixs = append(ixs, ix.Build())
 				continue
 			}
-			from, err := solanaint.AssociatedTokenAddress(t.Payer, mint, program)
+			owner := t.Payer
+			if !t.Sender.IsZero() {
+				owner = t.Sender
+			}
+			from, err := solanaint.AssociatedTokenAddress(owner, mint, program)
 			if err != nil {
 				return "", err
 			}
-			built := token.NewTransferCheckedInstruction(amount, 6, from, mint, credited, t.Payer, nil).Build()
+			built := token.NewTransferCheckedInstruction(amount, 6, from, mint, credited, owner, nil).Build()
 			data, err := built.Data()
 			if err != nil {
 				return "", err
@@ -886,6 +893,27 @@ func (n *Node) Pay(t Transfer) (string, error) {
 				"uiTokenAmount": map[string]any{"amount": strconv.FormatUint(amount, 10), "decimals": 6}}}
 		}
 		meta["preTokenBalances"], meta["postTokenBalances"] = balance(0), balance(moved)
+		if !t.Sender.IsZero() && !t.Inner {
+			from, err := solanaint.AssociatedTokenAddress(t.Sender, mint, program)
+			if err != nil {
+				return "", err
+			}
+			for i, k := range tx.Message.AccountKeys {
+				if !k.Equals(from) {
+					continue
+				}
+				held := func(amount uint64) map[string]any {
+					return map[string]any{"accountIndex": i, "mint": t.Mint, "owner": t.Sender.String(), "programId": program.String(),
+						"uiTokenAmount": map[string]any{"amount": strconv.FormatUint(amount, 10), "decimals": 6}}
+				}
+				debited := t.Amount
+				if t.Failed {
+					debited = 0
+				}
+				meta["preTokenBalances"] = append(meta["preTokenBalances"].([]any), held(t.Amount))
+				meta["postTokenBalances"] = append(meta["postTokenBalances"].([]any), held(t.Amount-debited))
+			}
+		}
 	}
 	if t.Garbled {
 		meta["postTokenBalances"] = []any{map[string]any{"accountIndex": idx, "mint": t.Mint, "owner": recipient.String(),

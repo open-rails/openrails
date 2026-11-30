@@ -36,6 +36,13 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/metrics/query", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetrics",
 		Doc:     "QueryMetrics runs one metrics query.",
 		Request: billing.QueryMetricsParams{}, Responses: []Reply{{200, billing.MetricsResult{}}}, Errors: codes("event_store_required", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsQuery)},
+	{Method: POST, Path: "/v1/metrics/batch", Group: Metrics, Auth: AuthMerchant, Name: "QueryMetricsBatch", Client: HandWritten,
+		Doc: "QueryMetricsBatch asks several metrics queries at once, a page's widgets: each is answered on its own " +
+			"line (application/x-ndjson, each a MetricsBatchAnswer) as soon as it is computed, the first asked first " +
+			"and identical ones once. A page's currency, or its range's with the most cash, is applied to each query " +
+			"whose measures all take one and whose filters name none; its settlement is the first line. A query's " +
+			"refusal is its own line.",
+		Request: billing.QueryMetricsBatchParams{}, Responses: []Reply{{200, Stream{ContentType: "application/x-ndjson", Item: billing.MetricsBatchAnswer{}}}}, Errors: codes("invalid_param", "metrics_query_invalid", "service_unavailable"), Handler: h(handlers.MerchantMetricsBatch)},
 	{Method: GET, Path: "/v1/metrics/schema", Group: Metrics, Auth: AuthMerchant, Name: "GetMetricsSchema",
 		Doc:       "GetMetricsSchema lists every measure, dimension and grain a query may use.",
 		Responses: []Reply{{200, billing.MetricsSchema{}}}, Handler: h(handlers.MerchantMetricsSchema)},
@@ -59,6 +66,13 @@ var opsRoutes = []Route{
 		Args:      []any{billing.FindingID{}},
 		Doc:       "GetFinding returns one finding with its evidence and recommendation.",
 		Responses: []Reply{{200, billing.Finding{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"), Handler: h(handlers.AdminGetFinding)},
+	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
+		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
+			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +
+			"past its submission is left and reported as skipped. Each cancel records who and why in the operations " +
+			"history; DryRun reports what would be canceled and changes nothing. Only a person signed in, or the " +
+			"in-process host, cancels.",
+		Request: billing.CancelProviderIntentsParams{}, Responses: []Reply{{200, billing.ProviderIntentCancelResult{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.CancelProviderIntents)},
 	// Proposals: pull.* findings a person approves or dismisses.
 	{Method: GET, Path: "/v1/merchant/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead,
 		Doc: "ListProposals lists the merchant's proposals: open pull.* findings unless Status is set, most severe " +

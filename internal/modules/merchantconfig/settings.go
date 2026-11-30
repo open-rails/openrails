@@ -134,13 +134,20 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 			return Settings{}, fmt.Errorf("%s must be >= 0", name)
 		}
 	}
-	cfg.AccountingTimezone = DefaultAccountingTimezone
+	cfg.AccountingTimezone, cfg.AccountingBasis = DefaultAccountingTimezone, billing.AccountingAccrual
 	if in.Accounting != nil {
 		zone, err := NormalizeAccountingTimezone(in.Accounting.Timezone)
 		if err != nil {
 			return Settings{}, err
 		}
 		cfg.AccountingTimezone = zone
+		switch basis := billing.AccountingBasis(strings.TrimSpace(string(in.Accounting.Basis))); basis {
+		case "":
+		case billing.AccountingAccrual, billing.AccountingCash:
+			cfg.AccountingBasis = basis
+		default:
+			return Settings{}, fmt.Errorf("accounting.basis must be %q or %q", billing.AccountingAccrual, billing.AccountingCash)
+		}
 	}
 	cfg.RepriceNoticeWindowDays, cfg.ArrearsGraceDays = in.RepriceNoticeWindowDays, in.ArrearsGraceDays
 	if in.BillingPeriodBoundary != "" {
@@ -342,13 +349,6 @@ func nonEmpty(v string) *string {
 // NormalizeBalanceNotices validates a merchant's default low-balance lines.
 func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
-	if h := in.RunwayHours; h != nil {
-		if *h < 0 || *h > billing.MaxLowBalanceRunwayHours {
-			return out, fmt.Errorf("balance_notices.runway_hours must be 0 to %d", billing.MaxLowBalanceRunwayHours)
-		}
-		hours := *h
-		out.RunwayHours = &hours
-	}
 	for i, line := range in.LowAmounts {
 		currency := moneyutil.NormalizeCurrency(string(line.Currency))
 		if err := moneyutil.ValidateCurrency(currency); err != nil {

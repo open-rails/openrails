@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react"
 import type { QueryClient } from "@tanstack/react-query"
 import type { BillingAppearance } from "../appearance"
-import type { Customer } from "../client/generated/wire"
+import type { AdminAccess, Customer } from "../client/generated/wire"
 
 /** The host's authenticated transport. Tokens remain with the host. */
 export interface BillingAdminAuth {
@@ -45,15 +45,16 @@ export interface BillingAdminProps {
   basePath?: string
   navigation?: BillingAdminNavigation
   merchant?: string | BillingAdminMerchant
-  merchants?: BillingAdminMerchant[]
-  onMerchantChange?: (merchant: BillingAdminMerchant) => void
   /** The standalone server's resource; each selected merchant supplies group. */
   exchange?: Omit<BillingAdminResource, "group">
+  /**
+   * What the caller may use at `merchant`, as the host already read it
+   * (`useBillingAdminAccess`): the console opens without reading it again.
+   */
+  access?: AdminAccess
   settingsTabs?: BillingAdminSettingsTab[]
   customerPanels?: (customer: Customer) => ReactNode
   userHref?: (id: string) => string
-  newMerchantHref?: string
-  emptyState?: ReactNode
   appearance?: BillingAppearance
   className?: string
   style?: CSSProperties

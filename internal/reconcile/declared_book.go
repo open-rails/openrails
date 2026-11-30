@@ -23,8 +23,9 @@ import (
 )
 
 // A declared book is one merchant-level command, and every destructive
-// effect it lands is admitted with it: a cancel, a terminal decline, and the
-// provider stop owed a canceled row. The admission spends the merchant's and
+// effect it lands is admitted with it: a cancel and a terminal decline. It
+// queues no provider write: a canceled row whose schedule may still bill is
+// an end claim (EndClaims). The admission spends the merchant's and
 // the deployment's budgets and records the actor. A cancel or terminal
 // decline of a row the book did not create also passes its PSP's cancel
 // budget, all or nothing per PSP; every cancel and terminal decline passes
@@ -103,23 +104,11 @@ func (r declaredRef) compare(o declaredRef) int {
 	return cmp.Or(strings.Compare(r.psp.String(), o.psp.String()), strings.Compare(r.rail, o.rail), strings.Compare(r.ref, o.ref))
 }
 
-// effectKind is what a book does to a row.
-type effectKind int
-
-const (
-	// cancelEffect: the decider's cancel.
-	cancelEffect effectKind = iota
-	// terminalEffect: a decline that ends the membership.
-	terminalEffect
-	// stopEffect: the provider stop a canceled history row is owed.
-	stopEffect
-)
-
+// declaredEffect is one end a book lands: a cancel or a terminal decline,
+// each waiting for the destructive switch.
 type declaredEffect struct {
 	// existing: it ends a row the book did not create.
 	existing bool
-	// gated: it waits for the destructive switch.
-	gated bool
 	// rev is the row's lifecycle revision when the effect was decided.
 	rev int64
 }
@@ -160,18 +149,14 @@ func (b *DeclaredBook) reset(m bookMark) { b.wanted, b.finished = m.wanted, m.fi
 func (b *DeclaredBook) needsAdmission() bool { return !b.admitted && len(b.wanted) > 0 }
 
 // want records an effect for admission.
-func (b *DeclaredBook) want(sub *models.Subscription, kind effectKind) {
+func (b *DeclaredBook) want(sub *models.Subscription) {
 	ref := refOf(sub)
-	b.wanted[ref] = declaredEffect{existing: kind != stopEffect && !b.created[ref], gated: switchGated(kind), rev: sub.LifecycleRev}
+	b.wanted[ref] = declaredEffect{existing: !b.created[ref], rev: sub.LifecycleRev}
 }
-
-// switchGated reports an effect that waits for the destructive switch: every
-// cancel and terminal decline, the book's own rows' too.
-func switchGated(kind effectKind) bool { return kind != stopEffect }
 
 // effect returns the context an admitted effect on sub runs in, or why it is
 // held. Before admission it holds every effect.
-func (b *DeclaredBook) effect(ctx context.Context, database *db.DB, sub *models.Subscription, kind effectKind) (context.Context, subscriptions.TerminalHold) {
+func (b *DeclaredBook) effect(ctx context.Context, database *db.DB, sub *models.Subscription) (context.Context, subscriptions.TerminalHold) {
 	if !b.admitted {
 		return ctx, holdAwaiting
 	}
@@ -186,10 +171,8 @@ func (b *DeclaredBook) effect(ctx context.Context, database *db.DB, sub *models.
 	case b.revs[ref] != sub.LifecycleRev:
 		return ctx, holdMoved
 	}
-	if switchGated(kind) {
-		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
-			return ctx, switchHold(v.Reason)
-		}
+	if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
+		return ctx, switchHold(v.Reason)
 	}
 	return destructive.BindAction(destructive.BindAdmissions(ctx, b.admissions), action), subscriptions.TerminalHold{}
 }
@@ -198,12 +181,14 @@ func (b *DeclaredBook) effect(ctx context.Context, database *db.DB, sub *models.
 // it; a held one parks the live row unverified.
 func (b *DeclaredBook) cancel(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
 	if !b.admitted {
-		b.want(sub, cancelEffect)
+		b.want(sub)
 		return false, nil
 	}
-	ctx, hold := b.effect(ctx, database, sub, cancelEffect)
-	if hold.Reason != "" {
-		database.Log.WarnContext(ctx, "declared cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", hold.Reason)
+	ctx, hold := b.effect(ctx, database, sub)
+	if hold.Reason == "" {
+		heldNoted.Clear(heldNote{sub.MerchantID, "declared"})
+	} else {
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "declared", hold.Reason), "declared cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", hold.Reason)
 		if sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 			return false, nil
 		}
@@ -222,29 +207,12 @@ func (b *DeclaredBook) cancel(ctx context.Context, database *db.DB, lc *subscrip
 func (b *DeclaredBook) terminal(ctx context.Context, database *db.DB, sub *models.Subscription) (context.Context, func() subscriptions.TerminalHold) {
 	if !b.admitted {
 		return ctx, func() subscriptions.TerminalHold {
-			b.want(sub, terminalEffect)
+			b.want(sub)
 			return holdAwaiting
 		}
 	}
-	bound, hold := b.effect(ctx, database, sub, terminalEffect)
+	bound, hold := b.effect(ctx, database, sub)
 	return bound, func() subscriptions.TerminalHold { return hold }
-}
-
-// stopProvider schedules the provider stop a canceled row is owed, once
-// admitted.
-func (b *DeclaredBook) stopProvider(ctx context.Context, database *db.DB, sub *models.Subscription, schedule func(context.Context) error) error {
-	if !b.admitted {
-		b.want(sub, stopEffect)
-		return nil
-	}
-	ctx, hold := b.effect(ctx, database, sub, stopEffect)
-	if hold.Reason != "" {
-		return fmt.Errorf("declared book: the provider stop of %s is not admitted (%s); import the book again", refOf(sub).target(), hold.Reason)
-	}
-	if err := schedule(ctx); err != nil {
-		return err
-	}
-	return b.finish(ctx, database, destructive.OutcomeSucceeded)
 }
 
 // finish records outcome for the action bound to ctx in the landing.
@@ -299,15 +267,13 @@ func (b *DeclaredBook) Admit(ctx context.Context, database *db.DB, mid billing.M
 	byPSP := map[uuid.UUID][]declaredRef{}
 	var gate *destructive.Verdict
 	for _, ref := range refs {
-		if b.wanted[ref].gated {
-			if gate == nil {
-				v := destructive.New(database).CheckMerchant(ctx, mid.UUID())
-				gate = &v
-			}
-			if !gate.Allowed {
-				b.held[ref] = switchHold(gate.Reason)
-				continue
-			}
+		if gate == nil {
+			v := destructive.New(database).CheckMerchant(ctx, mid.UUID())
+			gate = &v
+		}
+		if !gate.Allowed {
+			b.held[ref] = switchHold(gate.Reason)
+			continue
 		}
 		if b.wanted[ref].existing {
 			byPSP[ref.psp] = append(byPSP[ref.psp], ref)

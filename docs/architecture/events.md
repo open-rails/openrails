@@ -5,7 +5,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 ## Concepts
 
 - **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`).
-- **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`.
+- **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`, `psp.stale`, `psp.recovered` (`billing.PSPHostEvent`, once per crossing of a PSP's stale episode: [payment providers](payment-providers.md#staying-in-sync)).
 - **Notification fact**: a customer-facing fact (`models.NotificationEventType`), e.g. `payment_method_failed`, `premium_ended`, `usage_charged`, `balance_low`.
 - **Cursor**: an opaque position in one merchant's stream, bound to its epoch, merchant and type filter.
 
@@ -15,7 +15,7 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 **Reading.** `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page), `PruneNotificationJournal` (past 90 days) and `DeleteHostOutboxBefore`.
 
-**Balance notices.** `MoneyService.WatchBalanceInTx` looks at one balance under its lock and its `balance_watches` row. A crossing writes the host event (dedupe key by type, customer, currency and instant) and one customer fact (`notifyBalance`, id derived from the crossing); low and depleted in one look are one `balance_depleted`. `low_notified_at` and `depleted_at` hold a notice until a funding (`funded_at`) re-arms it. A change that crosses a line queues an `openrails.balance_look` job (`balancelook.Args`, unique per balance and instant) in the change's transaction; a look schedules the next; a failed look is taken by the `openrails.balance_watch` scan (`ListDueBalanceWatches`). Balance facts are not published to the inbox.
+**Balance notices.** `MoneyService.WatchBalanceInTx` looks at one balance under its lock and its `balance_watches` row. A crossing writes the host event (dedupe key by type, customer, currency and instant) and one customer fact (`notifyBalance`, id derived from the crossing); low and depleted in one look are one `balance_depleted`. `low_notified_at` and `depleted_at` hold a notice until a funding (`funded_at`) re-arms it. A depletion sends the host `balance.depleted` and the customer `balance_depleted` whatever emptied the balance (spending, a lapse, a refund, a chargeback or a revocation). A look that itself expired the lot that emptied it sends `balance_depleted` with reason `expired`; a lot that another posting expired first (a usage posting expires lapsed lots too) gets the generic text. A change that crosses a line queues an `openrails.balance_look` job (`balancelook.Args`, unique per balance and instant) in the change's transaction; a look schedules the next; a failed look is taken by the `openrails.balance_watch` scan (`ListDueBalanceWatches`). Balance facts are not published to the inbox.
 
 ## Interfaces
 
@@ -81,5 +81,5 @@ Checks:
 ## Tests
 
 - OR-J09-S01, OR-J09-S04, OR-J13-S01, OR-J14-S05, OR-J21-S04 and OR-J22-S04 commit or roll back facts with their domain transaction; OR-J31-S01 restores into a new stream where source cursors answer `event_cursor_expired`.
-- Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42.
+- Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49.
 - Gaps: no test expires a cursor by retention (`eventlog.Prune`); `internal/eventlog` has no tests of its own.

@@ -127,7 +127,7 @@ func (q *Queries) CountSubscriptionsByCustomer(ctx context.Context, arg CountSub
 
 const createSubscription = `-- name: CreateSubscription :execrows
 
-WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $31::text, true))
+WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $33::text, true))
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
@@ -135,12 +135,12 @@ INSERT INTO billing.subscriptions (
     rail_subscription_id, payment_method_id, last_retry_at,
     retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
     cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
-    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
 ) SELECT
     $1, $5::uuid, $2, $3, $4,
     $6::int, $7::boolean,
     COALESCE(NULLIF($8::text, ''), 'pending'),
-    $9,
+    $9::timestamptz,
     $10, $11, $12,
     $13, NULLIF($14::text, ''),
     $15, $16,
@@ -152,7 +152,8 @@ INSERT INTO billing.subscriptions (
     $27::uuid,
     COALESCE(NULLIF($28::text, ''), 'provider'),
     $29::int,
-    COALESCE(NULLIF($30::text, ''), 'provider')
+    COALESCE(NULLIF($30::text, ''), 'provider'),
+    $31::timestamptz, $32::timestamptz
 FROM history
 `
 
@@ -165,7 +166,7 @@ type CreateSubscriptionParams struct {
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
 	Status                        string
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
@@ -187,6 +188,8 @@ type CreateSubscriptionParams struct {
 	CollectionPolicy              string
 	Quantity                      *int32
 	FactsAuthority                string
+	FirstSeenAt                   *time.Time
+	LastSeenAt                    *time.Time
 	HistoryAttribution            string
 }
 
@@ -224,6 +227,8 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		arg.CollectionPolicy,
 		arg.Quantity,
 		arg.FactsAuthority,
+		arg.FirstSeenAt,
+		arg.LastSeenAt,
 		arg.HistoryAttribution,
 	)
 	if err != nil {
@@ -232,25 +237,8 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 	return result.RowsAffected(), nil
 }
 
-const deferDueSubscription = `-- name: DeferDueSubscription :exec
-UPDATE billing.subscriptions SET due_recheck_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = $3::uuid
-`
-
-type DeferDueSubscriptionParams struct {
-	RecheckAt  time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// The due pass left the row unchanged: it is not due again before recheck_at.
-func (q *Queries) DeferDueSubscription(ctx context.Context, arg DeferDueSubscriptionParams) error {
-	_, err := q.db.Exec(ctx, deferDueSubscription, arg.RecheckAt, arg.MerchantID, arg.ID)
-	return err
-}
-
 const getActiveSubscriptionByCustomerAt = `-- name: GetActiveSubscriptionByCustomerAt :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
   AND sub.status = 'active'
   AND (sub.current_period_ends_at IS NULL OR sub.current_period_ends_at > $3::timestamptz)
@@ -307,16 +295,19 @@ func (q *Queries) GetActiveSubscriptionByCustomerAt(ctx context.Context, arg Get
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getInitialMembershipForArchive = `-- name: GetInitialMembershipForArchive :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
 `
 
@@ -367,16 +358,19 @@ func (q *Queries) GetInitialMembershipForArchive(ctx context.Context, arg GetIni
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getInitialMembershipForUpdate = `-- name: GetInitialMembershipForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
 FOR UPDATE
 `
@@ -429,82 +423,19 @@ func (q *Queries) GetInitialMembershipForUpdate(ctx context.Context, arg GetInit
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
-	)
-	return i, err
-}
-
-const getLatestResumableCanceledSubscription = `-- name: GetLatestResumableCanceledSubscription :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
-WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
-  AND sub.status = 'canceled'
-  AND (sub.current_period_ends_at IS NULL OR sub.current_period_ends_at > $3::timestamptz)
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC
-LIMIT 1
-`
-
-type GetLatestResumableCanceledSubscriptionParams struct {
-	CustomerID uuid.UUID
-	MerchantID uuid.UUID
-	Now        time.Time
-}
-
-func (q *Queries) GetLatestResumableCanceledSubscription(ctx context.Context, arg GetLatestResumableCanceledSubscriptionParams) (BillingSubscription, error) {
-	row := q.db.QueryRow(ctx, getLatestResumableCanceledSubscription, arg.CustomerID, arg.MerchantID, arg.Now)
-	var i BillingSubscription
-	err := row.Scan(
-		&i.ID,
-		&i.PriceID,
-		&i.ProductID,
-		&i.Status,
-		&i.Rail,
-		&i.CollectionPolicy,
-		&i.RailSubscriptionID,
-		&i.PaymentMethodID,
-		&i.CurrentPeriodStartsAt,
-		&i.CurrentPeriodEndsAt,
-		&i.StartedAt,
-		&i.EndedAt,
-		&i.GraceEndsAt,
-		&i.LastRetryAt,
-		&i.RetryAttempts,
-		&i.NextRetryAt,
-		&i.CanceledAt,
-		&i.CancelType,
-		&i.CancelFeedback,
-		&i.GatewayResponse,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.TierGroup,
-		&i.DeletionScheduledAt,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.PspID,
-		&i.DeletedAt,
-		&i.DestructiveRunID,
-		&i.DestructiveRunClass,
-		&i.TransientRetries,
-		&i.LifecycleRev,
-		&i.RowVersion,
-		&i.DunningPolicy,
-		&i.AccessDurationHoursSnapshot,
-		&i.Quantity,
-		&i.ProviderAccessDefaultSnapshot,
-		&i.FactsAuthority,
-		&i.DueRecheckAt,
-		&i.RailSubscriptionKey,
-		&i.RetryAdvisedAt,
-		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getLatestSubscriptionByCustomer = `-- name: GetLatestSubscriptionByCustomer :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC
@@ -558,16 +489,19 @@ func (q *Queries) GetLatestSubscriptionByCustomer(ctx context.Context, arg GetLa
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getLifecycleSubscriptionByCustomerAndProduct = `-- name: GetLifecycleSubscriptionByCustomerAndProduct :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $3::uuid AND sub.customer_id = $1
   AND sub.product_id = $2
   AND sub.status IN ('active', 'pending', 'past_due', 'awaiting_method')
@@ -625,16 +559,19 @@ func (q *Queries) GetLifecycleSubscriptionByCustomerAndProduct(ctx context.Conte
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getLifecycleSubscriptionByCustomerAndTierGroup = `-- name: GetLifecycleSubscriptionByCustomerAndTierGroup :one
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.subscriptions sub
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
 JOIN billing.products prod ON prod.id = sub.product_id
 WHERE sub.merchant_id = $3::uuid AND prod.merchant_id = $3::uuid AND sub.customer_id = $1
   AND sub.status IN ('active', 'pending', 'past_due', 'awaiting_method')
@@ -692,16 +629,19 @@ func (q *Queries) GetLifecycleSubscriptionByCustomerAndTierGroup(ctx context.Con
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getSubscriptionByGatewayOrder = `-- name: GetSubscriptionByGatewayOrder :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail = $3::text
   AND sub.gateway_response ->> 'order_id' = $4::text
@@ -763,16 +703,19 @@ func (q *Queries) GetSubscriptionByGatewayOrder(ctx context.Context, arg GetSubs
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getSubscriptionByID = `-- name: GetSubscriptionByID :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 `
 
@@ -823,16 +766,19 @@ func (q *Queries) GetSubscriptionByID(ctx context.Context, arg GetSubscriptionBy
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getSubscriptionByIDForUpdate = `-- name: GetSubscriptionByIDForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 FOR UPDATE
 `
@@ -885,16 +831,19 @@ func (q *Queries) GetSubscriptionByIDForUpdate(ctx context.Context, arg GetSubsc
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getSubscriptionByPSPSubID = `-- name: GetSubscriptionByPSPSubID :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail = $3::text
   AND sub.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
@@ -956,16 +905,19 @@ func (q *Queries) GetSubscriptionByPSPSubID(ctx context.Context, arg GetSubscrip
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
 
 const getSubscriptionByPSPSubIDForUpdate = `-- name: GetSubscriptionByPSPSubIDForUpdate :one
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.psp_id = $2::uuid
   AND sub.rail = $3::text
   AND sub.rail_subscription_key = billing.rail_subscription_key($3::text, $4::text)
@@ -1030,12 +982,72 @@ func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg Ge
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
+}
+
+const importEndedSubscriptions = `-- name: ImportEndedSubscriptions :many
+WITH history AS MATERIALIZED (SELECT set_config('openrails.subscription_history', $3::text, true))
+INSERT INTO billing.subscriptions (
+    id, merchant_id, customer_id, product_id, price_id,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, started_at,
+    ended_at, current_period_starts_at, current_period_ends_at, rail,
+    rail_subscription_id, payment_method_id, last_retry_at,
+    retry_attempts, next_retry_at, grace_ends_at, cancel_feedback,
+    cancel_type, canceled_at, deletion_scheduled_at, gateway_response,
+    created_at, updated_at, psp_id, collection_policy, quantity, facts_authority, first_seen_at, last_seen_at
+) SELECT
+    r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, 'canceled', r.started_at,
+    r.ended_at, r.current_period_starts_at, r.current_period_ends_at, r.rail,
+    r.rail_subscription_id, NULL, NULL,
+    NULL, NULL, NULL, r.cancel_feedback,
+    r.cancel_type, r.canceled_at, NULL, NULL,
+    r.created_at, r.updated_at, r.psp_id, r.collection_policy, NULL, r.facts_authority, r.first_seen_at, r.last_seen_at
+FROM history, jsonb_to_recordset($2::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, started_at timestamptz, ended_at timestamptz,
+    current_period_starts_at timestamptz, current_period_ends_at timestamptz, rail text, rail_subscription_id text,
+    cancel_feedback text, cancel_type text, canceled_at timestamptz, created_at timestamptz, updated_at timestamptz,
+    psp_id uuid, collection_policy text, facts_authority text, first_seen_at timestamptz, last_seen_at timestamptz)
+ORDER BY r.ord
+ON CONFLICT DO NOTHING
+RETURNING id
+`
+
+type ImportEndedSubscriptionsParams struct {
+	MerchantID         uuid.UUID
+	Rows               []byte
+	HistoryAttribution string
+}
+
+// CreateSubscription for a book's ended subscriptions, in its order (ord):
+// canceled, as their source ended them. One a unique key refuses is left
+// out, its id not returned.
+func (q *Queries) ImportEndedSubscriptions(ctx context.Context, arg ImportEndedSubscriptionsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, importEndedSubscriptions, arg.MerchantID, arg.Rows, arg.HistoryAttribution)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lastMigrationCohortID = `-- name: LastMigrationCohortID :one
@@ -1076,8 +1088,27 @@ func (q *Queries) LinkImportedSubscriptionPaymentMethod(ctx context.Context, arg
 	return err
 }
 
+const linkImportedSubscriptionsPaymentMethods = `-- name: LinkImportedSubscriptionsPaymentMethods :exec
+UPDATE billing.subscriptions s SET payment_method_id = r.payment_method_id
+FROM unnest($2::uuid[], $3::uuid[]) AS r(id, payment_method_id)
+WHERE s.id = r.id AND s.merchant_id = $1::uuid AND s.payment_method_id IS NULL
+  AND s.deleted_at IS NULL
+`
+
+type LinkImportedSubscriptionsPaymentMethodsParams struct {
+	MerchantID       uuid.UUID
+	Ids              []uuid.UUID
+	PaymentMethodIds []uuid.UUID
+}
+
+// LinkImportedSubscriptionPaymentMethod for many.
+func (q *Queries) LinkImportedSubscriptionsPaymentMethods(ctx context.Context, arg LinkImportedSubscriptionsPaymentMethodsParams) error {
+	_, err := q.db.Exec(ctx, linkImportedSubscriptionsPaymentMethods, arg.MerchantID, arg.Ids, arg.PaymentMethodIds)
+	return err
+}
+
 const listActiveSubscriptionsByCustomer = `-- name: ListActiveSubscriptionsByCustomer :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid
   AND sub.customer_id = $2::uuid
   AND sub.status = 'active'
@@ -1138,10 +1169,13 @@ func (q *Queries) ListActiveSubscriptionsByCustomer(ctx context.Context, arg Lis
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1154,31 +1188,35 @@ func (q *Queries) ListActiveSubscriptionsByCustomer(ctx context.Context, arg Lis
 }
 
 const listAtRiskSubscriptionsPage = `-- name: ListAtRiskSubscriptionsPage :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.subscription_mrr r
-JOIN billing.subscriptions sub ON sub.merchant_id = r.merchant_id AND sub.id = r.subscription_id
-WHERE r.merchant_id = $1::uuid AND r.risk <> '{}'
-  AND ($2::text IS NULL OR $2::text = ANY(r.risk))
-  AND ($3::timestamptz IS NULL OR EXISTS (SELECT 1 FROM billing.mrr_scheduled e
-      WHERE e.merchant_id = r.merchant_id AND e.subscription_id = r.subscription_id AND e.status = 'scheduled'
-        AND e.effective_at <= $3::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
-  AND ($5::text IS NULL OR sub.status::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($14::timestamptz IS NULL OR (sub.created_at, sub.id) < ($14::timestamptz, $15::uuid))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2::timestamptz) n
+                 WHERE $3::text IS NULL OR $3::text = ANY(n.reasons))
+  AND ($4::timestamptz IS NULL OR sub.id IN (
+      SELECT m.subscription_id FROM billing.subscription_mrr m
+      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      UNION ALL
+      SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+      WHERE x.effective_at <= $4::timestamptz))
+  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
+  AND ($6::text IS NULL OR sub.status::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($15::timestamptz IS NULL OR (sub.created_at, sub.id) < ($15::timestamptz, $16::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $16::int
+LIMIT $17::int
 `
 
 type ListAtRiskSubscriptionsPageParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	RiskReason            *string
 	ScheduledChangeBefore *time.Time
 	CustomerID            *uuid.UUID
@@ -1196,11 +1234,12 @@ type ListAtRiskSubscriptionsPageParams struct {
 	RowLimit              int32
 }
 
-// The subscriptions whose MRR is at risk (for risk_reason, when set), read
-// from subscription_mrr's index of at-risk rows: the same filters and orders.
+// The subscriptions whose MRR is at risk at at (for risk_reason, when set), as
+// state says (billing.mrr_risk_now): the same filters and orders.
 func (q *Queries) ListAtRiskSubscriptionsPage(ctx context.Context, arg ListAtRiskSubscriptionsPageParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPage,
 		arg.MerchantID,
+		arg.At,
 		arg.RiskReason,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
@@ -1263,10 +1302,13 @@ func (q *Queries) ListAtRiskSubscriptionsPage(ctx context.Context, arg ListAtRis
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1279,32 +1321,36 @@ func (q *Queries) ListAtRiskSubscriptionsPage(ctx context.Context, arg ListAtRis
 }
 
 const listAtRiskSubscriptionsPageByCanceledAt = `-- name: ListAtRiskSubscriptionsPageByCanceledAt :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.subscription_mrr r
-JOIN billing.subscriptions sub ON sub.merchant_id = r.merchant_id AND sub.id = r.subscription_id
-WHERE r.merchant_id = $1::uuid AND r.risk <> '{}'
-  AND ($2::text IS NULL OR $2::text = ANY(r.risk))
-  AND ($3::timestamptz IS NULL OR EXISTS (SELECT 1 FROM billing.mrr_scheduled e
-      WHERE e.merchant_id = r.merchant_id AND e.subscription_id = r.subscription_id AND e.status = 'scheduled'
-        AND e.effective_at <= $3::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
-  AND ($5::text IS NULL OR sub.status::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2::timestamptz) n
+                 WHERE $3::text IS NULL OR $3::text = ANY(n.reasons))
+  AND ($4::timestamptz IS NULL OR sub.id IN (
+      SELECT m.subscription_id FROM billing.subscription_mrr m
+      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      UNION ALL
+      SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+      WHERE x.effective_at <= $4::timestamptz))
+  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
+  AND ($6::text IS NULL OR sub.status::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
   AND sub.canceled_at IS NOT NULL
-  AND ($14::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($14::timestamptz, $15::uuid))
+  AND ($15::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($15::timestamptz, $16::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $16::int
+LIMIT $17::int
 `
 
 type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	RiskReason            *string
 	ScheduledChangeBefore *time.Time
 	CustomerID            *uuid.UUID
@@ -1326,6 +1372,7 @@ type ListAtRiskSubscriptionsPageByCanceledAtParams struct {
 func (q *Queries) ListAtRiskSubscriptionsPageByCanceledAt(ctx context.Context, arg ListAtRiskSubscriptionsPageByCanceledAtParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByCanceledAt,
 		arg.MerchantID,
+		arg.At,
 		arg.RiskReason,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
@@ -1388,10 +1435,13 @@ func (q *Queries) ListAtRiskSubscriptionsPageByCanceledAt(ctx context.Context, a
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1404,32 +1454,36 @@ func (q *Queries) ListAtRiskSubscriptionsPageByCanceledAt(ctx context.Context, a
 }
 
 const listAtRiskSubscriptionsPageByPeriodEnd = `-- name: ListAtRiskSubscriptionsPageByPeriodEnd :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.subscription_mrr r
-JOIN billing.subscriptions sub ON sub.merchant_id = r.merchant_id AND sub.id = r.subscription_id
-WHERE r.merchant_id = $1::uuid AND r.risk <> '{}'
-  AND ($2::text IS NULL OR $2::text = ANY(r.risk))
-  AND ($3::timestamptz IS NULL OR EXISTS (SELECT 1 FROM billing.mrr_scheduled e
-      WHERE e.merchant_id = r.merchant_id AND e.subscription_id = r.subscription_id AND e.status = 'scheduled'
-        AND e.effective_at <= $3::timestamptz))
-  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
-  AND ($5::text IS NULL OR sub.status::text = $5::text)
-  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
-  AND ($7::text IS NULL OR sub.rail = $7::text)
-  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
-  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
-  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT n.subscription_id FROM billing.mrr_risk_now($1::uuid, $2::timestamptz) n
+                 WHERE $3::text IS NULL OR $3::text = ANY(n.reasons))
+  AND ($4::timestamptz IS NULL OR sub.id IN (
+      SELECT m.subscription_id FROM billing.subscription_mrr m
+      WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+        AND m.ends_at > $2::timestamptz AND m.ends_at <= $4::timestamptz
+      UNION ALL
+      SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+      WHERE x.effective_at <= $4::timestamptz))
+  AND sub.merchant_id = $1::uuid AND ($5::uuid IS NULL OR sub.customer_id = $5::uuid)
+  AND ($6::text IS NULL OR sub.status::text = $6::text)
+  AND ($7::uuid IS NULL OR sub.price_id = $7::uuid)
+  AND ($8::text IS NULL OR sub.rail = $8::text)
+  AND ($9::timestamptz IS NULL OR sub.created_at >= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.created_at <= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at >= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.canceled_at <= $12::timestamptz)
+  AND ($13::timestamptz IS NULL OR sub.current_period_ends_at <= $13::timestamptz)
+  AND (NOT $14::boolean OR sub.status IN ('past_due', 'awaiting_method'))
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($14::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($14::timestamptz, $15::uuid))
+  AND ($15::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($15::timestamptz, $16::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $16::int
+LIMIT $17::int
 `
 
 type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	RiskReason            *string
 	ScheduledChangeBefore *time.Time
 	CustomerID            *uuid.UUID
@@ -1451,6 +1505,7 @@ type ListAtRiskSubscriptionsPageByPeriodEndParams struct {
 func (q *Queries) ListAtRiskSubscriptionsPageByPeriodEnd(ctx context.Context, arg ListAtRiskSubscriptionsPageByPeriodEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listAtRiskSubscriptionsPageByPeriodEnd,
 		arg.MerchantID,
+		arg.At,
 		arg.RiskReason,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
@@ -1513,10 +1568,13 @@ func (q *Queries) ListAtRiskSubscriptionsPageByPeriodEnd(ctx context.Context, ar
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1538,13 +1596,13 @@ FROM (
        AND s.rail = 'nmi' AND s.rail = ANY($2::text[])
        AND s.collection_policy <> 'engine'
        AND s.deleted_at IS NULL
-       AND (s.due_recheck_at IS NULL OR s.due_recheck_at <= $1::timestamptz)
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents i
               WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                 AND i.intent_type = 'manual_rebill'
                 AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-       AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND c.rebills_held)
+       AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND NOT c.rebills_held)
+       AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
     UNION ALL
     SELECT s.merchant_id
       FROM billing.subscriptions s
@@ -1555,16 +1613,16 @@ FROM (
        AND (($3::boolean AND s.collection_policy = 'engine')
             OR (s.collection_policy = 'nmi_schedule' AND s.rail = 'nmi'))
        AND s.deleted_at IS NULL
-       AND (s.due_recheck_at IS NULL OR s.due_recheck_at <= $1::timestamptz)
     UNION ALL
     SELECT s.merchant_id
       FROM billing.subscriptions s
      WHERE s.grace_ends_at IS NOT NULL
        AND s.grace_ends_at <= $1::timestamptz
        AND s.status = 'past_due' AND s.next_retry_at IS NULL
-       AND (s.collection_policy <> 'engine' OR ($3::boolean AND (s.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND c.destructive_armed))))
+       AND ((s.collection_policy <> 'engine'
+             AND NOT EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
+            OR ($3::boolean AND (s.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND c.destructive_armed))))
        AND s.deleted_at IS NULL
-       AND (s.due_recheck_at IS NULL OR s.due_recheck_at <= $1::timestamptz)
     UNION ALL
     SELECT s.merchant_id
       FROM billing.subscriptions s
@@ -1573,13 +1631,12 @@ FROM (
        AND s.current_period_ends_at <= $1::timestamptz
        AND (s.status = 'active' OR s.next_retry_at <= $1::timestamptz)
        AND s.rail = ANY($2::text[])
-       AND (s.due_recheck_at IS NULL OR s.due_recheck_at <= $1::timestamptz)
        AND NOT EXISTS (
              SELECT 1 FROM billing.provider_intents i
               WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
                 AND i.intent_type = 'subscription_collection'
                 AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))
-       AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND c.rebills_held)
+       AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = s.merchant_id AND NOT c.rebills_held)
 ) d
 WHERE d.merchant_id > $4::uuid
 GROUP BY d.merchant_id
@@ -1603,8 +1660,8 @@ type ListDueDunningMerchantsParams struct {
 // advice deferred to its next renewal, or a held engine case whose merchant
 // is now armed), and engine
 // collections due. A merchant whose rebills are held has no retry or engine
-// collection due. A row the pass left unchanged waits for its due_recheck_at. Ids only, in id order
-// after a cursor, so a pass reaches every merchant; due rows run per merchant.
+// collection due. A row the pass left unchanged is due again at the next pass. Ids only, in id
+// order after a cursor, so a pass reaches every merchant; due rows run per merchant.
 func (q *Queries) ListDueDunningMerchants(ctx context.Context, arg ListDueDunningMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listDueDunningMerchants,
 		arg.Now,
@@ -1632,22 +1689,23 @@ func (q *Queries) ListDueDunningMerchants(ctx context.Context, arg ListDueDunnin
 }
 
 const listDueDunningSubscriptions = `-- name: ListDueDunningSubscriptions :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid
-  AND (sub.due_recheck_at IS NULL OR sub.due_recheck_at <= $2::timestamptz)
-  AND ((sub.collection_policy <> 'engine' AND sub.rail='nmi' AND sub.rail = ANY($3::text[]) AND sub.status='past_due' AND sub.next_retry_at IS NOT NULL AND sub.next_retry_at <= $2::timestamptz
+  AND ((sub.collection_policy <> 'engine' AND sub.rail='nmi' AND sub.rail = ANY($2::text[]) AND sub.status='past_due' AND sub.next_retry_at IS NOT NULL AND sub.next_retry_at <= $3::timestamptz
         AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='manual_rebill' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')))
-       OR (sub.status='awaiting_method' AND sub.grace_ends_at <= $2::timestamptz AND sub.rail = ANY($3::text[])
+       OR (sub.status='awaiting_method' AND sub.grace_ends_at <= $3::timestamptz AND sub.rail = ANY($2::text[])
            AND (($4::boolean AND sub.collection_policy='engine') OR (sub.collection_policy='nmi_schedule' AND sub.rail='nmi')))
-       OR ((sub.collection_policy <> 'engine' OR ($4::boolean AND (sub.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND c.destructive_armed)))) AND sub.status='past_due' AND sub.next_retry_at IS NULL AND sub.grace_ends_at <= $2::timestamptz)
-       OR ($4::boolean AND sub.collection_policy='engine' AND sub.rail = ANY($3::text[]) AND sub.current_period_ends_at <= $2::timestamptz
-           AND (sub.status='active' OR (sub.status='past_due' AND sub.next_retry_at <= $2::timestamptz))
+       OR ((sub.collection_policy <> 'engine' OR ($4::boolean AND (sub.retry_advised_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND c.destructive_armed)))) AND sub.status='past_due' AND sub.next_retry_at IS NULL AND sub.grace_ends_at <= $3::timestamptz)
+       OR ($4::boolean AND sub.collection_policy='engine' AND sub.rail = ANY($2::text[]) AND sub.current_period_ends_at <= $3::timestamptz
+           AND (sub.status='active' OR (sub.status='past_due' AND sub.next_retry_at <= $3::timestamptz))
            AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id=sub.merchant_id AND i.subscription_id=sub.id AND i.intent_type='subscription_collection' AND i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable'))))
   AND sub.deleted_at IS NULL
-  -- A merchant's held rebills wait: neither its retries nor its engine
-  -- renewals are due.
+  AND NOT (sub.collection_policy <> 'engine' AND sub.status = 'past_due'
+           AND EXISTS (SELECT 1 FROM billing.psp_freshness f WHERE f.merchant_id = sub.merchant_id AND f.psp_id = sub.psp_id AND f.stale_since IS NOT NULL))
+  -- A merchant's held rebills (no controls row is held) wait: neither its
+  -- retries nor its engine renewals are due.
   AND NOT (((sub.status='past_due' AND sub.next_retry_at IS NOT NULL) OR (sub.collection_policy='engine' AND sub.status='active'))
-           AND EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND c.rebills_held))
+           AND NOT EXISTS (SELECT 1 FROM billing.merchant_controls c WHERE c.merchant_id = sub.merchant_id AND NOT c.rebills_held))
   AND ($5::timestamptz IS NULL
        OR (CASE WHEN sub.status='awaiting_method' OR (sub.status='past_due' AND sub.next_retry_at IS NULL) THEN sub.grace_ends_at WHEN sub.collection_policy='engine' AND sub.status='active' THEN sub.current_period_ends_at ELSE sub.next_retry_at END, sub.id)
           > ($5::timestamptz, $6::uuid))
@@ -1657,8 +1715,8 @@ LIMIT $7::int
 
 type ListDueDunningSubscriptionsParams struct {
 	MerchantID    uuid.UUID
-	Now           time.Time
 	Rails         []string
+	Now           time.Time
 	IncludeEngine bool
 	AfterDueAt    *time.Time
 	AfterID       uuid.UUID
@@ -1671,14 +1729,15 @@ type ListDueDunningSubscriptionsParams struct {
 // network advice deferred to its next renewal, or a held engine case whose
 // merchant is now armed, due to end), and engine
 // collections due, including one whose stored method is unusable, which
-// admission routes to awaiting_method (never the default card). Most overdue
+// admission routes to awaiting_method (never the default card). A stale PSP's
+// provider-billed rows wait: neither retried nor read past grace. Most overdue
 // first, a page after the (due instant, id) cursor: a row the pass left due is
 // behind the cursor, so it never hides later due work.
 func (q *Queries) ListDueDunningSubscriptions(ctx context.Context, arg ListDueDunningSubscriptionsParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listDueDunningSubscriptions,
 		arg.MerchantID,
-		arg.Now,
 		arg.Rails,
+		arg.Now,
 		arg.IncludeEngine,
 		arg.AfterDueAt,
 		arg.AfterID,
@@ -1730,10 +1789,13 @@ func (q *Queries) ListDueDunningSubscriptions(ctx context.Context, arg ListDueDu
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1783,7 +1845,7 @@ func (q *Queries) ListLiveSubscriptionsOnMethod(ctx context.Context, arg ListLiv
 }
 
 const listMigrationCohortPage = `-- name: ListMigrationCohortPage :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.price_id = ANY($2::uuid[])
   AND sub.status IN ('active', 'past_due', 'awaiting_method')
   AND sub.deleted_at IS NULL
@@ -1857,10 +1919,13 @@ func (q *Queries) ListMigrationCohortPage(ctx context.Context, arg ListMigration
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1920,27 +1985,32 @@ func (q *Queries) ListRespelledSubscriptions(ctx context.Context, arg ListRespel
 }
 
 const listScheduledSubscriptionsPage = `-- name: ListScheduledSubscriptionsPage :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.mrr_scheduled e
-JOIN billing.subscriptions sub ON sub.merchant_id = e.merchant_id AND sub.id = e.subscription_id
-WHERE e.merchant_id = $1::uuid AND e.status = 'scheduled' AND e.effective_at <= $2::timestamptz
-  AND sub.merchant_id = $1::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
-  AND ($5::uuid IS NULL OR sub.price_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.rail = $6::text)
-  AND ($7::timestamptz IS NULL OR sub.created_at >= $7::timestamptz)
-  AND ($8::timestamptz IS NULL OR sub.created_at <= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.canceled_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.current_period_ends_at <= $11::timestamptz)
-  AND (NOT $12::boolean OR sub.status IN ('past_due', 'awaiting_method'))
-  AND ($13::timestamptz IS NULL OR (sub.created_at, sub.id) < ($13::timestamptz, $14::uuid))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
+                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+                   AND m.ends_at > $2::timestamptz AND m.ends_at <= $3::timestamptz
+                 UNION ALL
+                 SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+                 WHERE x.effective_at <= $3::timestamptz)
+  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
+  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
+  AND ($7::text IS NULL OR sub.rail = $7::text)
+  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
+  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+  AND ($14::timestamptz IS NULL OR (sub.created_at, sub.id) < ($14::timestamptz, $15::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC, sub.id DESC
-LIMIT $15::int
+LIMIT $16::int
 `
 
 type ListScheduledSubscriptionsPageParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	ScheduledChangeBefore time.Time
 	CustomerID            *uuid.UUID
 	Status                *string
@@ -1957,11 +2027,14 @@ type ListScheduledSubscriptionsPageParams struct {
 	RowLimit              int32
 }
 
-// The subscriptions whose MRR is scheduled to change by scheduled_change_before,
-// read from mrr_scheduled's index: the same filters and orders as above.
+// The subscriptions whose MRR is scheduled to change by scheduled_change_before:
+// a cancellation at period end ending by then (subscription_mrr's index of
+// ends) or a scheduled change a renewal bills by then. The same filters and
+// orders as above.
 func (q *Queries) ListScheduledSubscriptionsPage(ctx context.Context, arg ListScheduledSubscriptionsPageParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listScheduledSubscriptionsPage,
 		arg.MerchantID,
+		arg.At,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
 		arg.Status,
@@ -2023,10 +2096,13 @@ func (q *Queries) ListScheduledSubscriptionsPage(ctx context.Context, arg ListSc
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2039,28 +2115,33 @@ func (q *Queries) ListScheduledSubscriptionsPage(ctx context.Context, arg ListSc
 }
 
 const listScheduledSubscriptionsPageByCanceledAt = `-- name: ListScheduledSubscriptionsPageByCanceledAt :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.mrr_scheduled e
-JOIN billing.subscriptions sub ON sub.merchant_id = e.merchant_id AND sub.id = e.subscription_id
-WHERE e.merchant_id = $1::uuid AND e.status = 'scheduled' AND e.effective_at <= $2::timestamptz
-  AND sub.merchant_id = $1::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
-  AND ($5::uuid IS NULL OR sub.price_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.rail = $6::text)
-  AND ($7::timestamptz IS NULL OR sub.created_at >= $7::timestamptz)
-  AND ($8::timestamptz IS NULL OR sub.created_at <= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.canceled_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.current_period_ends_at <= $11::timestamptz)
-  AND (NOT $12::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
+                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+                   AND m.ends_at > $2::timestamptz AND m.ends_at <= $3::timestamptz
+                 UNION ALL
+                 SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+                 WHERE x.effective_at <= $3::timestamptz)
+  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
+  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
+  AND ($7::text IS NULL OR sub.rail = $7::text)
+  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
+  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
   AND sub.canceled_at IS NOT NULL
-  AND ($13::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($13::timestamptz, $14::uuid))
+  AND ($14::timestamptz IS NULL OR (sub.canceled_at, sub.id) < ($14::timestamptz, $15::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.canceled_at DESC, sub.id DESC
-LIMIT $15::int
+LIMIT $16::int
 `
 
 type ListScheduledSubscriptionsPageByCanceledAtParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	ScheduledChangeBefore time.Time
 	CustomerID            *uuid.UUID
 	Status                *string
@@ -2081,6 +2162,7 @@ type ListScheduledSubscriptionsPageByCanceledAtParams struct {
 func (q *Queries) ListScheduledSubscriptionsPageByCanceledAt(ctx context.Context, arg ListScheduledSubscriptionsPageByCanceledAtParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listScheduledSubscriptionsPageByCanceledAt,
 		arg.MerchantID,
+		arg.At,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
 		arg.Status,
@@ -2142,10 +2224,13 @@ func (q *Queries) ListScheduledSubscriptionsPageByCanceledAt(ctx context.Context
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2158,28 +2243,33 @@ func (q *Queries) ListScheduledSubscriptionsPageByCanceledAt(ctx context.Context
 }
 
 const listScheduledSubscriptionsPageByPeriodEnd = `-- name: ListScheduledSubscriptionsPageByPeriodEnd :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id FROM billing.mrr_scheduled e
-JOIN billing.subscriptions sub ON sub.merchant_id = e.merchant_id AND sub.id = e.subscription_id
-WHERE e.merchant_id = $1::uuid AND e.status = 'scheduled' AND e.effective_at <= $2::timestamptz
-  AND sub.merchant_id = $1::uuid AND ($3::uuid IS NULL OR sub.customer_id = $3::uuid)
-  AND ($4::text IS NULL OR sub.status::text = $4::text)
-  AND ($5::uuid IS NULL OR sub.price_id = $5::uuid)
-  AND ($6::text IS NULL OR sub.rail = $6::text)
-  AND ($7::timestamptz IS NULL OR sub.created_at >= $7::timestamptz)
-  AND ($8::timestamptz IS NULL OR sub.created_at <= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR sub.canceled_at >= $9::timestamptz)
-  AND ($10::timestamptz IS NULL OR sub.canceled_at <= $10::timestamptz)
-  AND ($11::timestamptz IS NULL OR sub.current_period_ends_at <= $11::timestamptz)
-  AND (NOT $12::boolean OR sub.status IN ('past_due', 'awaiting_method'))
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at FROM billing.subscriptions sub
+WHERE sub.id IN (SELECT m.subscription_id FROM billing.subscription_mrr m
+                 WHERE m.merchant_id = $1::uuid AND m.mrr > 0
+                   AND m.ends_at > $2::timestamptz AND m.ends_at <= $3::timestamptz
+                 UNION ALL
+                 SELECT x.subscription_id FROM billing.mrr_scheduled_changes($1::uuid) x
+                 WHERE x.effective_at <= $3::timestamptz)
+  AND sub.merchant_id = $1::uuid AND ($4::uuid IS NULL OR sub.customer_id = $4::uuid)
+  AND ($5::text IS NULL OR sub.status::text = $5::text)
+  AND ($6::uuid IS NULL OR sub.price_id = $6::uuid)
+  AND ($7::text IS NULL OR sub.rail = $7::text)
+  AND ($8::timestamptz IS NULL OR sub.created_at >= $8::timestamptz)
+  AND ($9::timestamptz IS NULL OR sub.created_at <= $9::timestamptz)
+  AND ($10::timestamptz IS NULL OR sub.canceled_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR sub.canceled_at <= $11::timestamptz)
+  AND ($12::timestamptz IS NULL OR sub.current_period_ends_at <= $12::timestamptz)
+  AND (NOT $13::boolean OR sub.status IN ('past_due', 'awaiting_method'))
   AND sub.current_period_ends_at IS NOT NULL
-  AND ($13::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($13::timestamptz, $14::uuid))
+  AND ($14::timestamptz IS NULL OR (sub.current_period_ends_at, sub.id) > ($14::timestamptz, $15::uuid))
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at, sub.id
-LIMIT $15::int
+LIMIT $16::int
 `
 
 type ListScheduledSubscriptionsPageByPeriodEndParams struct {
 	MerchantID            uuid.UUID
+	At                    time.Time
 	ScheduledChangeBefore time.Time
 	CustomerID            *uuid.UUID
 	Status                *string
@@ -2200,6 +2290,7 @@ type ListScheduledSubscriptionsPageByPeriodEndParams struct {
 func (q *Queries) ListScheduledSubscriptionsPageByPeriodEnd(ctx context.Context, arg ListScheduledSubscriptionsPageByPeriodEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listScheduledSubscriptionsPageByPeriodEnd,
 		arg.MerchantID,
+		arg.At,
 		arg.ScheduledChangeBefore,
 		arg.CustomerID,
 		arg.Status,
@@ -2261,10 +2352,13 @@ func (q *Queries) ListScheduledSubscriptionsPageByPeriodEnd(ctx context.Context,
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2277,7 +2371,7 @@ func (q *Queries) ListScheduledSubscriptionsPageByPeriodEnd(ctx context.Context,
 }
 
 const listSubscriptionsByCustomerPaged = `-- name: ListSubscriptionsByCustomerPaged :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
   AND sub.deleted_at IS NULL
 ORDER BY sub.created_at DESC
@@ -2344,10 +2438,13 @@ func (q *Queries) ListSubscriptionsByCustomerPaged(ctx context.Context, arg List
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2360,7 +2457,7 @@ func (q *Queries) ListSubscriptionsByCustomerPaged(ctx context.Context, arg List
 }
 
 const listSubscriptionsByIDs = `-- name: ListSubscriptionsByIDs :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid AND id = ANY($2::uuid[])
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -2418,10 +2515,110 @@ func (q *Queries) ListSubscriptionsByIDs(ctx context.Context, arg ListSubscripti
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubscriptionsByPSPSubIDs = `-- name: ListSubscriptionsByPSPSubIDs :many
+SELECT r.psp_id::uuid AS asked_psp_id, r.rail::text AS asked_rail, r.ref::text AS asked_ref, sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at
+FROM unnest($1::uuid[], $2::text[], $3::text[]) AS r(psp_id, rail, ref)
+JOIN billing.subscriptions sub ON sub.merchant_id = $4::uuid AND sub.psp_id = r.psp_id AND sub.rail = r.rail
+    AND sub.rail_subscription_key = billing.rail_subscription_key(r.rail, r.ref) AND sub.deleted_at IS NULL
+`
+
+type ListSubscriptionsByPSPSubIDsParams struct {
+	PspIds     []uuid.UUID
+	Rails      []string
+	Refs       []string
+	MerchantID uuid.UUID
+}
+
+type ListSubscriptionsByPSPSubIDsRow struct {
+	AskedPspID          uuid.UUID
+	AskedRail           string
+	AskedRef            string
+	BillingSubscription BillingSubscription
+}
+
+// GetSubscriptionByPSPSubID for many provider ids, each row with the id it
+// was asked by.
+func (q *Queries) ListSubscriptionsByPSPSubIDs(ctx context.Context, arg ListSubscriptionsByPSPSubIDsParams) ([]ListSubscriptionsByPSPSubIDsRow, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionsByPSPSubIDs,
+		arg.PspIds,
+		arg.Rails,
+		arg.Refs,
+		arg.MerchantID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSubscriptionsByPSPSubIDsRow
+	for rows.Next() {
+		var i ListSubscriptionsByPSPSubIDsRow
+		if err := rows.Scan(
+			&i.AskedPspID,
+			&i.AskedRail,
+			&i.AskedRef,
+			&i.BillingSubscription.ID,
+			&i.BillingSubscription.PriceID,
+			&i.BillingSubscription.ProductID,
+			&i.BillingSubscription.Status,
+			&i.BillingSubscription.Rail,
+			&i.BillingSubscription.CollectionPolicy,
+			&i.BillingSubscription.RailSubscriptionID,
+			&i.BillingSubscription.PaymentMethodID,
+			&i.BillingSubscription.CurrentPeriodStartsAt,
+			&i.BillingSubscription.CurrentPeriodEndsAt,
+			&i.BillingSubscription.StartedAt,
+			&i.BillingSubscription.EndedAt,
+			&i.BillingSubscription.GraceEndsAt,
+			&i.BillingSubscription.LastRetryAt,
+			&i.BillingSubscription.RetryAttempts,
+			&i.BillingSubscription.NextRetryAt,
+			&i.BillingSubscription.CanceledAt,
+			&i.BillingSubscription.CancelType,
+			&i.BillingSubscription.CancelFeedback,
+			&i.BillingSubscription.GatewayResponse,
+			&i.BillingSubscription.CreatedAt,
+			&i.BillingSubscription.UpdatedAt,
+			&i.BillingSubscription.TierGroup,
+			&i.BillingSubscription.DeletionScheduledAt,
+			&i.BillingSubscription.MerchantID,
+			&i.BillingSubscription.CustomerID,
+			&i.BillingSubscription.PspID,
+			&i.BillingSubscription.DeletedAt,
+			&i.BillingSubscription.DestructiveRunID,
+			&i.BillingSubscription.DestructiveRunClass,
+			&i.BillingSubscription.TransientRetries,
+			&i.BillingSubscription.LifecycleRev,
+			&i.BillingSubscription.RowVersion,
+			&i.BillingSubscription.DunningPolicy,
+			&i.BillingSubscription.AccessDurationHoursSnapshot,
+			&i.BillingSubscription.Quantity,
+			&i.BillingSubscription.ProviderAccessDefaultSnapshot,
+			&i.BillingSubscription.FactsAuthority,
+			&i.BillingSubscription.RailSubscriptionKey,
+			&i.BillingSubscription.RetryAdvisedAt,
+			&i.BillingSubscription.CheckoutInvoiceID,
+			&i.BillingSubscription.UnverifiedReason,
+			&i.BillingSubscription.ProviderEndedAt,
+			&i.BillingSubscription.FirstSeenAt,
+			&i.BillingSubscription.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2434,7 +2631,7 @@ func (q *Queries) ListSubscriptionsByIDs(ctx context.Context, arg ListSubscripti
 }
 
 const listSubscriptionsFollowingDefault = `-- name: ListSubscriptionsFollowingDefault :many
-SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.facts_authority, s.due_recheck_at, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id FROM billing.subscriptions s
+SELECT s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.facts_authority, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.first_seen_at, s.last_seen_at FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
   AND p.currency = $3::text
@@ -2505,10 +2702,13 @@ func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg Lis
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2521,7 +2721,7 @@ func (q *Queries) ListSubscriptionsFollowingDefault(ctx context.Context, arg Lis
 }
 
 const listSubscriptionsPage = `-- name: ListSubscriptionsPage :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -2620,10 +2820,13 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2636,7 +2839,7 @@ func (q *Queries) ListSubscriptionsPage(ctx context.Context, arg ListSubscriptio
 }
 
 const listSubscriptionsPageByCanceledAt = `-- name: ListSubscriptionsPageByCanceledAt :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -2735,10 +2938,13 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2751,7 +2957,7 @@ func (q *Queries) ListSubscriptionsPageByCanceledAt(ctx context.Context, arg Lis
 }
 
 const listSubscriptionsPageByPeriodEnd = `-- name: ListSubscriptionsPageByPeriodEnd :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::uuid)
   AND ($3::text IS NULL OR sub.status::text = $3::text)
   AND ($4::uuid IS NULL OR sub.price_id = $4::uuid)
@@ -2850,10 +3056,13 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 			&i.Quantity,
 			&i.ProviderAccessDefaultSnapshot,
 			&i.FactsAuthority,
-			&i.DueRecheckAt,
 			&i.RailSubscriptionKey,
 			&i.RetryAdvisedAt,
 			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2866,7 +3075,7 @@ func (q *Queries) ListSubscriptionsPageByPeriodEnd(ctx context.Context, arg List
 }
 
 const listSubscriptionsPaidByMethods = `-- name: ListSubscriptionsPaidByMethods :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.due_recheck_at, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, pm.id AS paid_by
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.grace_ends_at, sub.last_retry_at, sub.retry_attempts, sub.next_retry_at, sub.canceled_at, sub.cancel_type, sub.cancel_feedback, sub.gateway_response, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.destructive_run_id, sub.destructive_run_class, sub.transient_retries, sub.lifecycle_rev, sub.row_version, sub.dunning_policy, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.facts_authority, sub.rail_subscription_key, sub.retry_advised_at, sub.checkout_invoice_id, sub.unverified_reason, sub.provider_ended_at, sub.first_seen_at, sub.last_seen_at, pm.id AS paid_by
 FROM billing.payment_methods pm
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id
 WHERE pm.merchant_id = $1::uuid AND pm.id = ANY($2::uuid[])
@@ -2934,10 +3143,13 @@ func (q *Queries) ListSubscriptionsPaidByMethods(ctx context.Context, arg ListSu
 			&i.BillingSubscription.Quantity,
 			&i.BillingSubscription.ProviderAccessDefaultSnapshot,
 			&i.BillingSubscription.FactsAuthority,
-			&i.BillingSubscription.DueRecheckAt,
 			&i.BillingSubscription.RailSubscriptionKey,
 			&i.BillingSubscription.RetryAdvisedAt,
 			&i.BillingSubscription.CheckoutInvoiceID,
+			&i.BillingSubscription.UnverifiedReason,
+			&i.BillingSubscription.ProviderEndedAt,
+			&i.BillingSubscription.FirstSeenAt,
+			&i.BillingSubscription.LastSeenAt,
 			&i.PaidBy,
 		); err != nil {
 			return nil, err
@@ -3011,6 +3223,30 @@ func (q *Queries) MarkProviderStopPending(ctx context.Context, arg MarkProviderS
 	return err
 }
 
+const markSubscriptionProviderEnded = `-- name: MarkSubscriptionProviderEnded :execrows
+UPDATE billing.subscriptions
+SET provider_ended_at = COALESCE(provider_ended_at, $1::timestamptz), updated_at = $1::timestamptz
+WHERE id = $2::uuid AND merchant_id = $3::uuid
+  AND status = 'canceled' AND deleted_at IS NULL
+`
+
+type MarkSubscriptionProviderEndedParams struct {
+	At         time.Time
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// A cancel about to end the subscription at its provider is made final first,
+// under the row lock, so no resume is answered for an ended subscription. No
+// row: it is no longer canceled.
+func (q *Queries) MarkSubscriptionProviderEnded(ctx context.Context, arg MarkSubscriptionProviderEndedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSubscriptionProviderEnded, arg.At, arg.ID, arg.MerchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resolveSubscriptionPaymentMethodID = `-- name: ResolveSubscriptionPaymentMethodID :one
 SELECT pm.id AS payment_method_id
 FROM (SELECT 1) one
@@ -3049,7 +3285,7 @@ UPDATE billing.subscriptions SET rail_subscription_id = $1::text
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
   AND rail_subscription_key = billing.rail_subscription_key(rail, $1::text)
   AND rail_subscription_id <> $1::text
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, due_recheck_at, rail_subscription_key, retry_advised_at, checkout_invoice_id
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at
 `
 
 type RespellSubscriptionParams struct {
@@ -3102,10 +3338,13 @@ func (q *Queries) RespellSubscription(ctx context.Context, arg RespellSubscripti
 		&i.Quantity,
 		&i.ProviderAccessDefaultSnapshot,
 		&i.FactsAuthority,
-		&i.DueRecheckAt,
 		&i.RailSubscriptionKey,
 		&i.RetryAdvisedAt,
 		&i.CheckoutInvoiceID,
+		&i.UnverifiedReason,
+		&i.ProviderEndedAt,
+		&i.FirstSeenAt,
+		&i.LastSeenAt,
 	)
 	return i, err
 }
@@ -3176,6 +3415,27 @@ func (q *Queries) StampImportedSubscriptionEvidence(ctx context.Context, arg Sta
 	return err
 }
 
+const stampImportedSubscriptionsEvidence = `-- name: StampImportedSubscriptionsEvidence :exec
+UPDATE billing.subscriptions s
+SET gateway_response = COALESCE(r.gateway_response::jsonb, s.gateway_response),
+    retry_attempts = GREATEST(s.retry_attempts, r.retry_attempts),
+    last_retry_at = COALESCE(r.last_retry_at, s.last_retry_at)
+FROM jsonb_to_recordset($2::jsonb) AS r(id uuid, gateway_response text, retry_attempts bigint, last_retry_at timestamptz)
+WHERE s.id = r.id AND s.merchant_id = $1::uuid AND s.deleted_at IS NULL
+`
+
+type StampImportedSubscriptionsEvidenceParams struct {
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// StampImportedSubscriptionEvidence for many: each row's legacy payload
+// (gateway_response), retry count and last retry.
+func (q *Queries) StampImportedSubscriptionsEvidence(ctx context.Context, arg StampImportedSubscriptionsEvidenceParams) error {
+	_, err := q.db.Exec(ctx, stampImportedSubscriptionsEvidence, arg.MerchantID, arg.Rows)
+	return err
+}
+
 const updateSubscriptionAt = `-- name: UpdateSubscriptionAt :execrows
 UPDATE billing.subscriptions SET
     price_id = $2,
@@ -3183,7 +3443,7 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = $4::int,
     provider_access_default_snapshot = $5::boolean,
     status = $6,
-    started_at = $7,
+    started_at = $7::timestamptz,
     ended_at = $8,
     current_period_starts_at = $9,
     current_period_ends_at = $10,
@@ -3203,6 +3463,8 @@ UPDATE billing.subscriptions SET
     cancel_type = $21,
     canceled_at = $22,
     deletion_scheduled_at = $23,
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN $6::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = $24,
     quantity = $25::int,
     dunning_policy = $26::jsonb,
@@ -3220,7 +3482,7 @@ type UpdateSubscriptionAtParams struct {
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
 	Status                        string
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
@@ -3294,7 +3556,7 @@ UPDATE billing.subscriptions SET
     access_duration_hours_snapshot = $4::int,
     provider_access_default_snapshot = $5::boolean,
     status = $6,
-    started_at = $7,
+    started_at = $7::timestamptz,
     ended_at = $8,
     current_period_starts_at = $9,
     current_period_ends_at = $10,
@@ -3314,6 +3576,8 @@ UPDATE billing.subscriptions SET
     cancel_type = $21,
     canceled_at = $22,
     deletion_scheduled_at = $23,
+    -- Set only by MarkSubscriptionProviderEnded; a row leaving canceled drops it.
+    provider_ended_at = CASE WHEN $6::text = 'canceled' THEN subscriptions.provider_ended_at END,
     gateway_response = $24,
     quantity = $25::int,
     dunning_policy = $26::jsonb,
@@ -3335,7 +3599,7 @@ type UpdateSubscriptionDecidedParams struct {
 	AccessDurationHoursSnapshot   *int32
 	ProviderAccessDefaultSnapshot bool
 	Status                        string
-	StartedAt                     time.Time
+	StartedAt                     *time.Time
 	EndedAt                       *time.Time
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time

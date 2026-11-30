@@ -284,6 +284,72 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alpha.CustomerID, found.Items[0].ID)
 	})
+	t.Run("OR-J07-S15/a-servers-account-names-a-merchants-customer-only-once-it-signed-in-there", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(w.AliceID))
+		bob := billing.CustomerID(uuid.MustParse(w.BobID))
+		signIn := func(merchant, account string) {
+			t.Helper()
+			var native struct {
+				Value string `json:"value"`
+			}
+			w.command(t, map[string]string{"Op": "native-customer-token", "Merchant": merchant, "Account": account}, &native)
+			status, raw := w.request(t, http.MethodGet, "/v1/me", native.Value, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		// Beta's staff make a customer of Alice, who never signed in there.
+		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
+		_, err := w.beta.UpdateCustomer(t.Context(), alice, settings)
+		require.NoError(t, err)
+		made, err := w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Nil(t, made.Contact, "a customer a merchant made names no account")
+		require.Equal(t, settings.CreditLimits, made.Settings.CreditLimits, "its settings stand")
+		// Alice signs in at alpha herself: alpha reads her account.
+		signIn("alpha", "alice")
+		own, err := w.alpha.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, own.Contact, "a customer who signed in here is named by its account")
+		username, email := deref(own.Contact.Username), deref(own.Contact.Email)
+		require.NotEmpty(t, username)
+		require.NotEmpty(t, email)
+		for _, query := range []string{username, email} {
+			found, err := w.beta.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+			require.NoError(t, err)
+			require.Empty(t, found.Items, "beta's search finds no account that never signed in there")
+		}
+		made, err = w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.Nil(t, made.Contact, "a sign-in elsewhere names her to no other merchant")
+		// Alpha's backend asserts the id of Bob, who signed in at beta: alpha's
+		// own customer, never his account.
+		signIn("beta", "bob")
+		his, err := w.beta.GetCustomer(t.Context(), bob)
+		require.NoError(t, err)
+		require.NotNil(t, his.Contact)
+		var asserted billing.CustomerToken
+		w.command(t, map[string]any{"Op": "customer-token", "Merchant": "alpha", "ID": w.BobID}, &asserted)
+		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		named, err := w.alpha.GetCustomer(t.Context(), bob)
+		require.NoError(t, err)
+		if named.Contact != nil {
+			require.NotEqual(t, deref(his.Contact.Username), deref(named.Contact.Username), "an assertion is not the account's own sign-in")
+			require.NotEqual(t, deref(his.Contact.Email), deref(named.Contact.Email), "an assertion is not the account's own sign-in")
+		}
+		// Alice signs in at beta herself: the customer beta made is now hers to name.
+		signIn("beta", "alice")
+		made, err = w.beta.GetCustomer(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, made.Contact)
+		require.Equal(t, username, deref(made.Contact.Username))
+		require.Equal(t, email, deref(made.Contact.Email))
+		require.Equal(t, settings.CreditLimits, made.Settings.CreditLimits)
+		found, err := w.beta.ListCustomers(t.Context(), billing.CustomerListParams{Search: username})
+		require.NoError(t, err)
+		require.Len(t, found.Items, 1)
+		require.Equal(t, alice, found.Items[0].ID)
+	})
 	t.Run("OR-J07-S04/live-host-directory-exposes-no-copied-write-authority", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		id := billing.CustomerID(uuid.MustParse(a.alice.ID))

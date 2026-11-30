@@ -70,7 +70,8 @@ export function ImportRecordsPage() {
 function Records() {
   const { text, id: adminId } = useAdminUI()
   const { id = "" } = useParams<"id">()
-  const { importQueries } = useAdminServices()
+  const { importKeys, importQueries } = useAdminServices()
+  const queryClient = useQueryClient()
   const canUpdate = useMerchantConfigUpdates()
   const adminRead = useAdminArea()
   const psps = usePSPs()
@@ -86,10 +87,21 @@ function Records() {
       id,
       { state, kind },
       paging.size,
-      paging.cursor || undefined,
-      imp && `${imp.status}:${imp.updated_at}`
+      paging.cursor || undefined
     )
   )
+  // A re-link or apply moves the records: each change of the import's
+  // status the detail's poll sees reloads them.
+  const status = imp?.status
+  const seen = React.useRef(status)
+  React.useEffect(() => {
+    if (!status) return
+    if (seen.current && seen.current !== status)
+      void queryClient.invalidateQueries({
+        queryKey: [...importKeys.import(id), "records"],
+      })
+    seen.current = status
+  }, [status, id, importKeys, queryClient])
   const ids = [
     ...new Set(data?.data.flatMap((r) => (r.customer ? [r.customer] : []))),
   ]

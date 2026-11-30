@@ -11,7 +11,7 @@ import (
 // View projects a customer's own subscription onto the shared DTO, with the
 // scheduled plan change and the access it grants. Derived flags are evaluated
 // at the response's read time.
-func (r *UserSubscriptionResponse) View() billing.Subscription {
+func (r *CustomerSubscriptionResponse) View() billing.Subscription {
 	out := SubscriptionView(r.Subscription, r.Price, r.Dunning, r.EvaluationTime())
 	if out.ScheduledChange != nil {
 		out.ScheduledChange.Price = BuyerPrice(r.ScheduledPrice)
@@ -25,9 +25,10 @@ func (r *UserSubscriptionResponse) View() billing.Subscription {
 // shared billing.Subscription: the merchant and self routes both serve it.
 // dunning is the case DunningViews read, nil when none.
 func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *billing.SubscriptionDunning, now time.Time) billing.Subscription {
-	var priceID billing.PriceID
+	var priceID *billing.PriceID
 	if price != nil {
-		priceID = price.PublicID
+		id := price.PublicID
+		priceID = &id
 	}
 	out := billing.Subscription{
 		CollectionPolicy: string(sub.CollectionPolicy), Dunning: dunning, DeletionScheduledAt: sub.DeletionScheduledAt,
@@ -45,6 +46,10 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if sub.CancelType != nil {
 		v := string(*sub.CancelType)
 		out.CancelType = &v
+	}
+	if sub.UnverifiedReason != nil {
+		v := billing.UnverifiedReason(*sub.UnverifiedReason)
+		out.UnverifiedReason = &v
 	}
 	return out
 }

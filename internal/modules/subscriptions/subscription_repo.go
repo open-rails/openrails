@@ -39,6 +39,8 @@ type SubscriptionFilters struct {
 	// set, those at risk for it.
 	AtRisk     bool
 	RiskReason string
+	// At is the instant the MRR filters read.
+	At time.Time
 	// Dunning keeps the subscriptions past_due or awaiting_method.
 	Dunning bool
 	// Sort picks ListPage's order; Count ignores it.
@@ -72,7 +74,9 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
 		StartedAt:             s.StartedAt,
+		FirstSeenAt:           s.FirstSeenAt,
 		EndedAt:               s.EndedAt,
+		LastSeenAt:            s.LastSeenAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		Rail:                  string(s.Rail),
@@ -700,7 +704,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	var rows []gen.BillingSubscription
 	if f.AtRisk {
 		rows, err = r.listAtRiskPage(ctx, q, f, gen.ListAtRiskSubscriptionsPageParams{
-			MerchantID: mid.UUID(), RiskReason: optional(f.RiskReason), ScheduledChangeBefore: f.ScheduledChangeBefore,
+			MerchantID: mid.UUID(), At: f.At, RiskReason: optional(f.RiskReason), ScheduledChangeBefore: f.ScheduledChangeBefore,
 			CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
@@ -708,7 +712,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 		})
 	} else if f.ScheduledChangeBefore != nil {
 		rows, err = r.listScheduledPage(ctx, q, f, gen.ListScheduledSubscriptionsPageParams{
-			MerchantID: mid.UUID(), ScheduledChangeBefore: *f.ScheduledChangeBefore, CustomerID: customer, Status: status, PriceID: price, Rail: rail,
+			MerchantID: mid.UUID(), At: f.At, ScheduledChangeBefore: *f.ScheduledChangeBefore, CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			AfterAt: afterAt, AfterID: afterID, RowLimit: fetch,
@@ -744,8 +748,8 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	return r.manyWithDetails(ctx, rows)
 }
 
-// listScheduledPage is ListPage for a scheduled-change filter, driven by
-// mrr_scheduled's index of open entries.
+// listScheduledPage is ListPage for a scheduled-change filter: ends from
+// subscription_mrr's index of them, and scheduled changes.
 func (r *SubscriptionRepo) listScheduledPage(ctx context.Context, q *gen.Queries, f SubscriptionFilters, p gen.ListScheduledSubscriptionsPageParams) ([]gen.BillingSubscription, error) {
 	switch f.Sort {
 	case billing.SubscriptionSortCurrentPeriodEndsAt:
@@ -757,8 +761,8 @@ func (r *SubscriptionRepo) listScheduledPage(ctx context.Context, q *gen.Queries
 	}
 }
 
-// listAtRiskPage is ListPage for subscriptions at risk, driven by
-// subscription_mrr's index of at-risk rows.
+// listAtRiskPage is ListPage for subscriptions at risk at f.At, as state
+// says.
 func (r *SubscriptionRepo) listAtRiskPage(ctx context.Context, q *gen.Queries, f SubscriptionFilters, p gen.ListAtRiskSubscriptionsPageParams) ([]gen.BillingSubscription, error) {
 	switch f.Sort {
 	case billing.SubscriptionSortCurrentPeriodEndsAt:
@@ -880,44 +884,6 @@ func (r *SubscriptionRepo) ListDueDunningSubscriptions(ctx context.Context, rail
 		out = append(out, *s)
 	}
 	return out, nil
-}
-
-// ListOverdueRebills returns a page, after the (period end, id) cursor, of
-// NMI schedules whose period ended before cutoff with neither an attempt nor a
-// recorded miss for that cycle, and no failed look waiting out its backoff at
-// now.
-func (r *SubscriptionRepo) ListOverdueRebills(ctx context.Context, cutoff, now time.Time, after DueDunningCursor) ([]*models.Subscription, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	rows, err := r.db.Gen(ctx).ListOverdueRebills(ctx, gen.ListOverdueRebillsParams{
-		MerchantID: scopeMerchantID.UUID(), Cutoff: cutoff, Now: now,
-		AfterDueAt: after.DueAt, AfterID: after.ID, RowLimit: DueDunningBatch,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return r.manyWithDetails(ctx, rows)
-}
-
-// GetLatestResumableCanceled returns the payer's most recent canceled
-// subscription whose paid period has not elapsed (resume candidate), or
-// pgx.ErrNoRows.
-func (r *SubscriptionRepo) GetLatestResumableCanceled(ctx context.Context, tenantSubjectID uuid.UUID, now time.Time) (*models.Subscription, error) {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return nil, scopeErr
-	}
-	row, err := r.db.Gen(ctx).GetLatestResumableCanceledSubscription(ctx, gen.GetLatestResumableCanceledSubscriptionParams{
-		MerchantID: scopeMerchantID.UUID(),
-		CustomerID: tenantSubjectID,
-		Now:        now,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return r.oneWithDetails(ctx, row, false)
 }
 
 func decidedParams(p gen.UpdateSubscriptionAtParams, rev int64) gen.UpdateSubscriptionDecidedParams {

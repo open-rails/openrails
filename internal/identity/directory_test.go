@@ -67,16 +67,16 @@ func (b *book) countUpTo(_ context.Context, _ billing.MerchantID, n int) (int, e
 
 func (b *book) newest(_ context.Context, _ billing.MerchantID, after *customerRow, limit int) ([]customerRow, error) {
 	rows := slices.Clone(b.rows)
-	invoice := func(a, c customerRow) int {
+	order := func(a, c customerRow) int {
 		if n := c.createdAt.Compare(a.createdAt); n != 0 {
 			return n
 		}
 		return bytes.Compare(c.id[:], a.id[:])
 	}
-	slices.SortFunc(rows, invoice)
+	slices.SortFunc(rows, order)
 	var out []customerRow
 	for _, row := range rows {
-		if after != nil && invoice(*after, row) >= 0 {
+		if after != nil && order(*after, row) >= 0 {
 			continue
 		}
 		if len(out) == limit {
@@ -196,4 +196,59 @@ func TestHoldersOfALargeMerchantAreUnknownPastTheWindow(t *testing.T) {
 	held, err := Holders(t.Context(), Live{Lookup: dir, rows: customers}, mid, "crowd", Username)
 	require.NoError(t, err)
 	require.Empty(t, held)
+}
+
+// server is a standalone server's directory: its accounts, and the users
+// the merchant's applications assert.
+type server struct{ accounts, asserted *people }
+
+func (s server) ForIssuer(_ billing.MerchantID, issuer string) userinfo.Lookup {
+	if issuer == "" {
+		return s.asserted
+	}
+	return nil
+}
+func (server) Issuers(context.Context, billing.MerchantID) ([]string, error) { return nil, nil }
+func (s server) Accounts() userinfo.Lookup                                   { return s.accounts }
+func (server) Get(context.Context, []string) (map[string]userinfo.User, error) {
+	return nil, errors.New("asked per merchant")
+}
+func (server) Search(context.Context, string, int) ([]userinfo.User, error) {
+	return nil, errors.New("asked per merchant")
+}
+
+func TestServerAccountsNameOnlyCustomersWhoSignedInThere(t *testing.T) {
+	accounts, asserted, customers := &people{cap: 1000}, &people{cap: 1000}, &book{}
+	start := time.Now()
+	alice := accounts.join("shopalice")
+	customers.rows = append(customers.rows, customerRow{id: alice, createdAt: start, signedIn: true})
+	bob := accounts.join("shopbob") // a customer the merchant made
+	customers.add(bob, start)
+	carol := accounts.join("shopcarol") // no customer here
+	dave := asserted.join("shopdave")   // a customer the merchant's application asserts
+	customers.add(dave, start)
+	asserted.users = append(asserted.users,
+		userinfo.User{ID: alice.String(), Username: "assertedalice"},
+		userinfo.User{ID: bob.String(), Username: "shopassertedbob"})
+	live := Live{Lookup: server{accounts, asserted}, rows: customers}
+	found, err := live.Contacts(t.Context(), mid, []uuid.UUID{alice, bob, carol, dave})
+	require.NoError(t, err)
+	require.Len(t, found, 3)
+	require.Equal(t, "shopalice", found[alice].Username, "her account, as she signed in here")
+	require.Equal(t, "shopassertedbob", found[bob].Username, "what the merchant asserted, never his account")
+	require.Equal(t, "shopdave", found[dave].Username)
+	people, err := live.Search(t.Context(), mid, "shop", 10)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"shopalice", "shopassertedbob", "shopdave"}, names(people))
+	for i := range customerScan {
+		customers.add(uuid.New(), start.Add(-time.Duration(i+1)*time.Second))
+	}
+	large, err := live.SearchCustomers(t.Context(), mid, "shop", 10)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"shopalice", "shopassertedbob", "shopdave"}, names(large))
+	for _, username := range []string{"shopbob", "shopcarol"} {
+		held, err := Holders(t.Context(), live, mid, username, Username)
+		require.NoError(t, err)
+		require.Empty(t, held, "%s's username names no customer of an account that never signed in here", username)
+	}
 }

@@ -193,11 +193,12 @@ live ([standalone.md](standalone.md#vault)). PostgreSQL never holds it.
 |---|---|
 | `GetMerchantConfiguration` | read name, settings and `revision`; never credentials |
 | `UpdateMerchantConfiguration` | merge settings (Vault only); `ExpectedRevision` refuses a concurrent edit (`409 revision_mismatch`) |
-| `ListPSPs`, `GetPSP` | the merchant's PSPs, with each credential's state, never its value |
+| `ListPSPs`, `GetPSP` | the merchant's PSPs, with each credential's state, never its value, `Armed`: live with its full credential set resolving, so new payments can use it, and `Freshness`: how far OpenRails' record of it is complete, why not further, and the fix |
 | `CreatePSP` | add a PSP (Vault only); credentials are checked with the provider before anything is stored |
 | `UpdatePSP` | rotate credentials, change public keys or custodian, or archive (Vault only); the last active PSP of a rail archives only with `AllowLast` (else `409 psp_last_active`) |
 | `PreviewPSPRouting` | which PSP a purchase would use, without charging |
 | `ListCustodians`, `SetCustodian` | card custodians (Basis Theory, HyperSwitch) a PSP charges through; `SetCustodian` (`SetCustodianParams`) needs Vault |
+| `GetMerchantControls`, `UpdateMerchantControls` | the operator controls: provider writes (`full`, `limited`, `readonly`), held rebills and destructive arming. A new merchant is `readonly`, rebills held and disarmed until they change; `UpdateMerchantControls` needs a `Reason`, a person or the in-process host (`403 person_required` for an API key) and records the change in `ListChanges` ([standalone.md](standalone.md#merchant-controls)) |
 | `GetPublicConfig` | the deployment's public `GET /v1/config`: route groups, currencies, rails, captcha, and `usage`, whether the deployment serves usage |
 | `GetAdminAccess` | what the credential may reach, and its merchant's `ScopeID` |
 | `ListChanges` | the configuration history: each change to a product, price, meter, limit or configuration document, who made it and how (`LogListParams` filters by object and time) |
@@ -276,6 +277,9 @@ behind it (`ListDisputePrograms` says whether any dispute was reported).
 
 Each NMI decline costs a fee; OpenRails retries renewals sparsely. A legacy NMI
 schedule keeps billing at NMI; OpenRails mirrors it and retries its declines.
+NMI files many declines under a catch-all code (200, 260, 300) and says what they mean only in the response text; OpenRails reads it, so an issuer that refuses your merchant category ("Issuer Declined MCC") or a stolen card is not retried.
+
+An expired or reissued card waits for a new one. NMI's Automatic Card Updater can supply it, but it is a paid add-on your reseller (ISO) enables on the gateway; ask them to enable it, then in the merchant portal (Options, Settings, Transaction Options, Automatic Card Updater) tick both the Customer Vault and "All Active Recurring Subscriptions": without the latter the updater never touches a schedule. Subscribe the webhook to the three `acu.summary` events above. It runs on its own schedule (monthly by default), not on a decline: when its summary names a card, OpenRails reads the vault, and a subscription waiting on that card resumes on the new one. A closed account or "contact customer" result asks the customer for another card and never cancels. NMI pauses that schedule; once its renewal goes uncharged, the subscription waits for another card (`awaiting_method`), as after a decline that needs one. NMI's API reports no updater setting: its Query API (`report_type=account_updater`) lists vault records the updater changed, which shows that it ran, not that it is enabled, so confirm the settings with your reseller.
 
 ### Stripe
 
@@ -324,7 +328,7 @@ A card checkout can keep CCBill back as a fallback ([invoices](#invoices-and-che
 
 Solana is self-custody: `treasury` is the wallet every payment lands in, and OpenRails never holds its key. One-time payments use Solana Pay; subscriptions use the on-chain Subscriptions Delegation Program, pulled each period by the deployment's crankers (`solana.crankers`, or `Config.Solana`), which pay the fees and never receive money. Without a cranker, one-time payments work and recurring Solana prices are refused. `rpc_url`, a secret, is tried before the network's public endpoint. Prices are in USD and quoted in the merchant's accepted tokens at purchase; devnet and testnet fall back to $1.00 parity when the price feed is unavailable.
 
-**Settings** (`billing.MerchantSettings`, flat on the merchant in a file): `profile` (`support_url`, `subscribe_url`, `billing_url`, `from_email`, `logo_url`, `terms_url`, `privacy_url`, `statement_descriptor`), `alert_email`, `card_vault` and `charge_psps` (where new cards are saved and which PSPs take new charges), `psp_routing`, `dunning_policy`, `usage_billing` (per currency: `credit_limit`, `minimum_invoice_amount`, `collection_threshold`, the credit limit when absent, and `delinquency_floor`, one unit of the currency when absent), `billing_policies` and their bindings, arrears (`arrears_grace_days`, `billing_period_boundary`), `reprice_notice_window_days`, `balance_notices`, `checkout` (`embed_origins`, and `billing_fields`, [what a card form asks for](#invoices-and-checkout)), `provider_refund_access`, `fraud_warning_refund`, `delegated_invoker_wasted_spend_limits`, `currencies` and `accounting.timezone` (the IANA zone whose days and months MRR reports and usage history group in, and where usage posts at the end of each day; default UTC). Rollups and usage history are kept in UTC quarter hours, so a change regroups every day and month, past ones too, exactly in any zone. Posted books keep their effective instants and never change. `from_email` and `alert_email` are each one mailbox, bare or named. Beside the settings, the merchant's `messages` document configures its [customer messages](#customer-messages).
+**Settings** (`billing.MerchantSettings`, flat on the merchant in a file): `profile` (`support_url`, `subscribe_url`, `billing_url`, `from_email`, `logo_url`, `terms_url`, `privacy_url`, `statement_descriptor`), `alert_email`, `card_vault` and `charge_psps` (where new cards are saved and which PSPs take new charges), `psp_routing`, `dunning_policy`, `usage_billing` (per currency: `credit_limit`, `minimum_invoice_amount`, `collection_threshold`, the credit limit when absent, and `delinquency_floor`, one unit of the currency when absent), `billing_policies` and their bindings, arrears (`arrears_grace_days`, `billing_period_boundary`), `reprice_notice_window_days`, `balance_notices` (`low_amounts`: the default low-balance amount per currency), `checkout` (`embed_origins`, and `billing_fields`, [what a card form asks for](#invoices-and-checkout)), `provider_refund_access`, `fraud_warning_refund`, `delegated_invoker_wasted_spend_limits`, `currencies` and `accounting.timezone` (the IANA zone whose days and months MRR reports and usage history group in, and where usage posts at the end of each day; default UTC) and `accounting.basis` (`accrual`, the default, or `cash`: which view of revenue leads the overview's Revenue charts, recognised revenue or cash collected; both read the same postings). Rollups and usage history are kept in UTC quarter hours, so a change regroups every day and month, past ones too, exactly in any zone. Posted books keep their effective instants and never change. `from_email` and `alert_email` are each one mailbox, bare or named. Beside the settings, the merchant's `messages` document configures its [customer messages](#customer-messages).
 
 `psp_routing` picks one PSP before a purchase is attempted: ordered rules (`currency`, `product`, `price`, `mode`), first match wins, and its `prefer` list ranks the only PSPs it allows. Without a matching rule: the merchant's `charge_psps` (else stripe, nmi), then ccbill, solana, the first that can serve the price; a provider price always uses its own PSP. Fallback is pre-charge only: a decline never moves to a second processor.
 
@@ -424,7 +428,7 @@ A price id is `product-key:price-key:v1` (`billing.ParsePriceID`). Edits are mer
 
 ## Invoices and checkout
 
-Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `processing`, `complete`, `canceled`, `expired`, `void` (a renewal left unowed, or a voided usage invoice) or `uncollectible` (a usage invoice written off); `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`).
+Every bill is an invoice: a purchase, a renewal OpenRails or a provider runs, a usage bill. An invoice's lines are priced and frozen; its payments are the money that moved. `status` is `open`, `processing`, `complete`, `canceled`, `expired`, `void` (a renewal left unowed, or a voided usage invoice) or `uncollectible` (a usage invoice written off); `collection_owner` says who collects (`engine`, `nmi_schedule`, `provider`). Only a customer's own purchase (`origin: customer`) expires, a day after it is made, as a Stripe Checkout session does; a merchant invoice, a renewal and a usage bill never do. The customer's `GET /v1/me/invoices` leaves out purchases that expired unpaid; the merchant's list keeps them.
 
 **In the browser** the signed-in customer buys with billing-ui. Your server reads
 the products it sells (`ListProducts`, `billing.BuyerPrices`) into its page:
@@ -493,8 +497,7 @@ or the redirect to `success_url`.
   [standalone.md](standalone.md#configuration-reference)).
 - `success_url` and `cancel_url` may name any https site; `{INVOICE_ID}` becomes the
   invoice's id. The URL lasts an hour (30 minutes to 24 hours with `ExpiresAt`);
-  an invoice with no expiry of its own expires with it. Ordinary invoice reads show
-  `pay_url: null`.
+  the invoice stays open after it. Ordinary invoice reads show `pay_url: null`.
 - `SavedPaymentMethods` offers the customer's saved cards; set it only when your
   site signed them in. `Embedded: true` makes a URL your registered sites frame.
 - The page takes cards in the PSP's own fields, runs a bank's challenge in place,
@@ -508,7 +511,7 @@ Paying in the customer's own API (`POST /v1/me/invoices` with `payment`, or `/{i
 | Method | Use it to |
 |---|---|
 | `PreviewInvoice` | price lines, with refusals and the `payment_options` that can take them |
-| `CreateInvoice` | an unpaid invoice for a customer, open 30 days unless `ExpiresAt`; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
+| `CreateInvoice` | a bill for a customer: open until paid or canceled, it never expires; only that customer pays it, signed in or through `pay_url`; takes `idempotencyKey` |
 | `GetInvoice`, `ListInvoices` | read invoices: filter by customer, price, subscription, `origin` (`customer`, `merchant`, `subscription`, `usage`), status, overdue |
 | `GetInvoicePaymentAttempt` | the outcome of one pay attempt by its idempotency key, after a lost response |
 | `CancelInvoice` | withdraw an open invoice `CreateInvoice` made (settle an unresolved payment first) |
@@ -545,7 +548,7 @@ provider's state; it keeps access until evidence arrives.
 | `ListSubscriptions`, `GetSubscription` | read them, with price, access, scheduled change, card and recovery; `Dunning: true` lists open renewal cases |
 | `GetSubscriptionHistory` | its status and billing changes |
 | `CancelSubscription` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop |
-| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot) |
+| `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot); a merchant's or a chargeback's cancel, or one that ended the subscription at its provider, is final |
 | `ListSubscriptionChangeOptions`, `PreviewSubscriptionChange` | the tiers it can move to, priced |
 | `ChangeSubscription` | change tier or seats; takes `idempotencyKey`; staff changes never charge and take effect at the next renewal |
 | `SetSubscriptionPaymentMethod` | its own card, or none to follow the customer's default |
@@ -600,12 +603,12 @@ return nil
 return shop.RefundPayment(ctx, key, payment, billing.RefundPaymentParams{
 	Full:         true,
 	RefundReason: billing.RefundRequestedByCustomer,
-	Reason:       "cancelled within the first day",
+	Reason:       "canceled within the first day",
 	RevokeAccess: true,
 })
 ```
 
-A refund through CCBill or Solana is `refund_unsupported`. A chargeback revokes the access its payment bought; a refund does with `RevokeAccess`, and one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A fully refunded payment whose access was revoked also ends its engine-collected membership: now for its latest paid period, otherwise at period end. A partial refund keeps the membership even with `revoke_on_any`; provider-owned subscriptions and access kept for review keep their renewal. Staff never start a card charge.
+A refund through CCBill or Solana is `refund_unsupported`. After an upgrade, refund the new plan's charge, not the old plan's: the upgrade already credited the old plan's unused part, and nothing stops a refund of the old charge from paying that part back a second time. A chargeback revokes the access its payment bought; a refund does with `RevokeAccess`, and one made in the provider's own dashboard follows `provider_refund_access` (default `revoke_on_full`). A fully refunded payment whose access was revoked also ends its engine-collected membership: now for its latest paid period, otherwise at period end. A partial refund keeps the membership even with `revoke_on_any`; provider-owned subscriptions and access kept for review keep their renewal. Staff never start a card charge.
 
 **Disputes.** A chargeback ends what its charge paid for and the card is never charged again (`disputed`): the customer's other subscriptions on it wait for another card, or end at period end where a provider bills them. An inquiry moves no money and ends nothing. A Stripe early fraud warning refunds its charge in full and ends what it paid for, unless the merchant setting `fraud_warning_refund` is `record`. Each chargeback raises a `life.disputes.customer_review` finding. NMI batches match by amount and card last four digits within ±7 days; an unmatched entry books and ends nothing until an operator identifies its charge with `openrails disputes attach`.
 
@@ -842,7 +845,7 @@ Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/conf
 
 Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
 
-Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. It posts to the ledger once a day, after the day ends in the merchant's `accounting.timezone`, before a usage invoice, before a credit lot's expiry, revocation or refund, and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting takes, per pricing period, the price of the period's whole usage before it, less what earlier postings took: one deduction per credit lot drawn, then owed for the rest. So a tiered price is the price of the period's total however its usage arrived, and late usage posts with the next posting. A volume price that falls as the period grows credits the difference back at the posting that takes the usage. Read what was used with `GET /v1/me/usage` (staff: `GetUsage`), the posting on `ListBalanceTransactions` (its period, `through`, and what it added per meter), or `QueryMetrics`.
+Until it posts, usage is pending: `GetBalance`'s `PendingAmount` at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. It posts to the ledger once a day, after the day ends in the merchant's `accounting.timezone`, before a usage invoice, before a credit lot's expiry, revocation or refund, and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting takes, per pricing period, the price of the period's whole usage before it, less what earlier postings took, and what running charges accrued since they last posted, as one receipt: one deduction per credit lot drawn, then owed for the rest. So a tiered price is the price of the period's total however its usage arrived, and late usage posts with the next posting. A volume price that falls as the period grows credits the difference back at the posting that takes the usage. Read what was used with `GET /v1/me/usage` (staff: `GetUsage`), the posting's receipt on `ListBalanceTransactions` (`usage`: `through`, its `lines` per period and meter, its running `charges`), or `QueryMetrics`.
 
 **Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both with `GetUsage` and `GetUsageSeries`. Each item counts at the price it was taken at, failed usage's charge included; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept 90 days, and a window that starts before them is `400 usage_events_expired`.
 
@@ -857,11 +860,17 @@ Declined collection follows the renewal retry schedule; `send_invoice` invoices
 are never charged.
 
 A **running charge** bills a rate per hour from start to stop: a rented machine, a
-reserved seat. The `reference` owns replay. Nothing is written while it runs: the
-accrued amount is computed on read and posts when it stops and once a day.
+reserved seat. The `reference` owns replay. Nothing is written while it runs, and a
+stop only records its instant: the accrued amount is computed on read
+(`GetBalance`'s `AccruedAmount`, the charge's `charged_amount`) and posts with the
+day's usage, after the day ends in the merchant's `accounting.timezone`, or with
+an earlier posting; `posted_amount` is what posted.
 `GetBalance` answers `AvailableAmount`, the accrual rate and `DepletesAt`, so a
-page can count down without reading again; `balance_notices` and per-customer
-low-balance lines tell you when a balance runs low.
+page can count down without reading again. `balance.low` is sent once what the
+customer may spend is at or under its line: its own amount (`low_balance_lines`,
+or `PUT /v1/me/low-balance-lines/{currency}`), else the merchant's
+`balance_notices.low_amounts` for the currency, else none. `balance.depleted`
+is always sent at zero capacity, exactly when a running charge brings it there.
 
 | Method | Use it to |
 |---|---|
@@ -1006,19 +1015,12 @@ return nil
 | `ImportBilling` | post a legacy book as facts at one `AsOf`; a re-post reports `skipped` |
 | `ExportBillingArchive`, `ImportBillingArchive` | move one merchant's billing to another database |
 
-A **PSP import** needs only the PSP's credentials: the provider is the source of
-truth. Its differences from what OpenRails holds become proposals. A **billing
-import** is for a book only your legacy system has: hand over facts (who, which
-price, the provider's subscription id, paid-through evidence, explicit cancels,
-vault references), not classifications; OpenRails derives status and access, an
-evidence-starved subscription lands `unverified` with access kept, and missed
-periods are never back-billed. Imported members are entitled when the call
-returns. Provider schedules keep billing at the provider after the cutover.
+A **PSP import** needs only the PSP's credentials: the provider is the source of truth. Its differences from what OpenRails holds become proposals. It brings ended subscriptions as well as live ones: each lands canceled at the provider's own dates (Stripe's `ended_at`, CCBill's expire date) with its charges, and nothing is canceled at the provider. A CCBill import reads members who left only as far back as its `history_since`. A paused NMI schedule lands live, paid through its next billing date: NMI may resume it, and a read of it decides. NMI lists no deleted schedule: one is inferred from its recurring sales on a vault NMI lists no schedule on (`rail_subscription_id` `inferred:` and its first sale), a declined month inside the run, ended with its start and end unknown (bounded by its first and last sale, so it adds no MRR), when one provider price matches their amount and cadence; otherwise its sales land as historical payments. An end no provider dates, and no charge the history read holds dates, stays undated. Everything an import lands adds MRR from its own start to its end, never at the import's instant; a subscription that paid for nothing adds none. A **billing import** is for a book only your legacy system has: hand over facts (who, which price, the provider's subscription id, paid-through evidence, ends, vault references), not classifications, and never invent one your system does not hold. An end's `reason` is `unknown` and its `canceled_at` omitted when your system did not record them; a paid-through no declared payment of its cycle covers is a claim the provider's read confirms or corrects; a charge known only by its id goes in `transaction_refs`, read from NMI, with the schedule your system recorded it on when it holds one (`rail_subscription_id`). An end whose date your system did not record omits `at` (it grants nothing and adds no MRR until NMI dates it). A sale line whose price your system did not record names its `product` instead. A price your system does not hold is omitted, with the `product` the subscription grants (it lands `unverified`, adds no MRR, and takes its price from NMI's plan or a later book); a start it does not hold is omitted (it counts from the earliest evidence the book holds until NMI's start date or a later book states it); a sale whose amount it does not hold omits `amount` and every line's `unit_amount` (its access is granted, no money is recorded until a later book states it). OpenRails derives status and access, an evidence-starved subscription lands `unverified` with access kept, and missed periods are never back-billed. Imported members are entitled when the call returns. Provider schedules keep billing at the provider after the cutover.
 
 An **archive** is one merchant's portable copy, ledger and access included and
 the event log excluded. Every writer must be stopped first; the source stays
-readonly afterwards and the import lands readonly until an operator arms it
-([standalone.md](standalone.md#backup-and-restore)).
+readonly afterwards and the import lands readonly, rebills held, until an
+operator turns them on ([standalone.md](standalone.md#backup-and-restore)).
 
 ```go guide:export-archive
 f, err := os.Create(path) // a JSON Lines stream; every writer must be stopped first
@@ -1061,12 +1063,23 @@ Payment health findings stay open while their condition holds:
 A proposal whose basis moved is superseded; one that ends access waits for the
 merchant's destructive actions to be armed ([standalone.md](standalone.md#merchant-controls)).
 
+`CancelProviderIntents` cancels the merchant's queued provider operations that never ran: those its `IDs`, `Type` and `OriginReason` name together, pending or waiting to retry. Each becomes `superseded` with who and why in the operations history; one in flight, unknown or past its submission is left and returned in `Skipped`. `DryRun` reports what it would cancel. Only a person, or the in-process host, cancels ([standalone.md](standalone.md#provider-intents)).
+
+## Forecast and pending actions
+
+`GetForecast` is everything OpenRails would do for the merchant at `At` (now by default) were its writes `full`, its rebills released and its destructive actions armed, computed from its current data without writing anything: each charge (customer, subscription, amount, card, PSP, why, when), end, provider write, customer message and change, with `Held` saying what would still stop it and `Blockers` the controls that hold it now, and `Totals` per category and currency. `ListPendingActions` pages the provider operations that have not run, each with its blockers.
+
+`ApprovePendingActions` makes waiting system operations the approver's requests: under `limited` writes each runs at once, held rebills no longer hold it, `readonly` still does, and destructive arming still holds a destructive one. `DenyPendingActions` cancels operations that never reached their provider, as `CancelProviderIntents` does. Each names 1 to 100 `IDs`, or a `Filter` with `Expect`, the number it decides; `DryRun` reports that number and changes nothing. Both also take 1 to 100 `Proposals`: approved as `ApproveProposals` approves them, or dismissed with the reason, each outcome in the answer's `Proposals`. Both need `merchant:pending-actions:manage` and a person, or the in-process host; reading needs `merchant:pending-actions:read` ([standalone.md](standalone.md#forecast-and-pending-actions)).
+
+`StartAccessReport` replaces the merchant's access report and reads it in the background: every subscription holding access, read from its provider by id and given a verdict (`current`, `ended`, `conflict`, `legacy_claim`, `unread`). It changes nothing; each end and each access its provider's record does not cover is a proposal the pending actions decide. `GetAccessReport` is the report as far as it has read, with totals per verdict, the MRR its providers confirm and the MRR they do not, and the changes its proposals make; `ListAccessReportLines` pages its subscriptions, by `Verdict` or `PSPID` ([standalone.md](standalone.md#access-report)).
+
 ## Metrics
 
 | Method | Use it to |
 |---|---|
 | `GetMetricsSchema` | the measures, dimensions and grains a query may name, with each measure's group (`business` or `ops`), direction and thresholds |
 | `QueryMetrics` | cash, payment, recurring revenue, retention, renewal, usage and ops measures, grouped and bucketed |
+| `QueryMetricsBatch` | a page's queries in one request, each answered as soon as it is computed, the page's currency settled first and applied where a query's measures take one |
 | `ListDisputePrograms` | each card PSP's standing in the dispute monitoring programs (Visa VAMP, Mastercard's excessive chargeback and fraud programs, Stripe's guidance, the PSP's `dispute_ratio_limit`) for a month: ratio so far, projected, level and thresholds |
 | `GetDashboard`, `SetDashboard` | the console dashboard's saved layout, or the health overview built for the merchant's profile |
 
@@ -1079,7 +1092,9 @@ return shop.QueryMetrics(ctx, billing.QueryMetricsParams{
 })
 ```
 
-A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
+A fact is one measure split by its outcome or kind: `cash` by `cash_kind`, `payments` by `payment_kind`, `attempts`, `purchases` and `rebills` by `outcome`, `mrr_movements` and `subscriber_movements` by `movement`; rates such as `refund_rate` and `rebill_rate` divide its slices. Recurring measures (`mrr`, `cmrr`, `subscribers`, `subscriber_churn_rate`, `nrr`, `grr`, `cohort_retention`, `arpa`, `ltv`, `scheduled_mrr`) read the MRR rollups; `cmrr` is MRR less the cancels and downgrades already scheduled, as known at each point; `expected_renewal_revenue` is `renewals_due` (the renewals due in the range, with `range.next`) × (1 − `expected_cancel_rate`) × `expected_rebill_rate`, the two rates over the three months before the range, each such column naming them as its `period`; `subscriber_churn_rate` is the period's own churn as a monthly rate at any grain, `ltv` divides ARPA by the monthly churn of the trailing three months, NRR and GRR read monthly with grain `month`, `subscribers` without a currency counts each customer once, and `scheduled_mrr` looks ahead with `range.next` (`{"next": "12w"}`). `grain: "auto"` picks day, week or month from the range, and `compare` is `previous_period` or `previous_year`. Money is split by currency unless one is named.
+
+Every result carries each PSP's known-through (`Freshness`): where a PSP cannot be read, OpenRails' record of it ends there, and the result says so instead of reading the gap as churn. A figure or a series point summing several PSPs is known only through the earliest known-through of the stale PSPs holding records in the range that it sums (under the `psp` and `rail` filters, and its row's own `psp` or `rail`); a PSP with none there does not hold it back. A series reads null past it, never zero nor carried forward; a figure with no time is its last known value, read at it, and `KnownThrough` dates the result. Any range may be asked for. A stale PSP with no known-through leaves what it sums unknown throughout. A renewal due in the gap counts in no rebill measure, and each PSP's `Awaiting` holds the subscriptions and MRR waiting on it, which at-risk MRR never counts.
 
 An unknown measure or a bad combination is a `400` naming what is wrong and what is allowed, so a caller (an agent included) can correct itself.
 

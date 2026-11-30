@@ -103,7 +103,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 			return w.askUnlessReissued(ctx, args)
 		}
 		return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return subscriptions.WakeForReplacedMethod(ctx, w.DB.NewWithPgxTx(tx), args.MerchantID, method.ID, now)
+			return subscriptions.WakeForReplacedMethod(ctx, w.DB.NewWithPgxTx(tx), args.MerchantID, method.ID, now, intents.NewProviderCancelScheduler(w.DB, nil, intents.OriginSystem, "a reissued card is on the NMI schedule"))
 		})
 	}
 	_, armed, err := w.Updaters.AccountUpdater(ctx, method)
@@ -112,7 +112,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 	}
 	if armed {
 		if blocked, reason := intents.GateExecution(ctx, w.Intents.Config, args.MerchantID, intents.OriginSystem); blocked {
-			w.Log.InfoContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
+			w.Log.DebugContext(ctx, "stored card refresh: provider writes are held", "payment_method_id", method.ID, "reason", reason)
 			armed = false
 		}
 	}

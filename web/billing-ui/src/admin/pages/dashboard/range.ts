@@ -1,10 +1,12 @@
 // The dashboard's range, kept in the URL: a preset (?range=7d) or a custom
-// span of UTC dates (?from=2026-09-01&to=2026-09-30, both inclusive). Every
-// widget runs over it except one that keeps its own (fixed_range).
+// span of dates in the accounting timezone (?from=2026-09-01&to=2026-09-30,
+// both inclusive). Every widget runs over it except one that keeps its own
+// (fixed_range).
 import type {
   Compare,
   QueryMetricsParams,
   MetricsRange,
+  MetricsResult,
   Widget,
 } from "#orck/admin/lib/api/metrics"
 
@@ -18,7 +20,12 @@ export const RANGE_PRESETS = [
 
 export const DEFAULT_PRESET = "30d"
 
-export type DashboardRange = { preset: string } | { from: string; to: string }
+export interface CalendarRange {
+  from: string
+  to: string
+}
+
+export type DashboardRange = { preset: string } | CalendarRange
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -67,12 +74,13 @@ const dayMs = 86_400_000
 
 const utcDate = (d: Date) => d.toISOString().slice(0, 10)
 
-// rangeDates is the range as inclusive UTC dates. A preset ends today and
+// rangeDates is the range as inclusive UTC dates, near enough to count its
+// days; the dates a result covers are resolvedDates'. A preset ends today and
 // counts back as the API resolves "last": "6m" is six calendar months.
 export function rangeDates(
   range: DashboardRange,
   now = new Date()
-): { from: string; to: string } {
+): CalendarRange {
   if ("from" in range) return range
   const [, n, unit] = /^(\d+)([dwmy])$/.exec(range.preset) ?? ["", "30", "d"]
   const count = Number(n)
@@ -86,8 +94,36 @@ export function rangeDates(
   return { from: utcDate(start), to: utcDate(now) }
 }
 
-export function rangeLabel(range: DashboardRange, now = new Date()): string {
-  const { from, to } = rangeDates(range, now)
+// calendarDate is the YYYY-MM-DD date an instant falls on in timeZone.
+export function calendarDate(iso: string, timeZone = "UTC"): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10)
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date)
+}
+
+// resolvedDates is the inclusive dates a result covers in its timezone, the
+// accounting one: its range ends exclusive.
+export function resolvedDates(
+  result: Pick<MetricsResult, "range" | "timezone">
+): CalendarRange | undefined {
+  const from = Date.parse(result.range?.from)
+  const to = Date.parse(result.range?.to)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return
+  return {
+    from: calendarDate(result.range.from, result.timezone),
+    to: calendarDate(new Date(to - 1).toISOString(), result.timezone),
+  }
+}
+
+export function rangeLabel(
+  { from, to }: CalendarRange,
+  now = new Date()
+): string {
   const fmt = (s: string) =>
     new Date(`${s}T00:00:00Z`).toLocaleDateString(undefined, {
       month: "short",
@@ -132,6 +168,7 @@ export function fitGrain(
 // a change is measured against.
 export interface DashboardView {
   range: DashboardRange
+  dates?: CalendarRange
   currency?: string
   compare?: Compare
 }
@@ -145,7 +182,13 @@ export function widgetQuery(
 ): QueryMetricsParams {
   const query: QueryMetricsParams = widget.fixed_range
     ? { ...widget.query }
-    : { ...widget.query, range: metricsRange(view.range) }
+    : {
+        ...widget.query,
+        range:
+          widget.viz === "forecast"
+            ? aheadOf(view.range)
+            : metricsRange(view.range),
+      }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
   if (view.currency && takesCurrency(query))
@@ -154,12 +197,46 @@ export function widgetQuery(
   return query
 }
 
-// sparkQuery is a kpi's query by time, at the grain that fits its range.
+// aheadOf is a forecast's range for a page showing range: as long again
+// from today.
+export function aheadOf(range: DashboardRange): MetricsRange {
+  if (!("from" in range)) return { next: range.preset }
+  return { next: `${rangeDays(range)}d` }
+}
+
+// rangeDays is how many days range spans, today included.
+export function rangeDays(range: DashboardRange, now = new Date()): number {
+  const { from, to } = rangeDates(range, now)
+  return Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1
+}
+
+// collectedQuery is what renewals brought over the page's range: a
+// forecast's comparison.
+export function collectedQuery(
+  view: DashboardView,
+  currency?: string
+): QueryMetricsParams {
+  return {
+    measures: ["cash"],
+    range: metricsRange(view.range),
+    filters: {
+      kind: ["renewal"],
+      cash_kind: ["payment"],
+      ...(currency ? { currency: [currency] } : {}),
+    },
+  }
+}
+
+// sparkQuery is a kpi's query by time, at the grain that fits its range; a
+// tile of a day or less draws its last 30 days by day.
 export function sparkQuery(query: QueryMetricsParams): QueryMetricsParams {
+  const last = query.range?.last ?? ""
+  const short = /^\d+h$/.test(last) || last === "1d"
   return {
     ...query,
     by: ["time", ...(query.by ?? [])],
-    grain: "auto",
+    grain: short ? "day" : "auto",
+    range: short ? { last: "30d" } : query.range,
     compare: undefined,
   }
 }

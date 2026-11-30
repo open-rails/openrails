@@ -5,6 +5,7 @@ package critical_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -64,15 +66,19 @@ func newStripeAccounts(t *testing.T, w *world, secrets ...string) *stripeAccount
 	return s
 }
 
-func (s *stripeAccounts) read(secret, path string) bool {
+func (s *stripeAccounts) read(secret, path string) bool { return s.count(secret, path) > 0 }
+
+// count is how often the account was asked for path.
+func (s *stripeAccounts) count(secret, path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	n := 0
 	for _, p := range s.reads[secret] {
 		if p == path {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 func stripePSP(account, secret string, archived bool) billing.PSPConfig {
@@ -116,11 +122,19 @@ func stripeMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_legacy_monthly"})
 	require.NoError(t, err)
 	start := a.clock.Now().Truncate(time.Second)
-	end := start.Add(30 * 24 * time.Hour)
+	end := start.AddDate(0, 1, 0)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := old.AddSubscription(old.AddCustomer(a.alice.Email, "Draining member", nil), "pm_draining", "price_legacy_monthly", 1000, start, end)
+	stripeCustomer := old.AddCustomer(a.alice.Email, "Draining member", nil)
+	remote := old.AddSubscription(stripeCustomer, "pm_draining", "price_legacy_monthly", 1000, start, end)
+	// The book recorded the member's card and the charge that paid the
+	// period: its paid-through is a fact, not a claim.
+	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_draining"}
 	book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "draining-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote, StartedAt: start, PaidThrough: &end}}}
+		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_draining", CreatedAt: start,
+			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "draining-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote,
+			StartedAt: start, PaidThrough: &end, PaymentMethod: &card}},
+		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, old, remote)}}
 	imported, err := a.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
@@ -131,6 +145,62 @@ func stripeMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status)
 	return a, accounts, sub
+}
+
+// stripeReceipt is a book's record of the charge that paid a Stripe
+// subscription's latest invoice, with the invoice as Stripe finalized it.
+func stripeReceipt(t *testing.T, core *stripemock.Mock, sub string) billing.DeclaredTransaction {
+	t.Helper()
+	raw, err := json.Marshal(core.Subscription(sub)["latest_invoice"])
+	require.NoError(t, err)
+	type paidAt struct {
+		PaidAt int64 `json:"paid_at"`
+	}
+	var inv struct {
+		ID, Customer, Currency, Status string
+		Reason                         string `json:"billing_reason"`
+		Total                          int64
+		AmountDue                      int64 `json:"amount_due"`
+		AmountPaid                     int64 `json:"amount_paid"`
+		AmountRemaining                int64 `json:"amount_remaining"`
+		Lines                          struct {
+			Data []struct {
+				ID, Description string
+				Amount          int64
+				Quantity        *int
+				Period          struct{ Start, End int64 }
+				Pricing         struct {
+					PriceDetails struct{ Price string } `json:"price_details"`
+				}
+			}
+		}
+		Payments struct {
+			Data []struct {
+				ID          string
+				AmountPaid  int64  `json:"amount_paid"`
+				Transitions paidAt `json:"status_transitions"`
+				Payment     struct {
+					PaymentIntent string `json:"payment_intent"`
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(raw, &inv))
+	require.Equal(t, "paid", inv.Status)
+	require.Len(t, inv.Payments.Data, 1)
+	micros := func(cents int64) int64 { return cents * 10_000 }
+	currency := catalog.Currency(strings.ToUpper(inv.Currency))
+	invoice := &billing.DeclaredStripeInvoice{ID: inv.ID, CustomerReference: inv.Customer, Status: inv.Status, Reason: inv.Reason, Currency: currency,
+		Total: micros(inv.Total), AmountDue: micros(inv.AmountDue), AmountPaid: micros(inv.AmountPaid), AmountRemaining: micros(inv.AmountRemaining)}
+	for _, l := range inv.Lines.Data {
+		invoice.Lines = append(invoice.Lines, billing.DeclaredStripeInvoiceLine{ID: l.ID, PriceReference: l.Pricing.PriceDetails.Price, Description: l.Description,
+			Quantity: l.Quantity, Amount: micros(l.Amount), PeriodStart: time.Unix(l.Period.Start, 0).UTC(), PeriodEnd: time.Unix(l.Period.End, 0).UTC()})
+	}
+	p := inv.Payments.Data[0]
+	charge, paid := core.LatestCharge(sub), time.Unix(p.Transitions.PaidAt, 0).UTC()
+	invoice.Payments = []billing.DeclaredStripeInvoicePayment{{ID: p.ID, ChargeID: charge, PaymentIntentID: p.Payment.PaymentIntent, Amount: micros(p.AmountPaid), PaidAt: paid}}
+	return billing.DeclaredTransaction{RailSubscriptionID: sub, TransactionID: charge, Type: "sale", Success: true, Amount: micros(p.AmountPaid), Currency: currency,
+		OccurredAt: paid, StripeInvoice: invoice}
 }
 
 // drainingStripeMembership is stripeMembership restarted with "old" archived

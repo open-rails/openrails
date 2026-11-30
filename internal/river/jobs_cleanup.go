@@ -123,7 +123,7 @@ func (CleanupExpiredDataWorker) Kind() string { return KindCleanupExpiredData }
 type CleanupResult struct {
 	EventLog int64
 
-	UserActionReservations     int64
+	CustomerActionReservations int64
 	NotificationEvents         int64
 	Carts                      int64
 	IdempotencyKeys            int64
@@ -133,7 +133,7 @@ type CleanupResult struct {
 	HostOutbox                 int64
 	PaymentAttempts            int64
 	RebillCycles               int64
-	NMIHistoryMonths           int64
+	ReportedCheckouts          int64
 	SubscriptionTransitions    int64
 	SubscriptionBillingChanges int64
 	InvoiceAttempts            int64
@@ -245,7 +245,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "periodic_leases", result.PeriodicLeases, "notification_events", result.NotificationEvents, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "host_outbox", result.HostOutbox, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "nmi_history_months", result.NMIHistoryMonths, "subscription_transitions", result.SubscriptionTransitions, "subscription_billing_changes", result.SubscriptionBillingChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "periodic_leases", result.PeriodicLeases, "notification_events", result.NotificationEvents, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "host_outbox", result.HostOutbox, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "reported_checkouts", result.ReportedCheckouts, "subscription_transitions", result.SubscriptionTransitions, "subscription_billing_changes", result.SubscriptionBillingChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -284,12 +284,12 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 	}
 
 	for range cleanupIndexedMaxBatches {
-		n, err := destructive.PruneUserActionReservations(ctx, w.DB, cleanupDeleteBatch)
+		n, err := destructive.PruneCustomerActionReservations(ctx, w.DB, cleanupDeleteBatch)
 		if err != nil {
-			*cleanupErr = errors.Join(*cleanupErr, fmt.Errorf("prune user action reservations: %w", err))
+			*cleanupErr = errors.Join(*cleanupErr, fmt.Errorf("prune customer action reservations: %w", err))
 			break
 		}
-		result.UserActionReservations += n
+		result.CustomerActionReservations += n
 		if n < cleanupDeleteBatch {
 			break
 		}
@@ -397,9 +397,9 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			MerchantID: mid, Cutoff: now.Add(-config.PaymentAttemptRetention), RowLimit: limit,
 		})
 	})
-	// NMI history months, kept as long as attempts.
-	sweep("delete nmi history months", &result.NMIHistoryMonths, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteNMIHistoryMonthsBefore(ctx, gen.DeleteNMIHistoryMonthsBeforeParams{
+	// Checkout attempts a host reported; renewal ones went with their cycles.
+	sweep("delete reported checkouts", &result.ReportedCheckouts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteReportedCheckoutsBefore(ctx, gen.DeleteReportedCheckoutsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-config.PaymentAttemptRetention), RowLimit: limit,
 		})
 	})
@@ -414,6 +414,13 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			return fn(ctx, q, limit)
 		}
 	}
+
+	sweep("delete operation log entries", &result.OperationLog, guarded("operation_log",
+		func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+			return q.DeleteOperationLogPastRetention(ctx, gen.DeleteOperationLogPastRetentionParams{
+				MerchantID: mid, RetentionDays: retention.Days(retention.ProviderWrites), RowLimit: limit,
+			})
+		}))
 
 	// Subscription status history.
 	sweep("delete subscription transitions", &result.SubscriptionTransitions, guarded("subscription_status_transitions",
@@ -487,15 +494,10 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 		})
 	})
 
-	// Finished outbox intents and the operations history. Intents that are the
+	// Finished outbox intents. Intents that are the
 	// record of money, a membership or an erasure are not outbox types.
 	sweep("delete finished outbox intents", &result.ProviderIntents, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteFinishedOutboxIntentsBefore(ctx, gen.DeleteFinishedOutboxIntentsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.ProviderWrites), RowLimit: limit,
-		})
-	})
-	sweep("delete operation log entries", &result.OperationLog, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteOperationLogBefore(ctx, gen.DeleteOperationLogBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.ProviderWrites), RowLimit: limit,
 		})
 	})

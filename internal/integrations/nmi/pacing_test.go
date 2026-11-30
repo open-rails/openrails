@@ -1,0 +1,145 @@
+package nmi_test
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/nmimock"
+)
+
+func pacedClient(t *testing.T, gateway *nmimock.Mock, merchant uuid.UUID) *nmi.NMIClient {
+	t.Helper()
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), merchant, uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The loopback gateway's URL, served in process.
+	client.LoopbackFixture = true
+	client.V5BaseURL, client.DirectPostURL, client.QueryURL = "http://127.0.0.1:9/api/v5", "http://127.0.0.1:9/api/transact.php", "http://127.0.0.1:9/api/query.php"
+	client.UseTransport(gateway.Transport())
+	return client
+}
+
+func arrivals(gateway *nmimock.Mock, api string) []nmimock.Arrival {
+	var out []nmimock.Arrival
+	for _, a := range gateway.Arrivals() {
+		if a.API == api {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// Every client of one account shares its pacing: reads from two clients at
+// once are at most two in flight and a third of a second apart.
+func TestAccountReadsArePaced(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	gateway.Intercept(func(r *http.Request) bool { return true }, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+		time.Sleep(400 * time.Millisecond)
+		return serve(), nil
+	})
+	merchant := uuid.New()
+	clients := []*nmi.NMIClient{pacedClient(t, gateway, merchant), pacedClient(t, gateway, merchant)}
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for i := range 6 {
+		wg.Go(func() { errs <- clients[i%2].ProbeCredentials(t.Context()) })
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := arrivals(gateway, "query")
+	if len(reads) != 6 {
+		t.Fatalf("%d reads arrived", len(reads))
+	}
+	for i, a := range reads {
+		if a.InFlight > 2 {
+			t.Fatalf("read %d arrived with %d in flight", i, a.InFlight)
+		}
+		if i > 0 && a.At.Sub(reads[i-1].At) < time.Second/3-20*time.Millisecond {
+			t.Fatalf("read %d arrived %s after the last", i, a.At.Sub(reads[i-1].At))
+		}
+	}
+}
+
+// A sale NMI answers with its rate limit was not processed: never a decline,
+// and the account waits before its next request.
+func TestRateLimitedSaleIsNotDispatched(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	client := pacedClient(t, gateway, uuid.New())
+	gateway.RateLimitPayments(1)
+	sale := nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "order-1"}
+	_, err := client.RunSale(t.Context(), sale)
+	var refusal *nmi.CustomerVaultError
+	if !errors.Is(err, nmi.ErrNotDispatched) || !errors.Is(err, nmi.ErrRateLimited) || nmi.RequiresVerification(err) || errors.As(err, &refusal) {
+		t.Fatalf("rate-limited sale: %v", err)
+	}
+	if len(gateway.Sales()) != 0 {
+		t.Fatal("the gateway acted on a rate-limited sale")
+	}
+	if _, err := client.RunSale(t.Context(), sale); err != nil {
+		t.Fatal(err)
+	}
+	sent := arrivals(gateway, "direct")
+	if len(sent) != 2 || sent[1].At.Sub(sent[0].At) < time.Second {
+		t.Fatalf("the next sale did not wait out the backoff: %+v", sent)
+	}
+}
+
+// A read answered 429 waits the Retry-After it names, then resumes.
+func TestTooManyRequestsHonoursRetryAfter(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	client := pacedClient(t, gateway, uuid.New())
+	gateway.TooManyRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, 1, 2*time.Second)
+	if err := client.ProbeCredentials(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reads := arrivals(gateway, "query")
+	if len(reads) != 2 || reads[1].At.Sub(reads[0].At) < 2*time.Second {
+		t.Fatalf("the read did not wait out Retry-After: %+v", reads)
+	}
+}
+
+// A write reserves the account's next instant ahead of reads waiting for an
+// idle schedule.
+func TestWritesGoBeforeWaitingReads(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	merchant := uuid.New()
+	reader, writer := pacedClient(t, gateway, merchant), pacedClient(t, gateway, merchant)
+	gateway.TooManyRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, 1, time.Second)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := reader.ProbeCredentials(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+	// The read's 429 shuts the schedule for a second; the sale asked during
+	// it is sent when it opens, before the read's retry.
+	for len(arrivals(gateway, "query")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := writer.RunSale(t.Context(), nmi.SaleParams{CustomerVaultID: vault, Amount: 1000, Currency: "USD", OrderID: "order-1"}); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	all := gateway.Arrivals()
+	if len(all) != 3 || all[1].API != "direct" || all[2].API != "query" {
+		t.Fatalf("arrivals: %+v", all)
+	}
+}

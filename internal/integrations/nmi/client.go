@@ -137,7 +137,7 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 		return nil, fmt.Errorf("nmi provider '%s' environment %q must be live, test or sandbox", provider, cfg.Environment)
 	}
 
-	logger.Info("NMI endpoint selection", "provider", provider, "environment", cfg.Environment, "v5", v5BaseURL, "direct_post", directPostURL, "query", queryURL)
+	logger.Debug("NMI endpoint selection", "provider", provider, "environment", cfg.Environment, "v5", v5BaseURL, "direct_post", directPostURL, "query", queryURL)
 
 	return &NMIClient{
 		providerName:  provider,
@@ -178,7 +178,7 @@ func (c *NMIClient) client() *http.Client {
 // carries the caller's ctx under the mutation or read deadline. The noctx
 // linter forbids any other constructor.
 //
-// The caller must defer cancel until the body is fully read; cancelling
+// The caller must defer cancel until the body is fully read; canceling
 // earlier aborts the read.
 func (c *NMIClient) newRequest(ctx context.Context, method, url string, body io.Reader, mutating bool) (*http.Request, context.CancelFunc, error) {
 	if ctx == nil {
@@ -224,6 +224,9 @@ func newSaleError(rawResponse string, output url.Values, sale bool) error {
 		TransactionID:   strings.TrimSpace(output.Get("transactionid")),
 		ResponseText:    strings.TrimSpace(output.Get("responsetext")),
 		CustomerVaultID: strings.TrimSpace(output.Get("customer_vault_id")),
+	}
+	if rateLimitedAnswer(output) {
+		return errors.Join(ErrNotDispatched, ErrRateLimited)
 	}
 	if strings.TrimSpace(output.Get("response")) != "2" {
 		unknown := ambiguous(fmt.Errorf("NMI outcome requires verification (response code %d)", responseCode))
@@ -334,24 +337,32 @@ func (c *NMIClient) sendDirectRequest(ctx context.Context, data url.Values) (str
 }
 
 // sendDirectBody posts an already-encoded form. requestType only labels logs.
+// A rate-limit answer (code 301 or HTTP 429) is ErrNotDispatched with
+// ErrRateLimited: NMI processed nothing.
 func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body []byte) (_ string, err error) {
 	if c.ReadOnly {
-		c.Log.WarnContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
+		c.Log.DebugContext(ctx, "NMI direct request blocked: provider is read-only (readonly write posture)", "provider", c.providerName, "request_type", requestType)
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
 	body = c.tagged(ctx, requestType, body)
-	// Local validation and arming still precede dispatch.
+	// Local validation and arming precede pacing; pacing precedes the
+	// request's own deadline.
+	if err := c.requireArmed(ctx, c.DirectPostURL); err != nil {
+		return "", errors.Join(ErrNotDispatched, err)
+	}
+	pace := c.pacer()
+	release, err := pace.admit(ctx, true)
+	if err != nil {
+		return "", errors.Join(ErrNotDispatched, err)
+	}
+	defer release()
 	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.DirectPostURL, bytes.NewReader(body), true)
 	if err != nil {
 		return "", errors.Join(ErrNotDispatched, fmt.Errorf("build direct request: %w", err))
 	}
 	defer cancel()
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	if err := c.requireArmed(ctx, c.DirectPostURL); err != nil {
-		return "", errors.Join(ErrNotDispatched, err)
-	}
 	if err := req.Context().Err(); err != nil {
 		return "", errors.Join(ErrNotDispatched, err)
 	}
@@ -373,6 +384,9 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		}
 	}()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", c.rateLimited(ctx, pace, resp.Header, "direct", requestType)
+	}
 	if resp.StatusCode != http.StatusOK {
 		c.Log.WarnContext(ctx, "NMI direct request returned non-200 status", "provider", c.providerName, "request_type", requestType, "status_code", resp.StatusCode)
 		return "", ambiguous(fmt.Errorf("unexpected status code: %d", resp.StatusCode))
@@ -382,8 +396,19 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 	if err != nil {
 		return "", ambiguous(fmt.Errorf("failed to read response: %w", err))
 	}
-
+	if output, perr := url.ParseQuery(string(answer)); perr == nil && rateLimitedAnswer(output) {
+		return "", c.rateLimited(ctx, pace, resp.Header, "direct", requestType)
+	}
+	pace.answered()
 	return string(answer), nil
+}
+
+// rateLimited backs the account off after NMI's rate-limit answer: nothing
+// was processed.
+func (c *NMIClient) rateLimited(ctx context.Context, pace *pacer, header http.Header, api, request string) error {
+	wait := pace.limited(ctx, header)
+	c.noteBackoff(ctx, pace, "api", api, "request", request, "backoff", wait)
+	return errors.Join(ErrNotDispatched, fmt.Errorf("%w: backing off %s", ErrRateLimited, wait))
 }
 
 // createsObject: the request types that make a transaction or vault.
@@ -405,18 +430,44 @@ func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte)
 }
 
 // sendQueryRequest posts to the Query API: a POST on the wire but a read, so
-// it takes the read bound and its failures are never ambiguous.
-func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (_ string, err error) {
-	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.QueryURL, strings.NewReader(data.Encode()), false)
+// it takes the read bound and its failures are never ambiguous. A read NMI
+// rate-limits is sent again once the account's backoff ends.
+func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (string, error) {
+	body, pace := data.Encode(), c.pacer()
+	for attempt := 1; ; attempt++ {
+		raw, header, err := c.queryOnce(ctx, pace, body)
+		if !errors.Is(err, errQueryRateLimited) {
+			if err == nil {
+				pace.answered()
+			}
+			return raw, err
+		}
+		wait := pace.limited(ctx, header)
+		c.noteBackoff(ctx, pace, "api", "query", "request", data.Get("report_type"), "backoff", wait, "attempt", attempt)
+		if attempt == readAttempts {
+			return "", fmt.Errorf("unexpected status code: %d: %w", http.StatusTooManyRequests, ErrRateLimited)
+		}
+	}
+}
+
+var errQueryRateLimited = errors.New("query rate limited")
+
+func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ string, _ http.Header, err error) {
+	release, err := pace.admit(ctx, false)
 	if err != nil {
-		return "", fmt.Errorf("build query request: %w", err)
+		return "", nil, err
+	}
+	defer release()
+	req, cancel, err := c.newRequest(ctx, http.MethodPost, c.QueryURL, strings.NewReader(body), false)
+	if err != nil {
+		return "", nil, fmt.Errorf("build query request: %w", err)
 	}
 	defer cancel()
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send query request: %w", err)
+		return "", nil, fmt.Errorf("failed to send query request: %w", err)
 	}
 	defer func() {
 		cerr := resp.Body.Close()
@@ -425,22 +476,24 @@ func (c *NMIClient) sendQueryRequest(ctx context.Context, data url.Values) (_ st
 		}
 	}()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", resp.Header, errQueryRateLimited
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, ErrCredentialsRejected)
+		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, ErrCredentialsRejected)
 	}
 	if transient.Status(resp.StatusCode) {
-		return "", fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, transient.ErrUnavailable)
+		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, transient.ErrUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("failed to read query response: %w", err)
+		return "", nil, fmt.Errorf("failed to read query response: %w", err)
 	}
-
-	return string(body), nil
+	return string(raw), nil, nil
 }
 
 // Live reports whether the client's PSP moves real money.

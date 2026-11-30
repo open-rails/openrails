@@ -220,14 +220,88 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
-  for (const section of [
-    "Revenue and cash",
-    "Recurring",
-    "Retention",
-    "Payment health",
-  ])
-    await expect(page.getByRole("heading", { name: section })).toBeVisible()
+  for (const section of ["Members", "Revenue", "Retention", "Payment health"])
+    await expect(
+      page.getByRole("heading", { name: section, exact: true })
+    ).toBeVisible()
   await expect(page.locator('[data-widget="cohort-retention"]')).toBeVisible()
+  // The overview leads with the owner's tiles, each one headline number over
+  // the page's range with its info: the renewals it expects over as long
+  // ahead alone on its tile, and in its info how it is reached (what is
+  // due, less what is scheduled, less what is expected) and the rates it
+  // assumes, or what it needs when unknown.
+  const forecast = page.locator('[data-widget="kpi-expected-renewals"]')
+  await expect(forecast.locator("[data-headline]")).toBeVisible()
+  await expect(forecast.locator("[data-figure]")).toHaveCount(0)
+  await expect(forecast).not.toContainText("→")
+  await expect(forecast).not.toContainText("next 30 days")
+  await forecast.locator("[data-tile-info]").hover()
+  const info = page.locator("[data-tile-info-content]")
+  await expect(info).toContainText("Next 30 days")
+  await expect(info.locator("[data-figure] dt")).toContainText([
+    "Due",
+    "Scheduled cancels and downgrades",
+    "Expected cancels and failed payments",
+    "Expected",
+    "Cancel rate",
+    /Renewals paid|Failed payments/,
+    "Collected over the range",
+  ])
+  await page.mouse.move(0, 0)
+  await expect(info).toHaveCount(0)
+  // Titles name no window: the page's range is every tile's.
+  for (const [tile, title] of [
+    ["kpi-members", "Members"],
+    ["kpi-new-customers", "New customers"],
+    ["kpi-reactivated-customers", "Reactivated customers"],
+    ["kpi-voluntary-churn", "Voluntary churn"],
+    ["kpi-involuntary-churn", "Involuntary churn"],
+  ])
+    await expect(
+      page.locator(`[data-widget="${tile}"] span.uppercase[title]`)
+    ).toHaveText(title)
+  // A level says how it moved from the business, against the period before.
+  await expect(
+    page.locator('[data-widget="kpi-mrr"] [data-change]')
+  ).toContainText("vs previous period")
+  // Every tile carries its info, reachable by keyboard and by a tap.
+  const mrr = page.locator('[data-widget="kpi-mrr"]')
+  await mrr.locator("[data-tile-info]").focus()
+  await page.keyboard.press("Enter")
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    "Monthly recurring revenue"
+  )
+  await page.keyboard.press("Escape")
+  for (const tile of [
+    "kpi-mrr",
+    "kpi-members",
+    "kpi-new-customers",
+    "kpi-reactivated-customers",
+    "kpi-voluntary-churn",
+    "kpi-involuntary-churn",
+    "kpi-nrr",
+    "kpi-at-risk",
+    "kpi-members-at-risk",
+  ]) {
+    const card = page.locator(`[data-widget="${tile}"]`)
+    await expect(card).toBeVisible()
+    await expect(card.locator("[data-tile-info]")).toBeVisible()
+  }
+  // Members: the breakdown's states add up to Members at the range's end.
+  const breakdown = page.locator('[data-widget="members-by-state"]')
+  await expect(breakdown.locator("[data-headline]")).toHaveText(/^[\d,]+$/)
+  const total = await breakdown.locator("[data-headline]").innerText()
+  await expect(
+    page.locator('[data-widget="kpi-members"] .text-2xl').first()
+  ).toHaveText(total)
+  for (const chart of [
+    "members-today",
+    "members-by-day",
+    "customers-gained-by-day",
+    "mrr",
+  ])
+    await expect(page.locator(`[data-widget="${chart}"]`)).toBeVisible()
+  await expect(page.locator('[data-widget="kpi-subscribers"]')).toHaveCount(0)
   await expect(
     page
       .locator('[data-widget="cash-by-psp"]')
@@ -503,7 +577,7 @@ test("console-proposals-group-approve-held-dismiss", async ({
 })
 
 test("console-dashboard-shows-merchant-units", async ({ page }) => {
-  // Credits sold in the merchant's own units read at each unit's scale with
+  // Credit held in the merchant's own units reads at each unit's scale with
   // its name, never as an unregistered currency.
   for (const [currency, amount] of [
     ["CREDITS", "20.00 Credits"],
@@ -511,8 +585,383 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
   ]) {
     await open(page, `/?currency=${currency}`)
     await expect(
-      page.locator('[data-widget="kpi-credits-sold"]')
+      page.locator('[data-widget="kpi-outstanding-credit"]')
     ).toContainText(amount)
     await expect(page.getByText("unregistered currency")).toHaveCount(0)
   }
+})
+
+test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
+  page,
+}) => {
+  // Vault holds the merchant's configuration and none of its PSPs is armed:
+  // the overview leads to the PSPs page.
+  await open(page, "/")
+  const setup = page.locator('[data-setup="psp"]')
+  await expect(setup).toContainText(
+    "Connect a payment provider to take payments"
+  )
+  await setup
+    .getByRole("button", { name: "Connect a payment provider" })
+    .click()
+  await expect(page).toHaveURL(/\/console\/settings\?tab=psps$/)
+  await expect(page.getByText("No PSPs configured.")).toBeVisible()
+
+  // A PSP is armed (as another staff member adds one): the step is gone.
+  await act(page, "arm")
+  const listed = page.waitForResponse(
+    (r) => r.url().includes("/v1/merchant/psps") && r.ok()
+  )
+  await open(page, "/")
+  await listed
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", level: 1 })
+  ).toBeVisible()
+  // Settled on the armed list, the overview shows no step.
+  await page.waitForLoadState("networkidle")
+  await expect(setup).toHaveCount(0)
+  await open(page, "/settings?tab=psps")
+  await expect(page.locator("tbody tr", { hasText: "acct_e2e" })).toContainText(
+    "active"
+  )
+})
+
+test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
+  // nmi is known through 24 days ago, live through now. One note beside the
+  // range names nmi; charts draw what it has not told as missing, figures
+  // read as of its known-through, and no widget says "Incomplete".
+  await open(page, "/")
+  const note = page.locator("[data-freshness-note]")
+  await expect(note).toHaveCount(1)
+  await expect(note).toContainText("Out of date: nmi")
+  await expect(note).not.toContainText("live")
+  await expect(page.locator("[data-unknown-from]").first()).toBeVisible()
+  await expect(page.locator("[data-as-of]").first()).toContainText("As of ")
+  await expect(page.getByText(/Incomplete/)).toHaveCount(0)
+  await note.click()
+  const psp = page.locator('[data-psp="nmi"]')
+  await expect(psp).toContainText(": data through ")
+  await expect(psp).toContainText("imported, not connected")
+  await expect(psp).toContainText("MRR awaiting nmi")
+  await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
+})
+
+// Soft: a run reports every property it breaks, not only the first.
+const soft = expect.configure({ soft: true })
+
+// Idle watches what a page does while nobody touches it: its metrics reads
+// and the bell's count reads, its React commits (a DevTools hook installed
+// before it loads; React calls one in production builds too) and changes to
+// its charts' DOM.
+async function idle(page: Page) {
+  const seen = { inflight: 0, metrics: 0, bell: 0 }
+  page.on("request", (request) => {
+    seen.inflight++
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/metrics/query"
+    ) {
+      seen.metrics++
+      if (request.postData()?.includes('"finding_status"')) seen.bell++
+    }
+  })
+  const done = () => seen.inflight--
+  page.on("requestfinished", done)
+  page.on("requestfailed", done)
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __commits: number
+      __lastCommit: number
+      __chartChanges: number
+    }
+    w.__commits = 0
+    w.__lastCommit = performance.now()
+    w.__chartChanges = 0
+    Object.assign(window, {
+      __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+        supportsFiber: true,
+        isDisabled: false,
+        renderers: new Map(),
+        inject: () => 1,
+        checkDCE: () => {},
+        onCommitFiberRoot: () => {
+          w.__commits++
+          w.__lastCommit = performance.now()
+        },
+        onCommitFiberUnmount: () => {},
+        onPostCommitFiberRoot: () => {},
+      },
+    })
+    const inChart = (node: Node | null) =>
+      !!(node instanceof Element ? node : node?.parentElement)?.closest(
+        '[data-slot="chart"]'
+      )
+    const holdsChart = (node: Node) =>
+      node instanceof Element &&
+      (node.matches('[data-slot="chart"]') ||
+        !!node.querySelector('[data-slot="chart"]'))
+    new MutationObserver((records) => {
+      for (const r of records)
+        if (
+          inChart(r.target) ||
+          [...r.addedNodes, ...r.removedNodes].some(holdsChart)
+        )
+          w.__chartChanges++
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    })
+  })
+  const page_ = page
+  return {
+    seen,
+    commits: () =>
+      page_.evaluate(
+        () => (window as unknown as { __commits: number }).__commits
+      ),
+    chartChanges: () =>
+      page_.evaluate(
+        () => (window as unknown as { __chartChanges: number }).__chartChanges
+      ),
+    // settled: nothing in flight and nothing committed for 3 s, so every
+    // chart has drawn and animated.
+    settled: () =>
+      expect
+        .poll(
+          async () =>
+            seen.inflight === 0 &&
+            (await page_.evaluate(
+              () =>
+                performance.now() -
+                (window as unknown as { __lastCommit: number }).__lastCommit
+            )) > 3_000,
+          { timeout: 90_000, intervals: [500] }
+        )
+        .toBe(true),
+  }
+}
+
+test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
+  test.setTimeout(300_000)
+  const watch = await idle(page)
+  await open(page, "/")
+  // The note beside the range comes from the widgets' own reads.
+  const note = page.locator("[data-freshness-note]")
+  await expect(note).toContainText("Out of date: nmi")
+  const charts = page.locator('[data-slot="chart"]')
+  await expect(charts.first()).toBeVisible()
+  await watch.settled()
+  expect(await charts.count()).toBeGreaterThan(1)
+  // A minute passes at OpenRails too: a current PSP is known through each
+  // read's own instant, so every read from now on tells a moved freshness.
+  await act(page, "tick")
+  const metrics = watch.seen.metrics
+  const commits = await watch.commits()
+  const changes = await watch.chartChanges()
+  await page.waitForTimeout(65_000)
+  soft(watch.seen.metrics - metrics, "metrics reads while idle").toBe(0)
+  soft((await watch.commits()) - commits, "React commits while idle").toBe(0)
+  soft((await watch.chartChanges()) - changes, "chart changes while idle").toBe(
+    0
+  )
+
+  // Back on the page, every widget reads again: the same figures, so no chart
+  // is drawn again, and the note still names nmi.
+  const before = await watch.chartChanges()
+  const read = watch.seen.metrics
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await expect.poll(() => watch.seen.metrics - read).toBeGreaterThan(3)
+  await watch.settled()
+  soft(
+    (await watch.chartChanges()) - before,
+    "chart changes after reading the same figures again"
+  ).toBe(0)
+  await expect(note).toContainText("Out of date: nmi")
+})
+
+// shape is a metrics read without the currency it names, its keys in order:
+// one figure, whatever currency it is read in.
+function shape(body: string): string {
+  const query = JSON.parse(body) as { filters?: Record<string, unknown> }
+  if (query.filters) {
+    delete query.filters.currency
+    if (Object.keys(query.filters).length === 0) delete query.filters
+  }
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([k, v]) => [k, sorted(v)])
+          )
+        : value
+  return JSON.stringify(sorted(query))
+}
+
+test("console-dashboard-reads-each-figure-once", async ({ page }) => {
+  test.setTimeout(120_000)
+  const watch = await idle(page)
+  // Each metrics read sent, and whether OpenRails failed it: a retry of a
+  // failed read is the same read.
+  const sent: { body: string; failed: boolean }[] = []
+  const reads = new Map<object, { body: string; failed: boolean }>()
+  const metrics = (request: { method(): string; url(): string }) =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === "/v1/metrics/query"
+  page.on("request", (request) => {
+    if (!metrics(request)) return
+    const read = { body: request.postData() ?? "", failed: false }
+    reads.set(request, read)
+    sent.push(read)
+  })
+  page.on("response", (response) => {
+    const read = reads.get(response.request())
+    if (read && response.status() >= 500) read.failed = true
+  })
+  // The currencies with activity answer a second late, as over a slow
+  // network: the tiles are on the page before the page knows its currency.
+  await page.route("**/v1/metrics/query", async (route) => {
+    const by = (
+      JSON.parse(route.request().postData() ?? "{}") as { by?: string[] }
+    ).by
+    if (by?.length === 1 && by[0] === "currency")
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    await route.continue()
+  })
+  await open(page, "/")
+  await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()
+  await watch.settled()
+  // Every widget reads once, in the currency the page shows: none is read
+  // first without it and again with it.
+  const again = sent.filter((read, i) =>
+    sent
+      .slice(0, i)
+      .some(
+        (earlier) =>
+          shape(earlier.body) === shape(read.body) &&
+          !(earlier.failed && earlier.body === read.body)
+      )
+  )
+  console.log(`dashboard metrics reads: ${sent.length}`)
+  soft(
+    again.map((read) => read.body),
+    "figures read more than once"
+  ).toEqual([])
+  soft(sent.length, "metrics reads").toBeGreaterThan(5)
+})
+
+test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
+  // open: the findings that need a person, two of them raised for this case.
+  const fx = await fixture<{ open: number }>(page)
+  const watch = await idle(page)
+  await open(page, "/ops")
+  const bell = page.getByRole("button", { name: "Notifications" })
+  await expect(bell).toHaveText(String(fx.open))
+  await watch.settled()
+  // Opening the bell reads its count and list.
+  let reads = watch.seen.bell
+  await bell.click()
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on open",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  await expect(page.getByRole("menu")).toContainText(
+    "consistency.merchant_config.undeclared_account"
+  )
+  await page.keyboard.press("Escape")
+  // So does a navigation, there and back.
+  reads = watch.seen.bell
+  await page
+    .getByRole("link", { name: "Settings", exact: true })
+    .first()
+    .click()
+  await expect(page).toHaveURL(/\/console\/settings/)
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on navigation",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  reads = watch.seen.bell
+  await page.goBack()
+  await expect(page).toHaveURL(/\/console\/ops$/)
+  await soft
+    .poll(() => watch.seen.bell, {
+      message: "count read on navigation back",
+      timeout: 3_000,
+    })
+    .toBeGreaterThan(reads)
+  // A finding resolved here leaves the bell at once.
+  await page
+    .getByRole("row", { name: /accounts\/nmi\/1111111/ })
+    .getByRole("button", { name: "Resolve" })
+    .click()
+  const resolve = page.getByRole("dialog")
+  await resolve.getByRole("textbox").fill("Declared elsewhere")
+  await resolve.getByRole("button", { name: "Ignore", exact: true }).click()
+  await expect(page.getByText("Finding ignored")).toBeVisible()
+  await soft(bell, "the bell after a resolve").toHaveText(String(fx.open - 1), {
+    timeout: 3_000,
+  })
+})
+
+test("console-import-polls-stop-after-a-failed-read", async ({ page }) => {
+  const fx = await fixture<{ import: string }>(page)
+  // Each toast shown, by its text: one dismisses itself after 4 s.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __toasts: string[] }
+    w.__toasts = []
+    new MutationObserver((records) => {
+      for (const r of records)
+        for (const node of r.addedNodes)
+          if (node instanceof Element)
+            for (const toast of node.matches("[data-sonner-toast]")
+              ? [node]
+              : node.querySelectorAll("[data-sonner-toast]"))
+              w.__toasts.push(toast.textContent ?? "")
+    }).observe(document, { subtree: true, childList: true })
+  })
+  const toasts = (text: string) =>
+    page.evaluate(
+      (text) =>
+        (window as unknown as { __toasts: string[] }).__toasts.filter((t) =>
+          t.includes(text)
+        ).length,
+      text
+    )
+  let reads = 0
+  let failing = false
+  await page.route(`**/v1/merchant/psp-imports/${fx.import}`, (route) => {
+    reads++
+    return failing ? route.abort("failed") : route.continue()
+  })
+  await open(page, `/ops/imports/${fx.import}`)
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Import of nmi"
+  )
+  // A pull that runs is read again every 2 s at first.
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThanOrEqual(3)
+  // A read that fails, its retries spent, stops the polling: one message.
+  failing = true
+  const failed = page.getByText("Couldn't load PSP import")
+  await expect(failed).toBeVisible()
+  const stopped = reads
+  await page.waitForTimeout(10_000)
+  soft(reads, "reads after the failed one").toBe(stopped)
+  soft(
+    await toasts("Couldn't load PSP import"),
+    "messages for the failed read"
+  ).toBe(1)
+  // Coming back to the page reads it again, and polling resumes.
+  failing = false
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")))
+  await expect.poll(() => reads).toBeGreaterThan(stopped)
+  const resumed = reads
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(resumed)
 })

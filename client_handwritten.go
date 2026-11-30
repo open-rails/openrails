@@ -197,13 +197,46 @@ func (c *Client) ExportBillingArchive(ctx context.Context, dst io.Writer) error 
 		return invalidErr("archive writer is required")
 	}
 	return c.withHTTPResponse(ctx, http.MethodGet, merchantBillingArchivePath, nil, http.Header{"Accept": {"application/x-ndjson"}}, func(resp *http.Response) error {
-		if err := archiveResponseError(resp); err != nil {
+		if err := refusalResponseError(resp); err != nil {
 			return err
 		}
 		if _, err := archivewire.CopyVerified(dst, resp.Body); err != nil {
 			return fmt.Errorf("%w: incomplete or invalid billing archive: %w", billing.ErrUnreachable, err)
 		}
 		return nil
+	})
+}
+
+// QueryMetricsBatch asks several metrics queries at once, a page's widgets:
+// answer hears each line as it arrives, the page's settlement first when
+// one is asked, then each query's result or refusal by its id. It stops at
+// answer's first error.
+func (c *Client) QueryMetricsBatch(ctx context.Context, params billing.QueryMetricsBatchParams, answer func(billing.MetricsBatchAnswer) error) error {
+	if answer == nil {
+		return invalidErr("answer is required")
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		return invalidErr("metrics batch: " + err.Error())
+	}
+	headers := http.Header{"Content-Type": {"application/json"}, "Accept": {"application/x-ndjson"}}
+	return c.withHTTPResponse(ctx, http.MethodPost, "/v1/metrics/batch", bytes.NewReader(body), headers, func(resp *http.Response) error {
+		if err := refusalResponseError(resp); err != nil {
+			return err
+		}
+		decoder := json.NewDecoder(resp.Body)
+		decoder.UseNumber()
+		for {
+			var line billing.MetricsBatchAnswer
+			if err := decoder.Decode(&line); err == io.EOF {
+				return nil
+			} else if err != nil {
+				return fmt.Errorf("%w: read metrics batch: %w", billing.ErrUnreachable, err)
+			}
+			if err := answer(line); err != nil {
+				return err
+			}
+		}
 	})
 }
 
@@ -218,7 +251,7 @@ func (c *Client) ImportBillingArchive(ctx context.Context, src io.Reader) (*bill
 	var result billing.BillingArchiveImport
 	headers := http.Header{"Content-Type": {"application/x-ndjson"}}
 	err := c.withHTTPResponse(ctx, http.MethodPost, merchantBillingArchivePath, src, headers, func(resp *http.Response) error {
-		if err := archiveResponseError(resp); err != nil {
+		if err := refusalResponseError(resp); err != nil {
 			return err
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
@@ -244,13 +277,13 @@ func (c *Client) ImportBillingArchive(ctx context.Context, src io.Reader) (*bill
 	return &result, nil
 }
 
-func archiveResponseError(resp *http.Response) error {
+func refusalResponseError(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("%w: read archive refusal: %w", billing.ErrUnreachable, err)
+		return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
 	}
 	failure := statusErrorFromBody(resp.StatusCode, raw).(*billing.StatusError)
 	if failure.RequestID == "" {

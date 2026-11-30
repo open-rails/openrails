@@ -63,6 +63,9 @@ type UnknownReconcileResult struct {
 	Backfilled    int                 // payments imported
 	RailCustomers int                 // psp_customers materialized from a remote customer id
 	RailErrors    map[Provider]string // rails that could not be pulled (their subs stay unknown; caller backs off)
+	// Unarmed are the rows of PSPs that cannot arm: held, logged once, no
+	// failure; they stay unknown until the PSP's configuration changes.
+	Unarmed int
 }
 
 // reconcilableRails returns the rails with PSPs in stable order; each rail
@@ -122,9 +125,14 @@ func ReconcileUnknownCohort(ctx context.Context, database *db.DB, lc *subscripti
 func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, builder MerchantFetcherBuilder, merchantID billing.MerchantID, provider Provider, psp uuid.UUID, rows []gen.ListUnknownSubscriptionsRow, now time.Time, opts UnknownReconcileOptions, res *UnknownReconcileResult) error {
 	q := database.Gen(ctx)
 	rail := string(provider)
-	armed, armedRail, ok := builder.BuildPSP(ctx, merchantID, psp)
+	armed, armedRail, arming := builder.ArmPSP(ctx, merchantID, psp)
 	fetcher, prober := armed.Fetchers[provider], armed.Probers[provider]
-	if !ok || armedRail != provider || (fetcher == nil && prober == nil) {
+	if arming == PSPUnarmed {
+		res.Unarmed += len(rows)
+		res.StillUnknown += len(rows)
+		return nil
+	}
+	if arming != PSPArmed || armedRail != provider || (fetcher == nil && prober == nil) {
 		res.RailErrors[provider] = fmt.Sprintf("PSP %s not armed", psp)
 		res.StillUnknown += len(rows)
 		return nil
@@ -207,10 +215,16 @@ func reconcileUnknownPSP(ctx context.Context, database *db.DB, lc *subscriptions
 		}
 		decision := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window)
 		// NMI's bulk transaction report names no schedule, so the bulk
-		// snapshot can adopt a boundary but never prove its renewal
-		// charge; any non-terminal NMI answer is confirmed by the
-		// per-subscription probe, which reads charges by schedule id.
-		needsProbe := decision.Kind == TransitionNone || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
+		// snapshot can adopt a boundary but never prove its renewal charge,
+		// and its roster omits a deleted schedule and one NMI never held
+		// alike: a non-terminal NMI answer, and an omission, are settled by
+		// the per-subscription probe, which reads the schedule by id.
+		absent := provider == ProviderNMI && decision.Reason == reasonAbsentFromRoster
+		if absent && (prober == nil || r.RailSubscriptionID == nil) {
+			res.StillUnknown++
+			continue
+		}
+		needsProbe := decision.Kind == TransitionNone || absent || (provider == ProviderNMI && decision.Kind == TransitionAdoptPeriodEnd)
 		if needsProbe && prober != nil && r.RailSubscriptionID != nil {
 			// The bulk window couldn't decide this row: one targeted probe,
 			// fed to the same decider. A probe failure keeps the row
@@ -398,7 +412,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if t.Success {
 				bill.Payment = &models.Payment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: sub.Rail,
 					TransactionID: t.TransactionID, Amount: amount, ListAmount: amount, Currency: currency, Status: payments.PaymentStatusSucceededValue,
-					MoneyMovement: models.MoneyMovementRail, PurchasedAt: t.OccurredAt, CreatedAt: now, Metadata: t.PaymentMetadata}
+					MoneyMovement: models.MoneyMovementRail, PurchasedAt: t.OccurredAt, CreatedAt: now, Metadata: subscriptions.WithPaidPeriod(t.PaymentMetadata, bill.PeriodStart)}
 				// The sale names its vault: the customer's one card in it is
 				// the card charged.
 				if t.CustomerRef != "" {
@@ -428,7 +442,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			}
 			if result.Payment != nil {
 				n, err := d.Gen(ctx).ResolveChargeAttribution(ctx, gen.ResolveChargeAttributionParams{MerchantID: sub.MerchantID, PspID: sub.PspID,
-					TransactionID: t.TransactionID, PaymentID: result.Payment.ID, Now: now})
+					TransactionID: t.TransactionID, PaymentID: result.Payment.ID, SubscriptionID: &sub.ID, Now: now})
 				if err != nil || n == 0 {
 					return err
 				}
@@ -524,7 +538,7 @@ func verificationSource() *string {
 func evidenceStaleAction(reason string) string {
 	return "the evidence for this terminal cancel (" + reason + ") predates this deployment's first pull of the merchant, or carries no date at all, " +
 		"so nothing we observed corroborates it — it arrived with the imported book. The subscription is parked as `unknown` with its access intact. " +
-		"Verify it against the provider (a per-subscription probe re-decides it on evidence THIS deployment observed) before cancelling anything"
+		"Verify it against the provider (a per-subscription probe re-decides it on evidence THIS deployment observed) before canceling anything"
 }
 
 // recordEvidenceStaleFinding persists the operator-facing record of a cancel

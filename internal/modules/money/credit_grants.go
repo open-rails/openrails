@@ -32,13 +32,16 @@ var (
 // creditGrantFromRow reads a lot's state from its columns, in
 // billing.CreditGrantState's order.
 func creditGrantFromRow(row gen.GetCreditGrantRow, now time.Time) billing.CreditGrant {
+	refunded := row.Refunded - row.Refunding
 	state := billing.CreditGrantActive
 	switch {
 	case row.RevokedAt != nil:
 		state = billing.CreditGrantRevoked
 	case row.Credited == 0:
 		state = billing.CreditGrantPending
-	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
+	case row.Refunding > 0:
+		state = billing.CreditGrantRefundPending
+	case row.Remaining <= 0 && refunded > 0 && row.Spent == 0 && row.Expired == 0:
 		state = billing.CreditGrantRefunded
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
 		state = billing.CreditGrantExpired
@@ -54,7 +57,7 @@ func creditGrantFromRow(row gen.GetCreditGrantRow, now time.Time) billing.Credit
 	}
 	return billing.CreditGrant{ID: billing.CreditGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Unit),
 		Amount: row.Units, SpentAmount: row.Spent, RemainingAmount: row.Remaining, RevokedAmount: row.Revoked,
-		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, State: state,
+		ExpiredAmount: row.Expired, RefundedAmount: refunded, RefundingAmount: row.Refunding, State: state,
 		FundingSource: billing.CreditFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(credits.FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
 		StartsAt: row.StartsAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt,
@@ -131,7 +134,7 @@ func (s *MoneyService) GetCreditGrant(ctx context.Context, grantID uuid.UUID) (*
 	return &grant, nil
 }
 
-// RevokeCreditGrant removes the unspent remainder under the payer money lock,
+// RevokeCreditGrant removes the unspent remainder under the customer money lock,
 // respecting the same durable reservation total as admission and spending.
 // idempotencyKey, when set, is the caller's key for this revocation: a retry
 // under it replays, even after the grant was reinstated. actor is the staff
@@ -168,6 +171,13 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 			return &current, nil
 		}
 		if current.State == billing.CreditGrantExpired || current.RemainingAmount <= 0 {
+			lot, err := s.db.Gen(ctx).GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: mid.UUID(), ID: grantID})
+			if err != nil {
+				return nil, err
+			}
+			if lot.UnitsRefunding > 0 {
+				return nil, ErrCreditGrantHeld
+			}
 			return nil, ErrCreditGrantUnavailable
 		}
 	}
@@ -189,14 +199,14 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	payer := addressed.CustomerID
+	customer := addressed.CustomerID
 	var result *billing.CreditGrant
 	err = destructive.RunLocal(ctx, s.db, s.destructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txDB *db.DB) (bool, error) {
 		changed := false
 		err := func() error {
 
 			q := txDB.Gen(ctx)
-			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: payer}); err != nil {
+			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrCreditGrantNotFound
 				}
@@ -216,20 +226,6 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 				result = &current
 				return nil
 			}
-			if current.State == billing.CreditGrantExpired || current.RemainingAmount <= 0 {
-				return ErrCreditGrantUnavailable
-			}
-			// The customer's usage and running charges are spend the lots
-			// funded: they post before the remainder is read.
-			if err := s.settleRunningCharges(ctx, q, mid.UUID(), payer, row.Unit); err != nil {
-				return err
-			}
-			if row, err = q.GetCreditGrant(ctx, args); err != nil {
-				return err
-			}
-			if current = creditGrantFromRow(row, s.now()); current.RemainingAmount <= 0 {
-				return ErrCreditGrantUnavailable
-			}
 			lot, err := q.GetCreditLot(ctx, gen.GetCreditLotParams{MerchantID: mid.UUID(), ID: grantID})
 			if err != nil {
 				return err
@@ -238,7 +234,21 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 			if lot.UnitsRefunding > 0 {
 				return ErrCreditGrantHeld
 			}
-			bal, err := s.deriveBalance(ctx, q, mid.UUID(), payer, row.Unit)
+			if current.State == billing.CreditGrantExpired || current.RemainingAmount <= 0 {
+				return ErrCreditGrantUnavailable
+			}
+			// The customer's usage and running charges are spend the lots
+			// funded: they post before the remainder is read.
+			if err := s.settleRunningCharges(ctx, q, mid.UUID(), customer, row.Unit); err != nil {
+				return err
+			}
+			if row, err = q.GetCreditGrant(ctx, args); err != nil {
+				return err
+			}
+			if current = creditGrantFromRow(row, s.now()); current.RemainingAmount <= 0 {
+				return ErrCreditGrantUnavailable
+			}
+			bal, err := s.deriveBalance(ctx, q, mid.UUID(), customer, row.Unit)
 			if err != nil {
 				return err
 			}
@@ -262,7 +272,7 @@ func (s *MoneyService) RevokeCreditGrant(ctx context.Context, grantID uuid.UUID,
 	return result, err
 }
 
-// ReinstateCreditGrant reverses a grant's revocation under the payer's money
+// ReinstateCreditGrant reverses a grant's revocation under the customer's money
 // lock: the units the revocation froze return to its balance and their money
 // to deferral. Reinstating a live grant returns it with Replayed set, as does
 // a retry under idempotencyKey, even after a later revocation. actor is the

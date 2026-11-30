@@ -98,7 +98,7 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 			Amount: terms.Amount, ListAmount: terms.RecurringAmount, Currency: terms.Currency,
 			Status: payments.PaymentStatusSucceededValue, MoneyMovement: models.MoneyMovementRail,
 			AttemptKind: &kind, TokenType: &token, Quantity: &added,
-			Metadata:    withPaidPeriod(staff.Metadata(map[string]any{"added_seats": added}), terms.PeriodStart),
+			Metadata:    WithPaidPeriod(staff.Metadata(map[string]any{"added_seats": added}), terms.PeriodStart),
 			PurchasedAt: terms.AcceptedAt, CreatedAt: s.now(),
 		}
 		if err := payments.SetMethodCard(ctx, txDB.Gen(ctx), sub.MerchantID, terms.PaymentMethodID, payment); err != nil {
@@ -155,7 +155,7 @@ func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *d
 		return fmt.Errorf("resize access of %s: %w", sub.ID, err)
 	}
 	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-		return pushRenewalGrace(ctx, txDB, ent, sub, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
+		return pushRenewalGrace(ctx, txDB, ent, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
 	}
 	return nil
 }

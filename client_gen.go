@@ -208,8 +208,8 @@ func (c *Client) CreatePrice(ctx context.Context, params billing.CreatePricePara
 
 // CreateProviderPrice links a price a provider owns and runs to a product (a
 // legacy NMI plan, a Stripe price, a CCBill FlexForm). Its terms are read
-// from the provider, declared for CCBill; nothing is written to the
-// provider.
+// from the provider, declared for CCBill, and for an NMI plan NMI does not
+// answer for until it does; nothing is written to the provider.
 func (c *Client) CreateProviderPrice(ctx context.Context, params billing.CreateProviderPriceParams) (*billing.Price, error) {
 	var out billing.Price
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/catalog/provider-prices", body: params}, &out); err != nil {
@@ -458,7 +458,10 @@ func (c *Client) ListProductAccess(ctx context.Context, params billing.ProductAc
 // across any customers, all or none; the answer is in request order. Each
 // grant is a window of its product: the customer holds the product's current
 // keys while it is live. idempotencyKey is required: a retry with it replays
-// the first answer and grants nothing again.
+// the first answer and grants nothing again; a retry with other items or
+// terms is idempotency_key_reused. A retry after staff removed a window it
+// granted (revoked before it started) is resource_conflict; grant again
+// under a new key.
 func (c *Client) CreateProductAccess(ctx context.Context, idempotencyKey string, items []billing.CreateProductAccessParams) ([]billing.ProductAccessGrant, error) {
 	var out billing.CreateProductAccessBatchResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/product-access", idempotencyKey: idempotencyKey, body: billing.CreateProductAccessBatchParams{Items: items}}, &out); err != nil {
@@ -509,8 +512,9 @@ func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.Customer
 // CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any
 // customers, all or none; the answer is in request order. Each item's
 // SourceID makes it idempotent per customer: an identical retry answers the
-// existing grant with Replayed set, one with a different amount, currency or
-// expiry refuses the batch with billing.ErrIdempotencyKeyReused.
+// existing grant with Replayed set, one with a different amount, currency,
+// expiry or funding source refuses the batch with
+// billing.ErrIdempotencyKeyReused.
 func (c *Client) CreateCreditGrants(ctx context.Context, items []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
 	var out billing.CreateCreditGrantBatchResult
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/credit-grants", body: billing.CreateCreditGrantBatchParams{Items: items}}, &out); err != nil {
@@ -930,6 +934,31 @@ func (c *Client) UpdateMerchantConfiguration(ctx context.Context, params billing
 	return &out, nil
 }
 
+// GetMerchantControls reads the merchant's operator controls: its provider
+// writes, whether the charges OpenRails initiates are held, whether its
+// destructive actions are armed, and the last change. A new merchant is
+// readonly, rebills held and disarmed.
+func (c *Client) GetMerchantControls(ctx context.Context) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/controls"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// UpdateMerchantControls changes the merchant's operator controls and
+// records the change, with its reason, in the configuration history; a
+// control already at its value records nothing. Writes full lets OpenRails
+// charge, refund and cancel at the merchant's providers. Only a person
+// signed in, or the in-process host, changes them.
+func (c *Client) UpdateMerchantControls(ctx context.Context, params billing.UpdateMerchantControlsParams) (*billing.MerchantControls, error) {
+	var out billing.MerchantControls
+	if err := c.send(ctx, routeCall{method: http.MethodPatch, path: "/v1/merchant/controls", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListChanges lists the merchant's configuration history, newest first: each
 // change to a product, price, meter or limit, to the merchant, messages, PSP
 // and custodian documents and to its operator controls, with who made it and
@@ -1274,6 +1303,20 @@ func (c *Client) GetFinding(ctx context.Context, id billing.FindingID) (*billing
 	return &out, nil
 }
 
+// CancelProviderIntents cancels the merchant's queued provider operations
+// that never ran: those IDs, Type and OriginReason name together (at least
+// one), pending or waiting to retry. One in flight, unknown or past its
+// submission is left and reported as skipped. Each cancel records who and
+// why in the operations history; DryRun reports what would be canceled and
+// changes nothing. Only a person signed in, or the in-process host, cancels.
+func (c *Client) CancelProviderIntents(ctx context.Context, params billing.CancelProviderIntentsParams) (*billing.ProviderIntentCancelResult, error) {
+	var out billing.ProviderIntentCancelResult
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provider-intents/cancel", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListProposals lists the merchant's proposals: open pull.* findings unless
 // Status is set, most severe first. Pull names the PSP import whose pull
 // raised them.
@@ -1314,6 +1357,104 @@ func (c *Client) DismissProposals(ctx context.Context, params billing.DismissPro
 func (c *Client) ResolveFinding(ctx context.Context, id billing.FindingID, params billing.ResolveFindingParams) (*billing.FindingResolution, error) {
 	var out billing.FindingResolution
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/findings/{id}/resolve", args: []string{id.String()}, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetForecast is everything OpenRails would do for the merchant at params.At
+// (now when none) were its writes full, its rebills released and its
+// destructive actions armed, computed from its current data without writing
+// anything: the charges, ends, provider writes, messages and changes the
+// billing pass would decide and the provider operations already queued, each
+// with what would still hold it and the controls that hold it now, and
+// totals per category and currency.
+func (c *Client) GetForecast(ctx context.Context, params billing.ForecastParams) (*billing.Forecast, error) {
+	var out billing.Forecast
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/forecast", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPendingActions pages the merchant's provider operations that have not
+// run, oldest first, each with the merchant's controls that hold it (its
+// blockers) and whether a person may approve or deny it; params filter them.
+func (c *Client) ListPendingActions(ctx context.Context, params billing.PendingActionListParams) (*billing.ListPage[billing.PendingAction], error) {
+	var out billing.ListPage[billing.PendingAction]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/pending-actions", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApprovePendingActions makes each waiting system operation the params name
+// the approver's request, recorded with its reason in the operations
+// history: it runs under limited writes at once, is no longer held by held
+// rebills, and under readonly runs only once writes are above readonly;
+// destructive arming still holds a destructive one. A filtered approval
+// names the number it approves (Expect); DryRun reports it and changes
+// nothing. Only a person signed in, or the in-process host, approves.
+// Proposals it names are approved as ApproveProposals approves them, needing
+// what that route and each change's own route need.
+func (c *Client) ApprovePendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/approve", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DenyPendingActions cancels each operation the params name that never
+// reached its provider, recorded with its reason in the operations history,
+// as CancelProviderIntents does; one in flight, unknown, past its submission
+// or a collection is left and reported as skipped. A filtered denial names
+// the number it denies (Expect); DryRun reports it and changes nothing.
+// Proposals it names are dismissed with the reason, as DismissProposals
+// does. Only a person signed in, or the in-process host, denies.
+func (c *Client) DenyPendingActions(ctx context.Context, params billing.PendingActionDecisionParams) (*billing.PendingActionDecision, error) {
+	var out billing.PendingActionDecision
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/pending-actions/deny", body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StartAccessReport replaces the merchant's access report with a new one,
+// read in the background: every subscription live, unverified or canceled
+// with access ahead, its provider read by id with the verifier's paced reads
+// (an NMI schedule and its payments, a CCBill status read, a Stripe
+// subscription; a Solana or OpenRails-charged one from the payments on chain
+// or recorded). It writes nothing to a provider and changes no subscription:
+// each end, and each access its provider's record does not cover, becomes a
+// proposal the pending actions approve or deny.
+func (c *Client) StartAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// GetAccessReport is the merchant's access report as far as it has read: its
+// status, each PSP's subscriptions and why a PSP went unread, and totals per
+// verdict, the MRR its providers confirm and the MRR they do not, and the
+// ends and access changes its proposals would make.
+func (c *Client) GetAccessReport(ctx context.Context) (*billing.AccessReport, error) {
+	var out billing.AccessReport
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListAccessReportLines pages the report's subscriptions in id order, each
+// with what OpenRails records, what its provider says, the verdict and why,
+// and the change its proposal would make; params narrow them to a verdict or
+// a PSP.
+func (c *Client) ListAccessReportLines(ctx context.Context, params billing.AccessReportLineListParams) (*billing.ListPage[billing.AccessReportLine], error) {
+	var out billing.ListPage[billing.AccessReportLine]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/access-report/lines", query: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

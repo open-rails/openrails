@@ -2,8 +2,10 @@ package reconcile
 
 import (
 	"context"
-	"github.com/open-rails/openrails/internal/logx"
 	"log/slog"
+
+	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/logx"
 )
 
 // confirmPaymentMethodFindings re-judges each vault's payment-method findings
@@ -33,10 +35,16 @@ func confirmPaymentMethodFindings(ctx context.Context, logger *slog.Logger, prov
 		}
 	}
 	traits := traitsFor(provider)
+	failed := failures.New("vaults")
+	defer func() {
+		if err := failed.Err(); err != nil {
+			logger.WarnContext(ctx, "reconcile: vault re-read failed; payment-method finding deferred to the next pass", logx.Err(err))
+		}
+	}()
 	for vault := range vaults {
 		fresh, err := confirmer.ConfirmPaymentMethods(ctx, vault)
 		if err != nil {
-			logger.WarnContext(ctx, "reconcile: vault re-read failed; payment-method finding deferred to the next pass", logx.Err(err), "vault_id", vault)
+			failed.Add(vault, err)
 			continue
 		}
 		scoped := &LocalState{}

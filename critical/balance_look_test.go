@@ -17,11 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// lowAt600 is a merchant amount line of 6.00 USD-units and no runway line:
-// a balance is low at or under 599.
+// lowAt600 is a merchant amount line of 600 USD-units: a balance is low at or
+// under 600.
 func lowAt600(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{RunwayHours: ptr(0), LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 600}}}
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 600}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -154,9 +154,9 @@ func TestBalanceLooks(t *testing.T) {
 		w, fleet := setup(t)
 		customer, _ := watchedCustomer(t, w, fleet, 1000, nil)
 		require.Eventually(t, func() bool { return lowEvents(t, w, customer) == 0 && looks(t, fleet, customer) == 1 }, 5*time.Second, 20*time.Millisecond)
-		spend(t, w.alpha, customer, "above-the-line", 400)
-		require.Equal(t, 1, looks(t, fleet, customer), "usage leaving 600 crosses nothing")
-		balance(t, w.alpha, customer, 600, 400, 1000)
+		spend(t, w.alpha, customer, "above-the-line", 399)
+		require.Equal(t, 1, looks(t, fleet, customer), "usage leaving 601 crosses nothing")
+		balance(t, w.alpha, customer, 601, 399, 1000)
 		require.Zero(t, lowEvents(t, w, customer))
 	})
 	t.Run("OR-J25-S42/a-look-that-fails-is-taken-by-the-next-billing-pass", func(t *testing.T) {
@@ -198,6 +198,78 @@ func TestBalanceLooks(t *testing.T) {
 		require.False(t, runPass(t, fleet), "the pass's look reads nothing from ClickHouse")
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
 		balance(t, w.alpha, customer, 300, 0, 300)
+	})
+	t.Run("OR-J25-S44/a-revocation-or-refund-that-empties-the-balance-tells-the-host-and-the-customer-a-lapse-says-expired", func(t *testing.T) {
+		w, fleet := setup(t)
+		customer, lot := watchedCustomer(t, w, fleet, 1000, nil)
+		_, err := w.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "critical adjustment"})
+		require.NoError(t, err)
+		settled(t, fleet, customer)
+		require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
+		var notices, generic, low int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND data->>'reason' IS NULL), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
+			" WHERE customer_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID()).Scan(&notices, &generic, &low))
+		require.Equal(t, 1, notices)
+		require.Equal(t, 1, generic)
+		require.Zero(t, low)
+		var depleted bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT depleted_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "balance_watches"}.Sanitize()+
+			" WHERE customer_id = $1", customer.UUID()).Scan(&depleted))
+		require.True(t, depleted)
+
+		lapse := w.clock.Now().Add(time.Hour)
+		customer2, _ := watchedCustomer(t, w, fleet, 1000, &lapse)
+		advanceTo(w, lapse.Add(time.Second))
+		require.False(t, runPass(t, fleet))
+		settled(t, fleet, customer2)
+		require.Len(t, balanceOutbox(t, w, customer2, "balance.depleted"), 1)
+		var expired int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE data->>'reason' = 'expired') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
+			" WHERE customer_id = $1 AND event_type = 'balance_depleted'", customer2.UUID()).Scan(&notices, &expired))
+		require.Equal(t, 1, notices)
+		require.Equal(t, 1, expired)
+
+		m := newMixedSale(t, lowAt600)
+		w = m.a.world
+		fleet = quietFleet(t, w)
+		customer = m.customer
+		payment := m.buy(t, "watched-pack-refund")
+		require.Eventually(t, func() bool {
+			var stored bool
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT floor_amount IS NOT NULL FROM "+pgx.Identifier{w.schema, "balance_watches"}.Sanitize()+
+				" WHERE customer_id = $1", customer.UUID()).Scan(&stored))
+			return stored
+		}, 10*time.Second, 20*time.Millisecond, "the funding's look stores the lines")
+		settled(t, fleet, customer)
+		balance(t, w.alpha, customer, 25_000_000, 0, 25_000_000)
+		_, err = w.alpha.RefundPayment(t.Context(), "watched-pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		require.NoError(t, err)
+		settled(t, fleet, customer)
+		balance(t, w.alpha, customer, 0, 0, 0)
+		require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND data->>'reason' IS NULL), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
+			" WHERE customer_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID()).Scan(&notices, &generic, &low))
+		require.Equal(t, 1, notices)
+		require.Equal(t, 1, generic)
+		require.Zero(t, low)
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT depleted_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "balance_watches"}.Sanitize()+
+			" WHERE customer_id = $1", customer.UUID()).Scan(&depleted))
+		require.True(t, depleted)
+	})
+	t.Run("OR-J25-S50/a-revocation-that-empties-a-balance-with-a-running-charge-still-sends-the-host-balance-depleted", func(t *testing.T) {
+		w := newWorld(t, atNoon)
+		fleet := quietFleet(t, w)
+		customer, lot := watchedCustomer(t, w, fleet, 1000, nil)
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "revoke-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err)
+		settled(t, fleet, customer)
+		w.clock.Advance(100 * time.Second)
+		_, err = w.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "critical adjustment"})
+		require.NoError(t, err)
+		settled(t, fleet, customer)
+		require.False(t, runPass(t, fleet))
+		settled(t, fleet, customer)
+		require.Len(t, balanceOutbox(t, w, customer, "balance.depleted"), 1)
 	})
 	t.Run("OR-J25-S37/a-pass-that-waited-behind-a-look-leaves-the-watch-it-moved", func(t *testing.T) {
 		w, fleet := setup(t)
@@ -243,41 +315,4 @@ func TestBalanceLooks(t *testing.T) {
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT next_check_at FROM "+watches+" WHERE customer_id = $1", customer.UUID()).Scan(&stored))
 		require.True(t, next.Equal(stored), "the pass looks no further at a watch no longer due: %s", stored)
 	})
-	t.Run("OR-J25-S44/the-burn-rate-reads-each-ended-quarter-hour-of-usage-history-once", func(t *testing.T) {
-		w, fleet := setup(t)
-		quarter := w.clock.Now().UTC().Truncate(15 * time.Minute).Add(15 * time.Minute)
-		advanceTo(w, quarter.Add(time.Minute))
-		customer, _ := watchedCustomer(t, w, fleet, 1000, nil)
-		spend(t, w.alpha, customer, "in-the-quarter", 300)
-		settled(t, fleet, customer)
-		// Low at 500, two minutes on: the quarter hour is still running.
-		advanceTo(w, quarter.Add(3*time.Minute))
-		spend(t, w.alpha, customer, "crossing-low", 200)
-		notified(t, w, customer)
-		settled(t, fleet, customer)
-		require.Equal(t, "0", balanceEventRate(t, w, customer, "balance.low"), "a quarter hour still running is not in the rate")
-		// Depleted once it ended: the rate takes all of it, once.
-		advanceTo(w, quarter.Add(16*time.Minute))
-		spend(t, w.alpha, customer, "crossing-depleted", 600)
-		require.Eventually(t, func() bool { return balanceEventRate(t, w, customer, "balance.depleted") != "" }, 5*time.Second, 20*time.Millisecond)
-		require.Equal(t, "500", balanceEventRate(t, w, customer, "balance.depleted"))
-	})
-}
-
-// balanceEventRate is the usage rate the customer's balance event of type
-// carried; "" before there is one.
-func balanceEventRate(t *testing.T, w *world, customer billing.CustomerID, eventType string) string {
-	t.Helper()
-	events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{eventType}, Limit: 100})
-	require.NoError(t, err)
-	for _, e := range events.Events {
-		var body struct {
-			CustomerID string `json:"customer_id"`
-			Rate       string `json:"usage_rate_per_hour"`
-		}
-		if json.Unmarshal(e.Data, &body) == nil && body.CustomerID == customer.String() {
-			return body.Rate
-		}
-	}
-	return ""
 }

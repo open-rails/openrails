@@ -44,68 +44,99 @@ func resolveNMIBatch(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 }
 
 func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmi.NMIClient, psp uuid.UUID, subs []*models.Subscription, now time.Time) error {
-	ids := make([]string, 0, len(subs))
+	claims, err := paidThroughClaims(ctx, database.Gen(ctx), subs)
+	if err != nil {
+		return err
+	}
 	var since time.Time
 	for _, s := range subs {
-		ids = append(ids, s.RailSubscriptionID)
 		if s.CurrentPeriodEndsAt != nil {
 			at := s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
+			if claim, ok := claims[s.ID]; ok {
+				// A claimed paid-through is read from the claimed cycle.
+				hours, months, err := cycleOf(ctx, database, s)
+				if err != nil {
+					return err
+				}
+				at = minTime(at, claimReadSince(claim.PaidThrough, cycleSpan(hours, months), now))
+			}
 			if since.IsZero() || at.Before(since) {
 				since = at
 			}
 		}
 	}
+	snaps, errs := readNMISchedules(ctx, database, client, subs, since, now)
+	if snaps == nil {
+		return errs
+	}
+	return errors.Join(errs, applyVerified(ctx, database, lc, ProviderNMI, psp, subs, snaps, now, client))
+}
+
+// readNMISchedules reads up to nmi.MaxQueryIDs schedules: one recurring
+// report and, from since, one transaction query, plus a v5 read only for a
+// schedule the report no longer lists. Each read row gets its snapshot; a
+// schedule NMI ended has an empty roster. A nil map is a batch read that
+// failed.
+func readNMISchedules(ctx context.Context, database *db.DB, client *nmi.NMIClient, subs []*models.Subscription, since, now time.Time) (map[uuid.UUID]*RemoteSnapshot, error) {
+	ids := make([]string, 0, len(subs))
+	for _, s := range subs {
+		ids = append(ids, s.RailSubscriptionID)
+	}
 	records, err := client.ReadSchedules(ctx, ids)
 	if err != nil {
-		return fmt.Errorf("nmi recurring report: %w", err)
+		return nil, fmt.Errorf("nmi recurring report: %w", err)
 	}
 	var sales []nmi.ScheduleSale
 	if !since.IsZero() {
 		if sales, err = client.SalesForSchedules(ctx, ids, since); err != nil {
-			return fmt.Errorf("nmi transaction query: %w", err)
+			return nil, fmt.Errorf("nmi transaction query: %w", err)
 		}
 	}
 	vaults, err := vaultsOf(ctx, database, subs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	a := newAttribution(subs, vaults, records)
 	for _, sale := range sales {
 		if err := a.add(sale); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	snaps := make(map[uuid.UUID]*RemoteSnapshot, len(subs))
 	var errs error
 	for _, sub := range subs {
+		txns := a.txns[sub.ID]
 		if a.ambiguous[sub.ID] {
-			// Another schedule in the batch shares the vault: read this one
-			// alone, by its own schedule id.
-			snap, err := (&NMISubscriptionProber{Client: client}).ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
-				PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
-			if err != nil {
+			// Another schedule in the batch shares the vault, or its vault is
+			// unknown: read this one alone, by its own schedule id, over the
+			// same window.
+			var err error
+			if txns, err = scheduleSales(ctx, client, sub, vaults, records, since); err != nil {
 				errs = errors.Join(errs, err)
 				continue
 			}
-			snaps[sub.ID] = snap
-			continue
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: a.txns[sub.ID],
+		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: txns,
 			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
 			Capabilities: Capabilities{Subscriptions: true, Transactions: !since.IsZero()}}
 		if rec, ok := records[sub.RailSubscriptionID]; ok {
 			snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
 		} else {
-			// Verify report absence with the v5 read. Only E_NOT_FOUND or a
-			// deletion tombstone proves NMI ended the schedule.
+			// Verify report absence with the v5 read. Only a deletion
+			// tombstone proves NMI ended the schedule; E_NOT_FOUND says NMI
+			// never held it under this key, which proves nothing of it.
 			live, err := client.GetRecurringLiveness(ctx, sub.RailSubscriptionID)
 			if err != nil {
 				errs = errors.Join(errs, err)
 				continue
 			}
-			if live.Found {
+			switch {
+			case live.Found:
 				snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}
+			case !live.Deleted:
+				snap.Coverage.SubscriptionsExhaustive, snap.Capabilities.Subscriptions = false, false
+				errs = errors.Join(errs, recordProviderRecordAbsent(ctx, database.Gen(ctx), sub))
 			}
 		}
 		// Each sale carries the schedule's next date as its cycle evidence.
@@ -116,12 +147,14 @@ func resolveNMIChunk(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		}
 		snaps[sub.ID] = snap
 	}
-	return errors.Join(errs, applyVerified(ctx, database, lc, ProviderNMI, psp, subs, snaps, now))
+	return snaps, errs
 }
 
 // applyVerified decides every read row of one PSP, passes the batch's
-// cancellations through the cancel gate once, and applies them.
-func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) error {
+// cancellations through the cancel gate once, and applies them. With NMI's
+// client, each schedule read past NMIRebillDeadline then settles its cycle
+// (settleNMICycle).
+func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, nmiClient *nmi.NMIClient) error {
 	if len(snaps) == 0 {
 		return nil
 	}
@@ -129,8 +162,13 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if err != nil {
 		return err
 	}
+	// A claimed paid-through is settled before the row is decided; a row
+	// whose claim stands is decided as claimed, and adopts nothing. A
+	// refuted claim's correction ends access: it passes the pass's cancel
+	// gate with the pass's cancels.
+	refuted, errs := planPaidThroughClaims(ctx, database, provider, subs, snaps, now, nmiClient)
 	floor := EvidenceFloorFor(ctx, database, mid.UUID())
-	cancels := 0
+	cancels := len(refuted)
 	for _, sub := range subs {
 		if snap := snaps[sub.ID]; snap != nil {
 			window, err := dunningWindowOf(ctx, database, sub)
@@ -143,20 +181,45 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	ctx = GateCancelPass(ctx, database, mid, provider, psp, cancels)
-	var errs error
+	errs = errors.Join(errs, correctRefutedClaims(ctx, database, lc, refuted, now))
 	for _, sub := range subs {
 		snap := snaps[sub.ID]
 		if snap == nil {
 			continue
 		}
+		read := *sub // the row as read: its converge may move it
 		res, err := ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, sub, snap, now, 0)
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("verify %s: %w", sub.ID, err))
 			continue
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
+		// A cycle without its price is no obligation OpenRails collects.
+		if nmiClient != nil && read.PriceID != uuid.Nil && overdueNMICycle(&read, now) {
+			if err := settleNMICycle(ctx, database, lc, nmiClient, &read, snap, now); err != nil {
+				errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
+			}
+		}
 	}
 	return errs
+}
+
+// scheduleSales are one schedule's sales since, read by its own id.
+func scheduleSales(ctx context.Context, client *nmi.NMIClient, sub *models.Subscription, vaults map[uuid.UUID]string, records map[string]nmi.ScheduleRecord, since time.Time) ([]RemoteTransaction, error) {
+	if since.IsZero() {
+		return nil, nil
+	}
+	sales, err := client.SalesForSchedules(ctx, []string{sub.RailSubscriptionID}, since)
+	if err != nil {
+		return nil, fmt.Errorf("nmi transaction query of %s: %w", sub.RailSubscriptionID, err)
+	}
+	one := newAttribution([]*models.Subscription{sub}, vaults, records)
+	for _, sale := range sales {
+		if err := one.add(sale); err != nil {
+			return nil, err
+		}
+	}
+	return one.txns[sub.ID], nil
 }
 
 func nmiRosterEntry(id string, next time.Time, now time.Time) RemoteSubscription {
@@ -426,27 +489,24 @@ func (v *Verifier) bulkReadPSP(ctx context.Context, mid billing.MerchantID, psp 
 	var fallback []*models.Subscription
 	for _, sub := range subs {
 		entry, listed := rosterByID[sub.RailSubscriptionID]
-		if listed && len(live[strings.TrimSpace(entry.CustomerVaultID)]) > 1 {
-			fallback = append(fallback, sub) // its charges could belong to a sibling schedule
-			continue
-		}
-		if !listed && !exhaustive {
+		// The per-id read settles a schedule the roster omits (a deleted one
+		// and one NMI never held look alike there) and one whose charges
+		// could be a sibling's on its vault.
+		if !listed || len(live[strings.TrimSpace(entry.CustomerVaultID)]) > 1 {
 			fallback = append(fallback, sub)
 			continue
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: charges[sub.ID],
-			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: exhaustive},
-			Capabilities: Capabilities{Subscriptions: true, Transactions: true}}
-		if listed {
-			next, _ := parseNMIV5Date(entry.NextBillingDate)
-			snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, next, now)}
-		}
-		snaps[sub.ID] = snap
+		next, _ := parseNMIV5Date(entry.NextBillingDate)
+		snaps[sub.ID] = &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: charges[sub.ID],
+			Subscriptions: []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, next, now)},
+			Coverage:      SnapshotCoverage{SubscriptionsExhaustive: exhaustive},
+			Capabilities:  Capabilities{Subscriptions: true, Transactions: true}}
 	}
 	lc := v.lifecycle()
-	errs := applyVerified(ctx, v.DB, lc, ProviderNMI, psp, subs, snaps, now)
+	errs := applyVerified(ctx, v.DB, lc, ProviderNMI, psp, subs, snaps, now, client)
 	errs = errors.Join(errs, resolveNMIBatch(ctx, v.DB, lc, client, psp, fallback, now))
 	recordReads(ctx, v.DB, mid, subs, now, errs)
+	recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, errs)
 	if errs != nil {
 		return errs
 	}

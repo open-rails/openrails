@@ -85,10 +85,10 @@ var ProposalChangeRoutes = map[billing.ChangeKind][]string{
 	billing.ChangeRefundChargeAfterCancel: {"POST /v1/admin/payments/{id}/refunds"},
 	billing.ChangeCancelProviderSchedule:  {"POST /v1/admin/subscriptions/{id}/cancel"},
 	// Collecting a skipped renewal charges the customer; a correction moves
-	// the price, schedule and start a subscription bills on, and can end a
-	// product's access.
+	// the price, schedule, start and paid-through a subscription bills on,
+	// and can end a product's access or the subscription.
 	billing.ChangeCollectSkippedRenewal: {"POST /v1/admin/subscriptions/{id}/change"},
-	billing.ChangeCorrectSubscription:   {"POST /v1/admin/subscriptions/{id}/change"},
+	billing.ChangeCorrectSubscription:   {"POST /v1/admin/subscriptions/{id}/change", "POST /v1/admin/subscriptions/{id}/cancel"},
 }
 
 // changeAuthorizer asks can for each change kind's routes, spending each

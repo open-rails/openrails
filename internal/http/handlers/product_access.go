@@ -33,8 +33,14 @@ func productAccessGrant(row gen.ListProductAccessPageRow, now time.Time) billing
 		ID: billing.ProductAccessID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
 		ProductID: billing.ProductID(row.ProductID), ProductKey: row.ProductKey, ProductName: row.ProductName,
 		SourceType: billing.ProductAccessSourceType(row.SourceType), SourceID: catalogrules.SourceRef(row.SourceType, row.SourceID, row.PaymentID),
-		StartsAt: row.StartsAt, EndsAt: row.EndsAt, RevokedAt: row.RevokedAt, RevokeReason: row.RevokeReason,
+		EndsAt: row.EndsAt, RevokedAt: row.RevokedAt, RevokeReason: row.RevokeReason,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Quantity: models.DerefIntPtr(row.Quantity),
+	}
+	// A window whose grant no source dated has no start on the wire: its
+	// starts_at is only when it is known held from.
+	if row.GrantStartsAt != nil {
+		start := row.StartsAt
+		out.StartsAt = &start
 	}
 	if row.PaymentID != nil {
 		pid := billing.PaymentID(*row.PaymentID)
@@ -230,7 +236,7 @@ func CreateProductAccess(r *httprequest.Request) {
 		}
 		batch[i] = productaccess.Grant{
 			CustomerID: item.CustomerID.UUID(), ProductID: item.ProductID.UUID(), Hours: item.Hours,
-			Reason: reason, Note: item.Note, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("%s:%d", key, i),
+			Reason: reason, Note: item.Note, Actor: admin.Subject,
 		}
 		if item.EndsAt != nil {
 			end := item.EndsAt.UTC()
@@ -242,7 +248,7 @@ func CreateProductAccess(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInternalError, "product access service unavailable")
 		return
 	}
-	granted, err := svc.GrantProducts(r.Request.Context(), batch)
+	granted, err := svc.GrantProducts(r.Request.Context(), key, batch)
 	if err != nil {
 		writeRefusal(r, err, "failed to grant product access")
 		return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -86,8 +87,27 @@ type crankOutcome struct {
 // record. An error means the pull is unresolved (operational failure, or a
 // landed pull whose local finalize failed; the recorded signature tells them
 // apart); nil means the period resolved (see crankKind).
-func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscriptionRepo, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, presubmit func(signature string, terminal solanaint.ChainTerminal) error) (crankOutcome, error) {
+// retryNoted is the reason each pull last warned it retries for.
+var retryNoted logx.States
+
+func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscriptionRepo, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, presubmit func(signature string, terminal solanaint.ChainTerminal) error) (out crankOutcome, err error) {
 	merchantID := billing.MerchantID(row.MerchantID)
+	// A pull retried for one reason warns once; a resolved one forgets it.
+	retryKey := memoLocalID
+	if retryKey == uuid.Nil {
+		retryKey = row.ID
+	}
+	retryLevel := func(why string) slog.Level {
+		if retryNoted.Changed(retryKey, why) {
+			return slog.LevelWarn
+		}
+		return slog.LevelDebug
+	}
+	defer func() {
+		if err == nil && out.kind != crankNotDue {
+			retryNoted.Clear(retryKey)
+		}
+	}()
 
 	amountBaseUnits := plan.amountBaseUnits
 	periodHours := plan.periodHours
@@ -148,14 +168,14 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 			// transaction: retry next run, NEVER dun — a shared outage would
 			// wrongly past-due a merchant's whole book. Leave next_pull_at
 			// unchanged so it stays due.
-			llog.WarnContext(ctx, "Solana cranker: operational pull failure; retry next run (no dunning)")
+			llog.Log(ctx, retryLevel("operational"), "Solana cranker: operational pull failure; retry next run (no dunning)")
 			return crankOutcome{}, crankErr
 		case recurring.AlreadyPaid:
 			if chainAt != nil && chainAt.Before(row.NextPullAt) {
 				// The chain's clock had not reached the period end: the paid
 				// period is the one recorded. Pull again once it has.
 				lag := row.NextPullAt.Sub(*chainAt)
-				llog.WarnContext(ctx, "Solana cranker: pull reached the chain before its period end; retrying", "chain_lag", lag.String())
+				llog.Log(ctx, retryLevel("before period end"), "Solana cranker: pull reached the chain before its period end; retrying", "chain_lag", lag.String())
 				return crankOutcome{kind: crankNotDue, reason: fmt.Sprintf("the chain's clock was %s short of the period end", lag),
 					retryAt: h.now().Add(lag + solanasubs.PullMargin)}, nil
 			}
@@ -190,11 +210,11 @@ func (h *Handler) crankOne(ctx context.Context, repo *solanasubs.SolanaSubscript
 				return crankOutcome{}, fmt.Errorf("solana crank: read pending plan changes: %w", err)
 			}
 			if len(changing) > 0 {
-				llog.WarnContext(ctx, "Solana cranker: pull refused while a plan change is pending; waiting for its chain outcome")
+				llog.Log(ctx, retryLevel("plan change pending"), "Solana cranker: pull refused while a plan change is pending; waiting for its chain outcome")
 				return crankOutcome{kind: crankNotDue, reason: "a plan change of this subscription awaits its chain outcome",
 					retryAt: h.now().Add(pendingChangeRecheck)}, nil
 			}
-			llog.WarnContext(ctx, "Solana cranker: terminal pull failure (canceled on-chain); cancelling subscription (no dunning)")
+			llog.WarnContext(ctx, "Solana cranker: terminal pull failure (canceled on-chain); canceling subscription (no dunning)")
 			if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, string(cf.Code), crankErr.Error()); err != nil {
 				return crankOutcome{}, err
 			}

@@ -123,6 +123,7 @@ export function App({ invoiceId, secret, fallbacks }: { invoiceId: string; secre
         <BillingProvider client={client!} config={state.config} customerConfig={customer}>
           <InvoicePayment
             invoiceId={invoice.id}
+            invoice={invoice}
             client={client!}
             savedPaymentMethods={invoice.saved_payment_methods}
             serverCardEntry={false}
@@ -175,7 +176,7 @@ function Shell({
       </header>
       {children}
       <footer>
-        <a href="https://openrails.dev" target="_blank" rel="noreferrer">
+        <a href="https://openrails.app" target="_blank" rel="noreferrer">
           Powered by OpenRails
         </a>
       </footer>

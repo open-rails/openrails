@@ -44,7 +44,7 @@ const (
 	CodeInternalError          ErrorCode = "internal_error"
 	CodeServiceUnavailable     ErrorCode = "service_unavailable"
 	// CodeProviderWritesDisabled: the merchant's write posture holds its
-	// provider writes; the message names why.
+	// provider writes.
 	CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
 	CodeIdempotencyKeyReused   ErrorCode = "idempotency_key_reused"
 	CodeIdempotencyKeyInUse    ErrorCode = "idempotency_key_in_use"
@@ -320,7 +320,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRateLimitExceeded, 429, limit, "Too many requests; Retry-After says when to try again."},
 	{CodeInternalError, 500, fault, "OpenRails failed; request_id identifies the failure in its logs."},
 	{CodeServiceUnavailable, 503, fault, "A dependency is temporarily unavailable; retry."},
-	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."},
+	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment."},
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
 	{CodeInsufficientCredits, 402, card, "The customer's credit balance does not cover the operation."},
@@ -425,7 +425,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeSubscriptionNotFound, 404, invalid, "The subscription does not exist."},
 	{CodeSubscriptionNotActive, 409, invalid, "The subscription is not active."},
 	{CodeCancelUnsupportedOnRail, 400, invalid, "This rail has no cancel operation."},
-	{CodeProviderCancelHeld, 409, invalid, "Cancelling needs a destructive provider action that is not armed for this merchant."},
+	{CodeProviderCancelHeld, 409, invalid, "Canceling needs a destructive provider action that is not armed for this merchant."},
 	{CodeSubscriptionResumable, 409, invalid, "A canceled subscription to this product is still paid and can be resumed; resume it instead of buying again."},
 	{CodeSubscriptionPaidThrough, 409, invalid, "A canceled subscription to this product is still paid; buy again once its paid period ends."},
 	{CodeRebillTermsCommitted, 409, invalid, "An accepted recurring payment owns the pending price terms."},
@@ -506,6 +506,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
 	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
+	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
 
 	// Merchant configuration and PSPs.
 	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},
@@ -543,7 +544,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeBillingArchivePlatformCards, 409, invalid, "The merchant holds cards in the platform vault; export or remove them first."},
 	{CodeBillingArchiveIntegrity, 422, invalid, "The billing archive failed integrity validation."},
 
-	// Customer links (openrails.dev).
+	// Customer links (openrails.app).
 }
 
 var errorCodeIndex = func() map[ErrorCode]ErrorCodeInfo {

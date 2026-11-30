@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -143,7 +145,17 @@ func (r *Runtime) checkSolanaCrankerGas(ctx context.Context, mid billing.Merchan
 			return errs
 		}))
 	}
-	if err != nil {
-		r.Log.WarnContext(ctx, "Solana cranker: gas check failed", logx.Err(err), "merchant_id", mid.String())
+	if err == nil {
+		gasCheckNoted.Clear(mid)
+		return
 	}
+	level := slog.LevelDebug
+	if gasCheckNoted.Changed(mid, failures.Cause(err)) {
+		level = slog.LevelWarn
+	}
+	r.Log.Log(ctx, level, "Solana cranker: gas check failed", logx.Err(err), "merchant_id", mid.String())
 }
+
+// gasCheckNoted is the gas check failure each merchant last warned of: one
+// that repeats after every pull is debug until a check succeeds.
+var gasCheckNoted logx.States

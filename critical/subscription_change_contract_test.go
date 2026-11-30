@@ -65,12 +65,19 @@ func stripeSeatMembership(t *testing.T) *stripeSeats {
 	}
 	s.gold, s.silver = prices["gold"], prices["silver"]
 	s.start = a.clock.Now().Truncate(time.Second)
-	s.end = s.start.Add(30 * 24 * time.Hour)
+	s.end = s.start.AddDate(0, 1, 0)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := s.stripe.AddSubscription(s.stripe.AddCustomer(a.alice.Email, "Seat member", nil), "pm_seats", "price_gold", 6000, s.start, s.end)
+	stripeCustomer := s.stripe.AddCustomer(a.alice.Email, "Seat member", nil)
+	remote := s.stripe.AddSubscription(stripeCustomer, "pm_seats", "price_gold", 6000, s.start, s.end)
 	s.stripe.SetQuantity(remote, 3)
+	// The book recorded the member's card and the charge that paid the period.
+	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats"}
 	book := billing.DeclaredBilling{AsOf: s.start, DefaultPSP: billing.PSPRef{Key: "seats"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote, StartedAt: s.start, PaidThrough: &s.end}}}
+		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats", CreatedAt: s.start,
+			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote,
+			StartedAt: s.start, PaidThrough: &s.end, PaymentMethod: &card}},
+		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, s.stripe, remote)}}
 	imported, err := a.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
@@ -134,7 +141,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-			return err == nil && current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
+			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond)
 		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -216,7 +223,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NotEqual(t, sub.ID, *changed.SubscriptionID)
 		current, err := a.alpha.GetSubscription(t.Context(), *changed.SubscriptionID)
 		require.NoError(t, err)
-		require.Equal(t, price.ID, current.PriceID)
+		require.Equal(t, price.ID, *current.PriceID)
 		require.Equal(t, sub.CustomerID, current.CustomerID)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		prior, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -313,7 +320,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "succeeded", changed.Status, string(raw))
 		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, price.ID, current.PriceID)
+		require.Equal(t, price.ID, *current.PriceID)
 		require.Equal(t, due, *current.CurrentPeriodEndsAt, "the schedule keeps its billing date")
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		// The proration pays the higher tier's last day: 20.00/7 down less 10.00/7 up.
@@ -325,12 +332,12 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			switch window.SourceType {
 			case billing.ProductAccessSourceSubscription:
 				paid++
-				require.Equal(t, upgradedAt, window.StartsAt)
+				require.Equal(t, upgradedAt, *window.StartsAt)
 				require.NotNil(t, window.EndsAt)
 				require.Equal(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
 			case billing.ProductAccessSourceGrace:
 				grace++
-				require.Equal(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
+				require.Equal(t, due, *window.StartsAt, "renewal grace continues from the paid boundary")
 			}
 		}
 		require.Equal(t, 1, paid)
@@ -365,7 +372,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, s.phasesForm("price_silver", url.Values{"metadata[openrails_tier_change]": {key}}), writes[0].Form, "Silver bills the same three seats from the switch")
 		current, err := s.alpha.GetSubscription(t.Context(), s.sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, s.gold.ID, current.PriceID)
+		require.Equal(t, s.gold.ID, *current.PriceID)
 		require.NotNil(t, current.ScheduledChange)
 		require.Equal(t, s.silver.ID, current.ScheduledChange.PriceID)
 	})
@@ -388,5 +395,69 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, prior.Status)
 		require.True(t, prior.CurrentPeriodStartsAt.Before(*prior.CurrentPeriodEndsAt), "the superseded period ends after it starts")
+	})
+	t.Run("OR-J18-S09/a-partial-refund-that-keeps-access-shrinks-the-upgrade-credit", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		price := upgradePrice(t, a, sub)
+		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		_, err = a.alpha.RefundPayment(t.Context(), "goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Goodwill"})
+		require.NoError(t, err)
+		kept, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, kept.Status, "the refund keeps access")
+		a.clock.Advance(12 * time.Hour)
+		// Half the day is left of the $4 kept: $2 credit, not half the $10 list price.
+		path := "/v1/me/subscriptions/" + sub.ID.String()
+		body := map[string]any{"price_id": price.ID}
+		status, raw := a.request(t, http.MethodPost, path+"/change/preview", a.aliceToken, body)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.SubscriptionChangePreview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.EqualValues(t, 18_000_000, preview.AmountDueNow)
+		status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, body, map[string]string{"Idempotency-Key": "upgrade-after-refund"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status, string(raw))
+		var charges []int64
+		for _, effect := range p.effects(t) {
+			if effect.Kind == "charge" {
+				charges = append(charges, effect.Amount)
+			}
+		}
+		require.Equal(t, []int64{1000, 1800}, charges)
+	})
+	t.Run("OR-J18-S10/a-partial-refund-of-an-nmi-run-renewal-shrinks-the-legacy-upgrade-credit", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		p.core.RenewSchedule(*sub.RailSubscriptionID, true)
+		require.NoError(t, p.persist(t.Context()))
+		fleet := quietFleet(t, a.world)
+		// The rebill watch reads NMI's renewal a day on.
+		advanceTo(a.world, nextHour(due.Add(24*time.Hour+20*time.Minute)))
+		runPass(t, fleet)
+		nmiRenewalReadback(t, a, p, sub)
+		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 2)
+		_, err = a.alpha.RefundPayment(t.Context(), "renewal-goodwill-part", paid.Items[0].ID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Goodwill"})
+		require.NoError(t, err)
+		_, err = a.alpha.UpdateProduct(t.Context(), sub.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-level"), TierRank: catalog.Value(1)})
+		require.NoError(t, err)
+		p.core.AddPlan(nmimock.Plan{ID: "weekly-plus", Name: "Weekly plus", Amount: "20.00", Days: 7})
+		plus, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-plus", DisplayName: "NMI plus", TierGroup: ptr("nmi-level"), TierRank: 2, Entitlements: []string{"nmi:plus"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: plus.ID, Key: "nmi-weekly-plus", PSP: "nmi", PlanID: "weekly-plus", Currency: "USD"})
+		require.NoError(t, err)
+		advanceTo(a.world, due.Add(84*time.Hour))
+		// Half the week is left: half the $20 plan less half the $4 kept.
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change/preview", a.aliceToken, map[string]any{"price_id": price.ID})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.SubscriptionChangePreview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Equal(t, "now", preview.Effective)
+		require.EqualValues(t, 8_000_000, preview.AmountDueNow)
 	})
 }

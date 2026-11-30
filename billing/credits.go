@@ -96,25 +96,30 @@ const (
 )
 
 // CreditGrantState is where a credit grant stands. The first that holds
-// wins: revoked; pending, when none of its units has posted; refunded, when
-// refunds or chargebacks of its payment took all of it, whatever its expiry;
+// wins: revoked; pending, when none of its units has posted; refund_pending,
+// while pending refunds of its payment hold units off its balance (RefundingAmount);
+// refunded, when settled refunds or chargebacks took all of it, whatever its expiry;
 // expired, past its expiry; spent, when nothing is left (what refunds took is
 // in RefundedAmount); scheduled, before it starts; else active.
 type CreditGrantState string
 
 const (
-	CreditGrantActive    CreditGrantState = "active"
-	CreditGrantScheduled CreditGrantState = "scheduled"
-	CreditGrantPending   CreditGrantState = "pending"
-	CreditGrantSpent     CreditGrantState = "spent"
-	CreditGrantExpired   CreditGrantState = "expired"
-	CreditGrantRevoked   CreditGrantState = "revoked"
-	CreditGrantRefunded  CreditGrantState = "refunded"
+	CreditGrantActive        CreditGrantState = "active"
+	CreditGrantScheduled     CreditGrantState = "scheduled"
+	CreditGrantPending       CreditGrantState = "pending"
+	CreditGrantRefundPending CreditGrantState = "refund_pending"
+	CreditGrantSpent         CreditGrantState = "spent"
+	CreditGrantExpired       CreditGrantState = "expired"
+	CreditGrantRevoked       CreditGrantState = "revoked"
+	CreditGrantRefunded      CreditGrantState = "refunded"
 )
 
 // CreditGrant is one lot of prepaid credit on a customer's balance, spent
 // soonest expiry first. Amount is what it delivered; RemainingAmount what is
 // left, and the spent, expired, revoked and refunded amounts what left it.
+// RefundedAmount is what settled refunds and chargebacks took; RefundingAmount
+// what pending refunds hold off the balance until they settle (back on the lot
+// if refused).
 // PaidAmount and PaidCurrency are what was paid for it, null for a gift.
 // SourceID is the funding's id: the payment that bought it, or the caller's
 // key. Replayed: a create that found the grant already made.
@@ -128,6 +133,7 @@ type CreditGrant struct {
 	RevokedAmount   int64               `json:"revoked_amount,string"`
 	ExpiredAmount   int64               `json:"expired_amount,string"`
 	RefundedAmount  int64               `json:"refunded_amount,string"`
+	RefundingAmount int64               `json:"refunding_amount,string"`
 	State           CreditGrantState    `json:"state"`
 	FundingSource   CreditFundingSource `json:"funding_source"`
 	PaidAmount      *int64              `json:"paid_amount,string"`
@@ -188,6 +194,14 @@ const (
 	BalanceTransactionExpire    BalanceTransactionType = "expire"
 	BalanceTransactionRevoke    BalanceTransactionType = "revoke"
 	BalanceTransactionReinstate BalanceTransactionType = "reinstate"
+	// Refund takes units off the balance for a refund or chargeback of the
+	// payment that bought their lot: refund_pending until a refund settles,
+	// refund_failed if the provider refused it. RefundReversed gives units
+	// back (a refused refund, a refund that settled for less, a won dispute).
+	BalanceTransactionRefund         BalanceTransactionType = "refund"
+	BalanceTransactionRefundPending  BalanceTransactionType = "refund_pending"
+	BalanceTransactionRefundFailed   BalanceTransactionType = "refund_failed"
+	BalanceTransactionRefundReversed BalanceTransactionType = "refund_reversed"
 	// The owed_ types move what the customer owes in arrears.
 	BalanceTransactionOwedAccrual  BalanceTransactionType = "owed_accrual"
 	BalanceTransactionOwedPayment  BalanceTransactionType = "owed_payment"
@@ -213,10 +227,11 @@ type BalanceTransaction struct {
 	Resource      *string                `json:"resource"`
 	Source        string                 `json:"source"`
 	SourceID      string                 `json:"source_id"`
-	// Usage is what a usage deduction was for: the day's usage per meter.
-	// Every leg of one posting carries it; null on other movements.
-	Usage     *UsageDeduction `json:"usage"`
-	CreatedAt time.Time       `json:"created_at"`
+	// Usage is the usage receipt a posting's movement took: its usage per
+	// period and meter, and its running charges. Every leg of one posting
+	// carries it; null on other movements.
+	Usage     *UsageReceipt `json:"usage"`
+	CreatedAt time.Time     `json:"created_at"`
 }
 
 // BalanceTransactionListParams selects a customer's ledger in one currency,
@@ -338,13 +353,11 @@ type MerchantCheckoutSettings struct {
 }
 
 // BalanceNoticeSettings are a merchant's default low-balance lines: a
-// customer's own line (LowBalanceLine) overrides each part. RunwayHours is
-// hours of spend at the customer's burn rate, 24 when nil; LowAmounts are
-// amount lines per currency, none for a currency not listed. 0 turns a line
-// off. balance.depleted cannot be turned off.
+// customer's own line (LowBalanceLine) overrides one. A balance is low once
+// what the customer may spend is at or under its currency's amount; a
+// currency not listed has no line, and 0 turns it off. balance.depleted
+// cannot be turned off.
 type BalanceNoticeSettings struct {
-	// RunwayHours is the line in hours of spend at the customer's burn rate: 24 when unset, 0 off.
-	RunwayHours *int `json:"runway_hours,omitempty"`
 	// LowAmounts are amount lines per currency; none for a currency not listed.
 	LowAmounts []BalanceNoticeAmount `json:"low_amounts,omitempty"`
 }
@@ -456,7 +469,20 @@ type AccountingSettings struct {
 	// past ones too. Posted books keep their effective instants and never
 	// change.
 	Timezone string `json:"timezone,omitempty"`
+	// Basis is which view of revenue leads the overview's Revenue charts:
+	// accrual (recognised revenue, the default) or cash (cash collected). Both
+	// are read from the same postings; nothing is kept per basis.
+	Basis AccountingBasis `json:"basis,omitempty"`
 }
+
+// AccountingBasis is a view of revenue: accrual (as the books recognise it)
+// or cash (as it is collected).
+type AccountingBasis string
+
+const (
+	AccountingAccrual AccountingBasis = "accrual"
+	AccountingCash    AccountingBasis = "cash"
+)
 
 // BillingPolicy declares one named billing policy (or#897): the caps it sets,
 // any of them; the binding says who it applies to.
@@ -472,19 +498,19 @@ type BillingPolicy struct {
 	// budget_exceeded.
 	SpendWindows []BudgetWindow `json:"spend_windows,omitempty"`
 	// CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor
-	// override the merchant-wide invoice policy for payers bound here; nil defers
+	// override the merchant-wide invoice policy for customers bound here; nil defers
 	// to it. DelinquencyAmountFloor is in
 	// PolicyCurrency, which it requires, and applies to debt in it.
 	CollectionThresholdAmount *int64 `json:"collection_threshold_amount,omitempty,string"`
 	DelinquencyGraceDays      *int   `json:"delinquency_grace_days,omitempty"`
 	DelinquencyAmountFloor    *int64 `json:"delinquency_amount_floor,omitempty,string"`
 	// CollectionCycleBoundary is declarable and REFUSED: statement periods must
-	// tile a payer's lifetime, and rebinding is a live lever, so the boundary
+	// tile a customer's lifetime, and rebinding is a live lever, so the boundary
 	// stays merchant-wide. Declaring it here fails with that reason.
 	CollectionCycleBoundary string `json:"collection_cycle_boundary,omitempty"`
-	// BadSpendWindows are the #497 per-PAYER direct-credential wasted-spend grace
+	// BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
-	// direct-payer overage is charged.
+	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`
 	// PolicyCurrency is the currency of the policy's amounts and of a spend or
 	// bad-spend window that names none; absent, the request's. The outstanding

@@ -52,6 +52,28 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 }
 
 func TestBillingArchive(t *testing.T) {
+	t.Run("OR-J31-S16/a-restored-psp-keeps-what-its-import-brought-and-when", func(t *testing.T) {
+		a, p := newNMIWorld(t, unconnectedNMI)
+		b := importNMIBook(t, a, p, 3*24*time.Hour)
+		fleet := quietFleet(t, a.world)
+		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
+			"the import finds its PSP cannot be read")
+		catchUpsSettled(t, fleet)
+		archive := archiveBytes(t, a.alpha)
+		_, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		f := pspFreshness(t, client, "nmi")
+		require.True(t, f.HasData)
+		require.False(t, f.Current, "the destination has read none of it")
+		require.NotNil(t, f.KnownThrough, "never undated after a restore")
+		require.True(t, f.KnownThrough.Equal(b.asOf), "known through the import's as_of, not %s", f.KnownThrough)
+		require.Equal(t, billing.KnownThroughImport, f.Source)
+		require.NotNil(t, f.StaleSince)
+		require.True(t, f.StaleSince.Equal(b.asOf), "stale from the import until the destination reads the gap")
+		require.Nil(t, f.LastReadAt, "the source's reads stay behind")
+		require.Nil(t, f.FailingSince)
+	})
 	t.Run("OR-J31-S15/canceled-renewal-retains-revocation-evidence-through-restore", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		p.core.LoseSales(1)
@@ -82,6 +104,9 @@ func TestBillingArchive(t *testing.T) {
 	t.Run("OR-J31-S01/empty-target-restore-preserves-ledger-and-resets-destination-stream", func(t *testing.T) {
 		actor, provider := newPaymentWorld(t)
 		source := actor.world
+		sourceSequence := pgx.Identifier{source.schema, "invoice_number_seq"}.Sanitize()
+		_, err := source.pool.Exec(t.Context(), "ALTER SEQUENCE "+sourceSequence+" RESTART WITH 1002")
+		require.NoError(t, err)
 		status, raw := actor.request(t, "POST", "/v1/me/invoices", actor.aliceToken, saleInput(t, actor, provider), map[string]string{"Idempotency-Key": "archive-settled"})
 		require.Equal(t, 201, status, string(raw))
 		require.Len(t, provider.effects(t), 1)
@@ -111,8 +136,23 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, source.alpha)
 		var inbox *notifypg.Store
 		targetWorld, target := archiveTarget(t, source, accountInbox(t, &inbox))
+		// A destination backend has reserved numbers while serving its
+		// existing merchants. Keep that backend open through the restore.
+		warmed, err := targetWorld.pool.Acquire(t.Context())
+		require.NoError(t, err)
+		defer warmed.Release()
+		targetSequence := pgx.Identifier{targetWorld.schema, "invoice_number_seq"}.Sanitize()
+		var allocated int64
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT nextval($1::regclass)", targetSequence).Scan(&allocated))
+		require.EqualValues(t, 1001, allocated)
 		receipt, err := target.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
+		var restoredNumber int64
+		targetInvoices := pgx.Identifier{targetWorld.schema, "invoices"}.Sanitize()
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT max(number) FROM "+targetInvoices+" WHERE merchant_id = $1", target.MerchantID().UUID()).Scan(&restoredNumber))
+		require.EqualValues(t, 1002, restoredNumber)
+		require.NoError(t, warmed.QueryRow(t.Context(), "SELECT nextval($1::regclass)", targetSequence).Scan(&allocated))
+		require.Greater(t, allocated, restoredNumber, "a prewarmed connection must never reuse a restored invoice number")
 		require.Equal(t, source.alpha.MerchantID(), receipt.MerchantID)
 		require.NotEmpty(t, receipt.Digest)
 		require.Positive(t, receipt.Rows)
@@ -370,23 +410,27 @@ func TestBillingArchive(t *testing.T) {
 		advanceTo(target, pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		retryAt := pullAt.Add(5 * time.Minute)
-		intents := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
+		recheckAt := pullAt.Add(24 * time.Hour)
+		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
 		require.Eventually(t, func() bool {
 			var reason string
-			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+intents+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", retryAt).Scan(&reason)
-			return err == nil && strings.Contains(reason, "readonly (billing restore)")
-		}, 20*time.Second, 20*time.Millisecond, "the due pull is parked while the restored merchant is read-only")
+			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND next_attempt_at = $1", recheckAt).Scan(&reason)
+			return err == nil && strings.Contains(reason, "writes are readonly")
+		}, 20*time.Second, 20*time.Millisecond, "the due pull waits for the restored merchant's writes, not a retry")
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
+		armedAt := pullAt.Add(5 * time.Minute)
+		advanceTo(target, armedAt)
+		// Raising the writes wakes the pull, held with no timer but its recheck:
+		// the workers stopped, it runs once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
-		advanceTo(target, retryAt)
-		wakeOperations(t, fleet)
+		// A restored merchant's rebills are held as a new one's: they wait for their own release.
+		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
 			current, err := client.GetSubscription(t.Context(), sub.ID)
-			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(retryAt.Add(168*time.Hour))
-		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period at its due time")
+			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(armedAt.Add(168*time.Hour))
+		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period once the writes are raised")
 		require.Equal(t, sends+1, s.wire.sends())
 		payments, err := client.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)

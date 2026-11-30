@@ -218,7 +218,8 @@ export const subscriptionSchema = z.object({
   /** `reversible | destructive | external_portal` */
   cancel_mode: z.string().nullish(),
   cancel_portal_url: z.string().nullish(),
-  access: z.object({ starts_at: time, ends_at: time.nullish() }).nullish(),
+  /** `starts_at` is null when no source recorded when the access began. */
+  access: z.object({ starts_at: time.nullish(), ends_at: time.nullish() }).nullish(),
   /** Null unless the subscription is `past_due` or `awaiting_method`. */
   dunning: subscriptionDunningSchema.nullish(),
   price: priceSchema.nullish(),
@@ -636,15 +637,14 @@ export const balanceSchema = z.object({
 export type Balance = z.infer<typeof balanceSchema>
 
 /**
- * The low-balance line a balance is judged at: the customer is told when what
- * it may spend is under the larger of `amount` and its burn rate times
- * `runway_hours`. `source` is `customer`, `merchant` or `default`.
+ * The low-balance line a balance is judged at: the customer is told once what
+ * it may spend is at or under `amount` ("0" is none). `source` is `customer`,
+ * `merchant` or `none`.
  */
 export const lowBalanceLineSchema = z.object({
   currency: z.string(),
   amount: amount,
-  runway_hours: z.number().int(),
-  source: z.enum(["customer", "merchant", "default"]),
+  source: z.enum(["customer", "merchant", "none"]),
 })
 export type LowBalanceLine = z.infer<typeof lowBalanceLineSchema>
 

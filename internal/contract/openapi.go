@@ -176,7 +176,12 @@ func (m *model) objectSchema(o *object) *obj {
 func (m *model) body(v any) *obj {
 	t := reflect.TypeOf(v)
 	if stream, ok := v.(routes.Stream); ok {
-		return newObj(stream.ContentType, newObj("schema", newObj("type", "string")))
+		media := newObj("schema", newObj("type", "string"))
+		if stream.Item != nil {
+			// Each line's schema (OpenAPI 3.2's itemSchema).
+			media.set("x-item-schema", m.schema(reflect.TypeOf(stream.Item)))
+		}
+		return newObj(stream.ContentType, media)
 	}
 	return newObj("application/json", newObj("schema", m.schema(t)))
 }

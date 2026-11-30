@@ -124,12 +124,15 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',
     deletion_scheduled_at    = (b.before->>'deletion_scheduled_at')::timestamptz,
+    provider_ended_at        = (b.before->>'provider_ended_at')::timestamptz,
     -- A correction's price and start.
     price_id                 = (b.before->>'price_id')::uuid,
     product_id               = (b.before->>'product_id')::uuid,
     access_duration_hours_snapshot   = (b.before->>'access_duration_hours_snapshot')::integer,
     provider_access_default_snapshot = (b.before->>'provider_access_default_snapshot')::boolean,
     started_at               = (b.before->>'started_at')::timestamptz,
+    first_seen_at            = (b.before->>'first_seen_at')::timestamptz,
+    last_seen_at             = (b.before->>'last_seen_at')::timestamptz,
     updated_at               = sqlc.arg(now)::timestamptz
 FROM restorable b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid

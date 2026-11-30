@@ -6,12 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -24,25 +21,8 @@ type (
 	DeliveryArgs = alertjob.DeliveryArgs
 	HoldAlert    = alertjob.HoldAlert
 	FindingAlert = alertjob.FindingAlert
+	PSPAlert     = alertjob.PSPAlert
 )
-
-func queueFindingAlert(ctx context.Context, database *db.DB, tx pgx.Tx, merchantID, findingID uuid.UUID, severity reconcile.Severity, notifiedAt time.Time) error {
-	return alertjob.Queue(ctx, database, tx, merchantID, findingID, string(severity), notifiedAt)
-}
-
-// QueueRealerts commits the alerts of findings whose notification tx re-armed
-// and claimed.
-func (s *Service) QueueRealerts(ctx context.Context, tx pgx.Tx, claimed []gen.BillingReconciliationFinding) error {
-	for _, f := range claimed {
-		if f.NotifiedAt == nil {
-			return fmt.Errorf("re-alert of finding %s claimed no episode", f.ID)
-		}
-		if err := queueFindingAlert(ctx, s.db, tx, f.MerchantID, f.ID, reconcile.Severity(f.Severity), *f.NotifiedAt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // Channels snapshots the destinations of a's alert: the alert email, and the
 // enabled alert webhooks. A finding's severity selects among them; one whose
@@ -103,6 +83,9 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 			Summary:       fmt.Sprintf("A %s destructive-action ceiling tripped. New actions remain held until an authorized operator clears incident %s.", h.Scope, h.ID),
 			DashboardLink: s.opsLink("destructive_hold=" + h.ID.String()), FiredAt: h.OpenedAt}
 		key = "destructive-hold:" + h.ID.String()
+	case a.PSP != nil:
+		alert = s.pspAlert(*a.PSP)
+		key = "psp:" + a.PSP.ID.String() + ":" + strconv.FormatInt(a.PSP.StaleSince.UnixMicro(), 10) + ":" + strconv.FormatBool(a.PSP.Recovered)
 	case a.Finding != nil:
 		row, current, err := s.episode(ctx, *a.Finding)
 		if err != nil || !current {

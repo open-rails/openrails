@@ -4,6 +4,7 @@ import type {
   DisputeStanding,
   ListPage,
   MetricsSchema,
+  PSPKnownThrough,
 } from "#orck/client/generated/wire"
 import type { AdminClient } from "./client"
 
@@ -13,6 +14,7 @@ export type {
   MetricsMeasure,
   MetricsSchema,
   MetricsThreshold,
+  PSPKnownThrough,
 } from "#orck/client/generated/wire"
 
 export interface MetricsRange {
@@ -49,6 +51,13 @@ export interface MetricsColumn {
   name: string
   kind: "time" | "dimension" | "measure"
   unit?: string
+  // period is what a measure's rates read when not the result's range: the
+  // expected rates read the three months before it.
+  period?: { from: string; to: string }
+  // reported is, on a measure that reads renewal outcomes, how many of its
+  // renewals rest on attempts a host reported (legacy records) that no
+  // provider read confirmed, of all it reads.
+  reported?: { renewals: number; all: number }
 }
 
 export type MetricsCell = string | number | null
@@ -63,13 +72,21 @@ export interface MetricsResult {
   rows: MetricsCell[][]
   compare_range?: { from: string; to: string }
   compare_rows?: MetricsCell[][]
+  // Each PSP's known-through. When set, known_through is where the result
+  // turns incomplete: a figure's as-of, and where a series' total is null.
+  freshness?: PSPKnownThrough[]
+  known_through?: string | null
 }
 
-// A kpi is a tile's value, its change and a sparkline; a heading is a
-// section title and programs the dispute program standings, both with no
-// query.
+// A kpi is a tile's value, its change and a sparkline; a forecast is a
+// figure over its range and the money of the query's other measures that
+// reaches it; a breakdown is a count's total and its count at each value of
+// one dimension; a heading is a section title and programs the dispute
+// program standings, both with no query.
 export type WidgetViz =
   | "kpi"
+  | "forecast"
+  | "breakdown"
   | "stat"
   | "line"
   | "area"
@@ -88,6 +105,8 @@ export const queryless = (viz: WidgetViz) =>
 // CHART_VIZ are the vizzes a widget with a query may take.
 export const CHART_VIZ: WidgetViz[] = [
   "kpi",
+  "forecast",
+  "breakdown",
   "stat",
   "line",
   "area",

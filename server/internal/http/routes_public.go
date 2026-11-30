@@ -71,6 +71,12 @@ func (s *Server) summaryHandler(w http.ResponseWriter, r *http.Request) {
 	httprequest.New(s.Log, w, r, nil).SuccessJSON(httproutes.ServiceSummary{Service: "openrails", Version: buildinfo.Get().Version, Status: status, Links: links})
 }
 
+// noteReady and noteJobHealth key Server.noted.
+const (
+	noteReady     = "ready"
+	noteJobHealth = "job health"
+)
+
 // errDraining is readiness once the process drains.
 var errDraining = errors.New("readiness: draining")
 
@@ -82,9 +88,14 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errDraining):
 		req.ErrorCode(billing.CodeServiceUnavailable, "draining")
 	case err != nil:
-		s.Log.WarnContext(r.Context(), "not ready", logx.Err(err))
+		if s.noted.Changed(noteReady, err.Error()) {
+			s.Log.WarnContext(r.Context(), "not ready", logx.Err(err))
+		}
 		req.ErrorCode(billing.CodeServiceUnavailable, "not ready")
 	default:
+		if s.noted.Clear(noteReady) {
+			s.Log.InfoContext(r.Context(), "ready")
+		}
 		req.SuccessJSON(httproutes.Health{Status: httproutes.HealthReady})
 	}
 }

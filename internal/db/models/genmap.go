@@ -139,9 +139,6 @@ func PaymentFromGen(p gen.BillingPayment) (*Payment, error) {
 	if err := FromJSONB(p.Metadata, &m.Metadata, "payments.metadata"); err != nil {
 		return nil, err
 	}
-	if err := FromJSONB(p.CreditGrantSnapshot, &m.CreditGrantSnapshot, "payments.credit_grant_snapshot"); err != nil {
-		return nil, err
-	}
 	if p.Rail != nil {
 		m.Rail = Rail(*p.Rail)
 	}
@@ -223,7 +220,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		Quantity:              DerefIntPtr(s.Quantity),
 		Status:                SubscriptionStatus(s.Status),
 		StartedAt:             s.StartedAt,
+		FirstSeenAt:           s.FirstSeenAt,
 		EndedAt:               s.EndedAt,
+		LastSeenAt:            s.LastSeenAt,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		Rail:                  Rail(s.Rail),
@@ -240,6 +239,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CancelFeedback:        s.CancelFeedback,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
+		ProviderEndedAt:       s.ProviderEndedAt,
 		Metadata:              s.GatewayResponse,
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
@@ -251,6 +251,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		ct := CancelType(*s.CancelType)
 		m.CancelType = &ct
 	}
+	m.UnverifiedReason = s.UnverifiedReason
 	m.RememberLifecycle()
 	return m, nil
 }

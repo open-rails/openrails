@@ -84,7 +84,7 @@ import { MissingRecord } from "#orck/admin/components/missing-record"
 export function CustomerDetailPage() {
   const { text: adminText } = useAdminUI()
 
-  const { props: host } = useAdminContext()
+  const { host } = useAdminContext()
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
@@ -591,6 +591,10 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                       : g.source_type}
                   </p>
                   <p className="text-xs text-muted-foreground tabular-nums">
+                    {g.starts_at
+                      ? `From ${formatDate(g.starts_at)}`
+                      : "Start unknown"}
+                    {" · "}
                     {g.ends_at
                       ? `Ends ${formatDate(g.ends_at)}`
                       : "No end date"}

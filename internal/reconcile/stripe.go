@@ -86,7 +86,7 @@ func (f *StripeFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 		}
 	}
 	// "Exhaustive" is an absence proof: it sets the confirmed-absence gate and
-	// authorizes cancelling every local subscription missing from this list, so
+	// authorizes canceling every local subscription missing from this list, so
 	// it is decided from what came back. An empty 200 is indistinguishable from
 	// another account's complete roster (rotated or restricted key, incident),
 	// and a customer-filtered roster proves nothing about the book.
@@ -373,6 +373,7 @@ type stripeSubscriptionJSON struct {
 	DefaultPaymentMethod json.RawMessage   `json:"default_payment_method"`
 	LatestInvoice        json.RawMessage   `json:"latest_invoice"`
 	Created              int64             `json:"created"`
+	StartDate            int64             `json:"start_date"`
 	Metadata             map[string]string `json:"metadata"`
 	CanceledAt           int64             `json:"canceled_at"`
 	CancellationDetails  struct {
@@ -455,6 +456,10 @@ func normalizeStripeSubscription(obj json.RawMessage) (RemoteSubscription, *Remo
 	}
 	if s.Created > 0 {
 		sub.CreatedAt = time.Unix(s.Created, 0).UTC()
+	}
+	if s.StartDate > 0 {
+		at := time.Unix(s.StartDate, 0).UTC()
+		sub.StartedAt = &at
 	}
 	// Only a subscription Stripe ended states a cancel: an unpaid or paused
 	// one, or one with a cancel scheduled, carries canceled_at while it lives.

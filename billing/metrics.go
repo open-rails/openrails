@@ -1,6 +1,10 @@
 package billing
 
-import "time"
+import (
+	"time"
+
+	"github.com/open-rails/openrails/catalog"
+)
 
 // QueryMetricsParams asks the merchant's metrics: measures, grouped By dimensions
 // (and "time" at Grain; "auto" picks day, week or month from the range), over
@@ -52,6 +56,63 @@ type MetricsResult struct {
 	Rows         [][]any             `json:"rows"`
 	CompareRange *MetricsResultRange `json:"compare_range,omitempty"`
 	CompareRows  [][]any             `json:"compare_rows,omitempty"`
+	// Freshness is each PSP's known-through at the read. A figure or a
+	// series point summing several PSPs is known only through the earliest
+	// known-through of the stale PSPs holding records in the range that it
+	// sums (under the psp and rail filters, and its row's psp or rail). A
+	// series reads null past it, never zero nor carried forward; a figure
+	// with no time is its last known value, read at it. A stale PSP with no
+	// known-through leaves what it sums unknown throughout.
+	Freshness []PSPKnownThrough `json:"freshness"`
+	// KnownThrough is, when the result is incomplete before its range's
+	// end, the earliest instant it is known through: a figure's as-of, and
+	// where a series' total turns unknown. Null when complete.
+	KnownThrough *time.Time `json:"known_through"`
+}
+
+// QueryMetricsBatchParams asks several metrics queries at once (a page's
+// widgets): each is answered as soon as it is computed, the first asked
+// first, on its own line.
+type QueryMetricsBatchParams struct {
+	// Page is the page the queries are shown on: its currency is applied to
+	// each query whose measures all take one and whose filters name none.
+	Page *MetricsPage `json:"page"`
+	// Queries are at most 64, each with an id unique in the batch; none
+	// asks the page alone.
+	Queries []MetricsBatchQuery `json:"queries"`
+}
+
+// MetricsPage is a page of metrics: its range, and the currency it shows;
+// empty, the range's with the most cash.
+type MetricsPage struct {
+	Range    MetricsRange     `json:"range"`
+	Currency catalog.Currency `json:"currency"`
+}
+
+// MetricsBatchQuery is one query of a batch, answered by its id.
+type MetricsBatchQuery struct {
+	ID    string             `json:"id"`
+	Query QueryMetricsParams `json:"query"`
+}
+
+// MetricsBatchAnswer is one line of a batch's answer: the page, first, when
+// one was asked; then each query's result or error by its id.
+type MetricsBatchAnswer struct {
+	Page *MetricsPageAnswer `json:"page"`
+	ID   *string            `json:"id"`
+	// Currency is the page's currency when it was applied to the query.
+	Currency *catalog.Currency `json:"currency"`
+	Result   *MetricsResult    `json:"result"`
+	Error    *ErrorDetails     `json:"error"`
+}
+
+// MetricsPageAnswer is a page as the server settled it: the currencies
+// with activity in its range, the most cash first, the one applied (null
+// when none has activity) and each PSP's known-through at the read.
+type MetricsPageAnswer struct {
+	Currencies []catalog.Currency `json:"currencies"`
+	Currency   *catalog.Currency  `json:"currency"`
+	Freshness  []PSPKnownThrough  `json:"freshness"`
 }
 
 // MetricsResultRange is the [From, To) a result covers.
@@ -61,10 +122,25 @@ type MetricsResultRange struct {
 }
 
 // MetricsColumn names a result column: Kind is time, dimension or measure.
+// Period is what a measure's rates read when not the result's range: the
+// expected rates read the three months before it.
 type MetricsColumn struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Unit string `json:"unit,omitempty"`
+	Name   string              `json:"name"`
+	Kind   string              `json:"kind"`
+	Unit   string              `json:"unit,omitempty"`
+	Period *MetricsResultRange `json:"period,omitempty"`
+	// Reported is, on a measure that reads renewal outcomes, how many of the
+	// renewals it reads (in its period, else the range, under the filters)
+	// rest on attempts a host reported that its provider has not confirmed:
+	// legacy records. Nil when none does.
+	Reported *MetricsReported `json:"reported,omitempty"`
+}
+
+// MetricsReported counts renewals by what their outcome rests on: Renewals
+// on host-reported attempts (evidence host_reported), of All.
+type MetricsReported struct {
+	Renewals int64 `json:"renewals"`
+	All      int64 `json:"all"`
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,
@@ -124,6 +200,9 @@ type MetricsMeasure struct {
 	// standing (ListDisputePrograms) says which level is reached, minimum
 	// counts applied, which the ratio alone does not.
 	Program DisputeProgram `json:"program,omitempty"`
+	// Per is a dimension a query groups the measure by or filters to one
+	// value of (balance by account): its sum across it means nothing.
+	Per string `json:"per,omitempty"`
 }
 
 // MetricsDimension is one axis to group or filter by.

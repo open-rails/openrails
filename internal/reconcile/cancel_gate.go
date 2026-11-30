@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -10,6 +12,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // Every convergence cancel ends access, so every one passes this brake inside
@@ -72,15 +76,43 @@ func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.Mercha
 }
 
 // cancelHeld is ApplyDecision's brake on one cancel.
-func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision) bool {
+func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
 	pass, _ := ctx.Value(cancelPassKey{}).(cancelPass)
 	if !pass.held && !pass.admitted {
 		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
 			pass = cancelPass{held: true, reason: v.Reason}
 		}
 	}
-	if pass.held {
-		database.Log.WarnContext(ctx, "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+	if !pass.held {
+		// A cancel its PSP's record does not reach is read first.
+		hold, err := subscriptions.StaleRecord(ctx, database.Gen(ctx), sub, now)
+		if err != nil {
+			return false, err
+		}
+		if hold.Reason != "" {
+			pass = cancelPass{held: true, reason: hold.Reason}
+		}
 	}
-	return pass.held
+	if pass.held {
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "convergence", pass.reason), "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", pass.reason)
+	} else {
+		heldNoted.Clear(heldNote{sub.MerchantID, "convergence"})
+	}
+	return pass.held, nil
+}
+
+// heldNoted is the hold each merchant's cancels last warned of: cancels held
+// alike warn once, then are debug until one is not held.
+var heldNoted logx.States
+
+type heldNote struct {
+	merchant uuid.UUID
+	gate     string
+}
+
+func heldLevel(merchant uuid.UUID, gate, by string) slog.Level {
+	if heldNoted.Changed(heldNote{merchant, gate}, by) {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }

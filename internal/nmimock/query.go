@@ -157,7 +157,7 @@ func (m *Mock) search(form url.Values) string {
 		}
 		success, code, text, condition := "1", "100", "SUCCESS", "pendingsettlement"
 		if !s.Approved() {
-			success, code, text, condition = "0", s.Declined, "DECLINE", "failed"
+			success, code, text, condition = "0", s.Declined, s.declineText(), "failed"
 		}
 		if s.Voided {
 			condition = "canceled"

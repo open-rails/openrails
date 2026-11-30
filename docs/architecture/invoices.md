@@ -47,8 +47,7 @@ customer asking again for the same lines (not from a cart) gets the open invoice
 back (`FindOrCreate`, `lines_digest`, `invoices_open_lines_key`); their own unpaid
 one-line invoice of another price of the product is canceled for the new one. A
 cart invoice empties the cart in the same transaction (`takeCart`). A zero total
-completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: `invoices.CustomerTTL` 24 h; merchant invoices
-`MerchantTTL` 30 days, at most `MaxMerchantTTL` 120 days.
+completes at once. An invoice in one of the merchant's own units is paid from the customer's balance in it as it is created (`payFromBalance`): each line draws the live lots, soonest expiry first, one `credit_spend` per lot at (`invoice`, `invoice_line`, line) naming the invoice, after the customer's pending usage and running charges posted (lots are spent in time order), and a balance short of the total is `insufficient_credits` with nothing written. It has no payment (`invoices_complete_payment_check`), takes no `payment` or pay URL, and keeps the request's `Idempotency-Key`, which is required, so a retry answers it. Lifetimes: a customer's purchase expires after `invoices.CustomerTTL` (24 h, Stripe Checkout's); a merchant invoice is a bill and never expires, though its pay URL does (`paymentpage.Plan`: an hour, 30 minutes to 24 hours).
 
 **Pay.** `payment.InvoiceAttemptService.PayInvoice` (`internal/modules/payment/invoice_pay.go`)
 takes exactly one payment:
@@ -80,9 +79,11 @@ invoices cannot be canceled by customers, and merchant-created invoices can be
 canceled only through the merchant route. Subscription invoices keep their
 refusal: cancel the subscription instead. `close` cancels or expires an open
 invoice, releases its claims and
-abandons a challenged attempt at the provider (`AbandonInvoiceAttempt`). An invoice
-past `expires_at` reads expired at once (`Invoice.AsOf`); the `openrails.order_expiry`
-scan of the hourly billing pass (`InvoiceExpiryWorker`) writes it. Money landing on
+abandons a challenged attempt at the provider (`AbandonInvoiceAttempt`). Only a
+customer's purchase has `expires_at`: one past it reads expired at once
+(`Invoice.AsOf`), the `openrails.invoice_expiry` scan of the hourly billing pass
+(`InvoiceExpiryWorker`) writes it, and the customer's own list leaves it out
+(`ListFilter.OmitExpiredPurchases`). Money landing on
 a closed invoice revives it while its claims are free; otherwise it is recorded,
 its full refund is queued (`intents.RefundLateInvoicePayment`; CCBill's is left to a
 person) and a critical `life.invoice.late_payment` is raised, as for a second
@@ -92,7 +93,7 @@ total, no recurring line, replayed by `transaction_id`.
 
 **Checkout facts** (`internal/modules/invoices/checkout.go`). A checkout is an invoice `Create` makes for a customer to pay in money (origin `customer` or `merchant`); renewals, usage invoices, provider bills and invoices in a merchant's unit (spent from the balance, never paid) are not, and the purchase count leaves the last out. Each records, on the invoice:
 
-- `customer_type`: `reactivated` when the customer had MRR with the merchant (`customer_mrr`) and has none now, `new` on a first purchase without MRR history, `returning` otherwise; read with `purchase_number` (`GetCheckoutCustomer`). MRR adopted at import starts from the subscriptions' state then, so an imported former subscriber reads `new`.
+- `customer_type`: `reactivated` when the customer had MRR with the merchant (a movement) and has none now (each currency's latest movement by then), `new` on a first purchase without MRR history, `returning` otherwise; read with `purchase_number` (`GetCheckoutCustomer`). MRR adopted at import starts from the subscriptions' state then, so an imported former subscriber reads `new`.
 - `purchase_number`: 1 + the customer's paid purchases (complete checkouts, refunded ones included, and observed initial enrollments) when it was created, counted under the same lock. Two checkouts open at once share the number neither has paid yet.
 - `opened_at`: the customer's first read of the open invoice in person (`MarkCheckoutOpened`): billing-ui's `InvoicePayment` and the payment page both read it on load. A merchant creating a pay URL, staff reads and later reads change nothing.
 - `submitted_at`: the first pay request (`MarkCheckoutSubmitted`). On `POST /v1/me/invoices/{id}/pay` a route step writes it right after the customer gate (`SubmitsCheckout`), before the pay URL limit, the attack captcha, card-attempt limits or the provider can refuse the request; a request the deployment's rate limiter refuses before authentication is not recorded. A one-call buy is opened and submitted when it is created. Both stamps write only to an open, unexpired checkout, and nothing when nothing would change.
@@ -185,13 +186,17 @@ they do not count as card declines.
 Totals and line amounts are `int64` micros (`invoices.total`, `CHECK (total >= 0)`);
 `quote` refuses overflow and mixed currencies, and `Paid` a charge whose amount or
 currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout get
-`moneyutil.NativeToRailMinorExact`, which refuses a sub-minor remainder. An
+`moneyutil.NativeToRailMinorExact`, which refuses a sub-minor remainder; a card or Stripe
+Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
+a one-call buy refuses it before the invoice exists. An
 off-channel payment must equal the total (`payment_exceeds_due`).
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
   pins NMI's decimals (a 0.70 sale approved for 0.30 leaves 0.40).
 - OR-J08-S01: cart and preview return literal line totals.
+- OR-J09-S77: a card payment of a sub-cent total is refused before any charge or invoice.
+- OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
 
 ### 4. Access control and tenant isolation
 `/v1/me` routes act on the scope's customer (`invoiceActor`); another customer's invoice is not found (`GetForCustomer`). Paying needs the customer in person (`billingauth.Interactive`: a session, device key, access token or pay URL of the customer itself; never an API key or personal access token), else `customer_action_required`; a customer's pay URL needs the merchant's own signed-in person (`signedInPerson`, `customer_session_required`). `/v1/app/invoices` routes require `merchant:invoices:manage` or `root:invoices:manage` (`needInvoices`); staff routes take the customer-support pair by `Level`. With it an application can create an invoice in one of the merchant's own units, which the customer's balance pays as it is created, as a merchant invoice of a saved card's customer is charged without them. A pay URL secret (credential kind `pay_url`) works only on the checkout origin. Invoice queries name `merchant_id`; directory reads before a merchant is pinned (`ResolveInvoicePayURLMerchant`, `GetInvoiceMerchant`, `ListInvoiceExpiryMerchants`, `DeleteExpiredCarts`) span merchants by design, and a lookup matching two answers nothing.
@@ -238,6 +243,8 @@ partial indexes `invoices_expires_at_live_idx` and `invoice_attempts_expires_at_
 Checks:
 - OR-J04-S37: an expiry backlog past one batch drains in one pass.
 - OR-J08-S70, OR-J08-S71, OR-J09-S70: expired invoices act expired before any pass.
+- OR-J08-S72, OR-J08-S73: a merchant invoice never expires; past 30 days it is paid or canceled.
+- OR-J08-S74: a purchase that expired unpaid leaves the customer's own list; the merchant's keeps it.
 
 ### 8. Abuse protection
 The `purchase` bucket ([limits](../standalone.md#abuse-limits)) covers `POST /v1/me/invoices`, `…/pay`, `…/confirm` and `POST /v1/invoices/{id}/solana-pay` (`ClassifyBucket`), and its captcha subjects ride into the sale (`intents.WithInvoiceCaptchaSubjects`). A pay URL allows 120 reads and 10 pays a minute per invoice (`payURLLimit`) and 10 declines (`paymentpage.MaxDeclines`, `pay_url_attempts_exhausted`). `GuardCardAttempt` checks the card-testing ledger before any provider call (`card_attempts_blocked`); an Idempotency-Key or any field of the invoice create or pay body holding a card number is refused (`cardguard.ContainsPAN`, `cardguard.PANField`). Previews, carts, cancels and reads are not limited here, only bounded by `billing.MaxInvoiceLines` and `MaxCartLines`.

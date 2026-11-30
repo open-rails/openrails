@@ -40,10 +40,17 @@ type CreateMembershipParams struct {
 	RailSubscriptionID    *string
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	TransactionID         string
-	Amount                int64
-	AmountProvided        bool
-	Currency              string
+	// StartedAt is when the subscription began as its provider states it,
+	// for one OpenRails records after it began (nil: it begins with its first
+	// period). StartUnknown is one whose provider states no start: it stays
+	// unknown, bounded by its first period's start. Neither begins a
+	// membership here, so neither is announced as started.
+	StartedAt      *time.Time
+	StartUnknown   bool
+	TransactionID  string
+	Amount         int64
+	AmountProvided bool
+	Currency       string
 	// PurchasedAt is the provider's transaction time; nil => the payment row
 	// records now() (no provider timestamp).
 	PurchasedAt     *time.Time
@@ -254,9 +261,12 @@ type FailMembershipParams struct {
 }
 
 // TerminalHold is why a terminal outcome waits, and what lets it apply.
+// Stale is a record that stops short of the decision: the row awaits its
+// provider, and the PSP's known-through, not a finding, reports it.
 type TerminalHold struct {
 	Reason string
 	Remedy string
+	Stale  bool
 }
 
 // SwitchRemedy lets an outcome the destructive switch holds apply.
@@ -276,7 +286,10 @@ func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
 	if subscription.Status != models.StatusCanceled {
 		return "", false
 	}
-	if subscription.CancelType != nil && subscription.CancelType.Terminal() {
+	if subscription.ProviderEndedAt != nil {
+		return "provider_ended", true // OpenRails ended it at its provider
+	}
+	if subscription.CancelType != nil && subscription.CancelType.TerminalUnder(subscription.CollectionPolicy) {
 		return fmt.Sprintf("cancel_type=%s", *subscription.CancelType), true
 	}
 	return "", false

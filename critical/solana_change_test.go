@@ -94,7 +94,7 @@ func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price 
 	var active *billing.Subscription
 	require.Eventually(t, func() bool {
 		subs, err := s.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
-		if err != nil || len(subs.Items) != 1 || subs.Items[0].PriceID != price.ID {
+		if err != nil || len(subs.Items) != 1 || *subs.Items[0].PriceID != price.ID {
 			return false
 		}
 		active, err = s.alpha.GetSubscription(t.Context(), subs.Items[0].ID)

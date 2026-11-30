@@ -15,7 +15,7 @@ import (
 // OrderAttempts describes the visible transactions for one accepted attempt.
 // Any approved or unresolved transaction under the shared obligation order
 // prevents another submission. Renewal declines bind the exact attempt, not
-// timestamps which can overlap when a payer retries immediately.
+// timestamps which can overlap when a customer retries immediately.
 type OrderAttempts struct {
 	Transactions int
 	// Declined is set when the attempt's only transaction is one refused sale
@@ -26,7 +26,8 @@ type OrderAttempts struct {
 	// DeclineCardBrand and DeclineCardLast4 are the declined card as the
 	// report shows it.
 	DeclineCardBrand, DeclineCardLast4 string
-	// DeclineIssuer is the issuer's raw answer and the card's BIN.
+	// DeclineIssuer is the issuer's raw answer, the card's BIN and the
+	// gateway's response text.
 	DeclineIssuer decline.Evidence
 	// DeclineAt is when NMI declined the sale.
 	DeclineAt time.Time
@@ -160,7 +161,7 @@ func (c *NMIClient) readOrderAttempts(ctx context.Context, orderReference string
 	}
 	card := txn.Evidence(action)
 	out.DeclineCardBrand, out.DeclineCardLast4 = card.CardBrand, card.CardLast4
-	out.DeclineIssuer = decline.Evidence{IssuerCode: card.IssuerCode, IssuerText: card.IssuerText, CardBIN: card.CardBIN}
+	out.DeclineIssuer = decline.Evidence{Text: card.Text, IssuerCode: card.IssuerCode, IssuerText: card.IssuerText, CardBIN: card.CardBIN}
 	return out, nil
 }
 

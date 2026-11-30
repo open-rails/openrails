@@ -30,7 +30,7 @@ Each write type is a `Handler` (`Execute`, `Verify`, `CheckRelevance`,
    inline) records the row: frozen `payload`, its PSP (`psp_id`, a composite key
    to `psps` with `rail`), origin, and an `idempotency_key` unique per merchant.
    Its `openrails.provider_operation` wake commits in the same transaction.
-2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the `VolumeBreaker`; a charge also checks `RebillHold`. A refusal parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes); one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
+2. The `Runner` claims it (`in_flight`, a lease, `attempts` bumped as a fencing token) and checks the handler, `CheckRelevance`, `GateExecution`, the merchant's destructive arming and the `VolumeBreaker`; a charge also checks `RebillHold`. A refusal parks it, refunding the attempt, for `ParkRetryInterval` (5 minutes); a write-posture refusal, a disarmed merchant's destructive one and held rebills park until the control changes (`controls.Set` raising the writes, arming destructive actions or releasing rebills, and `controls.ArmBook`, wake it in their commit) or `PostureHoldRecheck` (a day), each reason logged once per merchant; one that must wait (`WaitUntil`) stays pending until then with no attempt and no `operation_log` entry; one no longer relevant is superseded, and a collection held by write posture goes unknown and is read back.
 3. A destructive type's breaker admission sets `provider_intents.sent_attempt` under its lock, for the claim's own attempt only; a park clears it. The `attempting` entry goes to `operation_log` ([history](history.md)) ahead, on its own statement, and `Execute` runs; its result is written ahead too, and a hold commits with the intent's transition. An entry over the log's bounds keeps the start of its reason and evidence and says `truncated`. A charge first calls `Store.RequireClaim` on its own connection: the claim must still hold a lease beyond `ProviderCallHold` (30 s).
 4. The outcome is written on a detached context (`LedgerWriteContext`):
    `succeeded`, `failed_retryable` (provably not executed), `unknown_needs_verify`,
@@ -57,6 +57,8 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   under the same obligation order, read before submission to catch late money.
   An unresolved NMI submission is never resent
   (`Store.ArmLostSubmissionResend` refuses any rail but Stripe).
+  NMI's rate limit (Payment API `response=3`, code 301, or HTTP 429 anywhere) processed nothing: a write so answered is `nmi.ErrNotDispatched` with `nmi.ErrRateLimited`, never a decline or an attempt, and a read is sent again after the backoff, at most three times.
+- **NMI pacing.** NMI publishes no limits and an immediate retry lengthens its wait, so every request is paced per account (merchant, gateway and `account_id`), whichever client sends it, custodian proxies included: at most 4 in flight per process, reads at most 2 of them, and sends spaced on one schedule per account, at most 5 a second, reads at most 3. A write reserves the next send instant, waiting at most 10 seconds; a read takes the schedule only when it is idle, waiting at most 30, so reads yield to writes. A rate-limit answer shuts the account's schedule for its `Retry-After` (at most 10 minutes) or a jittered backoff from 2 seconds doubling to 2 minutes. With `Deps.Redis` the schedule is shared by every instance (`nmi.SharePacing`); the in-flight caps are each process's.
 - **Stripe** requests carry an `Idempotency-Key` rooted in the operation id
   (`stripeapi.SetIdempotencyKey`). A lost renewal may replay it after
   `LostSubmissionSettle` (5 minutes), at most `MaxLostSubmissionResends` (2)
@@ -77,6 +79,7 @@ Per rail ([provider uncertainty](../standalone.md#provider-intents) has the full
   waits for the verifier to read again, and is never failed, re-signed or
   canceled for it. One-off
   purchases read references at finalized too.
+- **Solana RPC.** A PSP's `rpc_url` is tried before the network's public endpoint. Each chain is built once per process and shared (`RPCClientFor`), so every read reuses its connections and sees its cooldowns. A not-found answer, such as a transaction the node has not finalized, is the node answering: it cools nothing, and the next endpoint is asked. Any other failed read cools its endpoint for 30 seconds (a 429 for two minutes) and goes to the next.
 
 Money-moving types include `nmi_sale`, `subscription_collection`,
 `manual_rebill`, `order_collection`, `stripe_tier_change`, `nmi_refund` and
@@ -142,8 +145,8 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   exports late into a window already read can raise it today. Initial sales
   (the fetcher reads no `NEW` export) and upgrades are not checked, the
   latter until DataLink's listing of them is confirmed.
-- When the ACTIVEMEMBERS roster lists a member OpenRails has as a CCBill lapse
-  (`cancel_type` `expired`), `pull.subscription.mismatch` is critical if the
+- When the ACTIVEMEMBERS roster lists a member OpenRails has as ended by CCBill
+  (`cancel_type` `expired`, `user` or `unknown`), `pull.subscription.mismatch` is critical if the
   lapse cut paid access short (ended before `current_period_ends_at`, as a
   `failedRB` cancel does) or the roster still lists the member 48 hours after
   access ended; an ordinary lapse keeps its severity. Nothing is restored.
@@ -154,17 +157,11 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   5 s; a wake landing on a running job chains a follow-up, since that job may
   have read before the cause.
 - **Convergence**: `reconcile.Decide` is the one pure decision table. Webhook
-  fetches, probes, the rebill watch, pulls and imports each give it an
+  fetches, probes, verifier reads, pulls and imports each give it an
   `EvidenceBundle`; only `ApplyDecision` changes a subscription.
-- **Missed callbacks**: `openrails.rebill_watch` reads each NMI schedule past
-  `NMIRebillDeadline` (24 h) with no attempt; a found charge is recorded, a
-  proven skip collected, a reversed one never recharged (`life.rebill.missed`).
-  A period lapsing without evidence makes a subscription `unverified`, access
-  kept; `trg_subscriptions_track_unverified` queues it in
-  `subscription_verifications`, and the `Verifier` reads queued ids, 50 per
-  request. `openrails.charge_attributions`, `openrails.nmi_history` and
-  `openrails provider-refresh` (from `psp_refresh_watermarks`) read the rest;
-  `life.webhooks.silent` fires when webhooks stop but pulls find charges.
+- **Missed callbacks**: the due pass moves a provider-billed renewal unpaid past its rail's deadline to `unverified`, access kept: `reconcile.NMIRebillDeadline` (24 h) for an NMI schedule, `reconcile.PeriodGrace` (48 h) for Stripe and CCBill. `trg_subscriptions_track_unverified` queues it in `subscription_verifications`; the `Verifier` reads queued ids at once, 50 per request, and `openrails.subscription_verification_retry` again any not read for an hour. An NMI cycle the read leaves with no attempt is decided from NMI's transactions for it (`life.rebill.missed`): a found charge is recorded, a reversed or unrecorded one never recharged, a gone schedule ended, a proven skip collected (`CollectSkippedRenewal`). `openrails.charge_attributions` and `openrails provider-refresh` (from `psp_refresh_watermarks`) read the rest; `life.webhooks.silent` fires when webhooks stop but pulls find charges.
+- **Known-through** (`reconcile.PSPFreshness`, `billing.PSPFreshness`, each PSP's `freshness` in `ListPSPs`): the instant through which OpenRails' record of a PSP is complete. A PSP whose reads succeed is current: through now. A failed read (`reconcile.RecordPSPRead`: `not_configured` when no credentials arm a reader, `credentials_refused`, `unreachable`) opens a stale episode (`psp_freshness.stale_since`); its known-through is then its latest evidence: the last read before it, its last verified webhook (`webhook_health`), or the `as_of` of the latest book naming it (`psp_freshness.imported_through`); a PSP holding data with none of these has no known-through (null), never a zero instant. An import made before it recorded its `as_of` is dated on upgrade from what it stored (`imported_from`): the instant it stamped on its accepted schedules and recurring mandates, or an applied PSP import's pull (`as_of`, source `import`), else the latest event the provider reported of what it brought: a host-landed subscription's `started_at` or a payment's `purchased_at`, never a period the import computed or a cancel or an end it stamped at its own run (`latest_record`, source `import_records`, complete through at least it). The PSP is stale from it until a catch-up reads the gap. A billing archive carries `imported_through` and `imported_from` but none of the source's reads: a restored PSP is stale from its import until the destination reads the gap. A book queues `openrails.psp_catch_up`, which finds an unarmed PSP stale at once (`imported` while it was never read). While stale, the due pass asks about none of its renewals and neither retries nor reads past grace its `past_due` rows: they keep their last known state and access. Its catch-up, queued by the due pass an hour after the last failed read and by a read that succeeds, reads every renewal the due pass skipped and every `unverified` row (`Verifier.CatchUp`) before detection resumes, then ends the episode with what the gap hid (`catch_up`: renewals paid and failed, subscriptions canceled, rows still unconfirmed). Severity follows impact: `critical` when the provider refuses the credentials, `warning` once a PSP with live subscriptions has been unreadable past its rail's renewal deadline, `info` otherwise (an import onboarded, a catch-up). An episode reaching `warning` or `critical` writes `psp.stale` and emails `alert_email` once; its end then writes `psp.recovered` with the catch-up and emails again. A current PSP with an open `life.webhooks.silent` finding is reported `webhooks_silent`.
+- **Ends wait for the record** (`subscriptions.StaleRecord`): nothing ends, cancels, revokes or queues a provider stop for a provider-billed subscription unless its PSP is known through the decision, or the decision rests on a read or notice of the provider made for it. `Decide` leaves such an end waiting, `FailMembership` holds it (`TerminalHeld`), a decider cancel parks the row, and `ApplyEffects` refuses any other (`ErrRecordStale`). The catch-up reads the PSP's rows in dunning, then the next pass decides on what it read. A person's cancel, a chargeback and an engine subscription's own attempts need no read.
 - **Proposals**: only `proposals.Executor` applies a `pull.*` finding's `change`,
   one approval run per approve call, reversed by `openrails undo-run`.
 - **Parking**: an unmapped price, an unlinked customer or a customer already
@@ -173,6 +170,8 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   converge in the same transaction (`parking.Wake`); a trigger closes the park
   when the subscription lands by any path. While the PSP's import is pulling or
   staging the subscription, the park raises no finding.
+- **Late landings**: a subscription converge or a pull's `create_subscription` lands after it began keeps its provider's start (Stripe's `start_date`; none stated leaves it unknown, bounded by its earliest evidence) and is announced to no one; its access runs over the provider's period, held from when it is granted when that period's start is unknown.
+- **Provider attempts**: a provider schedule's charges are recorded as its cycles' attempts in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither is recorded with neither. Each cycle bills the subscription's price and falls one cycle of that price after the last; without a price only the first is placed.
 - **Customer convergence**: `openrails.customer_converge` commits with the
   mutation that changed the customer (`internal/convergejob`).
 
@@ -184,12 +183,13 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
   `readonly`. The transports refuse writes again in `readonly`
   (`ErrProviderReadOnly` in `stripeapi` and the NMI client).
 - **Provider posture** (`providerposture.Registry`): a verdict keyed by rail, merchant, PSP, account, endpoint and credential fingerprint. Only `Live` or `Simulated`, as the environment expects, arms. NMI accounts and Solana networks are proven at load and again at the first write after `VerdictTTL` (one hour). A Stripe key is proven once per merchant, PSP, declared account and key: `GET /v1/account` must name the declared account (another is `Mismatched`), a test key's `GET /v1/balance` must report test mode, and a live key's mode is its prefix; a key Stripe refuses, or one lacking a read's permission, is `Refused` with Stripe's reason, and asked again at most every `RefusedRecheck` (five minutes). Loading a merchant's configuration, in a server or a one-off tool (`merchants.RegisterStripePosture`), makes each Stripe PSP document's key, archived ones too, that document's registration (`Registry.Register`): a changed document replaces it, a removed one drops it. `stripeapi`'s `guardTransport` holds each write to an armed registration of its merchant for its key (`Registry.RequireCredential`), so a document declaring the key with a wrong account disarms only itself: a key the merchant declares nowhere is refused at once with `ErrPending`, an `ErrDisarmed` that parks an intent for a later try, a first check still running is waited for, a 401 Stripe answers to a write refuses the key until it is accepted again (not dispatched), and a live key never goes to a fake provider. An unarmed PSP's writes fail with `ErrDisarmed` before any bytes are sent; reads work. A sandbox CCBill PSP never arms.
+- **Held PSP** (`psphold`): a declared PSP whose credentials are missing is a known state, not a failure. Work that needs it (an import's recovery read, a subscription converge) parks a day (`psphold.Recheck`) with no error and no attempt; the process logs it once per PSP and state, and once when it is no longer held. A change of the PSP's configuration wakes what parked and queues its catch-up (`followPSPPosture`), and a merchant with a held PSP has its Vault configuration read again every minute, so a key added outside OpenRails is seen though nothing else reads the merchant. The pull plane, the verifier and the posture pass log an unarmed PSP once per state; a verify batch does not retry one.
 - A second live PSP with another's key (`psps.credential_fingerprint`) stays
   disarmed (`consistency.duplicate_gateway_account`). Objects OpenRails creates
   at NMI and Stripe carry the book id (`internal/booktag`).
 
-Other tables: `provider_bills`, `provider_charge_attributions`, `provider_listed_rebills`, `webhook_health`,
-`webhook_health_daily`, `nmi_history_months`, `nmi_bulk_checkpoints`,
+Other tables: `provider_bills`, `provider_charge_attributions`, `provider_listed_rebills`, `psp_freshness`, `webhook_health`,
+`webhook_health_daily`, `nmi_bulk_checkpoints`,
 `solana_subscriptions`, `solana_pay_references`, `solana_pay_receipts`.
 
 ## Interfaces
@@ -224,20 +224,14 @@ Checks:
 
 ### 2. Agreement with providers
 
-Stripe and NMI subscription and charge events only wake a fetch, so a late,
-repeated or reordered one cannot write stale state; refund, void, dispute and
-chargeback notices are applied from the verified payload, once per event id.
-Missing callbacks are caught by reads driven by evidence (the rebill watch,
-verification, attributions, refreshes). A subscription ends only on the
-provider's own terminal answer (Stripe `resource_missing`, NMI `E_NOT_FOUND`);
-no evidence keeps it `unverified` with access, and what converge cannot land
-parks for a person.
+Stripe and NMI subscription and charge events only wake a fetch, so a late, repeated or reordered one cannot write stale state; refund, void, dispute and chargeback notices are applied from the verified payload, once per event id. Missing callbacks are caught by reads driven by evidence (verification, attributions, refreshes). A subscription ends only on the provider's own terminal answer (Stripe `resource_missing`, NMI's deletion tombstone). NMI's `E_NOT_FOUND`, and its roster's omission, which looks the same for a deleted schedule and one the key never held, are no evidence: the per-id read tells them apart and `pull.subscription.provider_absent` reports the second. No evidence keeps it `unverified` with access, and what converge cannot land parks for a person.
 
 Checks:
 - `markSubscriptionDirty` (`internal/modules/webhooks/converge.go`) only enqueues; state changes go through `ApplyDecision`.
 - OR-J28-S04 (duplicate, out-of-order) and OR-J28-S05 (callback during a fetch).
-- OR-J15-S01, S03, S04: a missing callback repaired from the Query API, a skipped cycle collected only after proven absence, a reversed charge never recollected.
-- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact.
+- OR-J15-S01 to S04, S76: a missing callback repaired from the Query API, a lagging or failed read never charging again, a skipped cycle collected only after proven absence, a reversed or unrecorded charge never recollected, a gone schedule ended; OR-J15-S70 and OR-J16-S72: NMI's renewal deadline is a day, Stripe's and CCBill's two.
+- OR-J15-S18, S19: any other 404 fails the converge, which retries with access intact; NMI's `E_NOT_FOUND` ends nothing.
+- OR-J55-S14: a schedule the whole roster omits ends on its tombstone; one the key holds no record of keeps its claim and access.
 
 ### 3. Exact money
 
@@ -295,11 +289,12 @@ Checks:
 
 ### 7. Work scales with activity
 
-An operation's wake is queued by the write that leaves it live, at its due time; `openrails.operation_wakes` only requeues operations an hour overdue, 500 at a time. Wake jobs coalesce per object. The `Verifier` reads queued ids; the rebill watch reads only overdue NMI schedules without an attempt (`ListOverdueRebills`). Provider posture is proven per credential set at load and at the first write after an hour (a Stripe key's once), never by sweep.
+An operation's wake is queued by the write that leaves it live, at its due time; `openrails.operation_wakes` only requeues operations an hour overdue, 500 at a time. Wake jobs coalesce per object. The `Verifier` reads queued ids; the due pass selects only provider-billed renewals past their deadline with no payment (`ListOverdueRenewals`). Provider posture is proven per credential set at load and at the first write after an hour (a Stripe key's once), never by sweep.
 
 Checks:
 - `OperationWakes.Pass` uses `ListOverdueProviderOperations` past `OperationWakeGrace`; OR-J04-S60 requeues a lost wake.
 - OR-J15-S07: a verification burst reads only flagged subscriptions; OR-J15-S72: a complete refresh queues no due work.
+- `ListStalePSPs` reads only stale PSPs (`psp_freshness_stale_idx`); a catch-up reads one PSP's skipped and unverified rows. OR-J15-S77 (an imported book without credentials is stale, its renewals not overdue); OR-J15-S78 (connecting it reads the gap before detection); OR-J15-S79 (a day of failed reads, told once, then caught up).
 
 ### 8. Abuse protection
 
@@ -315,7 +310,9 @@ Checks:
 Destructive types (`IsDestructiveIntentType`: NMI subscription deletes, CCBill
 cancels, card deletes) pass the merchant's destructive arming (`destructive.Gate`
 on `merchant_controls.destructive_armed`; it starts disarmed, so nothing
-destructive runs and pulls stay advisory until an operator arms it), the producer
+destructive runs and pulls stay advisory until an operator arms it; a card
+delete the customer or an operator explicitly asked for, and a customer's
+accepted cancel, skip the arming but still pass the write posture), the producer
 `RateCeiling` (`PerActorHourlyCeiling` 5; per merchant `PerMerchantHourlyCeiling`
 15 for user and admin origins, `PerMerchantSystemHourlyCeiling` 50 for system)
 and the `VolumeBreaker`; a held one parks unsent. Every convergence cancel
@@ -335,12 +332,12 @@ Critical scenarios:
 - J06: OR-J06-S01 to S05, S09, S30, S31, S60 to S64 (`TestPSPControls`, `TestStripeWebhookDueWork`), S07 (`TestBackgroundJobs`), S08 (`TestPSPPostureExpiry`), S65 (`TestDueWork`).
 - J10: OR-J10-S01, S03, S04 (`TestPaymentReplay`), S02 (`TestCheckoutBoundaries`), S05 (`TestInvoicePaymentReceipts`).
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
-- J15: OR-J15-S01 to S04 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`).
+- J15: OR-J15-S99 (`TestPSPHolds`): a recovery read of a PSP without credentials parks, logs once and runs when the key is added; OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`).
 - J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
-- J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`).
-- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
+- J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`), S77, S78 (`TestSolanaEndpoints`).
+- Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, S66 (a rate-limited NMI renewal), OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
 
 Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/reconcile/solana_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.
 

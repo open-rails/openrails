@@ -163,13 +163,16 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 	return classify(err)
 }
 
-// Restore validates and inserts in one transaction. Footer failure, disconnect,
-// mismatched identity, unsupported state or integrity errors roll back all rows.
+// Restore validates and inserts billing rows in one PostgreSQL transaction.
+// It discards imported ClickHouse usage if that transaction fails.
 // A matching committed receipt is a no-op even if the target has since advanced.
 func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
+	}
+	if database.DataPool() == nil {
+		return result, db.ErrCallerTransaction
 	}
 	if clock == nil {
 		return result, errors.New("merchantarchive: a restore needs the deployment's clock")
@@ -279,15 +282,11 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := validateReferences(ctx, tx, id); err != nil {
 			return err
 		}
-		uid := id.UUID()
-		if err := q.RaiseInvoiceNumberSequence(ctx, &uid); err != nil {
-			return err
-		}
 		// A running charge restored is watched again, due at once.
 		if err := q.RebuildBalanceWatches(ctx, gen.RebuildBalanceWatchesParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// Every payer with an open usage invoice, in grace or delinquent, is
+		// Every customer with an open usage invoice, in grace or delinquent, is
 		// evaluated again at once.
 		if err := q.RebuildDelinquencyDue(ctx, gen.RebuildDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
@@ -295,17 +294,13 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := q.MarkDelinquencyDue(ctx, gen.MarkDelinquencyDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// Its NMI PSPs' history is read again from NMI.
-		if err := q.QueueRestoredNMIHistory(ctx, gen.QueueRestoredNMIHistoryParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
-			return err
-		}
 		// Usage accounts are due again at their bill dates.
 		if err := q.RebuildUsageDue(ctx, gen.RebuildUsageDueParams{MerchantID: id.UUID(), Now: restoreNow}); err != nil {
 			return err
 		}
-		// The source's queued risk changes stay there: every customer whose
-		// MRR could be at risk is re-evaluated.
-		if err := q.QueueRestoredMRRRisk(ctx, gen.QueueRestoredMRRRiskParams{MerchantID: id.UUID(), At: restoreNow.UTC()}); err != nil {
+		// A PSP an import brought is stale from it until the destination
+		// reads the gap.
+		if err := q.OpenRestoredPSPEpisodes(ctx, id.UUID()); err != nil {
 			return err
 		}
 		// The source's wakes stay in its River schema.
@@ -319,10 +314,15 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
 			return err
 		}
-		return q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows})
+		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {
+			return err
+		}
+		return restartInvoiceNumbers(ctx, tx, q, id)
 	})
 	if err != nil {
-		usage.discard(ctx)
+		if cleanupErr := usage.discard(ctx, database, id); cleanupErr != nil {
+			return Result{}, &Error{Code: "database", Err: errors.Join(err, fmt.Errorf("discard failed restore usage: %w", cleanupErr))}
+		}
 		return Result{}, classify(err)
 	}
 	return result, nil
@@ -437,6 +437,10 @@ func exportWhere(table string) string {
 	// limits, carry their usage and staff adjustments to the destination.
 	if table == "limit_windows" {
 		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+	}
+	// Only what an import brought: reads are the source's.
+	if table == "psp_freshness" {
+		where += " AND t.imported_through IS NOT NULL"
 	}
 	return where
 }

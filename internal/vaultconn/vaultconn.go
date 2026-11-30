@@ -109,7 +109,7 @@ func verifyCapabilities(ctx context.Context, logger *slog.Logger, client *vaulta
 		if !caps.KVRead {
 			logger.ErrorContext(ctx, "vault: the token cannot read the KV mount; merchant configuration is unavailable", "kv_mount", kvMount)
 		} else if !caps.KVWrite {
-			logger.WarnContext(ctx, "vault: read-only KV capability; merchant configuration edits fail")
+			logger.InfoContext(ctx, "vault: read-only KV capability; merchant configuration edits fail")
 		}
 		return nil
 	}, nil)
