@@ -3425,6 +3425,9 @@
     ],
     "OR-J12-S77": [
       "TestPaymentMethodContracts/OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines"
+    ],
+    "OR-J12-S78": [
+      "TestPaymentMethodContracts/OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal"
     ]
   }
 }

@@ -257,7 +257,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		return nil, nil, err
 	}
 	if unscheduled == nil {
-		return nil, nil, fmt.Errorf("%w: automatic collection: %w", ErrDefaultPaymentMethodInvalid, charge.ErrAgreementRequired)
+		return nil, nil, apperr.New(http.StatusBadRequest, billing.CodeDefaultPaymentMethodInvalid, "Pay once with this card before making it your default.")
 	}
 	var previous *uuid.UUID
 	settings, err := q.GetMoneyAccountSettings(ctx, gen.GetMoneyAccountSettingsParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency})

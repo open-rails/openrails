@@ -41,6 +41,7 @@ export interface PaymentMethodsPanelProps {
   /**
    * Offers to make a card the default for this currency: it pays the
    * currency's usage invoices and every subscription in it without its own card.
+   * A card the customer has not yet paid with (`reusable: false`) is not offered.
    */
   defaultCurrency?: string
   /** Billing country to preselect when adding a card. */
@@ -191,7 +192,7 @@ export function PaymentMethodsPanel({
                 ) : null}
               </div>
               <div className="ml-auto flex items-center gap-1">
-                {currency && !defaults.includes(currency) ? (
+                {currency && !defaults.includes(currency) && method.reusable ? (
                   <Button
                     variant="ghost"
                     size="sm"

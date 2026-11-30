@@ -5316,6 +5316,11 @@
       "id": "OR-J12-S77",
       "journey": "J12",
       "name": "A saved-card payment is not refused for another customer's declines; new cards and customers with declines still consult the address"
+    },
+    {
+      "id": "OR-J12-S78",
+      "journey": "J12",
+      "name": "An imported card not yet paid with gets a plain default refusal and is not reusable"
     }
   ]
 }

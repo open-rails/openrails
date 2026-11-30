@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -36,6 +37,35 @@ func saveMethod(t *testing.T, a *authorityWorld, p *providerLedger, bearer, last
 }
 
 func TestPaymentMethodContracts(t *testing.T) {
+	t.Run("OR-J12-S78/an-imported-card-not-yet-paid-with-gets-a-plain-default-refusal", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{
+			AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{
+				Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: journal.core.Vault(vaultID).BillingID,
+				CreatedAt: a.clock.Now(), Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")},
+			}},
+		})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var methods billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		require.Len(t, methods.Items, 1)
+		require.False(t, methods.Items[0].Reusable)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: methods.Items[0].ID})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		var refusal struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeDefaultPaymentMethodInvalid, refusal.Error.Code)
+		require.Equal(t, "Pay once with this card before making it your default.", refusal.Error.Message)
+	})
 	t.Run("OR-J12-S77/a-saved-card-payment-is-not-refused-for-another-customers-declines", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			w.cfg.RateLimits = paymentLimitOnly
