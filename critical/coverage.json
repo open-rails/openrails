@@ -950,7 +950,7 @@
     {
       "id": "OR-J24-S54",
       "journey": "J24",
-      "name": "A billing archive carries the merchant's usage; restore refuses without an event store or into a merchant with usage there, and restores it into an empty one"
+      "name": "A billing archive carries the merchant's usage; restore refuses without an event store or into a merchant with any usage there, a canceled restore removes the usage it wrote, and it restores into an empty one"
     },
     {
       "id": "OR-J24-S55",
@@ -1140,7 +1140,7 @@
     {
       "id": "OR-J31-S01",
       "journey": "J31",
-      "name": "Empty-target restore preserves billing identities and totals while source events remain and foreign cursors expire"
+      "name": "Empty-target restore preserves billing identities and totals while source events remain and foreign cursors expire, and no open destination session reuses a restored invoice number"
     },
     {
       "id": "OR-J31-S02",
