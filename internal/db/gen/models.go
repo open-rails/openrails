@@ -2095,15 +2095,6 @@ type BillingRebillCycle struct {
 	Quantity *int32
 }
 
-// A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
-type BillingRenewalDecline struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	PeriodEndsAt   time.Time
-	DeclinedAt     time.Time
-	SettledAt      *time.Time
-}
-
 // Durable reconciliation findings ledger. Stable identity per (merchant, finding_type, psp_id, subject_key): pull.*, catalog.price.unmapped and life.subscription.unattributed findings name the PSP whose read raised them. Statuses: reconcile_required, requires_review, auto_fixed, fixed, ignored. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingReconciliationFinding struct {
 	ID          uuid.UUID
@@ -2156,6 +2147,15 @@ type BillingReconciliationState struct {
 	SourceDomain    string
 	FullyReconciled bool
 	UpdatedAt       time.Time
+}
+
+// A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
+type BillingRenewalDecline struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	PeriodEndsAt   time.Time
+	DeclinedAt     time.Time
+	SettledAt      *time.Time
 }
 
 // A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.
