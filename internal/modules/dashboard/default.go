@@ -219,21 +219,26 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 
 // PlanTiles are the Plans section's tiles, for a merchant with more than one
 // recurring plan: what customers already paying as the range began added or
-// gave up by changing plans, seats or products, without leaving.
+// gave up by changing plans, seats or products, without leaving; what new
+// customers began with; and how long customers took to first upgrade.
 func PlanTiles() []Widget {
 	return []Widget{
 		kpi("kpi-net-expansion", "Net expansion MRR", "net_expansion_mrr", nil),
 		kpi("kpi-net-expansion-rate", "Net expansion rate", "net_expansion_rate", nil),
+		kpi("kpi-entry-arpa", "Entry ARPA", "entry_arpa", nil),
+		kpi("kpi-first-upgrade", "Time to first upgrade", "first_upgrade_days", nil),
 	}
 }
 
 // PlanCharts are the Plans section's charts: the plan movement matrix over
 // the range (of the subscriptions on each plan as it began, the share that
-// moved to each other), and each month's expansion and contraction of the
-// customers paying as it began, their net drawn across.
+// moved to each other), the plans new customers began on, and each month's
+// expansion and contraction of the customers paying as it began, their net
+// drawn across.
 func PlanCharts() []Widget {
 	return []Widget{
-		PlanMoves(),
+		wide(PlanMoves()),
+		chart("entry-plans", "Plans new customers began on", "donut", metrics.Query{Measures: []string{"entries"}, By: []string{"plan"}}),
 		fixed("net-expansion", "Net expansion by month", "bar", monthly([]string{"net_expansion_mrr"}, "movement")),
 	}
 }

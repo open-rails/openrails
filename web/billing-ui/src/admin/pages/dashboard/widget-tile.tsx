@@ -231,9 +231,11 @@ function QueryTile({
     ...adminQueries.widgetMetrics(read, page),
     enabled: !empty && ready,
   })
-  // A rate draws each week's; a level and a flow each day's.
+  // A rate or a median draws each week's; a level and a flow each day's.
   const rate = widget.query.measures.some(
-    (m) => registry.measure(m)?.unit === "ratio"
+    (m) =>
+      registry.measure(m)?.unit === "ratio" ||
+      registry.measure(m)?.class === "median"
   )
   // A tile with a chart of its own draws that each day; any other, its
   // figure by day.

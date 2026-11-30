@@ -119,6 +119,10 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
 			st, err = compilePlanMoves(plan, merchantID, leaves)
+		case "entries":
+			st, err = compileEntries(plan, merchantID, leaves)
+		case "first_upgrade":
+			st, err = compileFirstUpgrade(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -180,6 +184,8 @@ var merchantCols = map[Family]string{
 	FamMRRBase:        "m.merchant_id",
 	FamExpansion:      "m.merchant_id",
 	FamPlanMoves:      "l.merchant_id",
+	FamEntries:        "m.merchant_id",
+	FamFirstUpgrade:   "l.merchant_id",
 	FamScheduled:      "m.merchant_id",
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",

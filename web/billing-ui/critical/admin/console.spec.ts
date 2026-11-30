@@ -665,8 +665,9 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
 test("console-plans-section-reads-net-expansion", async ({ page }) => {
   // Basic and Pro: Alice, paying as the 30 days began, upgraded in them.
   // The Plans section reads her upgrade as net expansion against nothing
-  // the period before, its change one line with no period phrase, each
-  // tile saying what it counts, and the move in its matrix.
+  // the period before, its change one line with no period phrase, the time
+  // she took to upgrade, each tile saying what it counts, and the move in
+  // its matrix.
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page, "/")
   await expect(
@@ -686,9 +687,21 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "Net expansion rate"
   )
   await expect(rate).toContainText("150")
+  // Alice first upgraded 35 days after she first paid; nobody was new in
+  // the 30 days, so what new customers began with is unknown.
+  const first = page.locator('[data-widget="kpi-first-upgrade"]')
+  await expect(first.locator("span.uppercase[title]")).toHaveText(
+    "Time to first upgrade"
+  )
+  await expect(first).toContainText("35 d")
+  await expect(page.locator('[data-widget="kpi-entry-arpa"]')).toContainText(
+    "—"
+  )
   for (const [tile, says] of [
     ["kpi-net-expansion", "already paying as the window began"],
     ["kpi-net-expansion-rate", "not churn"],
+    ["kpi-entry-arpa", "a new customer began with"],
+    ["kpi-first-upgrade", "first upgrade"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
     await expect(page.locator("[data-tile-info-content]")).toContainText(says)
