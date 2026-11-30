@@ -514,7 +514,7 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 					return
 				}
 			}
-			switch err := e.admit(r.Request.Context(), target.MerchantID, id, who.issuer); {
+			switch err := e.admit(r.Request.Context(), target.MerchantID, id, who.issuer, !asserted(v)); {
 			case errors.Is(err, db.ErrCustomerIssuerMismatch):
 				refuseCode(r, route, a, billing.CodeCustomerIssuerMismatch, "")
 			case err != nil:
@@ -582,10 +582,17 @@ func customerIssuer(ctx context.Context, a any, v billingauth.Verified, c billin
 	case !bound:
 		return customerOf{self: true}, nil
 	}
-	if asserted, ok := v.(auth.Asserted); ok && asserted.Asserted() {
+	if asserted(v) {
 		return customerOf{self: true}, nil
 	}
 	return customerOf{issuer: c.Issuer, self: self}, nil
+}
+
+// asserted: a merchant's backend named the customer (RFC 7523), which is
+// not the customer signing in itself.
+func asserted(v billingauth.Verified) bool {
+	a, ok := v.(auth.Asserted)
+	return ok && a.Asserted()
 }
 
 // bindCustomer binds the admitted customer and its scope: the only place a

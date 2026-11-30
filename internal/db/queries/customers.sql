@@ -18,6 +18,12 @@ INSERT INTO billing.customers (id, merchant_id, issuer)
 VALUES (sqlc.arg(id), sqlc.arg(merchant_id), sqlc.narg(issuer))
 ON CONFLICT (merchant_id, id) DO NOTHING;
 
+-- name: RecordCustomerSignIn :exec
+-- The customer's first sign-in here with its own credential; a later one
+-- writes nothing.
+UPDATE billing.customers SET signed_in_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id) AND signed_in_at IS NULL;
+
 -- name: EnsureCustomerRow :exec
 -- FK-target materialization before commerce writes. The scoped primary key
 -- resolves concurrent first touches without a read or cross-merchant claim.

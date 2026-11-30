@@ -4278,6 +4278,11 @@
       "name": "On a standalone server, the verified email a merchant's backend asserts for its own customer is that customer's contact"
     },
     {
+      "id": "OR-J07-S15",
+      "journey": "J07",
+      "name": "On a standalone server, an account names a merchant's customer only once that customer signed in there itself"
+    },
+    {
       "id": "OR-J38-S82",
       "journey": "J38",
       "name": "A CCBill postback names its customer by a username more than one search's worth of the host's users contain, not leaving it unattributable"

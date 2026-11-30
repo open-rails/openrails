@@ -125,14 +125,18 @@ func customerIssuerMatches(row gen.BillingCustomer, issuer string) error {
 // existing customer only when its issuer is issuer, else a new one made
 // with it. "" is the host's own users (the native issuer); a trusted
 // issuer's subject never reaches a customer of another issuer, the host's
-// own included (OIDC Core §5.7).
-func AdmitCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID, issuer string) error {
+// own included (OIDC Core §5.7). signedIn: the customer presented a
+// credential its issuer gave it, which signed_in_at records once.
+func AdmitCustomer(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID, issuer string, signedIn bool) error {
 	want := strings.TrimSpace(issuer)
 	for attempt := 0; ; attempt++ {
 		row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: id})
 		switch {
 		case err == nil:
-			return customerIssuerMatches(row, want)
+			if err := customerIssuerMatches(row, want); err != nil || !signedIn || row.SignedInAt != nil {
+				return err
+			}
+			return q.RecordCustomerSignIn(ctx, gen.RecordCustomerSignInParams{MerchantID: merchantID, ID: id})
 		case !errors.Is(err, pgx.ErrNoRows) || attempt > 0:
 			return err
 		}
