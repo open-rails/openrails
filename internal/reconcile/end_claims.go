@@ -457,7 +457,7 @@ func recoverClaimedReason(ctx context.Context, database *db.DB, sub *models.Subs
 	if !failedBeforeEnd(snap.Transactions, claim.EndedAt, time.Duration(hours)*time.Hour, window) {
 		return nil
 	}
-	changed, err := recoverEndReason(ctx, database.Gen(ctx), sub, models.CancelTypeExpired, nil)
+	changed, err := recoverEndReason(ctx, database.Gen(ctx), sub, models.CancelTypeExpired, nil, recoveredFromProvider)
 	if err != nil || !changed {
 		return err
 	}

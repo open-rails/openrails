@@ -16490,13 +16490,17 @@
                 "type": "null"
               }
             ]
+          },
+          "reported_attempts": {
+            "$ref": "#/components/schemas/ReportedAttemptCounts"
           }
         },
         "required": [
           "imported",
           "skipped",
           "blocked",
-          "reasons"
+          "reasons",
+          "reported_attempts"
         ]
       },
       "BillingPolicy": {
@@ -28685,6 +28689,29 @@
             "format": "date-time"
           }
         }
+      },
+      "ReportedAttemptCounts": {
+        "type": "object",
+        "properties": {
+          "placed": {
+            "type": "integer"
+          },
+          "confirmed": {
+            "type": "integer"
+          },
+          "contradicted": {
+            "type": "integer"
+          },
+          "unplaced": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "placed",
+          "confirmed",
+          "contradicted",
+          "unplaced"
+        ]
       },
       "ResolveFindingParams": {
         "type": "object",

@@ -5126,6 +5126,21 @@
       "id": "OR-J55-S14",
       "journey": "J55",
       "name": "A schedule the whole NMI roster omits ends only on its deletion tombstone; one NMI holds no record of keeps its claim and access, and the merchant is told"
+    },
+    {
+      "id": "OR-J57-S01",
+      "journey": "J57",
+      "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known and the expected renewal revenue is too; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"
+    },
+    {
+      "id": "OR-J57-S02",
+      "journey": "J57",
+      "name": "NMI's record of a reported charge replaces the report: one it confirms raises nothing, one it contradicts raises life.import.reported_attempt_corrected, and the renewal's outcome follows NMI's record"
+    },
+    {
+      "id": "OR-J57-S03",
+      "journey": "J57",
+      "name": "An imported end of unknown reason whose last renewal failed twice on reported declines, nothing collecting it, is a failed payment from legacy records: cancel_type expired, its churn involuntary"
     }
   ]
 }

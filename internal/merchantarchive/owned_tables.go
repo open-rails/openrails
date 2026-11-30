@@ -104,6 +104,7 @@ var ownedTables = []string{
 	"psp_refresh_watermarks",
 	"psps",
 	"rebill_cycles",
+	"reported_attempts",
 	"reconciliation_findings",
 	"reconciliation_state",
 	"revenue_schedules",

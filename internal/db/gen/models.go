@@ -2070,7 +2070,7 @@ type BillingPspRefreshWatermark struct {
 	UpdatedAt   time.Time
 }
 
-// One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
+// One expected rebill per (subscription, due_at): the moment its paid period came due. Its attempts are payment_attempts.cycle_id, and the attempts a host reported reported_attempts.cycle_id. Retention: rows are deleted 25 months (761 days) after due_at, once their attempts are gone.
 type BillingRebillCycle struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
@@ -2142,6 +2142,22 @@ type BillingReconciliationState struct {
 	SourceDomain    string
 	FullyReconciled bool
 	UpdatedAt       time.Time
+}
+
+// A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, placed on the rebill cycle it tried to collect. The rebill measures count it (evidence host_reported); it never records a payment, a ledger entry or revenue, and decides no dunning, retry or cancel. The provider's record of the transaction id confirms or corrects it: its attempt is recorded and this row is deleted. Retention: rows are deleted with their rebill cycle, 25 months (761 days) after its due_at.
+type BillingReportedAttempt struct {
+	ID             uuid.UUID
+	MerchantID     uuid.UUID
+	PspID          uuid.UUID
+	Rail           string
+	TransactionID  string
+	CustomerID     uuid.UUID
+	SubscriptionID uuid.UUID
+	CycleID        uuid.UUID
+	Outcome        string
+	// When the source recorded the attempt.
+	ReportedAt time.Time
+	CreatedAt  time.Time
 }
 
 // One row per paid invoice line, and per currency its money was paid in, whose revenue the general ledger defers: what was funded (credited to deferred_revenue), what has been recognised, and over what service. A line priced in a merchant's own unit is funded by its lots' money, in each lot's paid currency. A ratable schedule recognises by elapsed service at every midnight on the 1st in the merchant's accounting timezone and at its end; a point-in-time one at once. Retention: permanent, never pruned.

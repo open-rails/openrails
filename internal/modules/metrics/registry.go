@@ -299,6 +299,7 @@ var Dimensions = []Dimension{
 	{Name: "first_decline_cause", Description: "the decline cause of a cycle's failed first attempt (empty otherwise)", Values: append([]string{""}, declineCauseValues()...)},
 	{Name: "first_failure_reason", Description: "the decline reason of a cycle's failed first attempt (empty otherwise)"},
 	{Name: "miss_reason", Description: "why a cycle's rebill never happened (empty when it did)", Values: []string{"", "refused", "method_unusable", "not_attempted", "provider_skipped", "provider_stalled", "provider_reversed", "provider_unrecorded", "schedule_gone"}},
+	{Name: "evidence", Description: "what a rebill cycle's outcome rests on: provider (the attempts a PSP answered) | host_reported (an attempt a host book reported, outcome and time only, that its provider's record has not confirmed: legacy records)", Values: []string{"provider", "host_reported"}},
 	{Name: "recovered_by", Description: "what collected a cycle whose first outcome failed: dunning_retry | customer_retry | updated_card | late_provider_charge (empty otherwise)", Values: []string{"", "dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
 	{Name: "recovery_attempt", Description: "the attempt that collected a failed cycle, counting the first: 1 (a missed cycle's first attempt) | 2 | 3 | 4 | 5+ (empty otherwise)", Values: []string{"", "1", "2", "3", "4", "5+"}},
 	{Name: "days_to_recover", Description: "whole days from a cycle's first failure to its collection (empty otherwise)"},
@@ -849,6 +850,7 @@ var families = map[Family]familySpec{
 			"rail":                   `cy.rail`,
 			"psp":                    `COALESCE('psp_' || cy.psp_id::text, '')`,
 			"owner":                  `cy.owner`,
+			"evidence":               `CASE WHEN cy.reported THEN 'host_reported' ELSE 'provider' END`,
 			"outcome":                rebillOutcome,
 			"first_outcome":          `cy.first_outcome`,
 			"first_decline_cause":    `COALESCE(cy.first_cause, '')`,
@@ -925,6 +927,7 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
+		EXISTS (SELECT 1 FROM billing.reported_attempts r WHERE r.merchant_id = c.merchant_id AND r.cycle_id = c.id) AS reported,
 		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
 		(c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) AS observed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
@@ -941,16 +944,26 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 			ELSE 'dunning_retry' END AS recovered_by
 	FROM ` + rebillCycles + ` c
 	LEFT JOIN LATERAL (SELECT a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin, a.token_type,
-			` + networkTransactionID("a") + ` AS transaction_link FROM billing.payment_attempts a
+			` + networkTransactionID("a") + ` AS transaction_link FROM ` + cycleAttempts + ` a
 		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
 	LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id,
-			(SELECT count(*) FROM billing.payment_attempts b
+			(SELECT count(*) FROM ` + cycleAttempts + ` b
 				WHERE b.merchant_id = c.merchant_id AND b.cycle_id = c.id AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
-		FROM billing.payment_attempts a
+		FROM ` + cycleAttempts + ` a
 		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id AND a.outcome = 'approved'
 		ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
 	LEFT JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND s.deleted_at IS NULL
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
+
+// cycleAttempts are each cycle's attempts: those a PSP answered, and those a
+// host reported (outcome and time only) that no provider record replaced.
+const cycleAttempts = `(SELECT a.merchant_id, a.cycle_id, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
+		a.token_type, a.kind, a.source, a.payment_method_id, a.mandate_id, a.sent_initial_transaction_id, a.rail
+	FROM billing.payment_attempts a WHERE a.cycle_id IS NOT NULL
+	UNION ALL
+	SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, CASE WHEN r.outcome = 'declined' THEN 'unknown' END, NULL::text, r.reported_at, NULL::text, NULL::text,
+		NULL::text, 'rebill'::text, 'external'::text, NULL::uuid, NULL::uuid, NULL::text, r.rail
+	FROM billing.reported_attempts r)`
 
 // rebillOutcome is a cycle as of the range end: approved when its first try
 // collected it, recovered when a later one did, unobserved when its provider
@@ -1007,7 +1020,7 @@ func quoted(values []string) string {
 var (
 	attemptDims  = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
 	purchaseDims = []string{"currency", "rail", "psp", "owner", "card_entry"}
-	cycleDims    = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id"}
+	cycleDims    = []string{"currency", "rail", "psp", "owner", "evidence", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id"}
 	cashDims     = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind", "discount_code"}, checkoutFactDims...)
 	disputeDims  = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
 	networkDims  = []string{"rail", "psp"}

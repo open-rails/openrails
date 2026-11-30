@@ -27,6 +27,8 @@ type attributionReads struct {
 	merchant uuid.UUID
 	now      time.Time
 	ids      map[uuid.UUID][]string
+	// reported are the refs' reported outcomes, placed once the book lands.
+	reported []reconcile.ReportedCharge
 }
 
 func newAttributionReads(merchant uuid.UUID, now time.Time) *attributionReads {
@@ -179,6 +181,11 @@ func declareTransactionRefs(ctx context.Context, q *gen.Queries, psps *pspResolv
 				return err
 			}
 			continue
+		}
+		// A ref NMI's record already resolved has no report left to confirm.
+		if r := ref.Reported; r != nil && row.Status != "resolved" {
+			reads.reported = append(reads.reported, reconcile.ReportedCharge{PSPID: psp, CustomerID: ref.Customer.UUID(), SubscriptionID: sub,
+				TransactionID: id, Approved: r.Outcome == billing.AttemptApproved, At: r.At.UTC()})
 		}
 		if ref.SourceID != "" {
 			res.Imported = append(res.Imported, ref.SourceID)

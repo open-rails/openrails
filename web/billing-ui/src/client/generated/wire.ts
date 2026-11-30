@@ -307,6 +307,7 @@ export type BillingImportResult = {
   skipped: string[]
   blocked: string[]
   reasons: Record<string, string> | null
+  reported_attempts: ReportedAttemptCounts
 }
 
 export type BillingPolicy = {
@@ -2658,6 +2659,13 @@ export type Renewal = {
 export type ReportedAttempt = {
   outcome?: "approved" | "declined" | "error" | "refused"
   at?: string
+}
+
+export type ReportedAttemptCounts = {
+  placed: number
+  confirmed: number
+  contradicted: number
+  unplaced: number
 }
 
 export type ResolveFindingParams = {

@@ -367,6 +367,20 @@ type BillingImportResult struct {
 	Skipped  []string          `json:"skipped"`
 	Blocked  []string          `json:"blocked"`
 	Reasons  map[string]string `json:"reasons"`
+	// ReportedAttempts counts the book's charge attempts with a reported
+	// outcome (a ref's reported, a declared transaction's success).
+	ReportedAttempts ReportedAttemptCounts `json:"reported_attempts"`
+}
+
+// ReportedAttemptCounts are a book's reported attempts: placed on the rebill
+// cycle they tried to collect; already answered by the provider, whose record
+// confirmed or contradicted them; or unplaced (no subscription to hold them,
+// no cycle terms, before the first renewal or after the end).
+type ReportedAttemptCounts struct {
+	Placed       int `json:"placed"`
+	Confirmed    int `json:"confirmed"`
+	Contradicted int `json:"contradicted"`
+	Unplaced     int `json:"unplaced"`
 }
 
 // DeclaredStripeInvoice is an operator-verified invoice snapshot. All amounts

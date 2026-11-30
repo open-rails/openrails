@@ -1,0 +1,363 @@
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/modules/attempts"
+	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+)
+
+// ReportedCharge is a charge attempt a host book reported: its outcome and
+// time as the source recorded them, unconfirmed by the provider.
+type ReportedCharge struct {
+	PSPID, CustomerID uuid.UUID
+	// SubscriptionID is the subscription the book attaches it to; nil means
+	// the customer's one subscription on the PSP.
+	SubscriptionID *uuid.UUID
+	TransactionID  string
+	Approved       bool
+	At             time.Time
+}
+
+// ReportedTerms are a subscription's cycle terms when its price has none: the
+// schedule its book accepted.
+type ReportedTerms = billing.DeclaredProviderSchedule
+
+// ReportedResult counts a book's reported charges.
+type ReportedResult = billing.ReportedAttemptCounts
+
+// reportedWindow is how long after a cycle's due date its retries may run:
+// the dunning window closes a cycle at 15 days.
+const reportedWindow = 15 * 24 * time.Hour
+
+// PlaceReportedCharges places a book's reported charges on the rebill cycles
+// they tried to collect, as recordScheduleAttempts places a schedule's: the
+// first renewal is due a cycle after the start (after the first approved
+// charge when the start is unknown); the first charge at or after a due date,
+// less the alignment slack, is its rebill and later ones its retries; an
+// approved one, or a charge in the next cycle's opening, moves the due date on.
+// Nothing reaches the ledger and nothing is decided from them. An id the
+// provider already answered is compared, never reported. An unknown end whose
+// last cycle its reported declines lost is a failed payment.
+func PlaceReportedCharges(ctx context.Context, d *db.DB, merchant uuid.UUID, charges []ReportedCharge, terms map[uuid.UUID]*ReportedTerms) (ReportedResult, error) {
+	var res ReportedResult
+	if len(charges) == 0 {
+		return res, nil
+	}
+	// A charge the book reports twice (a declared charge and its ref) counts once.
+	seen := map[string]bool{}
+	charges = slices.DeleteFunc(slices.Clone(charges), func(c ReportedCharge) bool {
+		key := c.PSPID.String() + "\x1f" + c.TransactionID
+		dup := seen[key]
+		seen[key] = true
+		return dup
+	})
+	q := d.Gen(ctx)
+	if err := attachToOnlySubscription(ctx, q, merchant, charges); err != nil {
+		return res, err
+	}
+	answered, err := providerAnswers(ctx, q, merchant, charges)
+	if err != nil {
+		return res, err
+	}
+	bySub := map[uuid.UUID][]ReportedCharge{}
+	for _, c := range charges {
+		if c.SubscriptionID == nil {
+			res.Unplaced++
+			continue
+		}
+		if a, ok := answered[c.PSPID.String()+"\x1f"+c.TransactionID]; ok {
+			r := attempts.Reported{Approved: c.Approved, At: c.At, SubscriptionID: *c.SubscriptionID}
+			if why := attempts.Contradiction(r, a); why != "" {
+				if err := attempts.RecordContradiction(ctx, q, merchant, c.PSPID, c.TransactionID, r, a, why); err != nil {
+					return res, err
+				}
+				res.Contradicted++
+			} else {
+				res.Confirmed++
+			}
+			continue
+		}
+		bySub[*c.SubscriptionID] = append(bySub[*c.SubscriptionID], c)
+	}
+	ids := make([]uuid.UUID, 0, len(bySub))
+	for id := range bySub {
+		ids = append(ids, id)
+	}
+	subs, err := subscriptions.NewSubscriptionRepo(d).ListByIDs(ctx, ids)
+	if err != nil {
+		return res, fmt.Errorf("reported charges: load subscriptions: %w", err)
+	}
+	var cycles gen.UpsertReportedCyclesParams
+	type pending struct {
+		charge ReportedCharge
+		sub    *models.Subscription
+		due    time.Time
+	}
+	var placed []pending
+	lost := map[uuid.UUID][]RemoteTransaction{}
+	cycles.MerchantID = merchant
+	for _, sub := range subs {
+		list := bySub[sub.ID]
+		delete(bySub, sub.ID)
+		hours, months, amount, currency, quantity := reportedCycle(sub, terms[sub.ID])
+		owner := attempts.OwnerOf(sub.CollectionPolicy)
+		if hours <= 0 && months <= 0 || owner == attempts.OwnerNone || currency == "" {
+			res.Unplaced += len(list)
+			continue
+		}
+		slices.SortStableFunc(list, func(a, b ReportedCharge) int { return a.At.Compare(b.At) })
+		var due time.Time
+		if !sub.StartUnknown {
+			due = addCycle(sub.StartedAt.UTC().Truncate(time.Microsecond), hours, months)
+		}
+		var last time.Time
+		for _, c := range list {
+			if due.IsZero() {
+				// An unknown start: the first approved charge anchors.
+				if c.Approved {
+					due = addCycle(c.At.UTC().Truncate(time.Microsecond), hours, months)
+				}
+				res.Unplaced++
+				continue
+			}
+			start := addCycle(due, -hours, -months)
+			slack := AlignmentSlack(&start, &due)
+			if c.At.Before(due.Add(-slack)) {
+				res.Unplaced++
+				continue
+			}
+			// A charge in a later cycle's opening leaves this one lost, or
+			// never attempted.
+			for next := addCycle(due, hours, months); !c.At.Before(next.Add(-slack)); next = addCycle(due, hours, months) {
+				due = next
+			}
+			if sub.EndedAt != nil && !sub.EndUnknown && due.After(sub.EndedAt.Add(slack)) {
+				res.Unplaced++
+				continue
+			}
+			if !due.Equal(last) {
+				last = due
+				cycles.SubscriptionIds = append(cycles.SubscriptionIds, sub.ID)
+				cycles.CustomerIds = append(cycles.CustomerIds, sub.CustomerID)
+				cycles.PspIds = append(cycles.PspIds, sub.PspID)
+				cycles.Rails = append(cycles.Rails, string(sub.Rail))
+				cycles.Owners = append(cycles.Owners, string(owner))
+				cycles.DueAts = append(cycles.DueAts, due)
+				cycles.Amounts = append(cycles.Amounts, amount)
+				cycles.Currencies = append(cycles.Currencies, currency)
+				cycles.Quantities = append(cycles.Quantities, quantity)
+				lost[sub.ID] = nil
+			}
+			placed = append(placed, pending{charge: c, sub: sub, due: due})
+			kind := TransactionTypeDecline
+			if c.Approved {
+				kind = TransactionTypeSale
+			}
+			lost[sub.ID] = append(lost[sub.ID], RemoteTransaction{Type: kind, Success: c.Approved, OccurredAt: c.At})
+			if c.Approved {
+				due = addCycle(due, hours, months)
+			}
+		}
+	}
+	for _, list := range bySub {
+		res.Unplaced += len(list)
+	}
+	if len(placed) == 0 {
+		return res, nil
+	}
+	rows, err := q.UpsertReportedCycles(ctx, cycles)
+	if err != nil {
+		return res, fmt.Errorf("reported charges: record cycles: %w", err)
+	}
+	cycleIDs := make(map[string]uuid.UUID, len(rows))
+	for _, r := range rows {
+		cycleIDs[r.SubscriptionID.String()+"\x1f"+r.DueAt.UTC().Format(time.RFC3339Nano)] = r.ID
+	}
+	in := gen.InsertReportedAttemptsParams{MerchantID: merchant}
+	for _, p := range placed {
+		outcome := string(billing.AttemptDeclined)
+		if p.charge.Approved {
+			outcome = string(billing.AttemptApproved)
+		}
+		in.PspIds = append(in.PspIds, p.sub.PspID)
+		in.Rails = append(in.Rails, string(p.sub.Rail))
+		in.TransactionIds = append(in.TransactionIds, p.charge.TransactionID)
+		in.CustomerIds = append(in.CustomerIds, p.sub.CustomerID)
+		in.SubscriptionIds = append(in.SubscriptionIds, p.sub.ID)
+		in.CycleIds = append(in.CycleIds, cycleIDs[p.sub.ID.String()+"\x1f"+p.due.UTC().Format(time.RFC3339Nano)])
+		in.Outcomes = append(in.Outcomes, outcome)
+		in.ReportedAts = append(in.ReportedAts, p.charge.At.UTC())
+	}
+	if _, err := q.InsertReportedAttempts(ctx, in); err != nil {
+		return res, fmt.Errorf("reported charges: record attempts: %w", err)
+	}
+	res.Placed = len(placed)
+	for _, sub := range subs {
+		if err := reportedFailedEnd(ctx, d, sub, lost[sub.ID], terms[sub.ID]); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// reportedCycle is the cadence and amount of the cycles a subscription bills:
+// its price's, else the schedule its book accepted.
+func reportedCycle(sub *models.Subscription, accepted *ReportedTerms) (hours, months int, amount int64, currency string, quantity int32) {
+	if sub.Quantity != nil {
+		quantity = int32(*sub.Quantity)
+	}
+	if p := sub.Price; p != nil && (p.BillingIntervalHours != nil || p.BillingIntervalMonths != nil) {
+		if p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0 {
+			months = *p.BillingIntervalMonths
+		} else {
+			hours = *p.BillingIntervalHours
+		}
+		return hours, months, p.Amount * int64(max(quantity, 1)), p.Currency, quantity
+	}
+	if accepted != nil {
+		return accepted.IntervalHours, accepted.IntervalMonths, accepted.Amount, string(accepted.Currency), quantity
+	}
+	return 0, 0, 0, "", quantity
+}
+
+// reportedFailedEnd gives an end of unknown reason the failed payment its
+// reported declines show: the last attempts of its last cycle, more than one,
+// with no approval after them.
+func reportedFailedEnd(ctx context.Context, d *db.DB, sub *models.Subscription, txns []RemoteTransaction, accepted *ReportedTerms) error {
+	if len(txns) == 0 || sub.Status != models.StatusCanceled || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUnknown || sub.EndedAt == nil || sub.EndUnknown {
+		return nil
+	}
+	hours, months, _, _, _ := reportedCycle(sub, accepted)
+	if !failedBeforeEnd(txns, *sub.EndedAt, cycleSpan(hours, months), reportedWindow) {
+		return nil
+	}
+	_, err := recoverEndReason(ctx, d.Gen(ctx), sub, models.CancelTypeExpired, nil, recoveredFromReported)
+	return err
+}
+
+// attachToOnlySubscription attaches each charge its book left unattached to
+// its customer's one subscription on the PSP's rail; a customer with none or
+// several keeps it unplaced.
+func attachToOnlySubscription(ctx context.Context, q *gen.Queries, merchant uuid.UUID, charges []ReportedCharge) error {
+	customers := map[uuid.UUID][]uuid.UUID{}
+	for _, c := range charges {
+		if c.SubscriptionID == nil && !slices.Contains(customers[c.PSPID], c.CustomerID) {
+			customers[c.PSPID] = append(customers[c.PSPID], c.CustomerID)
+		}
+	}
+	for psp, ids := range customers {
+		rows, err := q.ListCustomersPSPSubscriptions(ctx, gen.ListCustomersPSPSubscriptionsParams{MerchantID: merchant, PspID: psp, Rail: string(models.RailNMI), CustomerIds: ids})
+		if err != nil {
+			return fmt.Errorf("reported charges: the customers' subscriptions: %w", err)
+		}
+		only := map[uuid.UUID]*uuid.UUID{}
+		seen := map[uuid.UUID]int{}
+		for _, r := range rows {
+			seen[r.CustomerID]++
+			only[r.CustomerID] = &r.ID
+		}
+		for i := range charges {
+			c := &charges[i]
+			if c.SubscriptionID == nil && c.PSPID == psp && seen[c.CustomerID] == 1 {
+				c.SubscriptionID = only[c.CustomerID]
+			}
+		}
+	}
+	return nil
+}
+
+// providerAnswers is the provider's answer to each charge OpenRails already
+// recorded, by PSP and transaction id.
+func providerAnswers(ctx context.Context, q *gen.Queries, merchant uuid.UUID, charges []ReportedCharge) (map[string]attempts.Answered, error) {
+	in := gen.ListProviderAttemptsByTransactionParams{MerchantID: merchant}
+	for _, c := range charges {
+		in.PspIds = append(in.PspIds, c.PSPID)
+		in.TransactionIds = append(in.TransactionIds, c.TransactionID)
+	}
+	rows, err := q.ListProviderAttemptsByTransaction(ctx, in)
+	if err != nil {
+		return nil, fmt.Errorf("reported charges: the provider's answers: %w", err)
+	}
+	out := make(map[string]attempts.Answered, len(rows))
+	for _, r := range rows {
+		out[r.PspID.String()+"\x1f"+r.TransactionID] = attempts.Answered{Outcome: r.Outcome, At: r.AttemptedAt, SubscriptionID: r.SubscriptionID}
+	}
+	return out, nil
+}
+
+// confirmReported records NMI's answer to a charge its book reported, on the
+// cycle the report holds; the report then gives way to it (attempts.Record).
+// One NMI's record ties to another schedule leaves its report, which a
+// finding keeps: no cycle of the other schedule is reconstructed.
+func confirmReported(ctx context.Context, database *db.DB, r gen.BillingProviderChargeAttribution, t nmi.QueryTransaction, schedule string) error {
+	q := database.Gen(ctx)
+	rep, err := q.GetReportedAttemptCycle(ctx, gen.GetReportedAttemptCycleParams{MerchantID: r.MerchantID, PspID: r.PspID, TransactionID: r.TransactionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sale := chargeAction(t)
+	if sale == nil {
+		return nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, rep.SubscriptionID)
+	if err != nil {
+		return fmt.Errorf("confirm reported %s: %w", r.TransactionID, err)
+	}
+	approved := sale.Success && sale.Type != TransactionTypeDecline
+	if schedule != "" && schedule != sub.RailSubscriptionID {
+		taken, err := q.TakeReportedAttempt(ctx, gen.TakeReportedAttemptParams{MerchantID: r.MerchantID, PspID: r.PspID, TransactionID: r.TransactionID})
+		if err != nil {
+			return err
+		}
+		if err := q.DeleteUnattemptedRebillCycle(ctx, gen.DeleteUnattemptedRebillCycleParams{MerchantID: r.MerchantID, ID: taken.CycleID}); err != nil {
+			return err
+		}
+		outcome := string(billing.AttemptDeclined)
+		if approved {
+			outcome = string(billing.AttemptApproved)
+		}
+		return attempts.RecordContradiction(ctx, q, r.MerchantID, r.PspID, r.TransactionID,
+			attempts.Reported{Approved: rep.Outcome == string(billing.AttemptApproved), At: rep.ReportedAt, SubscriptionID: rep.SubscriptionID},
+			attempts.Answered{Outcome: outcome, At: sale.OccurredAt}, "the provider's record ties it to schedule "+schedule)
+	}
+	owner := attempts.OwnerOf(sub.CollectionPolicy)
+	currency := money.NormalizeCurrency(sale.Currency)
+	amount, _ := sale.nativeIn(currency)
+	kind := attempts.Rebill
+	if rep.Retry {
+		kind = attempts.DunningRetry
+	}
+	var quantity *int
+	if rep.Quantity != nil {
+		v := int(*rep.Quantity)
+		quantity = &v
+	}
+	a := attempts.Attempt{
+		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(sub.Rail),
+		Kind: kind, Owner: owner, ProviderSchedule: true, ObservedVia: "pull", Approved: approved, Answer: sale.Evidence(""),
+		TransactionID: r.TransactionID, Amount: amount, Currency: currency, At: sale.OccurredAt,
+		Cycle: &attempts.Cycle{SubscriptionID: sub.ID, DueAt: rep.DueAt, Quantity: quantity},
+	}
+	if owner == attempts.OwnerNMISchedule {
+		a.TokenType = charge.TokenTypePSPToken
+	}
+	return attempts.Record(ctx, q, a)
+}

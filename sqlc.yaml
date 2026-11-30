@@ -8,6 +8,7 @@ sql:
       - "internal/migrate/postgres/0003_grant_start_unknown.up.sql"
       - "internal/migrate/postgres/0004_import_evidence.up.sql"
       - "internal/migrate/postgres/0005_member_facts.up.sql"
+      - "internal/migrate/postgres/0008_reported_attempts.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

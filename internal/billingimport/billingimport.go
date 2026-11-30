@@ -568,6 +568,12 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 				return fmt.Errorf("record imported MRR history: %w", err)
 			}
 		}
+		// The outcomes the book reported decide its renewals' outcomes, after
+		// its MRR history, which an end they explain refines.
+		reported, terms := declaredReported(opts.Book, facts, outcomes, skipped)
+		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, reads.reported...), terms); err != nil {
+			return err
+		}
 		sort.Strings(res.Imported)
 		sort.Strings(res.Skipped)
 		sort.Strings(res.Blocked)

@@ -1620,6 +1620,7 @@ pkg openrails/billing, type BillingImportResult struct
 pkg openrails/billing, type BillingImportResult struct, Blocked []string `json:"blocked"`
 pkg openrails/billing, type BillingImportResult struct, Imported []string `json:"imported"`
 pkg openrails/billing, type BillingImportResult struct, Reasons map[string]string `json:"reasons"`
+pkg openrails/billing, type BillingImportResult struct, ReportedAttempts ReportedAttemptCounts `json:"reported_attempts"`
 pkg openrails/billing, type BillingImportResult struct, Skipped []string `json:"skipped"`
 pkg openrails/billing, type BillingMode string
 pkg openrails/billing, type BillingPolicy struct
@@ -4113,6 +4114,11 @@ pkg openrails/billing, type RenewalListParams struct, embedded PageRequest
 pkg openrails/billing, type ReportedAttempt struct
 pkg openrails/billing, type ReportedAttempt struct, At time.Time `json:"at"`
 pkg openrails/billing, type ReportedAttempt struct, Outcome AttemptOutcome `json:"outcome"`
+pkg openrails/billing, type ReportedAttemptCounts struct
+pkg openrails/billing, type ReportedAttemptCounts struct, Confirmed int `json:"confirmed"`
+pkg openrails/billing, type ReportedAttemptCounts struct, Contradicted int `json:"contradicted"`
+pkg openrails/billing, type ReportedAttemptCounts struct, Placed int `json:"placed"`
+pkg openrails/billing, type ReportedAttemptCounts struct, Unplaced int `json:"unplaced"`
 pkg openrails/billing, type ResolveFindingParams struct
 pkg openrails/billing, type ResolveFindingParams struct, Notes string `json:"notes"`
 pkg openrails/billing, type ResolveFindingParams struct, Outcome FindingOutcome `json:"outcome"`

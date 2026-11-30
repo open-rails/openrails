@@ -152,7 +152,8 @@ var (
 )
 
 // Record writes an attempt once: a replay with the same transaction id, or the
-// same operation step, is a no-op.
+// same operation step, is a no-op. A host's report of the same transaction
+// gives way to it.
 func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if q == nil || a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PSPID == uuid.Nil || a.Kind == "" || a.At.IsZero() {
 		return errors.New("attempt: merchant, customer, PSP, kind and time are required")
@@ -251,8 +252,10 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 			}
 		}
 	}
-	_, err := q.InsertPaymentAttempt(ctx, row)
-	return err
+	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
+		return err
+	}
+	return settleReported(ctx, q, row)
 }
 
 // card is an answer's card and issuer columns, as stored.
