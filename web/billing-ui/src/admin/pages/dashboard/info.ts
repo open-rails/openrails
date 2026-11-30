@@ -131,7 +131,7 @@ export function tileInfo(
     )
     info.window = `${text("Next")} ${days} ${text("days")}: ${text("renewals due")} ${d.span(result.range)}.`
   } else if (snapshot && !series)
-    info.window = `${text("At")} ${d.at(result.range.to)}; ${text("its change is the net movement over")} ${d.span(result.range)}, ${text("what an import opened left out.")}`
+    info.window = `${text("At")} ${d.at(result.range.to)}.`
   else if (series) info.window = `${text("Window:")} ${d.span(result.range)}.`
   else if (unit === "ratio")
     info.window = `${text("The rate over")} ${d.span(result.range)}${
@@ -156,9 +156,12 @@ export function tileInfo(
     const months = period ? d.span(period) : ""
     const money = (v: MetricsResult["rows"][number][number]) =>
       formatMeasure(v, "money", rowCurrency(row ?? [], idx, currency))
+    // What comes off reads as minus, an upgrade's gain as plus.
     const less = (name: string) => {
       const v = cell(name)
-      return v === null ? "—" : `−${money(String(Math.abs(Number(v))))}`
+      if (v === null) return "—"
+      const n = Number(v)
+      return `${n > 0 ? "−" : n < 0 ? "+" : ""}${money(String(Math.abs(n)))}`
     }
     const steps: [string, string, string, string?][] = [
       [
@@ -289,7 +292,7 @@ export function tileInfo(
       info.notes.push(
         snapshot
           ? text(
-              "Its change: the net movement over the range; the percentage is of the level less it."
+              "Its change: the net movement over the range, what an import opened left out; the percentage is of the level less it."
             )
           : text("Its change: from the same window just before.")
       )
