@@ -13,8 +13,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// MaxBatch caps the queries one batch asks.
-const MaxBatch = 64
+// MaxBatch caps the queries one batch asks: a full board (80 widgets, a
+// tile with its sparkline and companions) fits in one.
+const MaxBatch = 256
 
 // batchParallel is how many of a batch's queries run at once, in order.
 const batchParallel = 4

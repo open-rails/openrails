@@ -9,7 +9,7 @@ import type {
 } from "#orck/admin/lib/api/metrics"
 
 // The most queries one batch asks (POST /v1/metrics/batch).
-const MAX_BATCH = 64
+const MAX_BATCH = 256
 
 type Batch = (
   params: MetricsBatchParams,

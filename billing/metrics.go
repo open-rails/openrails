@@ -77,7 +77,7 @@ type QueryMetricsBatchParams struct {
 	// Page is the page the queries are shown on: its currency is applied to
 	// each query whose measures all take one and whose filters name none.
 	Page *MetricsPage `json:"page"`
-	// Queries are at most 64, each with an id unique in the batch; none
+	// Queries are at most 256, each with an id unique in the batch; none
 	// asks the page alone.
 	Queries []MetricsBatchQuery `json:"queries"`
 }
