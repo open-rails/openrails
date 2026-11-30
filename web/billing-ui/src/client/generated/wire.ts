@@ -1862,6 +1862,8 @@ export type MetricsPage = {
 }
 
 export type MetricsPageAnswer = {
+  range: MetricsResultRange
+  timezone: string
   currencies: string[]
   currency: string | null
   freshness: PSPKnownThrough[]

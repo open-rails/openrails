@@ -26,7 +26,7 @@ func TestConsoleRefresh(t *testing.T) {
 				return nil, nil
 			}},
 			"console-idle-dashboard-reads-and-redraws-nothing")
-		require.NotZero(t, counts["POST /v1/metrics/query"], "the dashboard reads its widgets")
+		require.NotZero(t, counts["POST /v1/metrics/batch"], "the dashboard reads its widgets")
 		require.Empty(t, writes(counts), "watching the dashboard writes nothing")
 	})
 
@@ -39,7 +39,7 @@ func TestConsoleRefresh(t *testing.T) {
 		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}}, nil,
 			"console-dashboard-reads-each-figure-once")
-		t.Logf("dashboard metrics reads: %d", counts["POST /v1/metrics/query"])
+		t.Logf("dashboard metrics requests: %d", counts["POST /v1/metrics/batch"])
 		require.Equal(t, 1, counts["GET /v1/metrics/dashboard"], "the layout is read once")
 		require.Empty(t, writes(counts), "opening the dashboard writes nothing")
 	})

@@ -24054,6 +24054,12 @@
       "MetricsPageAnswer": {
         "type": "object",
         "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MetricsResultRange"
+          },
+          "timezone": {
+            "type": "string"
+          },
           "currencies": {
             "type": "array",
             "items": {
@@ -24078,6 +24084,8 @@
           }
         },
         "required": [
+          "range",
+          "timezone",
           "currencies",
           "currency",
           "freshness"

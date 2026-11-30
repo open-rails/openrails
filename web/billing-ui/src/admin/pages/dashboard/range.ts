@@ -191,7 +191,8 @@ export function widgetQuery(
       }
   if (!widget.fixed_range && query.grain && query.grain !== "auto")
     query.grain = fitGrain(query.grain, view.range)
-  if (view.currency && takesCurrency(query))
+  // As the server applies a page's: to a query that names none.
+  if (view.currency && takesCurrency(query) && !query.filters?.currency)
     query.filters = { ...query.filters, currency: [view.currency] }
   if (view.compare && query.compare) query.compare = view.compare
   return query

@@ -33,6 +33,8 @@ type BatchAnswer struct {
 // activity in its range, the most cash first, the one applied, and the
 // PSPs' known-through at the read.
 type Page struct {
+	Range      RangeOut
+	Timezone   string
 	Currencies []string
 	Currency   string
 	Freshness  []billing.PSPKnownThrough
@@ -120,9 +122,10 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 	return nil
 }
 
-// page settles a page's currency: the one asked, else the range's with the
-// most cash (major units); currencies with activity there come first by
-// cash, then those customers hold in the merchant's own units.
+// page settles a page: its range as resolved, and its currency, the one
+// asked, else the range's with the most cash (major units); currencies with
+// activity there come first by cash, then those customers hold in the
+// merchant's own units.
 func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, page *billing.MetricsPage, allow func(*Plan) error) (Page, error) {
 	measures := []string{"cash", "usage_charged", "credits_sold", "mrr"}
 	activity := billing.QueryMetricsParams{Measures: measures, By: []string{"currency"}, Range: &page.Range}
@@ -156,7 +159,7 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		rows = append(rows, row{code, amount})
 	}
 	slices.SortStableFunc(rows, func(a, b row) int { return b.cash.Cmp(a.cash) })
-	out := Page{Freshness: res.Freshness}
+	out := Page{Range: res.Range, Timezone: res.Timezone, Freshness: res.Freshness}
 	for _, r := range rows {
 		out.Currencies = append(out.Currencies, r.currency)
 	}

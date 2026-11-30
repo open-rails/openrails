@@ -699,13 +699,9 @@ async function idle(page: Page) {
   const seen = { inflight: 0, metrics: 0, bell: 0 }
   page.on("request", (request) => {
     seen.inflight++
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === "/v1/metrics/query"
-    ) {
-      seen.metrics++
-      if (request.postData()?.includes('"finding_status"')) seen.bell++
-    }
+    const reads = metricsReads(request)
+    seen.metrics += reads.length
+    if (reads.some((body) => body.includes('"finding_status"'))) seen.bell++
   })
   const done = () => seen.inflight--
   page.on("requestfinished", done)
@@ -823,6 +819,23 @@ test("console-idle-dashboard-reads-and-redraws-nothing", async ({ page }) => {
   await expect(note).toContainText("Out of date: nmi")
 })
 
+// metricsReads are the metrics queries a request asks: a query's body, or
+// each query of a batch.
+function metricsReads(request: {
+  method(): string
+  url(): string
+  postData(): string | null
+}): string[] {
+  if (request.method() !== "POST") return []
+  const path = new URL(request.url()).pathname
+  if (path === "/v1/metrics/query") return [request.postData() ?? ""]
+  if (path !== "/v1/metrics/batch") return []
+  const batch = JSON.parse(request.postData() ?? "{}") as {
+    queries?: { query: unknown }[]
+  }
+  return (batch.queries ?? []).map((q) => JSON.stringify(q.query))
+}
+
 // shape is a metrics read without the currency it names, its keys in order:
 // one figure, whatever currency it is read in.
 function shape(body: string): string {
@@ -868,31 +881,19 @@ test("console-dashboard-reads-each-figure-once", async ({ page }) => {
   test.setTimeout(120_000)
   const watch = await idle(page)
   // Each metrics read sent, and whether OpenRails failed it: a retry of a
-  // failed read is the same read.
+  // failed read is the same read. The page settles its currency on the
+  // server, in the batch its widgets read in, so none waits for it.
   const sent: { body: string; failed: boolean }[] = []
-  const reads = new Map<object, { body: string; failed: boolean }>()
-  const metrics = (request: { method(): string; url(): string }) =>
-    request.method() === "POST" &&
-    new URL(request.url()).pathname === "/v1/metrics/query"
+  const reads = new Map<object, { body: string; failed: boolean }[]>()
   page.on("request", (request) => {
-    if (!metrics(request)) return
-    const read = { body: request.postData() ?? "", failed: false }
-    reads.set(request, read)
-    sent.push(read)
+    const asked = metricsReads(request).map((body) => ({ body, failed: false }))
+    if (!asked.length) return
+    reads.set(request, asked)
+    sent.push(...asked)
   })
   page.on("response", (response) => {
-    const read = reads.get(response.request())
-    if (read && response.status() >= 500) read.failed = true
-  })
-  // The currencies with activity answer a second late, as over a slow
-  // network: the tiles are on the page before the page knows its currency.
-  await page.route("**/v1/metrics/query", async (route) => {
-    const by = (
-      JSON.parse(route.request().postData() ?? "{}") as { by?: string[] }
-    ).by
-    if (by?.length === 1 && by[0] === "currency")
-      await new Promise((resolve) => setTimeout(resolve, 1_000))
-    await route.continue()
+    for (const read of reads.get(response.request()) ?? [])
+      if (response.status() >= 500) read.failed = true
   })
   await open(page, "/")
   await expect(page.locator('[data-slot="chart"]').first()).toBeVisible()

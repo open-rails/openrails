@@ -4,9 +4,9 @@ import type {
   DisputeStanding,
   ListPage,
   MetricsBatchAnswer,
+  MetricsPage,
   MetricsSchema,
   PSPKnownThrough,
-  QueryMetricsBatchParams,
 } from "#orck/client/generated/wire"
 import type { AdminClient } from "./client"
 
@@ -47,6 +47,12 @@ export interface QueryMetricsParams {
   order?: OrderTerm[]
   limit?: number
   compare?: Compare
+}
+
+// MetricsBatchParams asks a page's reads at once (POST /v1/metrics/batch).
+export interface MetricsBatchParams {
+  page: MetricsPage | null
+  queries: { id: string; query: QueryMetricsParams }[]
 }
 
 // Compare is the window a change is measured against.
@@ -153,7 +159,7 @@ export function createMetrics(client: AdminClient) {
   const { api, lines } = client
   // A page's queries in one request, each answer passed on as it arrives.
   const metricsBatch = (
-    params: QueryMetricsBatchParams,
+    params: MetricsBatchParams,
     answer: (line: MetricsBatchAnswer) => void,
     signal?: AbortSignal
   ) =>

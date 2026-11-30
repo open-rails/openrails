@@ -5053,6 +5053,11 @@
       "name": "An idle dashboard makes no metrics read, no React commit and no chart change for over a minute while OpenRails' clock moves (a current PSP is known through each read's instant); back on the page every widget reads again and, its figures the same, no chart is drawn again, the note beside the range still naming the PSP out of date"
     },
     {
+      "id": "OR-J42-S50",
+      "journey": "J42",
+      "name": "The dashboard's first load reads each figure once: the page's currency is settled on the server in the batch its widgets read in, so no widget reads without it and again with it, and the layout is read once"
+    },
+    {
       "id": "OR-J42-S51",
       "journey": "J42",
       "name": "A metrics read compiles nothing: on connections where PostgreSQL JIT-compiles every plan, the cohort retention read runs without JIT as the metrics service runs it, while the same statement on its own is compiled"

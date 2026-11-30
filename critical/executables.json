@@ -3264,6 +3264,9 @@
     "OR-J42-S49": [
       "TestConsoleRefresh/OR-J42-S49/an-idle-dashboard-reads-and-redraws-nothing-and-the-same-figures-redraw-no-chart"
     ],
+    "OR-J42-S50": [
+      "TestConsoleRefresh/OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows"
+    ],
     "OR-J42-S51": [
       "TestReportingMRR/OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan"
     ],
