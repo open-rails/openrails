@@ -3297,6 +3297,9 @@
     "OR-J42-S54": [
       "TestKnownThroughMetrics/OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does"
     ],
+    "OR-J42-S55": [
+      "TestConsoleRefresh/OR-J42-S55/a-product-picker-narrows-the-dashboard-to-the-products-picked"
+    ],
     "OR-J38-S50": [
       "TestConsoleRefresh/OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it"
     ],

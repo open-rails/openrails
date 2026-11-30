@@ -989,6 +989,148 @@ test("console-dashboard-reads-each-figure-once", async ({ page }) => {
   soft(sent.length, "metrics reads").toBeGreaterThan(5)
 })
 
+// PickerFixture is a merchant selling two products (staff) beside one
+// selling one (single): each product's entry as the page lists it, the
+// MRR its tile reads and the members holding it; mrr is both products'.
+interface PickerFixture {
+  products: { id: string; name: string; mrr: string; members: number }[]
+  mrr: string
+}
+
+// MetricsBatch is what a metrics batch asks of its page: the products
+// picked.
+interface MetricsBatch {
+  page: { products?: string[] } | null
+}
+
+// batches are the metrics batches the page asks, as they are asked.
+function batches(page: Page): MetricsBatch[] {
+  const asked: MetricsBatch[] = []
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/v1/metrics/batch"
+    )
+      asked.push(JSON.parse(request.postData() ?? "{}") as MetricsBatch)
+  })
+  return asked
+}
+
+// pickProducts picks names in the page's product picker, All products
+// clearing it.
+async function pickProducts(page: Page, ...names: string[]) {
+  await page.getByRole("combobox", { name: "Products" }).click()
+  for (const name of names)
+    await page.getByRole("option", { name, exact: true }).click()
+  await page.keyboard.press("Escape")
+}
+
+const picked = (page: Page) =>
+  new URL(page.url()).searchParams.getAll("product")
+
+// figure matches a tile's figure holding amount as a whole number.
+const figure = (amount: string | number) =>
+  new RegExp(`(^|[^\\d.,])${amount}([^\\d,]|$)`)
+
+test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
+  page,
+}) => {
+  const fx = await fixture<PickerFixture>(page)
+  const [gold] = fx.products
+  const asked = batches(page)
+  await open(page, "/")
+  // Every product by default: the page names none.
+  const picker = page.getByRole("combobox", { name: "Products" })
+  await expect(picker).toContainText("All products")
+  const mrr = page.locator('[data-widget="kpi-mrr"] [data-headline]')
+  await expect(mrr).toHaveText(figure(fx.mrr))
+  expect(asked.length).toBeGreaterThan(0)
+  for (const batch of asked) expect(batch.page?.products ?? []).toEqual([])
+
+  // One product picked: the page's reads name it, the server reads its
+  // revenue alone, and the URL keeps it beside the range.
+  let from = asked.length
+  await pickProducts(page, gold.name)
+  await expect(picker).toContainText(gold.name)
+  expect(picked(page)).toEqual([gold.id])
+  await expect(mrr).toHaveText(figure(gold.mrr))
+  const narrowed = asked.slice(from)
+  expect(narrowed.length).toBeGreaterThan(0)
+  for (const batch of narrowed) expect(batch.page?.products).toEqual([gold.id])
+  // Its info says whose revenue it is.
+  await page.locator('[data-widget="kpi-mrr"] [data-tile-info]').hover()
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    `For ${gold.name} only.`
+  )
+  await page.mouse.move(0, 0)
+
+  // A link to it opens the same products, read at once.
+  from = asked.length
+  await page.reload()
+  await expect(picker).toContainText(gold.name)
+  await expect(mrr).toHaveText(figure(gold.mrr))
+  const reloaded = asked.slice(from).filter((batch) => batch.page)
+  expect(reloaded.length).toBeGreaterThan(0)
+  for (const batch of reloaded) expect(batch.page?.products).toEqual([gold.id])
+
+  // All products again: the URL names none.
+  await pickProducts(page, "All products")
+  await expect(picker).toContainText("All products")
+  expect(picked(page)).toEqual([])
+  await expect(mrr).toHaveText(figure(fx.mrr))
+
+  // A merchant selling one product has no picker.
+  await open(page, "/", "single")
+  await expect(
+    page.locator('[data-widget="kpi-mrr"] [data-headline]')
+  ).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect(picker).toHaveCount(0)
+})
+
+// Members count each product's holders apart: a customer holding both
+// counts in each, and no figure sums them. The page's server splits them
+// by product; the console draws what it answers.
+test("console-member-tiles-count-each-product-apart", async ({ page }) => {
+  const fx = await fixture<PickerFixture>(page)
+  const [, silver] = fx.products
+  const asked = batches(page)
+  const members = page.locator('[data-widget="kpi-members"]')
+  await open(page, "/")
+  for (const product of fx.products) {
+    const line = members.locator(`[data-product="${product.id}"]`)
+    await expect(line).toContainText(product.name)
+    await expect(line.locator("[data-product-value]")).toHaveText(
+      String(product.members)
+    )
+  }
+  await expect(members.locator("[data-headline]")).toHaveCount(0)
+  await members.locator("[data-tile-info]").hover()
+  await expect(page.locator("[data-tile-info-content]")).toContainText(
+    "a customer holding two products counts in each"
+  )
+  await page.mouse.move(0, 0)
+  // Members by state today: a donut per product.
+  for (const product of fx.products)
+    await expect(
+      page.locator(
+        `[data-widget="members-today"] [data-product="${product.id}"]`
+      )
+    ).toContainText(product.name)
+
+  // One product picked: its own figure, read for it alone.
+  const from = asked.length
+  await pickProducts(page, silver.name)
+  await expect(members.locator("[data-headline]")).toHaveText(
+    String(silver.members)
+  )
+  await expect(members.locator("[data-products]")).toHaveCount(0)
+  const narrowed = asked.slice(from).filter((batch) => batch.page)
+  expect(narrowed.length).toBeGreaterThan(0)
+  for (const batch of narrowed)
+    expect(batch.page?.products).toEqual([silver.id])
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)

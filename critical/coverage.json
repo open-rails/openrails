@@ -5108,6 +5108,11 @@
       "name": "A stale NMI book's known-through falls in a series' bucket beside a live PSP's renewal after it: that bucket reads through the known-through, as the range's figure does, so the chart sums to the figure"
     },
     {
+      "id": "OR-J42-S55",
+      "journey": "J42",
+      "name": "A merchant selling two products gets a product picker beside the range, all products by default: picking one names it on the page of every metrics batch, the MRR tile reads that product's alone and its info says so, the pick stays in the URL and a reload reads it at once, All products clears it; a merchant selling one product has no picker"
+    },
+    {
       "id": "OR-J38-S50",
       "journey": "J38",
       "name": "The console's bell reads its count when opened, on navigation there and back, never on a timer; a finding resolved on the findings page leaves its count at once"
