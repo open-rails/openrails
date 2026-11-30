@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -78,6 +79,8 @@ type Runtime struct {
 	background backgroundTasks
 	// refusals are what the engine serves without (Refuse).
 	refusals refusals
+	// heldWatch starts the held PSP watch once (WatchHeldPSPs).
+	heldWatch sync.Once
 	// postureWait is what StartProviderPosture's last pass left unknown; Ready
 	// counts a waiting PSP only while the registry holds no verdict for it.
 	postureWait atomic.Pointer[postureWait]
@@ -493,7 +496,7 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	// on a direct session.
 	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), &river.Config{
 		Schema: r.riverSchemaOrDefault(),
-		Logger: r.Log,
+		Logger: logx.River(r.Log),
 	}, r.riverJobs(false))
 	return err
 }
@@ -635,7 +638,7 @@ func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 // them. Runtime construction created River's tables there.
 func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	schema := r.riverSchemaOrDefault()
-	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: r.Log})
+	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log)})
 	if err != nil {
 		return fmt.Errorf("River producer: %w", err)
 	}

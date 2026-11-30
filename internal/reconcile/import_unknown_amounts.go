@@ -18,8 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -199,24 +201,40 @@ type NMIScheduleReader func(ctx context.Context, psp uuid.UUID) (*nmi.NMIClient,
 // start date and, through the plan it bills, its price: the PSP's provider
 // price mirroring that plan, when it bills that price's amount for the
 // subscription's product. What a read cannot give stays unknown, its finding
-// saying why. A failed read is returned for a retry.
-func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID, ids []uuid.UUID, reader NMIScheduleReader, now time.Time) error {
+// saying why. A PSP held (psphold) leaves its rows waiting and is returned;
+// failed reads are returned as one error, a count per cause, for a retry.
+func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID, ids []uuid.UUID, reader NMIScheduleReader, now time.Time) ([]*psphold.Held, error) {
 	q := database.Gen(ctx)
 	rows, err := q.ListSubscriptionUnknowns(ctx, gen.ListSubscriptionUnknownsParams{MerchantID: merchantID, Ids: ids})
 	if err != nil || len(rows) == 0 {
-		return err
+		return nil, err
 	}
 	clients := map[uuid.UUID]*nmi.NMIClient{}
-	var errs error
+	unreadable := map[uuid.UUID]error{}
+	held := map[uuid.UUID]*psphold.Held{}
+	failed := failures.New("subscriptions")
 	for _, r := range rows {
 		if r.Rail != string(models.RailNMI) || r.RailSubscriptionID == nil {
 			// Not read yet on this rail: the finding says what states it.
 			continue
 		}
+		id := billing.SubscriptionID(r.ID).String()
+		if held[r.PspID] != nil {
+			continue
+		}
 		client, ok := clients[r.PspID]
 		if !ok {
+			if err := unreadable[r.PspID]; err != nil {
+				failed.Add(id, err)
+				continue
+			}
 			if client, err = reader(ctx, r.PspID); err != nil {
-				errs = errors.Join(errs, err)
+				if h, ok := psphold.As(err); ok {
+					held[r.PspID] = h
+					continue
+				}
+				unreadable[r.PspID] = fmt.Errorf("nmi client: %w", err)
+				failed.Add(id, unreadable[r.PspID])
 				continue
 			}
 			clients[r.PspID] = client
@@ -224,11 +242,11 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 		// A deleted schedule's tombstone keeps its plan and start.
 		schedule, _, err := client.GetSubscription(ctx, *r.RailSubscriptionID)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("nmi schedule %s: %w", *r.RailSubscriptionID, err))
+			failed.Add(id, fmt.Errorf("nmi schedule read: %w", err))
 			continue
 		}
 		if strings.TrimSpace(schedule.ID) == "" {
-			errs = errors.Join(errs, noteRecovery(ctx, q, merchantID, r, "NMI holds no schedule "+*r.RailSubscriptionID))
+			failed.Add(id, noteRecovery(ctx, q, merchantID, r, "NMI holds no schedule "+*r.RailSubscriptionID))
 			continue
 		}
 		var start, end *time.Time
@@ -249,7 +267,7 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 		if r.PriceID == nil {
 			price, reason, err = nmiSchedulePrice(ctx, q, merchantID, r, schedule)
 			if err != nil {
-				errs = errors.Join(errs, err)
+				failed.Add(id, fmt.Errorf("plan price: %w", err))
 				continue
 			}
 		}
@@ -272,10 +290,14 @@ func RecoverUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID,
 			return nil
 		})
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("recover %s: %w", billing.SubscriptionID(r.ID), err))
+			failed.Add(id, fmt.Errorf("record: %w", err))
 		}
 	}
-	return errs
+	holds := make([]*psphold.Held, 0, len(held))
+	for _, h := range held {
+		holds = append(holds, h)
+	}
+	return holds, failed.Err()
 }
 
 // nmiScheduleEnd is when an ended NMI schedule's paid service ended, as NMI

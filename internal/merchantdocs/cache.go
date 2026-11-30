@@ -224,6 +224,19 @@ func (c *Cache) Expire() {
 	}
 }
 
+// Serves reports whether the cache has loaded the merchant's configuration.
+func (c *Cache) Serves(id billing.MerchantID) bool {
+	c.mu.Lock()
+	e, ok := c.entries[id]
+	c.mu.Unlock()
+	if !ok {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.loaded
+}
+
 // Forget drops the merchant: it was deleted.
 func (c *Cache) Forget(id billing.MerchantID) {
 	c.mu.Lock()
