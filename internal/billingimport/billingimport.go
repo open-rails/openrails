@@ -582,7 +582,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err != nil {
 			return err
 		}
-		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms); err != nil {
+		if res.ReportedAttempts, err = reconcile.PlaceReportedCharges(ctx, txdb, merchantID.UUID(), append(reported, logged...), terms, now); err != nil {
 			return err
 		}
 		sort.Strings(res.Imported)

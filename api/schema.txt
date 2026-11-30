@@ -11,6 +11,7 @@ migration 0007_reported_attempts.up.sql sha256:32e8f9deeb86ed917bd93df69f9620e30
 migration 0008_unknown_is_null.up.sql sha256:961c454919267bff8fd7e7e282f49267481be2660bebcfedffbc2e3431d8fe18
 migration 0009_reported_cycle_terms.up.sql sha256:6831a73e6b3ce10139442e81dcfe12a212655b07d15d48d3a399d8d3ab91902d
 migration 0010_overview_range_tiles.up.sql sha256:2f8544a09011034000baa0a27390d8ee905ef8b8433168aa3658b056ef655ad9
+migration 0011_renewal_declined_risk.up.sql sha256:370b5515c344ca3c94bdf87665154bb2f04ab7fa887b0c52d37fd06129daa9eb
 migration 0012_customer_signed_in.up.sql sha256:2ed86a0979471da24d08245fb8d6c375316dd81aef72dc9c0b6fa591fe1ecabb
 migration 0013_restate_passed_end.up.sql sha256:ccf9321674955f7f8f20602044d56e8e83e398e0106cdf00bda13738db9f897e
 
@@ -1731,7 +1732,7 @@ table billing.mrr_risk_cases
   column voluntary boolean
   constraint mrr_risk_cases_closed_check CHECK ((((closed_at IS NULL) = (outcome IS NULL)) AND ((closed_at IS NULL) = (mrr_at_exit IS NULL)) AND ((closed_at IS NULL) OR (closed_at >= opened_at))))
   constraint mrr_risk_cases_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
-  constraint mrr_risk_cases_entry_reason_check CHECK ((entry_reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'card_expiring'::text, 'delinquent'::text])))
+  constraint mrr_risk_cases_entry_reason_check CHECK ((entry_reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'card_expiring'::text, 'delinquent'::text, 'renewal_declined'::text])))
   constraint mrr_risk_cases_mrr_at_entry_check CHECK ((mrr_at_entry > 0))
   constraint mrr_risk_cases_mrr_at_exit_check CHECK ((mrr_at_exit >= 0))
   constraint mrr_risk_cases_outcome_check CHECK ((outcome = ANY (ARRAY['recovered'::text, 'churned'::text, 'superseded'::text])))
@@ -1763,7 +1764,7 @@ table billing.mrr_risk_episodes
   constraint mrr_risk_episodes_overdue_amount_check CHECK ((overdue_amount >= 0))
   constraint mrr_risk_episodes_overdue_check CHECK (((overdue_amount IS NULL) OR (reason = 'delinquent'::text)))
   constraint mrr_risk_episodes_pkey PRIMARY KEY (merchant_id, id)
-  constraint mrr_risk_episodes_reason_check CHECK ((reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'card_expiring'::text, 'delinquent'::text, 'any'::text])))
+  constraint mrr_risk_episodes_reason_check CHECK ((reason = ANY (ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'card_expiring'::text, 'delinquent'::text, 'renewal_declined'::text, 'any'::text])))
   index CREATE INDEX mrr_risk_episodes_case_id_idx ON billing.mrr_risk_episodes USING btree (merchant_id, case_id)
   index CREATE INDEX mrr_risk_episodes_entered_at_idx ON billing.mrr_risk_episodes USING btree (merchant_id, entered_at) INCLUDE (currency, reason, mrr_at_entry)
   index CREATE INDEX mrr_risk_episodes_left_at_idx ON billing.mrr_risk_episodes USING btree (merchant_id, left_at) INCLUDE (currency, reason, mrr_at_entry) WHERE (left_at IS NOT NULL)
@@ -3006,6 +3007,18 @@ table billing.reconciliation_state
   constraint reconciliation_state_pkey PRIMARY KEY (merchant_id, source_domain)
   index CREATE UNIQUE INDEX reconciliation_state_pkey ON billing.reconciliation_state USING btree (merchant_id, source_domain)
 
+table billing.renewal_declines
+  column merchant_id uuid NOT NULL
+  column subscription_id uuid NOT NULL
+  column period_ends_at timestamp with time zone NOT NULL
+  column declined_at timestamp with time zone NOT NULL
+  column settled_at timestamp with time zone
+  constraint renewal_declines_pkey PRIMARY KEY (merchant_id, subscription_id)
+  constraint renewal_declines_settled_check CHECK (((settled_at IS NULL) OR (settled_at >= declined_at)))
+  constraint renewal_declines_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, id) ON DELETE CASCADE
+  index CREATE UNIQUE INDEX renewal_declines_pkey ON billing.renewal_declines USING btree (merchant_id, subscription_id)
+  trigger CREATE TRIGGER trg_renewal_declines_track_mrr AFTER INSERT OR UPDATE ON billing.renewal_declines FOR EACH ROW EXECUTE FUNCTION billing.renewal_declines_track_mrr()
+
 table billing.reported_attempts
   column id uuid NOT NULL DEFAULT uuidv7()
   column merchant_id uuid NOT NULL
@@ -3401,9 +3414,9 @@ table billing.subscription_mrr
   constraint subscription_mrr_pkey PRIMARY KEY (merchant_id, subscription_id)
   constraint subscription_mrr_recorded_currency_check CHECK ((recorded_currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint subscription_mrr_recorded_mrr_check CHECK ((recorded_mrr >= 0))
-  constraint subscription_mrr_recorded_risk_check CHECK (((recorded_risk <@ ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text]) AND ((recorded_risk = '{}'::text[]) OR (recorded_mrr > 0))))
+  constraint subscription_mrr_recorded_risk_check CHECK (((recorded_risk <@ ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'renewal_declined'::text]) AND ((recorded_risk = '{}'::text[]) OR (recorded_mrr > 0))))
   constraint subscription_mrr_risk_changed_at_check CHECK ((((risk = '{}'::text[]) AND (recorded_risk = '{}'::text[])) OR (risk_changed_at IS NOT NULL)))
-  constraint subscription_mrr_risk_check CHECK (((risk <@ ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text]) AND ((risk = '{}'::text[]) OR (mrr > 0))))
+  constraint subscription_mrr_risk_check CHECK (((risk <@ ARRAY['past_due'::text, 'needs_payment_method'::text, 'unverified'::text, 'renewal_declined'::text]) AND ((risk = '{}'::text[]) OR (mrr > 0))))
   constraint subscription_mrr_settle TRIGGER DEFERRABLE INITIALLY DEFERRED
   constraint subscription_mrr_subscription_id_fkey FOREIGN KEY (merchant_id, customer_id, subscription_id) REFERENCES billing.subscriptions(merchant_id, customer_id, id) ON DELETE RESTRICT
   index CREATE INDEX subscription_mrr_customer_id_idx ON billing.subscription_mrr USING btree (merchant_id, customer_id)
@@ -3585,6 +3598,7 @@ table billing.subscriptions
   trigger CREATE TRIGGER trg_subscriptions_billing_changes AFTER UPDATE OF payment_method_id, next_retry_at, last_retry_at, retry_attempts, transient_retries, grace_ends_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_billing_change()
   trigger CREATE TRIGGER trg_subscriptions_bounds_stated BEFORE UPDATE OF started_at, ended_at, status ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_bounds_stated()
   trigger CREATE TRIGGER trg_subscriptions_set_tier_group BEFORE INSERT OR UPDATE OF product_id, tier_group, status, deleted_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_set_tier_group()
+  trigger CREATE TRIGGER trg_subscriptions_settle_renewal_declines AFTER UPDATE OF status, current_period_ends_at ON billing.subscriptions FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) OR (old.current_period_ends_at IS DISTINCT FROM new.current_period_ends_at))) EXECUTE FUNCTION billing.subscriptions_settle_renewal_declines()
   trigger CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF status, current_period_ends_at ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_status_transition()
   trigger CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
   trigger CREATE TRIGGER trg_subscriptions_track_inserted_cancellations AFTER INSERT ON billing.subscriptions FOR EACH ROW WHEN ((new.status = 'canceled'::text)) EXECUTE FUNCTION billing.subscriptions_track_cancellations()
@@ -4615,6 +4629,7 @@ function billing.guard_billing_restore_receipt()
                     'psp_refresh_watermarks',
                     'psps',
                     'rebill_cycles',
+                    'renewal_declines',
                     'reconciliation_findings',
                     'reported_attempts',
                     'reconciliation_state',
@@ -5754,6 +5769,24 @@ function billing.release_inactive_default()
   END;
   $function$
 
+function billing.renewal_declines_track_mrr()
+  CREATE OR REPLACE FUNCTION billing.renewal_declines_track_mrr()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  DECLARE
+      v_sub billing.subscriptions;
+  BEGIN
+      SELECT * INTO v_sub FROM billing.subscriptions WHERE merchant_id = NEW.merchant_id AND id = NEW.subscription_id;
+      IF NOT FOUND OR v_sub.price_id IS NULL OR billing.billing_restore_active(NEW.merchant_id) THEN
+          RETURN NULL;
+      END IF;
+      PERFORM billing.refresh_subscription_mrr(v_sub, COALESCE(NEW.settled_at, NEW.declined_at), 'renewed');
+      RETURN NULL;
+  END;
+  $function$
+
 function billing.requeue_stripe_fee_read()
   CREATE OR REPLACE FUNCTION billing.requeue_stripe_fee_read()
    RETURNS trigger
@@ -6338,7 +6371,7 @@ function billing.subscription_risk(billing.subscriptions,bigint,text[])
   CREATE OR REPLACE FUNCTION billing.subscription_risk(s billing.subscriptions, p_level bigint, p_prev text[])
    RETURNS text[]
    LANGUAGE sql
-   IMMUTABLE
+   STABLE
    SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
   AS $function$
   SELECT CASE
@@ -6347,7 +6380,10 @@ function billing.subscription_risk(billing.subscriptions,bigint,text[])
       ELSE array_remove(ARRAY[
           CASE WHEN s.status = 'past_due' THEN 'past_due' END,
           CASE WHEN s.status = 'awaiting_method' THEN 'needs_payment_method' END,
-          CASE WHEN s.status = 'unverified' AND s.unverified_reason = 'unconfirmed' THEN 'unverified' END]::text[], NULL)
+          CASE WHEN s.status = 'unverified' AND s.unverified_reason = 'unconfirmed' THEN 'unverified' END,
+          CASE WHEN s.status IN ('active', 'unverified') AND EXISTS (SELECT 1 FROM billing.renewal_declines d
+              WHERE d.merchant_id = s.merchant_id AND d.subscription_id = s.id AND d.settled_at IS NULL
+                AND d.period_ends_at = s.current_period_ends_at) THEN 'renewal_declined' END]::text[], NULL)
   END
   $function$
 
@@ -6494,6 +6530,20 @@ function billing.subscriptions_set_tier_group()
       WHERE prod.id = NEW.product_id AND prod.merchant_id = NEW.merchant_id
       FOR SHARE;
       RETURN NEW;
+  END;
+  $function$
+
+function billing.subscriptions_settle_renewal_declines()
+  CREATE OR REPLACE FUNCTION billing.subscriptions_settle_renewal_declines()
+   RETURNS trigger
+   LANGUAGE plpgsql
+   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
+  AS $function$
+  BEGIN
+      UPDATE billing.renewal_declines SET settled_at = greatest(NEW.updated_at, declined_at)
+       WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id AND settled_at IS NULL
+         AND (NEW.status NOT IN ('active', 'unverified') OR NEW.current_period_ends_at IS DISTINCT FROM period_ends_at);
+      RETURN NULL;
   END;
   $function$
 
