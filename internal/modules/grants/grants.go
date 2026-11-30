@@ -459,7 +459,10 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 		w.Start = *start
 	} else {
 		// No source recorded when the period began: held from its record.
-		w.FirstSeen = l.now()
+		w.FirstSeen = l.now().UTC().Truncate(time.Microsecond)
+		if end != nil && !end.UTC().Truncate(time.Microsecond).After(w.FirstSeen) {
+			return nil
+		}
 	}
 	_, err := l.deriveAccessWindow(ctx, w)
 	return err

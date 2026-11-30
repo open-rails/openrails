@@ -106,8 +106,9 @@ func TestReportedAttempts(t *testing.T) {
 		forecast := c.metricCells(t, &billing.MetricsRange{Next: "30d"}, "expected_rebill_rate", "expected_renewal_revenue", "renewals_due")
 		require.InDelta(t, 0.75, fraction(t, forecast["expected_rebill_rate"]), 1e-12, "the expected rate rests on legacy's outcomes")
 		require.NotNil(t, forecast["expected_renewal_revenue"], "so the forecast is known")
-		require.EqualValues(t, 10_000_000, whole(t, forecast["renewals_due"]))
-		require.EqualValues(t, 7_500_000, whole(t, forecast["expected_renewal_revenue"]), "$10 × 1 × 3/4")
+		require.EqualValues(t, 40_000_000, whole(t, forecast["renewals_due"]), "four weekly renewals in the 30-day horizon")
+		require.InDelta(t, 20_507_812.5, whole(t, forecast["expected_renewal_revenue"]), 1,
+			"each later weekly receipt depends on the earlier renewals also succeeding")
 		// The forecast says what it rests on: the console's "from legacy records".
 		res2, err := c.a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue", "expected_rebill_rate", "renewals_due"},
 			Range: &billing.MetricsRange{Next: "30d"}, Filters: map[string][]string{"currency": {"USD"}}})
@@ -180,6 +181,8 @@ func TestReportedAttempts(t *testing.T) {
 			"its last renewal failed twice and nothing collected it")
 		require.Equal(t, "expired", c.churnCause(t, m.customer), "its churn is involuntary")
 		require.Zero(t, c.count(t, "payments", "true"))
+		require.Zero(t, c.count(t, "grants", "event = 'grant' AND source_type = 'subscription'"),
+			"an elapsed period with an unknown start creates no access window")
 	})
 
 	t.Run("OR-J57-S04/id-less-declines-legacy-logged-count-in-the-rebill-rate-and-checkout-declines-do-not", func(t *testing.T) {
