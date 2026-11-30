@@ -354,23 +354,38 @@ func (q *Queries) GetCollectionCustodianAccountsForShare(ctx context.Context, ar
 }
 
 const getNMIReferenceVault = `-- name: GetNMIReferenceVault :one
+WITH recent AS (
+    SELECT a.id, a.attempted_at, a.payment_method_id, a.psp_id, a.outcome
+    FROM billing.payment_attempts a
+    WHERE a.merchant_id = $1::uuid
+      AND a.attempted_at < (
+          SELECT COALESCE(
+              (SELECT max(t.attempted_at) FROM billing.payment_attempts t
+               WHERE t.merchant_id = $1::uuid AND t.payment_method_id = $3::uuid
+                 AND t.psp_id = $2::uuid AND t.outcome = 'approved'),
+              pm.created_at)
+          FROM billing.payment_methods pm
+          WHERE pm.merchant_id = $1::uuid AND pm.id = $3::uuid)
+    ORDER BY a.attempted_at DESC
+    LIMIT 1000
+)
 SELECT pm.id, pm.rail_customer_ref::text AS rail_customer_ref, pm.rail_method_ref::text AS rail_method_ref
-FROM billing.payment_attempts a
-JOIN billing.payment_methods pm ON pm.merchant_id = a.merchant_id AND pm.id = a.payment_method_id
-WHERE a.merchant_id = $1::uuid AND a.psp_id = $2::uuid AND a.outcome = 'approved'
+FROM recent r
+JOIN billing.payment_methods pm ON pm.merchant_id = $1::uuid AND pm.id = r.payment_method_id
+WHERE r.psp_id = $2::uuid AND r.outcome = 'approved'
   AND pm.psp_id = $2::uuid AND pm.rail = 'nmi' AND pm.custodian = 'psp' AND pm.custodian_id IS NULL
   AND pm.status = 'active' AND pm.park_reason IS NULL
   AND pm.id <> $3::uuid
   AND pm.rail_customer_ref <> $4::text AND pm.rail_method_ref IS NOT NULL
-ORDER BY a.attempted_at DESC, a.id DESC
+ORDER BY r.attempted_at DESC, r.id DESC
 LIMIT 1
 `
 
 type GetNMIReferenceVaultParams struct {
-	MerchantID   uuid.UUID
-	PspID        uuid.UUID
-	ExcludeID    uuid.UUID
-	ExcludeVault string
+	MerchantID  uuid.UUID
+	PspID       uuid.UUID
+	TargetID    uuid.UUID
+	TargetVault string
 }
 
 type GetNMIReferenceVaultRow struct {
@@ -379,15 +394,15 @@ type GetNMIReferenceVaultRow struct {
 	RailMethodRef   string
 }
 
-// Another saved card on the same NMI account, the one most recently approved,
-// to confirm the account's key still sees its vaults before a vanished vault
-// parks a card.
+// Another saved card approved before the target's last approval or saving,
+// to confirm the key still sees that account's vaults. Only the merchant's
+// last 1000 attempts before the target's anchor are considered.
 func (q *Queries) GetNMIReferenceVault(ctx context.Context, arg GetNMIReferenceVaultParams) (GetNMIReferenceVaultRow, error) {
 	row := q.db.QueryRow(ctx, getNMIReferenceVault,
 		arg.MerchantID,
 		arg.PspID,
-		arg.ExcludeID,
-		arg.ExcludeVault,
+		arg.TargetID,
+		arg.TargetVault,
 	)
 	var i GetNMIReferenceVaultRow
 	err := row.Scan(&i.ID, &i.RailCustomerRef, &i.RailMethodRef)

@@ -791,6 +791,11 @@ func nmiEngineMembership(t *testing.T, configure ...func(*world)) (*authorityWor
 func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*world)) (*authorityWorld, *nmiJournal, *billing.Subscription) {
 	t.Helper()
 	a, p := newNMIWorld(t, configure...)
+	return a, p, nmiEngineSubscribe(t, a, p, accessHours)
+}
+
+func nmiEngineSubscribe(t *testing.T, a *authorityWorld, p *nmiJournal, accessHours int) *billing.Subscription {
+	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
 	require.NoError(t, err)
 	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)})
@@ -806,7 +811,7 @@ func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*wo
 	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
-	return a, p, sub
+	return sub
 }
 
 // transactionLookup matches the Query API's read of one transaction by id.

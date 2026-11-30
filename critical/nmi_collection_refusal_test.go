@@ -10,7 +10,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -162,6 +166,49 @@ func nmiReferenceCard(t *testing.T, a *authorityWorld, p *nmiJournal) string {
 	require.Equal(t, "1111", sale.Card.Last4)
 	require.NotEmpty(t, sale.Vault)
 	return sale.Vault
+}
+
+// nmiKeySwitchWorld keeps one PSP identity while its key changes accounts.
+func nmiKeySwitchWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *nmiJournal, *nmimock.Mock, billing.PSPID) {
+	t.Helper()
+	t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+	t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+	vault := vaulttest.New(t)
+	a, p := newNMIWorld(t, append([]func(*world){func(w *world) {
+		w.cfg.Vault = vault.Config()
+		w.deps.Vault = vault.Client()
+		for i := range w.cfg.Merchants {
+			w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
+		}
+	}}, configure...)...)
+	b := nmimock.NewUnstarted(nmimock.Options{Clock: a.clock.Now})
+	// The mocks number ids alike; keep B's new cards distinct from A's.
+	for range 100 {
+		b.Tokenize(nmimock.Card{})
+	}
+	t.Cleanup(func() { require.Empty(t, b.Unexpected()) })
+	p.core.Intercept(func(r *http.Request) bool {
+		key := r.Header.Get("Authorization")
+		if key == "" && r.Body != nil {
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, err := url.ParseQuery(string(body))
+			require.NoError(t, err)
+			key = form.Get("security_key")
+		}
+		if key == "" {
+			key = r.URL.Query().Get("security_key")
+		}
+		return key == "critical-nmi-key-b"
+	}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+		return b.RoundTrip(r)
+	})
+	psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
+	require.NoError(t, err)
+	_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: "nmi"}})
+	require.NoError(t, err)
+	return a, p, b, psp.ID
 }
 
 func TestNMIEngineRenewalRecovery(t *testing.T) {
@@ -523,8 +570,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 	})
 	t.Run("OR-J14-S16/a-vanished-vault-parks-the-card-and-ends-the-renewal", func(t *testing.T) {
 		var inbox *notifypg.Store
-		a, p, sub := nmiEngineMembership(t, accountInbox(t, &inbox))
+		a, p := newNMIWorld(t, accountInbox(t, &inbox))
 		referenceVault := nmiReferenceCard(t, a, p)
+		a.clock.Advance(time.Minute)
+		sub := nmiEngineSubscribe(t, a, p, 7*24)
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
@@ -625,8 +674,10 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}
 	})
 	t.Run("OR-J14-S18/a-card-parked-meanwhile-keeps-its-first-park", func(t *testing.T) {
-		a, p, sub := nmiEngineMembership(t)
+		a, p := newNMIWorld(t)
 		referenceVault := nmiReferenceCard(t, a, p)
+		a.clock.Advance(time.Minute)
+		sub := nmiEngineSubscribe(t, a, p, 7*24)
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)
@@ -658,38 +709,71 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 	})
 	t.Run("OR-J14-S19/a-wrong-account-key-parks-no-card", func(t *testing.T) {
 		var inbox *notifypg.Store
-		a, p, sub := nmiEngineMembership(t, accountInbox(t, &inbox))
+		a, p, b, pspID := nmiKeySwitchWorld(t, accountInbox(t, &inbox))
 		referenceVault := nmiReferenceCard(t, a, p)
-		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+		a.clock.Advance(time.Minute)
+		sub := nmiEngineSubscribe(t, a, p, 7*24)
+		target := p.core.LastSale()
+		require.NotNil(t, target)
+		a.clock.Advance(time.Minute)
+		_, err := a.alphaRemote.UpdatePSP(t.Context(), pspID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key-b"}})
 		require.NoError(t, err)
-		require.Len(t, methods.Items, 1)
-		methodID := methods.Items[0].ID
-		for _, vault := range p.core.Vaults() {
-			p.core.RemoveVault(vault.ID)
-		}
-		attempts := len(p.core.Attempts())
+
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-account-b-card", DisplayName: "NMI account B card"})
+		require.NoError(t, err)
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-account-b-once", UnitAmount: 10_000_000, Currency: "USD"})
+		require.NoError(t, err)
+		token := b.Tokenize(nmimock.Card{Brand: "visa", Last4: "2222"})
+		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.InvoicePaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}}
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, input, map[string]string{"Idempotency-Key": "nmi-account-b-card"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		require.Equal(t, billing.InvoiceComplete, invoice.Status, string(raw))
+		newCard := b.LastSale()
+		require.NotNil(t, newCard)
+		require.Equal(t, "2222", newCard.Card.Last4)
+		require.NotEmpty(t, newCard.Vault)
+		require.NotEqual(t, target.Vault, newCard.Vault)
+		require.NotEqual(t, referenceVault, newCard.Vault)
+		attempts, bAttempts := len(p.core.Attempts()), len(b.Attempts())
 
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusPending, row.Status)
 		var parkReason *string
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
-		require.Nil(t, parkReason)
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND rail_customer_ref=$2", a.alpha.MerchantID().UUID(), referenceVault).Scan(&parkReason))
-		require.Nil(t, parkReason)
+		for _, vault := range []string{target.Vault, referenceVault, newCard.Vault} {
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND rail_customer_ref=$2", a.alpha.MerchantID().UUID(), vault).Scan(&parkReason))
+			require.Nil(t, parkReason)
+		}
 		require.Len(t, p.core.Attempts(), attempts)
+		require.Len(t, b.Attempts(), bAttempts)
 		subscriptionState(t, a, sub.ID, "active")
 
 		enableLifecycleMaintenance(t, a)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "active")
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methodID.UUID()).Scan(&parkReason))
-		require.Nil(t, parkReason)
+		for _, vault := range []string{target.Vault, referenceVault, newCard.Vault} {
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND rail_customer_ref=$2", a.alpha.MerchantID().UUID(), vault).Scan(&parkReason))
+			require.Nil(t, parkReason)
+		}
 		require.Len(t, p.core.Attempts(), attempts)
+		require.Len(t, b.Attempts(), bAttempts)
 		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			require.Empty(t, accountNotices(t, inbox, a.alice.ID))
 		}
+
+		_, err = a.alphaRemote.UpdatePSP(t.Context(), pspID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key"}})
+		require.NoError(t, err)
+		a.clock.Advance(intents.ParkRetryInterval + time.Second)
+		rt := embedded.Graph(a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			var err error
+			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
 	})
 	t.Run("OR-J14-S20/no-other-card-parks-nothing", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
@@ -710,6 +794,49 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.Nil(t, parkReason)
 		require.Len(t, p.core.Attempts(), attempts)
 		subscriptionState(t, a, sub.ID, "active")
+	})
+	t.Run("OR-J14-S21/the-target-and-reference-reads-use-one-key", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, b, pspID := nmiKeySwitchWorld(t, accountInbox(t, &inbox))
+		nmiReferenceCard(t, a, p)
+		a.clock.Advance(time.Minute)
+		sub := nmiEngineSubscribe(t, a, p, 7*24)
+		target := p.core.LastSale()
+		require.NotNil(t, target)
+		_, err := a.alphaRemote.UpdatePSP(t.Context(), pspID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key-b"}})
+		require.NoError(t, err)
+		var switched atomic.Bool
+		b.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/v5/") && strings.HasSuffix(r.URL.Path, "/customers/"+target.Vault) && switched.CompareAndSwap(false, true)
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			response := serve()
+			require.Equal(t, http.StatusNotFound, response.StatusCode)
+			_, err := a.alphaRemote.UpdatePSP(t.Context(), pspID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key"}})
+			require.NoError(t, err)
+			return response, nil
+		})
+		attempts, bAttempts := len(p.core.Attempts()), len(b.Attempts())
+		aReads, bReads := p.core.Reads()["v5:customers/{id}"], b.Reads()["v5:customers/{id}"]
+
+		row := executeEngineRenewal(t, a, sub)
+		require.True(t, switched.Load(), "the key changes before the first missing-vault answer returns")
+		require.Equal(t, intents.StatusPending, row.Status)
+		require.Equal(t, aReads+1, p.core.Reads()["v5:customers/{id}"], "the guard re-reads the target with the corrected key")
+		require.Equal(t, bReads+1, b.Reads()["v5:customers/{id}"], "only the first target read uses the old key")
+		var parkReason *string
+		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND rail_customer_ref=$2", a.alpha.MerchantID().UUID(), target.Vault).Scan(&parkReason))
+		require.Nil(t, parkReason)
+		require.Len(t, p.core.Attempts(), attempts)
+		require.Len(t, b.Attempts(), bAttempts)
+		subscriptionState(t, a, sub.ID, "active")
+		enableLifecycleMaintenance(t, a)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		subscriptionState(t, a, sub.ID, "active")
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			require.Empty(t, accountNotices(t, inbox, a.alice.ID))
+		}
 	})
 }
 
