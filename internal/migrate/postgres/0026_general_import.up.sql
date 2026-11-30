@@ -88,7 +88,7 @@ CREATE TABLE billing.imports (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT imports_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT imports_kind_check CHECK (CASE kind
+    CONSTRAINT imports_kind_fields_check CHECK (CASE kind
         WHEN 'book' THEN status = 'landed' AND as_of IS NOT NULL AND psp_id IS NULL AND rail IS NULL AND rules IS NULL
             AND history_since IS NULL AND history_through IS NULL AND applied_at IS NULL AND apply_requested_by IS NULL
         ELSE status IN ('pulling', 'pulled', 'applying', 'applied', 'failed') AND psp_id IS NOT NULL AND rail IS NOT NULL AND rules IS NOT NULL END),
@@ -137,15 +137,15 @@ CREATE TABLE billing.import_records (
     CONSTRAINT import_records_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT import_records_manual_price_id_fkey FOREIGN KEY (merchant_id, manual_price_id) REFERENCES billing.prices (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT import_records_manual_price_check CHECK (manual_price_id IS NULL OR kind = 'subscription'),
-    CONSTRAINT import_records_reason_check CHECK (state NOT IN ('conflict', 'blocked', 'unresolved') OR reason IS NOT NULL),
-    CONSTRAINT import_records_state_check CHECK (CASE state
+    CONSTRAINT import_records_reason_required_check CHECK (state NOT IN ('conflict', 'blocked', 'unresolved') OR reason IS NOT NULL),
+    CONSTRAINT import_records_state_fields_check CHECK (CASE state
         WHEN 'unmatched' THEN customer_id IS NULL AND object_id IS NULL
         WHEN 'linked' THEN customer_id IS NOT NULL AND object_id IS NULL
         WHEN 'conflict' THEN true
         WHEN 'blocked' THEN object_id IS NULL
         ELSE customer_id IS NOT NULL AND object_id IS NOT NULL END),
     CONSTRAINT import_records_read_check CHECK (state NOT IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved') OR kind = 'subscription'),
-    CONSTRAINT import_records_pending_end_check CHECK (pending_end IS NULL OR kind = 'subscription' AND object_id IS NOT NULL)
+    CONSTRAINT import_records_pending_end_subscription_check CHECK (pending_end IS NULL OR kind = 'subscription' AND object_id IS NOT NULL)
 );
 COMMENT ON TABLE billing.import_records IS 'One source id of an import and its outcome, kept across runs: import_id is the run that last wrote it. A book''s payment method, subscription, grant or purchase is keyed by the host''s source id; a roster''s customer, subscription or transaction by its PSP and provider ref, staged with the identity facts the provider holds for linking. State: unmatched, linked or conflict (its rules name different customers) while a roster links it; landed (object_id names what it landed as); a subscription a book named only by one of its charges awaiting_schedule (provider_ref the charge) until a read finds its schedule; a subscription awaiting_read until a read of its provider settles it (read), or unresolved when the read cannot find it; conflict when the book contradicts what a read established (an import.subscription.conflict finding); blocked when it did not land. Deleted with its import.';
 COMMENT ON COLUMN billing.import_records.object_id IS 'What the record landed as: the subscription, the payment method, the comp''s current grant, the purchase''s first grant, or the customer.';
