@@ -665,8 +665,8 @@ test("console-dashboard-shows-merchant-units", async ({ page }) => {
 test("console-plans-section-reads-net-expansion", async ({ page }) => {
   // Basic and Pro: Alice, paying as the 30 days began, upgraded in them.
   // The Plans section reads her upgrade as net expansion against nothing
-  // the period before, its change one line with no period phrase, and each
-  // tile says what it counts.
+  // the period before, its change one line with no period phrase, each
+  // tile saying what it counts, and the move in its matrix.
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page, "/")
   await expect(
@@ -696,6 +696,13 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     await expect(page.locator("[data-tile-info-content]")).toHaveCount(0)
   }
   await expect(page.locator('[data-widget="net-expansion"]')).toBeVisible()
+  // The plan movement matrix: all of Basic's subscriptions as the range
+  // began moved to Pro, the move in the cell's title.
+  const cell = page.locator(
+    '[data-widget="plan-moves"] [data-matrix-cell="basic:basic-plan pro:pro-plan"]'
+  )
+  await expect(cell).toContainText("100")
+  await expect(cell).toHaveAttribute("title", /Plan moves: 1/)
 })
 
 test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({

@@ -227,12 +227,23 @@ func PlanTiles() []Widget {
 	}
 }
 
-// PlanCharts are the Plans section's charts: each month's expansion and
-// contraction of the customers paying as it began, their net drawn across.
+// PlanCharts are the Plans section's charts: the plan movement matrix over
+// the range (of the subscriptions on each plan as it began, the share that
+// moved to each other), and each month's expansion and contraction of the
+// customers paying as it began, their net drawn across.
 func PlanCharts() []Widget {
 	return []Widget{
+		PlanMoves(),
 		fixed("net-expansion", "Net expansion by month", "bar", monthly([]string{"net_expansion_mrr"}, "movement")),
 	}
+}
+
+// PlanMoves is the plan movement matrix: a row per plan subscriptions held as
+// the range began, a column per plan they moved to, each cell the share that
+// moved there, with its moves in its title.
+func PlanMoves() Widget {
+	return chart("plan-moves", "Moves between plans", Matrix, metrics.Query{Measures: []string{"plan_move_rate", "plan_moves"},
+		By: []string{"from_plan", "to_plan"}})
 }
 
 // AtRiskReasons are the reasons the overview counts MRR at risk: dunning, a

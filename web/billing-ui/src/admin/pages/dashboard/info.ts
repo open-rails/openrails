@@ -45,6 +45,10 @@ const MEASURE_INFO: Record<string, string> = {
     "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out, so is a subscription whose start no source recorded. Negative when downgrades outweigh upgrades.",
   net_expansion_rate:
     "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
+  plan_move_rate:
+    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move, a cancel and a subscription whose start no source recorded are left out.",
+  plan_moves:
+    "Subscriptions that moved to another plan in the window, of those on a plan as it began.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
   recognized_revenue: "Revenue earned in the window.",
   cash: "Cash collected in the window, less refunds, chargebacks and fees.",

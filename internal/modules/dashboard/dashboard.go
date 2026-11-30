@@ -23,11 +23,14 @@ import (
 // a breakdown is a count's total and its count at each value of one
 // dimension of closed values (members by member_state);
 // a cohort is a heatmap of cohort_retention by cohort and months_since_start;
+// a matrix is its first measure by two dimensions, a row per value of the
+// first and a column per value of the second (plan_move_rate by from_plan and
+// to_plan), its other measures in each cell's title;
 // a funnel is a count by one dimension whose values are ordered steps, each
 // drawn with the rows that reached it or went further; a heading is a section
 // title and programs each card PSP's dispute program standing in the range's
 // last month, both with an empty query.
-var VizTypes = []string{"kpi", "forecast", "breakdown", "stat", "line", "area", "bar", "donut", "table", "cohort", "funnel", "heading", "programs"}
+var VizTypes = []string{"kpi", "forecast", "breakdown", "stat", "line", "area", "bar", "donut", "table", "cohort", "matrix", "funnel", "heading", "programs"}
 
 const (
 	// Heading is the viz of a section title.
@@ -39,6 +42,8 @@ const (
 	Programs = "programs"
 	// Cohort is the viz of a cohort heatmap.
 	Cohort = "cohort"
+	// Matrix is the viz of a measure by two dimensions.
+	Matrix = "matrix"
 	// Forecast is the viz of a figure and the chain that reaches it.
 	Forecast = "forecast"
 	// Breakdown is the viz of a count's total and its parts.
@@ -166,6 +171,10 @@ func validateWidgetsAt(widgets []Widget, now time.Time) *metrics.ValidationError
 		if w.Viz == Forecast && plan.HasTime {
 			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
 				Message: "a forecast draws its figures over its range, with no time grouping"})
+		}
+		if w.Viz == Matrix && (plan.HasTime || len(w.Query.By) != 2) {
+			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
+				Message: "a matrix draws its measures by two dimensions, rows then columns, with no time grouping"})
 		}
 		if w.Viz == Cohort && !(slices.Contains(w.Query.By, "cohort") && slices.Contains(w.Query.By, "months_since_start")) {
 			errs = append(errs, metrics.FieldError{Code: "invalid_widget_query", Param: at("query.by"),
