@@ -38,6 +38,7 @@ func TestCreditBooksEdges(t *testing.T) {
 	t.Run("OR-J40-S25/a-lot-applied-beyond-its-payments-cash-fails-ledger-audit", overappliedLotFailsAudit)
 	t.Run("OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding", unfundedLotRaisesAFinding)
 	t.Run("OR-J22-S59/packs-sell-and-read-with-the-payment-snapshot-column-dropped-and-an-archive-carrying-it-restores", retiredPaymentSnapshot)
+	t.Run("OR-J22-S61/units-a-won-dispute-returns-to-a-reinstated-lot-stay-on-its-balance-and-still-lapse", wonDisputeOnReinstatedLot)
 	t.Run("OR-J40-S42/staff-refunds-of-revoked-or-spent-credit-are-conflicts-and-move-nothing", func(t *testing.T) {
 		for _, state := range []string{"revoked", "spent"} {
 			t.Run(state, func(t *testing.T) {
@@ -636,4 +637,52 @@ func withPaymentSnapshot(t *testing.T, archive []byte) ([]byte, int) {
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
 	return out.Bytes(), widened
+}
+
+// A chargeback takes half of a revoked pack from its revoked units; the pack
+// is reinstated, its other half spent, and the dispute won. What the win
+// returns is on the live lot's balance, watched, and expires at its lapse.
+func wonDisputeOnReinstatedLot(t *testing.T) {
+	s := newPostingShop(t)
+	a, w := s.a, s.a.world
+	// An arrears customer: a look at a balance with nothing lapsing drops its
+	// watch.
+	_, err := a.alpha.UpdateCustomer(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
+	require.NoError(t, err)
+	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 1), 50_000_000, "pack-55")
+	_, err = a.alpha.RevokeCreditGrant(t.Context(), "", lot, billing.RevokeCreditGrantParams{Reason: "abuse"})
+	require.NoError(t, err)
+	dispute, _ := s.chargeback(t, payment, "dp_reinstated", 2_500)
+	read, err := a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.EqualValues(t, 27_500_000, read.RevokedAmount)
+	require.EqualValues(t, 27_500_000, read.RefundedAmount, "the chargeback took half of the revoked units")
+	_, err = a.alpha.ReinstateCreditGrant(t.Context(), "", lot, billing.ReinstateCreditGrantParams{Reason: "appeal upheld"})
+	require.NoError(t, err)
+	balance(t, a.alpha, s.customer, 27_500_000, 0, 27_500_000)
+	s.spend(t, 27_500_000, "the-other-half")
+	fleet := quietFleet(t, w)
+	require.False(t, runPass(t, fleet))
+	watches := func() (n int) {
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "balance_watches")+" WHERE merchant_id=$1 AND customer_id=$2",
+			w.alpha.MerchantID().UUID(), s.customer.UUID()).Scan(&n))
+		return n
+	}
+	require.Zero(t, watches(), "nothing on the balance lapses")
+
+	dispute["status"] = "won"
+	(&mixedSale{a: a, p: s.p}).notice(t, "evt_dp_reinstated_won", "charge.dispute.closed", dispute)
+	balance(t, a.alpha, s.customer, 27_500_000, 0, 27_500_000)
+	read, err = a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.Zero(t, read.RevokedAmount, "the live lot keeps none of it revoked")
+	require.EqualValues(t, 1, watches())
+
+	w.clock.Advance(25 * time.Hour)
+	require.False(t, runPass(t, fleet))
+	read, err = a.alpha.GetCreditGrant(t.Context(), lot)
+	require.NoError(t, err)
+	require.EqualValues(t, 27_500_000, read.ExpiredAmount)
+	balance(t, a.alpha, s.customer, 0, 0, 0)
+	booksAudited(t, w)
 }

@@ -1224,6 +1224,9 @@
     "OR-J22-S60": [
       "TestCreditLotCounters/OR-J22-S60/an-expired-lot-charged-back-reads-refunded"
     ],
+    "OR-J22-S61": [
+      "TestCreditBooksEdges/OR-J22-S61/units-a-won-dispute-returns-to-a-reinstated-lot-stay-on-its-balance-and-still-lapse"
+    ],
     "OR-J26-S54": [
       "TestUsageBillingContracts/OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting"
     ],

@@ -365,6 +365,10 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 					if pastExpiry {
 						retiredAccount = ledger.UnitsExpired
 					}
+				} else {
+					// A reinstated lot's revoked share returns to its live balance.
+					withdrawn += revoked
+					revoked = 0
 				}
 				more = withdrawn
 				source = "credit_restore:" + reversesID.String()
@@ -459,6 +463,11 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 			restore := ":" + reversesID.String()
 			if err := leg(ledger.UnitsRefunded, ledger.CustomerUnits, units.withdrawn, ledger.CreditRefundRestore, source); err != nil {
 				return 0, err
+			}
+			if units.withdrawn > 0 && g.ExpiresAt != nil {
+				if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
+					return 0, fmt.Errorf("credits: watch the lapsing lot: %w", err)
+				}
 			}
 			for _, to := range []struct {
 				account ledger.AccountType
