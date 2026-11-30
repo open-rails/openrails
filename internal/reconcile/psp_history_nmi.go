@@ -55,10 +55,18 @@ func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, mercha
 		return 0, err
 	}
 	if !started {
-		// The read begins now; what changes after is the daily read's.
+		// The read begins now; what changes after is the daily read's, from
+		// its transactions mark.
 		cursor = now
 		if err := setMark(historyRows, now); err != nil {
 			return 0, err
+		}
+		if _, marked, err := historyMark(ctx, q, merchantID, psp, transactionsMark); err != nil {
+			return 0, err
+		} else if !marked {
+			if err := setMark(transactionsMark, now); err != nil {
+				return 0, err
+			}
 		}
 	}
 	for range nmiHistoryRunWindows {
@@ -79,7 +87,7 @@ func nmiHistoryStep(ctx context.Context, d *db.DB, client *nmi.NMIClient, mercha
 		}); err != nil {
 			return 0, fmt.Errorf("nmi history [%s, %s): %w", from.Format(time.RFC3339), cursor.Format(time.RFC3339), err)
 		}
-		if err := recordNMIHistory(ctx, d, client, merchantID, psp, txns, now); err != nil {
+		if err := recordNMIHistory(ctx, d, client, merchantID, psp, txns, true, now); err != nil {
 			return 0, err
 		}
 		if len(txns) > 0 {
@@ -106,14 +114,15 @@ type nmiCharge struct {
 	candidates []gen.ListCustomerPSPSubscriptionsRow
 }
 
-// recordNMIHistory places each transaction NMI holds that OpenRails has not
-// recorded, by NMI's attachment rule: the schedule it names, else the one
-// subscription of its vault's customer whose life spans it, else the one a
+// recordNMIHistory places each transaction NMI holds (skipRecorded leaves
+// out what OpenRails has recorded) by NMI's attachment rule: the schedule it
+// names, else the one subscription of its vault's customer whose life spans
+// it, else the one a
 // report filtered by each candidate's schedule ties it to, else its
 // customer's payment with a finding. A schedule it names that OpenRails does
 // not hold, on a known customer's vault, is a finding naming its charges;
 // one on a vault no customer holds is recorded nowhere.
-func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, raw []nmi.QueryTransaction, now time.Time) error {
+func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp uuid.UUID, raw []nmi.QueryTransaction, skipRecorded bool, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
 	var order []string
@@ -133,7 +142,10 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 		when, _ := at.At()
 		byID[id] = &nmiCharge{raw: t, txns: txns, at: when}
 	}
-	for start := 0; start < len(order); start += 1000 {
+	// The history skips what is recorded; the daily read places it again, as
+	// a void or refund changes a recorded transaction (recording is
+	// idempotent).
+	for start := 0; skipRecorded && start < len(order); start += 1000 {
 		ids := order[start:min(start+1000, len(order))]
 		recorded, err := q.ListRecordedPSPTransactions(ctx, gen.ListRecordedPSPTransactionsParams{MerchantID: merchantID, PspID: psp, TransactionIds: ids})
 		if err != nil {
