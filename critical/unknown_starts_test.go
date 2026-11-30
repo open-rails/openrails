@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
 
 // startlessBook is a live member's NMI schedule as a legacy book has it when
@@ -381,6 +383,39 @@ func TestUnknownStarts(t *testing.T) {
 			"a period that ended before the book with no charge of it shows no access: none is invented")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
 		require.Equal(t, []string{"churn", "new"}, kindsOf(c.movementKinds(t, m.customer)), "its MRR history stands from its start to its end")
+
+		// A live member whose grant is gone is a real repair; the ended
+		// period is none, however often the merchant converges.
+		live := c.schedule(t, c.now.Add(-40*claimDay), c.now.Add(5*claimDay))
+		res = c.importJSONBook(t, c.startlessBook(t, live, "live-"+live.schedule, c.now.Add(5*claimDay), nil))
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		liveID := uuid.UUID(onlySubscription(t, c.a.alpha, live.customer).ID)
+		mid := c.a.alpha.MerchantID().UUID()
+		table := func(name string) string { return pgx.Identifier{c.a.schema, name}.Sanitize() }
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			_, err := c.a.pool.Exec(t.Context(), sql, args...)
+			require.NoError(t, err)
+		}
+		exec("DELETE FROM "+table("product_access")+" WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2", mid, liveID.String())
+		exec("ALTER TABLE " + table("grants") + " DISABLE TRIGGER immutable_grants")
+		exec("DELETE FROM "+table("grants")+" WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2", mid, liveID.String())
+		exec("ALTER TABLE " + table("grants") + " ENABLE TRIGGER immutable_grants")
+		require.Zero(t, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2", liveID.String()))
+
+		database, err := producerDB(c.a.pool, c.a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), c.a.alpha.MerchantID())
+		for range 2 {
+			_, err := converge.NewConvergeEngine(database, c.a.clock).Converge(ctx, converge.Scope{Merchant: c.a.alpha.MerchantID()})
+			require.NoError(t, err)
+		}
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'derive.subscription.missing' AND subject_key = $2", "subscription:"+id.String()),
+			"the ended period is no finding and no repair")
+		require.Zero(t, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2", id.String()))
+		require.Equal(t, 1, c.count(t, "grants", "source_type = 'subscription' AND source_id = $2 AND event = 'grant'", liveID.String()),
+			"the live member's grant is derived again")
+		require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"))
 	})
 }
 

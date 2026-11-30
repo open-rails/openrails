@@ -5275,7 +5275,7 @@
     {
       "id": "OR-J58-S08",
       "journey": "J58",
-      "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end"
+      "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
     },
     {
       "id": "OR-J57-S04",

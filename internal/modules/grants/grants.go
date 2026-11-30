@@ -430,7 +430,7 @@ func (l *Ledger) RefundedSourceGrants(ctx context.Context, customer *uuid.UUID, 
 // customer nil = merchant-wide sweep.
 func (l *Ledger) UngrantedSubscriptions(ctx context.Context, customer *uuid.UUID, scanSince time.Time, limit int32) ([]gen.ListUngrantedSubscriptionsRow, error) {
 	return l.q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{
-		MerchantID: l.merchant, CustomerID: customer, ScanSince: scanSince, RowLimit: limit,
+		MerchantID: l.merchant, CustomerID: customer, ScanSince: scanSince, HeldAt: l.now(), RowLimit: limit,
 	})
 }
 
