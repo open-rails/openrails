@@ -1559,6 +1559,7 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   await panel.getByLabel("New credit limit").fill("25")
   await panel.getByRole("button", { name: "Set credit limit" }).click()
   await expect(usd).toContainText("$25.00")
+})
 
 test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   page,
