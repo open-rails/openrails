@@ -453,11 +453,6 @@
       "name": "A burst of automatic verification reads only flagged NMI subscriptions with their own PSP's credentials"
     },
     {
-      "id": "OR-J16-S87",
-      "journey": "J16",
-      "name": "Deleting a merchant holds its rebills, as every route refuses its customers' cancels: no retry is queued or charged; restoring it releases that hold and the retry runs on the next pass"
-    },
-    {
       "id": "OR-J16-S01",
       "journey": "J16",
       "name": "Retryable decline recovers within bounded dunning policy"
@@ -1241,6 +1236,11 @@
       "id": "OR-J32-S08",
       "journey": "J32",
       "name": "With Vault holding merchant configuration, the operator CLI's merchants create claims the name, writes the display name --display-name gives into the merchant's Vault document and exits 0; run again it reports the merchant unchanged, and merchants get reads the display name back"
+    },
+    {
+      "id": "OR-J32-S09",
+      "journey": "J32",
+      "name": "A merchant whose billing still runs (a live subscription, an open invoice or an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel and pay; wound down, it deletes and its routes refuse"
     },
     {
       "id": "OR-J34-S01",

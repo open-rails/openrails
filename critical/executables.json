@@ -285,9 +285,6 @@
     "OR-J15-S30": [
       "TestBackgroundJobs/OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry"
     ],
-    "OR-J16-S87": [
-      "TestDunning/OR-J16-S87/a-deleted-merchant-retries-no-one-until-it-is-restored"
-    ],
     "OR-J16-S01": [
       "TestDunning/OR-J16-S01/retryable-decline-recovers-on-bounded-weekly-schedule"
     ],
@@ -821,6 +818,9 @@
     ],
     "OR-J32-S08": [
       "TestMerchantHost/OR-J32-S08/cli-create-sets-the-display-name-vault-holds"
+    ],
+    "OR-J32-S09": [
+      "TestMerchantHost/OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted"
     ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"

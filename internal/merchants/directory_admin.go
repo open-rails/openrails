@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
 )
 
@@ -84,13 +85,13 @@ func (s *Service) DirectoryEntry(ctx context.Context, id billing.MerchantID) (*b
 	return &m, nil
 }
 
-// SoftDelete holds a merchant's rebills, then tombstones it; deleting a
-// deleted one changes nothing.
+// SoftDelete tombstones a merchant; deleting a deleted one changes nothing.
+// Once deleted every route refuses it, so its customers could neither cancel
+// nor pay: a merchant whose billing still runs (a live subscription, an open
+// invoice or an unfinished provider operation) is refused with
+// billing.ErrConflict until it is wound down.
 func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
-	if _, err := s.database.GenDirectory().GetPlatformMerchant(ctx, id.UUID()); err != nil {
-		return nil, directoryError(id, err)
-	}
-	if err := s.holdRebillsForDeletion(ctx, id); err != nil {
+	if err := s.refuseLiveBilling(ctx, id); err != nil {
 		return nil, err
 	}
 	row, err := s.database.GenDirectory().SoftDeletePlatformMerchant(ctx, id.UUID())
@@ -103,8 +104,8 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 	return &m, nil
 }
 
-// Restore clears a merchant's tombstone and releases the rebill hold its
-// deletion set; restoring an active one changes nothing. A retired merchant is billing.ErrConflict, and a name another
+// Restore clears a merchant's tombstone; restoring an active one changes
+// nothing. A retired merchant is billing.ErrConflict, and a name another
 // merchant took meanwhile billing.ErrMerchantNameTaken.
 func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	q := s.database.GenDirectory()
@@ -122,7 +123,7 @@ func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.
 	s.changed(id)
 	m := s.directoryMerchant(ctx, row.ID, row.Slug, row.Status)
 	m.CreatedAt, m.UpdatedAt, m.DeletedAt = row.CreatedAt, row.UpdatedAt, row.DeletedAt
-	return &m, s.releaseDeletionHold(ctx, id)
+	return &m, nil
 }
 
 // directoryMerchant is a directory row with the display name its
@@ -168,4 +169,34 @@ func directoryError(id billing.MerchantID, err error) error {
 		return fmt.Errorf("%w: %w", billing.ErrMerchantNameTaken, err)
 	}
 	return err
+}
+
+// refuseLiveBilling refuses to delete a live merchant whose billing still
+// runs. The merchant's row lock serializes the check with new activity.
+func (s *Service) refuseLiveBilling(ctx context.Context, id billing.MerchantID) error {
+	return s.database.MerchantTx(merchant.WithID(ctx, id), func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		state, err := q.LockMerchantRetirementState(ctx, id.UUID())
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !state.Live {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		live, err := q.MerchantLiveBilling(ctx, id.UUID())
+		if err != nil {
+			return err
+		}
+		var running []string
+		for name, on := range map[string]bool{"live subscriptions": live.Subscriptions, "open invoices": live.Invoices, "unfinished provider operations": live.Operations} {
+			if on {
+				running = append(running, name)
+			}
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		slices.Sort(running)
+		return fmt.Errorf("%w: merchant %s still bills its customers (%s): cancel or settle them first; to stop charges now, hold its rebills", billing.ErrConflict, id, strings.Join(running, ", "))
+	})
 }

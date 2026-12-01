@@ -174,3 +174,29 @@ func (q *Queries) MerchantHasActivity(ctx context.Context, merchantID uuid.UUID)
 	err := row.Scan(&used)
 	return used, err
 }
+
+const merchantLiveBilling = `-- name: MerchantLiveBilling :one
+SELECT
+  EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND deleted_at IS NULL
+          AND status IN ('active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS subscriptions,
+  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = $1::uuid AND status IN ('open', 'processing'))::boolean AS invoices,
+  EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid
+          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations
+`
+
+type MerchantLiveBillingRow struct {
+	Subscriptions bool
+	Invoices      bool
+	Operations    bool
+}
+
+// Soft-delete blockers: billing still running for the merchant's customers,
+// who could no longer cancel or pay once every route refuses the merchant.
+// Under the merchant's row lock (LockMerchantRetirementState), as each table
+// references billing.merchants.
+func (q *Queries) MerchantLiveBilling(ctx context.Context, merchantID uuid.UUID) (MerchantLiveBillingRow, error) {
+	row := q.db.QueryRow(ctx, merchantLiveBilling, merchantID)
+	var i MerchantLiveBillingRow
+	err := row.Scan(&i.Subscriptions, &i.Invoices, &i.Operations)
+	return i, err
+}
