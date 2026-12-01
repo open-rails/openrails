@@ -923,6 +923,17 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		}
 		out = append(out, f)
 	}
+
+	dupSubs, err := q.ConDuplicateSubscriptions(ctx, gen.ConDuplicateSubscriptionsParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
+	if err != nil {
+		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
+	}
+	markTruncated(ctx, len(dupSubs), FindingDuplicateSubscription)
+	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, dups...)
 	return out, nil
 }
 
@@ -1144,7 +1155,7 @@ func HealthFindingTypes() []string {
 func (*notifyPass) Standing() []string { return []string{"notify.access_ended.missing"} }
 
 func (*conPass) Standing() []string {
-	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership"}
+	return []string{"consistency.reference.source_reference", findingDuplicateCharge, "consistency.duplicate.ownership", FindingDuplicateSubscription}
 }
 
 // heldRenewalsFinding reports engine renewals with no outcome past their

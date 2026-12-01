@@ -193,6 +193,98 @@ func (q *Queries) ConDuplicateOwnershipGrants(ctx context.Context, arg ConDuplic
 	return items, nil
 }
 
+const conDuplicateSubscriptions = `-- name: ConDuplicateSubscriptions :many
+WITH live AS (
+    SELECT s.id, s.customer_id, s.product_id, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
+           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at,
+           COALESCE(s.tier_group, s.product_id::text)::text AS slot
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL
+      AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+      AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
+), grouped AS (
+    SELECT l.id, l.customer_id, l.product_id, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id, l.provider_amount, l.provider_currency, l.started_at, l.slot, count(*) OVER (PARTITION BY l.customer_id, l.slot) AS held
+    FROM live l
+)
+SELECT g.id, g.customer_id, g.product_id, g.slot, g.psp_id, g.rail, g.rail_subscription_id, g.status, g.price_id,
+       g.provider_amount, g.provider_currency, g.started_at::timestamptz AS started_at, p.key AS product_key,
+       COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
+FROM grouped g
+JOIN billing.products p ON p.merchant_id = $1::uuid AND p.id = g.product_id
+LEFT JOIN LATERAL (
+    SELECT pay.purchased_at AS last_charge_at FROM billing.payments pay
+    WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = g.id AND pay.amount > 0
+      AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+    ORDER BY pay.purchased_at DESC LIMIT 1
+) lc ON true
+WHERE g.held > 1
+ORDER BY g.customer_id, g.slot, g.started_at, g.id
+LIMIT $2::int
+`
+
+type ConDuplicateSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	RowLimit   int32
+	CustomerID *uuid.UUID
+}
+
+type ConDuplicateSubscriptionsRow struct {
+	ID                 uuid.UUID
+	CustomerID         uuid.UUID
+	ProductID          uuid.UUID
+	Slot               string
+	PspID              uuid.UUID
+	Rail               string
+	RailSubscriptionID *string
+	Status             string
+	PriceID            *uuid.UUID
+	ProviderAmount     *int64
+	ProviderCurrency   *string
+	StartedAt          time.Time
+	ProductKey         string
+	LastChargeAt       time.Time
+}
+
+// consistency.subscription.duplicate: a customer's subscriptions of one
+// product, or of one tier group, that bill at once: two or more a read
+// confirmed live (active, past_due or awaiting_method; neither unverified nor
+// pending) and not canceling. Each group's rows, earliest started first; a
+// subscription never charged has the zero instant as its last charge.
+func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicateSubscriptionsParams) ([]ConDuplicateSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, conDuplicateSubscriptions, arg.MerchantID, arg.RowLimit, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConDuplicateSubscriptionsRow
+	for rows.Next() {
+		var i ConDuplicateSubscriptionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.Slot,
+			&i.PspID,
+			&i.Rail,
+			&i.RailSubscriptionID,
+			&i.Status,
+			&i.PriceID,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.StartedAt,
+			&i.ProductKey,
+			&i.LastChargeAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const conOrphanAccessPaymentSource = `-- name: ConOrphanAccessPaymentSource :many
 SELECT pa.id AS access_id, pa.customer_id::text AS user_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id
 FROM billing.product_access pa
@@ -304,6 +396,65 @@ func (q *Queries) ConOrphanAccessSubscriptionSource(ctx context.Context, arg Con
 			&i.SourceType,
 			&i.SourceID,
 			&i.PaymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const duplicateSubscriptionCharges = `-- name: DuplicateSubscriptionCharges :many
+SELECT pay.id, pay.amount, pay.currency, pay.purchased_at, pay.rail, pay.transaction_id,
+       COALESCE((SELECT -sum(r.amount) FROM billing.payments r
+                 WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
+                   AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0)::bigint AS returned
+FROM billing.payments pay
+WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = $2::uuid
+  AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+  AND pay.purchased_at >= $3::timestamptz
+ORDER BY pay.purchased_at, pay.id
+`
+
+type DuplicateSubscriptionChargesParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Since          time.Time
+}
+
+type DuplicateSubscriptionChargesRow struct {
+	ID            uuid.UUID
+	Amount        int64
+	Currency      string
+	PurchasedAt   time.Time
+	Rail          *string
+	TransactionID string
+	Returned      int64
+}
+
+// A duplicate subscription's charges from since, when the subscription it
+// duplicates had begun: what its customer paid twice. Returned is what its
+// refunds and chargebacks already gave back, settled or pending.
+func (q *Queries) DuplicateSubscriptionCharges(ctx context.Context, arg DuplicateSubscriptionChargesParams) ([]DuplicateSubscriptionChargesRow, error) {
+	rows, err := q.db.Query(ctx, duplicateSubscriptionCharges, arg.MerchantID, arg.SubscriptionID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DuplicateSubscriptionChargesRow
+	for rows.Next() {
+		var i DuplicateSubscriptionChargesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Amount,
+			&i.Currency,
+			&i.PurchasedAt,
+			&i.Rail,
+			&i.TransactionID,
+			&i.Returned,
 		); err != nil {
 			return nil, err
 		}

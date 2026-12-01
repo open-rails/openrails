@@ -45,13 +45,25 @@ func needsArmedProviderStop(sub *models.Subscription) bool {
 	return NeedsProviderScheduleDelete(sub) || (sub != nil && sub.Rail == models.RailCCBill && sub.CollectionPolicy != models.CollectionPolicyEngine && sub.RailSubscriptionID != "")
 }
 
+// HeldStop is why a staff cancel lands now while its provider stop waits for
+// the operator's arming; "" refuses the cancel instead.
+type HeldStop string
+
+const (
+	HeldStopAccountDeletion HeldStop = "account_deletion"
+	HeldStopDunning         HeldStop = "stop_dunning"
+	// HeldStopDuplicate: a person approved canceling a subscription that bills
+	// its customer a second time for a product.
+	HeldStopDuplicate HeldStop = "duplicate"
+)
+
 // RequireProviderCancelArmed admits a staff cancel of sub. A cancel that
 // needs a provider schedule stop while the merchant is disarmed raises the
-// held finding and is refused, unless accountDeletion: a deleted account is
-// canceled locally now and its stop waits for the operator's arming
+// held finding and is refused, unless hold names why it lands anyway: then
+// it is canceled locally now and its stop waits for the operator's arming
 // (held=true). A customer's own cancel is not gated here and never spends
 // the customer card-removal budget.
-func RequireProviderCancelArmed(ctx context.Context, d *db.DB, sub *models.Subscription, accountDeletion bool) (held bool, err error) {
+func RequireProviderCancelArmed(ctx context.Context, d *db.DB, sub *models.Subscription, hold HeldStop) (held bool, err error) {
 	if !needsArmedProviderStop(sub) {
 		return false, nil
 	}
@@ -59,29 +71,34 @@ func RequireProviderCancelArmed(ctx context.Context, d *db.DB, sub *models.Subsc
 	if verdict.Allowed {
 		return false, nil
 	}
-	if err := raiseProviderCancelHeld(ctx, d, sub, verdict.Reason, accountDeletion); err != nil {
+	if err := raiseProviderCancelHeld(ctx, d, sub, verdict.Reason, hold); err != nil {
 		return false, err
 	}
-	if accountDeletion {
+	if hold != "" {
 		return true, nil
 	}
 	return false, ErrProviderCancelHeld
 }
 
-func raiseProviderCancelHeld(ctx context.Context, d *db.DB, sub *models.Subscription, reason string, accountDeletion bool) error {
+func raiseProviderCancelHeld(ctx context.Context, d *db.DB, sub *models.Subscription, reason string, hold HeldStop) error {
+	accountDeletion := hold != ""
 	evidence, err := json.Marshal(map[string]any{
 		"subscription_id":      billing.SubscriptionID(sub.ID).String(),
 		"customer_id":          sub.CustomerID.String(),
 		"rail":                 string(sub.Rail),
 		"rail_subscription_id": sub.RailSubscriptionID,
 		"account_deletion":     accountDeletion,
+		"held_for":             string(hold),
 		"gate":                 reason,
 	})
 	if err != nil {
 		return err
 	}
 	action := "Staff asked to cancel a provider-billed subscription while destructive provider actions are disarmed; the provider schedule still bills. Arm destructive actions for this merchant, then cancel again."
-	if accountDeletion {
+	switch hold {
+	case HeldStopDuplicate:
+		action = "A duplicate subscription was canceled; it is canceled locally but its provider schedule still bills until destructive provider actions are armed for this merchant (the held delete then runs)."
+	case HeldStopAccountDeletion, HeldStopDunning:
 		action = "An account was deleted; its subscription is canceled locally but the provider schedule still bills until destructive provider actions are armed for this merchant (the held delete then runs)."
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(sub.MerchantID))

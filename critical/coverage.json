@@ -5351,6 +5351,26 @@
       "id": "OR-J16-S86",
       "journey": "J16",
       "name": "Before collection runs, the dunning plan lists each overdue NMI renewal no read has settled with the budget day of its first attempt, and one last paid more than six months before as ending unpaid"
+    },
+    {
+      "id": "OR-J15-S22",
+      "journey": "J15",
+      "name": "Two live subscriptions of one product, both read live, raise one duplicate record on the PSP's finding naming the later-begun one, the one kept and its charges since the kept one began; a read that ends one clears it"
+    },
+    {
+      "id": "OR-J15-S23",
+      "journey": "J15",
+      "name": "Approving Cancel duplicate and refund refunds the duplicate's charges since the kept one began and deletes its schedule at NMI; access continues through the kept one"
+    },
+    {
+      "id": "OR-J15-S24",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it, cancels in OpenRails and holds the NMI delete and refunds on the intent ledger"
+    },
+    {
+      "id": "OR-J15-S25",
+      "journey": "J15",
+      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
     }
   ]
 }

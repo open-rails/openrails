@@ -3453,6 +3453,18 @@
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs",
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/planned",
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/past-the-cutoff"
+    ],
+    "OR-J15-S22": [
+      "TestDuplicateSubscriptions/OR-J15-S22/two-live-subscriptions-of-one-product-raise-one-duplicate-record"
+    ],
+    "OR-J15-S23": [
+      "TestDuplicateSubscriptions/OR-J15-S23/cancel-duplicate-and-refund-refunds-its-charges-and-cancels-it-at-nmi"
+    ],
+    "OR-J15-S24": [
+      "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
+    ],
+    "OR-J15-S25": [
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
     ]
   }
 }

@@ -109,3 +109,50 @@ JOIN LATERAL (SELECT line.product_id, prod.key::text AS product_key
     ORDER BY line.position LIMIT 1) l ON true
 ORDER BY e.first_date, e.invoice_id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- consistency.subscription.duplicate: a customer's subscriptions of one
+-- product, or of one tier group, that bill at once: two or more a read
+-- confirmed live (active, past_due or awaiting_method; neither unverified nor
+-- pending) and not canceling. Each group's rows, earliest started first; a
+-- subscription never charged has the zero instant as its last charge.
+-- name: ConDuplicateSubscriptions :many
+WITH live AS (
+    SELECT s.id, s.customer_id, s.product_id, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
+           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at,
+           COALESCE(s.tier_group, s.product_id::text)::text AS slot
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
+      AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+      AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+), grouped AS (
+    SELECT l.*, count(*) OVER (PARTITION BY l.customer_id, l.slot) AS held
+    FROM live l
+)
+SELECT g.id, g.customer_id, g.product_id, g.slot, g.psp_id, g.rail, g.rail_subscription_id, g.status, g.price_id,
+       g.provider_amount, g.provider_currency, g.started_at::timestamptz AS started_at, p.key AS product_key,
+       COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
+FROM grouped g
+JOIN billing.products p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = g.product_id
+LEFT JOIN LATERAL (
+    SELECT pay.purchased_at AS last_charge_at FROM billing.payments pay
+    WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = g.id AND pay.amount > 0
+      AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+    ORDER BY pay.purchased_at DESC LIMIT 1
+) lc ON true
+WHERE g.held > 1
+ORDER BY g.customer_id, g.slot, g.started_at, g.id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: DuplicateSubscriptionCharges :many
+-- A duplicate subscription's charges from since, when the subscription it
+-- duplicates had begun: what its customer paid twice. Returned is what its
+-- refunds and chargebacks already gave back, settled or pending.
+SELECT pay.id, pay.amount, pay.currency, pay.purchased_at, pay.rail, pay.transaction_id,
+       COALESCE((SELECT -sum(r.amount) FROM billing.payments r
+                 WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
+                   AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0)::bigint AS returned
+FROM billing.payments pay
+WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+  AND pay.purchased_at >= sqlc.arg(since)::timestamptz
+ORDER BY pay.purchased_at, pay.id;
