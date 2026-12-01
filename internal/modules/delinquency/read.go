@@ -122,22 +122,32 @@ func withPolicies(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s m
 	return nil
 }
 
-// load is one customer's account in a currency at at.
-func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, key Key, at time.Time) (account, error) {
+// loadInvoices is one customer's account in a currency at at, its policy
+// unbound.
+func loadInvoices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key Key, at time.Time) (account, error) {
 	rows, err := q.ListCustomerOverdueUsageInvoices(ctx, gen.ListCustomerOverdueUsageInvoicesParams{
 		MerchantID: merchantID, CustomerID: key.CustomerID, Currency: key.Currency, At: at,
 	})
 	if err != nil {
 		return account{}, err
 	}
-	a := &account{Key: key}
+	a := account{Key: key}
 	for _, r := range rows {
 		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
 	}
-	if err := withPolicies(ctx, q, merchantID, s, []*account{a}, at); err != nil {
+	return a, nil
+}
+
+// load is one customer's account in a currency at at.
+func load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, s merchantconfig.Settings, key Key, at time.Time) (account, error) {
+	a, err := loadInvoices(ctx, q, merchantID, key, at)
+	if err != nil {
 		return account{}, err
 	}
-	return *a, nil
+	if err := withPolicies(ctx, q, merchantID, s, []*account{&a}, at); err != nil {
+		return account{}, err
+	}
+	return a, nil
 }
 
 // loadAll is the accounts at at of the customers owing an overdue usage

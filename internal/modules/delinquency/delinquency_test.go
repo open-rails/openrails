@@ -2,6 +2,7 @@ package delinquency
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -69,18 +71,79 @@ func (unreadable) StoredCurrencies(context.Context, billing.MerchantID) ([]billi
 }
 
 // A policy that cannot be read never fails a usage invoice's change: the
-// payment or void commits, its announcement is skipped, and no database
-// work is attempted for it.
+// payment or void commits. A change that cannot clear its customer (one not
+// yet due, a partial payment leaving it overdue) announces nothing and reads
+// nothing.
 func TestInvoiceChangeCommitsWithAnUnreadablePolicy(t *testing.T) {
 	mid := uuid.Must(uuid.NewV7())
 	d := &db.DB{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.SetMerchantConfig(unreadable{})
 	ctx := merchant.WithID(t.Context(), billing.MerchantID(mid))
-	paid := int64(0)
-	before := gen.BillingInvoice{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), CustomerID: uuid.Must(uuid.NewV7()), Currency: "USD", Origin: "usage", Status: "open", Total: 10, AmountPaid: &paid}
-	after := before
-	after.Status = "void"
-	if err := changed(ctx, d, before, after, time.Now()); err != nil {
-		t.Fatalf("an unreadable policy failed the invoice change: %v", err)
+	now := time.Now().UTC()
+	invoice := func(due time.Time, paid int64, status string) gen.BillingInvoice {
+		return gen.BillingInvoice{MerchantID: mid, ID: uuid.MustParse("00000000-0000-7000-8000-0000000000c1"), CustomerID: uuid.MustParse("00000000-0000-7000-8000-0000000000c2"),
+			Currency: "USD", Origin: "usage", Status: status, Total: 10, AmountPaid: &paid, DueAt: &due}
+	}
+	for name, change := range map[string][2]gen.BillingInvoice{
+		"void before its due date":           {invoice(now.Add(time.Hour), 0, "open"), invoice(now.Add(time.Hour), 0, "void")},
+		"partial payment still overdue":      {invoice(now.Add(-time.Hour), 0, "open"), invoice(now.Add(-time.Hour), 4, "open")},
+		"an invoice created already overdue": {gen.BillingInvoice{}, invoice(now.Add(-time.Hour), 0, "open")},
+	} {
+		if err := changed(ctx, d, change[0], change[1], now); err != nil {
+			t.Errorf("%s: an unreadable policy failed the invoice change: %v", name, err)
+		}
+	}
+}
+
+// A change leaving no overdue invoice where there was one clears its customer
+// whatever its policy.
+func TestClearsWithoutPolicy(t *testing.T) {
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	overdue := Invoice{ID: uuid.MustParse("00000000-0000-7000-8000-0000000000d1"), DueAt: now.Add(-time.Hour), Due: 10}
+	other := Invoice{ID: uuid.MustParse("00000000-0000-7000-8000-0000000000d2"), DueAt: now.Add(-time.Minute), Due: 5}
+	notYet := Invoice{ID: uuid.MustParse("00000000-0000-7000-8000-0000000000d3"), DueAt: now.Add(time.Hour), Due: 5}
+	for _, tc := range []struct {
+		name          string
+		before, after []Invoice
+		want          bool
+	}{
+		{"its last overdue invoice settled", []Invoice{overdue, notYet}, []Invoice{notYet}, true},
+		{"another still overdue", []Invoice{overdue, other}, []Invoice{other}, false},
+		{"nothing was overdue", []Invoice{notYet}, nil, false},
+	} {
+		if got := clears(tc.before, tc.after, now); got != tc.want {
+			t.Errorf("%s: clears = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A clearance told without the policy tells the host it is cleared, states
+// no from_state or policy, and notifies no customer: grace and delinquent
+// cannot be told apart.
+func TestClearanceWithoutPolicy(t *testing.T) {
+	cleared := transition{Key: Key{uuid.MustParse("00000000-0000-7000-8000-0000000000e1"), "USD"}, to: Status{State: StateCurrent}, unread: true}
+	raw, err := cleared.data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["to_state"] != "current" || eventType(cleared.to.State) != EventCleared {
+		t.Errorf("not told cleared: %s", raw)
+	}
+	for _, field := range []string{"from_state", "grace_days", "amount_floor"} {
+		if _, ok := payload[field]; ok {
+			t.Errorf("%s stated without the policy: %s", field, raw)
+		}
+	}
+	if kind, ok := cleared.notice(); ok {
+		t.Errorf("the customer is told %s", kind)
+	}
+	read := cleared
+	read.unread, read.from = false, Status{State: StateDelinquent}
+	if kind, ok := read.notice(); !ok || kind != models.NotificationAccountDelinquencyClosed {
+		t.Errorf("a clearance from delinquent read with its policy notifies the customer, got %q", kind)
 	}
 }

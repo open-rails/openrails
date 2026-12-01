@@ -34,8 +34,9 @@ func counted(o gen.BillingInvoice) bool {
 
 // changed announces what a change to one usage invoice did to its customer's
 // delinquency at now. A policy that cannot be read never fails the change, a
-// money fact: the announcement is skipped, and the pass tells the onset once
-// the policy reads again.
+// money fact: a clearance, which needs no policy, is still told to the host;
+// any other announcement is skipped, and the pass tells the onset once the
+// policy reads again.
 func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
 	if _, err := merchant.Require(ctx); err != nil {
 		return err
@@ -44,14 +45,62 @@ func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, no
 	if err == nil {
 		err = announceInvoiceChange(ctx, d, s, before, after, now)
 	}
-	if errors.Is(err, errPolicyUnavailable) {
-		if d.Log != nil {
-			d.Log.WarnContext(ctx, "Delinquency: transition not announced; the policy cannot be read", logx.Err(err),
-				"merchant_id", after.MerchantID, "customer_id", after.CustomerID, "invoice_id", after.ID)
+	if !errors.Is(err, errPolicyUnavailable) {
+		return err
+	}
+	if d.Log != nil {
+		d.Log.WarnContext(ctx, "Delinquency: the policy cannot be read; only a clearance is told", logx.Err(err),
+			"merchant_id", after.MerchantID, "customer_id", after.CustomerID, "invoice_id", after.ID)
+	}
+	return announceClearance(ctx, d, before, after, now)
+}
+
+// overdueAt reports whether a usage invoice counts toward delinquency at at.
+func overdueAt(o gen.BillingInvoice, at time.Time) bool {
+	return counted(o) && o.DueAt.Before(at)
+}
+
+// withChange is a as it stood before the change from before to after.
+func withChange(a account, before, after gen.BillingInvoice) account {
+	b := a
+	b.open = nil
+	for _, o := range a.open {
+		if o.ID != after.ID {
+			b.open = append(b.open, o)
 		}
+	}
+	if counted(before) {
+		b.open = append(b.open, Invoice{ID: before.ID, DueAt: before.DueAt.UTC(), Due: before.Total - *before.AmountPaid,
+			Open: before.Status == string(billing.InvoiceOpen), CreatedAt: before.CreatedAt.UTC()})
+	}
+	return b
+}
+
+// clears reports whether a change left a customer owing nothing overdue at at
+// where it owed something before: current whatever its policy.
+func clears(before, after []Invoice, at time.Time) bool {
+	return Compute(Policy{}, before, at).State != StateCurrent && Compute(Policy{}, after, at).State == StateCurrent
+}
+
+// announceClearance tells the host, with no policy, that a change settling an
+// overdue invoice left its customer owing nothing overdue. Whether it left
+// grace or delinquent is unknown, so the customer is not told.
+func announceClearance(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, now time.Time) error {
+	if !overdueAt(before, now) || overdueAt(after, now) {
 		return nil
 	}
-	return err
+	q := d.Gen(ctx)
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: after.MerchantID, ID: after.CustomerID}); err != nil {
+		return fmt.Errorf("lock delinquency customer: %w", err)
+	}
+	a, err := loadInvoices(ctx, q, after.MerchantID, Key{after.CustomerID, after.Currency}, now)
+	if err != nil {
+		return err
+	}
+	if !clears(withChange(a, before, after).open, a.open, now) {
+		return nil
+	}
+	return record(ctx, q, after.MerchantID, transition{Key: a.Key, cause: after.ID, at: now, to: a.at(now), unread: true})
 }
 
 // announceInvoiceChange tells first what time began before the change (a
@@ -67,17 +116,7 @@ func announceInvoiceChange(ctx context.Context, d *db.DB, s merchantconfig.Setti
 	if err != nil {
 		return err
 	}
-	b := a
-	b.open = nil
-	for _, o := range a.open {
-		if o.ID != after.ID {
-			b.open = append(b.open, o)
-		}
-	}
-	if counted(before) {
-		b.open = append(b.open, Invoice{ID: before.ID, DueAt: before.DueAt.UTC(), Due: before.Total - *before.AmountPaid,
-			Open: before.Status == string(billing.InvoiceOpen), CreatedAt: before.CreatedAt.UTC()})
-	}
+	b := withChange(a, before, after)
 	if err := announceOnset(ctx, q, after.MerchantID, b, now); err != nil {
 		return err
 	}

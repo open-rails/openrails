@@ -40,6 +40,9 @@ type transition struct {
 	at       time.Time
 	from, to Status
 	policy   Policy
+	// unread: the policy could not be read, so the state it left is unknown
+	// and its policy unstated.
+	unread bool
 }
 
 func eventType(s State) string {
@@ -53,23 +56,41 @@ func eventType(s State) string {
 	}
 }
 
-// record writes t to the host outbox, and the customer's notice of entering
-// or leaving delinquent, once each: keyed by its invoice, state and instant,
-// so a pass that sees it again records nothing.
-func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transition) error {
+// data is t's host event payload: without from_state, grace_days and
+// amount_floor when its policy could not be read.
+func (t transition) data() ([]byte, error) {
 	payload := map[string]any{
-		"from_state":       t.from.State.String(),
 		"to_state":         t.to.State.String(),
 		"currency":         t.Currency,
 		"overdue_amount":   t.to.OverdueAmount,
 		"overdue_invoices": t.to.OverdueInvoices,
-		"grace_days":       t.policy.GraceDays,
-		"amount_floor":     t.policy.AmountFloor,
+	}
+	if !t.unread {
+		payload["from_state"], payload["grace_days"], payload["amount_floor"] = t.from.State.String(), t.policy.GraceDays, t.policy.AmountFloor
 	}
 	if t.to.State != StateCurrent {
 		payload["overdue_started_at"] = t.to.OverdueStartedAt.UTC().Format(time.RFC3339)
 	}
-	data, err := json.Marshal(payload)
+	return json.Marshal(payload)
+}
+
+// notice is the customer's notice of t: entering delinquent, or leaving it.
+// None when the state it left is unknown.
+func (t transition) notice() (models.NotificationEventType, bool) {
+	switch {
+	case t.to.State == StateDelinquent:
+		return models.NotificationAccountDelinquent, true
+	case t.to.State == StateCurrent && t.from.State == StateDelinquent && !t.unread:
+		return models.NotificationAccountDelinquencyClosed, true
+	}
+	return "", false
+}
+
+// record writes t to the host outbox, and the customer's notice of entering
+// or leaving delinquent, once each: keyed by its invoice, state and instant,
+// so a pass that sees it again records nothing.
+func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transition) error {
+	data, err := t.data()
 	if err != nil {
 		return fmt.Errorf("encode delinquency event: %w", err)
 	}
@@ -81,13 +102,8 @@ func record(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, t transit
 	}); err != nil {
 		return err
 	}
-	var notice models.NotificationEventType
-	switch {
-	case t.to.State == StateDelinquent:
-		notice = models.NotificationAccountDelinquent
-	case t.to.State == StateCurrent && t.from.State == StateDelinquent:
-		notice = models.NotificationAccountDelinquencyClosed
-	default:
+	notice, ok := t.notice()
+	if !ok {
 		return nil
 	}
 	overdue := t.to.OverdueAmount
