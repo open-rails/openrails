@@ -68,7 +68,8 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, merchantID, subscrip
 	if err := q.SetImportScheduleResolved(ctx, gen.SetImportScheduleResolvedParams{MerchantID: merchantID, ObjectID: subscriptionID, ProviderRef: scheduleID}); err != nil {
 		return err
 	}
-	return QueueImportReads(ctx, d, merchantID, []uuid.UUID{subscriptionID}, now)
+	_, err = QueueImportReads(ctx, d, merchantID, []uuid.UUID{subscriptionID}, now)
+	return err
 }
 
 // Why a charge finds no schedule: one cause each.

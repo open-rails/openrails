@@ -139,9 +139,14 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if err := l.land(ctx); err != nil {
 			return err
 		}
-		// Only what this book created, ended or contradicts is read again.
-		if err := reconcile.QueueImportReads(ctx, txdb, merchantID.UUID(), l.reads, l.now); err != nil {
+		// Only what this book created, ended or contradicts is read again;
+		// each PSP read is stale from the book's as_of until it is.
+		read, err := reconcile.QueueImportReads(ctx, txdb, merchantID.UUID(), l.reads, l.now)
+		if err != nil {
 			return fmt.Errorf("queue the book's provider reads: %w", err)
+		}
+		if err := reconcile.OpenImportedEpisodes(ctx, txdb, merchantID.UUID(), read, book.AsOf); err != nil {
+			return fmt.Errorf("open the book's PSP episodes: %w", err)
 		}
 		if err := reconcile.RefreshImportReads(ctx, q, merchantID.UUID(), []uuid.UUID{run}); err != nil {
 			return fmt.Errorf("count the book's waiting reads: %w", err)

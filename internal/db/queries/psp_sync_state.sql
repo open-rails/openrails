@@ -43,6 +43,14 @@ ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
     updated_at = now()
 RETURNING stale_since;
 
+-- A PSP a book queued reads of is stale from the book's as_of until they are
+-- read and its catch-up ends the episode.
+-- name: OpenImportedPSPEpisodes :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
+SELECT sqlc.arg(merchant_id)::uuid, p.psp_id, sqlc.arg(as_of)::timestamptz FROM unnest(sqlc.arg(psp_ids)::uuid[]) AS p (psp_id)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
+    stale_since = LEAST(COALESCE(psp_sync_state.stale_since, EXCLUDED.stale_since), EXCLUDED.stale_since), updated_at = now();
+
 -- A restored merchant's PSPs are stale from the restore until the destination
 -- reads them.
 -- name: OpenRestoredPSPEpisodes :exec
