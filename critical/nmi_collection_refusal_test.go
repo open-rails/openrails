@@ -815,6 +815,8 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, billing.FindingStatus("requires_review"), finding.Status)
 			require.Equal(t, "high", finding.Severity)
 			require.Equal(t, row.ID.String(), finding.SubjectKey)
+			require.NotNil(t, finding.PSPID, "the finding groups under the PSP whose key reads the card missing")
+			require.Equal(t, sub.PSPID, *finding.PSPID)
 			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, finding.Evidence, "the finding carries ids only")
 		}
 		p.core.ClearIntercepts()
