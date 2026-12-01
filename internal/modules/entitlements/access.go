@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -164,7 +165,7 @@ func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, e
 // MoveGrantsAfter moves the free time a paid window [from, to) of a
 // customer's product would overlap to after it, in order and contiguous, so
 // the customer gets both in full. A grant not started by from moves whole; a
-// started one ends at from and its remainder is a new grant, moved:<its id>.
+// started one ends at from and its remainder is a new grant, moved:<its pa_ id>.
 // The caller holds the access timeline lock.
 func (a *Access) MoveGrantsAfter(ctx context.Context, customer, product uuid.UUID, from, to time.Time) error {
 	grants, err := a.q.ListGrantWindowsEndingAfter(ctx, gen.ListGrantWindowsEndingAfterParams{MerchantID: a.merchant, CustomerID: customer, ProductID: product, At: from})
@@ -200,7 +201,7 @@ func (a *Access) MoveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 			if g.GrantReason != nil {
 				reason = models.GrantReason(*g.GrantReason)
 			}
-			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: "moved:" + g.ID.String(),
+			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: "moved:" + billing.ProductAccessID(g.ID).String(),
 				StartsAt: cursor, EndsAt: &end, Note: g.Note, Actor: actor, GrantReason: reason})
 			if err != nil {
 				return err
