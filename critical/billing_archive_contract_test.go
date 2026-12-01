@@ -125,7 +125,8 @@ func TestBillingArchive(t *testing.T) {
 		importedHistory := func(w *world) string {
 			t.Helper()
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND source_id='archive-import'", source.alpha.MerchantID().UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND customer_id=$2 AND product_id=$3",
+				source.alpha.MerchantID().UUID(), customer.UUID(), product.ID.UUID()).Scan(&state))
 			return state
 		}
 		before, err := source.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
