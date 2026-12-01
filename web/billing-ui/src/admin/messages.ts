@@ -63,7 +63,6 @@ export const billingAdminMessages = {
   " · due ": " · due ",
   " · exp ": " · exp ",
   " · owed": " · owed",
-  " · since ": " · since ",
   " · theirs": " · theirs",
   " · txn": " · txn",
   '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.':
@@ -770,7 +769,6 @@ export const billingAdminMessages = {
   "Save changes": "Save changes",
   "Saved payment method": "Saved payment method",
   "Search customer email, ref, or id…": "Search customer email, ref, or id…",
-  "Search email, username, name or id…": "Search email, username, name or id…",
   Seats: "Seats",
   "Select dimension": "Select dimension",
   "Select product": "Select product",
@@ -1390,4 +1388,20 @@ export const billingAdminMessages = {
   "usage is metered per customer, not per product.":
     "usage is metered per customer, not per product.",
   "it covers every product.": "it covers every product.",
+  "All customers": "All customers",
+  "Members": "Members",
+  "Search username, email or id": "Search username, email or id",
+  "No customer holds access now.": "No customer holds access now.",
+  "Total spent": "Total spent",
+  "First paid ": "First paid ",
+  "Customer since ": "Customer since ",
+  "Unknown product": "Unknown product",
+  "Held while the provider confirms": "Held while the provider confirms",
+  "Card pending the provider's read: its provider holds it, and OpenRails shows it once read.":
+    "Card pending the provider's read: its provider holds it, and OpenRails shows it once read.",
+  "Renewal grace": "Renewal grace",
+  "Purchase": "Purchase",
+  "Complimentary": "Complimentary",
+  "Granted by staff": "Granted by staff",
+  "Carried over": "Carried over",
 } as const

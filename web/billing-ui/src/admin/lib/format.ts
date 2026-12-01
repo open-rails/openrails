@@ -291,6 +291,29 @@ export function customerLabel(contact?: ContactLike): string {
   return contact?.username || contact?.email || contact?.name || ""
 }
 
+const RAIL_NAMES: Record<string, string> = {
+  nmi: "NMI",
+  stripe: "Stripe",
+  ccbill: "CCBill",
+  solana: "Solana",
+}
+
+// railLabel names a rail as its provider does.
+export function railLabel(rail?: string | null): string {
+  if (!rail) return "—"
+  return RAIL_NAMES[rail] ?? rail.charAt(0).toUpperCase() + rail.slice(1)
+}
+
+// totalSpent is what a customer paid, net of refunds and chargebacks, in
+// each currency it paid in.
+export function totalSpent(customer: {
+  trust_levels: { currency: string; net_paid_amount: string }[]
+}): { currency: string; amount: string }[] {
+  return customer.trust_levels
+    .filter((t) => BigInt(t.net_paid_amount) !== 0n)
+    .map((t) => ({ currency: t.currency, amount: t.net_paid_amount }))
+}
+
 // timeAgo renders a compact relative time ("3m", "2h", "5d") for feeds like the
 // notification bell; falls back to a short date past a week.
 export function timeAgo(iso?: string | null): string {

@@ -13,6 +13,7 @@ import {
   PAGE_MAX,
   type AccessReportLineFilter,
   type AttemptFilters,
+  type CustomerFilter,
   type CycleFilters,
   type PaymentFilters,
   type SubscriptionFilters,
@@ -144,10 +145,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const adminQueries = {
-    customers: (search: string, limit: number, cursor: string) =>
+    customers: (filter: CustomerFilter, limit: number, cursor: string) =>
       queryOptions({
-        queryKey: [...queryKeys.customers(), { search, limit, cursor }],
-        queryFn: ({ signal }) => listCustomers(search, limit, cursor, signal),
+        queryKey: [...queryKeys.customers(), { ...filter, limit, cursor }],
+        queryFn: ({ signal }) => listCustomers(filter, limit, cursor, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load customers" },
       }),

@@ -651,7 +651,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers", "members")) return "/customers"
+  if (has("entitled_customers", "members")) return "/customers?members=true"
   return null
 }
 

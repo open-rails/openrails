@@ -55,14 +55,18 @@ type CustomerAccount struct {
 }
 
 // CustomerListParams lists customers, newest first. Search instead lists the
-// customers whose email, username or name contains it, or whose id it is: at
-// most limit, in one page, the one whose id it is and those whose username or
-// email it is first, then newest first; a search 1,000 or more people of a
-// directory match, of a merchant with more than 5,000 customers, is refused
+// customers whose email, username or name contains it, or whose id it is or
+// begins with (four or more hex digits): at most limit, in one page, the one
+// whose id it is or the newest whose id begins with it, then those whose
+// username or email it is, then newest first; a search 1,000 or more people of
+// a directory match, of a merchant with more than 5,000 customers, is refused
 // (invalid_param search) unless it finds limit of them. IDs instead reads 1 to
-// MaxBatchItems named customers in one page; unknown ones are absent.
+// MaxBatchItems named customers in one page; unknown ones are absent. Members
+// keeps the customers holding access now: a live window of a product (a
+// subscription period or its renewal grace, a grant or a purchase).
 type CustomerListParams struct {
-	Search string       `form:"search"`
-	IDs    []CustomerID `form:"ids,comma"`
+	Search  string       `form:"search"`
+	IDs     []CustomerID `form:"ids,comma"`
+	Members bool         `form:"members"`
 	PageRequest
 }

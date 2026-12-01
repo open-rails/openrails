@@ -22,6 +22,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query"
 import {
+  type CustomerFilter,
   type DefaultUsageRateCardRequest,
   type PaymentFilters,
   type ProductGrant,
@@ -169,7 +170,8 @@ export function createMutations(
       return mutationOptions({
         mutationKey: [...customersKey, "find"],
         mutationFn: async (term: string) =>
-          (await listCustomers(term, CUSTOMER_MATCHES + 1, "")).data,
+          (await listCustomers({ search: term }, CUSTOMER_MATCHES + 1, ""))
+            .data,
       })
     },
     exportCustomers: () => {
@@ -177,9 +179,9 @@ export function createMutations(
       const customersKey = keys.customers()
       return mutationOptions({
         mutationKey: [...customersKey, "export"],
-        mutationFn: (search: string) =>
+        mutationFn: (filter: CustomerFilter) =>
           collectAllCursorPages<Customer>((limit, cursor) =>
-            listCustomers(search, limit, cursor ?? "")
+            listCustomers(filter, limit, cursor ?? "")
           ),
       })
     },

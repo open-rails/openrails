@@ -69,6 +69,15 @@ export interface ProductGrant {
   note?: string
 }
 
+// --- Customers ---
+
+// CustomerFilter is a customers list's: search finds by username, email,
+// name or id; members keeps the customers holding access now.
+export interface CustomerFilter {
+  search?: string
+  members?: boolean
+}
+
 // --- Subscriptions ---
 
 export interface SubscriptionFilters {
@@ -208,14 +217,21 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Customers ---
 
+  // listCustomers is a page of customers: those a search finds, members
+  // keeping those holding access now.
   const listCustomers = (
-    search: string,
+    filter: CustomerFilter,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
     api<ListPage<Customer>>("/admin/customers", {
-      query: { search, limit, cursor },
+      query: {
+        search: filter.search,
+        members: filter.members || undefined,
+        limit,
+        cursor,
+      },
       signal,
     })
 
