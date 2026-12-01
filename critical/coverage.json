@@ -4338,6 +4338,21 @@
       "name": "On a standalone server, an account names a merchant's customer only once that customer signed in there itself"
     },
     {
+      "id": "OR-J38-S53",
+      "journey": "J38",
+      "name": "The console names each customer by username, else email, in every list, and shows its id only on its own page"
+    },
+    {
+      "id": "OR-J07-S16",
+      "journey": "J07",
+      "name": "A live directory names the customers it holds; the merchant's kept copy names the rest, in reads, lists and search"
+    },
+    {
+      "id": "OR-J07-S17",
+      "journey": "J07",
+      "name": "On a standalone server, the kept copy names only the merchant's own declared customer, and the account once it signed in there wins"
+    },
+    {
       "id": "OR-J38-S82",
       "journey": "J38",
       "name": "A CCBill postback names its customer by a username more than one search's worth of the host's users contain, not leaving it unattributable"

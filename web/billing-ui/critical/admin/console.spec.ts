@@ -1297,3 +1297,37 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
   await expect.poll(async () => Math.round((await box()).y)).toBe(0)
   expect(Math.round((await box()).height)).toBe(400)
 })
+
+test("console-names-customers-by-username-then-email", async ({ page }) => {
+  const fx = await fixture<{
+    named: string[]
+    ids: string[]
+    subscriber: string
+  }>(page)
+  // No list shows a customer's id, whole or begun.
+  const noIds = async () => {
+    const rows = page.locator("tbody").first()
+    await expect(rows.locator("tr").first()).toBeVisible()
+    for (const id of fx.ids) await expect(rows).not.toContainText(id.slice(0, 8))
+  }
+  // The customers list names each by username, else email: the directory's
+  // and the merchant's own copy alike.
+  await open(page, "/customers")
+  for (const name of fx.named)
+    await expect(page.locator("tbody tr", { hasText: name })).toHaveCount(1)
+  await noIds()
+  // Every other list names the subscriber the same way.
+  for (const path of ["/subscriptions", "/invoices"]) {
+    await open(page, path)
+    await expect(
+      page.locator("tbody tr", { hasText: fx.subscriber })
+    ).toHaveCount(1)
+    await noIds()
+  }
+  // A customer's own page is titled by its name and shows its id apart.
+  await open(page, `/customers/${fx.ids[1]}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    fx.named[1]
+  )
+  await expect(page.getByText(fx.ids[1]).first()).toBeVisible()
+})

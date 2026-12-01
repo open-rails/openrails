@@ -486,10 +486,10 @@ func TestMerchantConsole(t *testing.T) {
 			require.NotNil(t, contact)
 			require.Equal(t, a.alice.Email, *contact.Email)
 		}
-		// The console names a customer by name, else email.
+		// The console names a customer by username, else email.
 		who := a.alice.Email
-		if named[0].Name != nil {
-			who = *named[0].Name
+		if named[0].Username != nil {
+			who = *named[0].Username
 		}
 		// The customer's own lists carry no contact.
 		for _, path := range []string{"/v1/me/subscriptions", "/v1/me/payments", "/v1/me/invoices"} {
@@ -571,6 +571,30 @@ func TestMerchantConsole(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &psps))
 		require.Len(t, psps.Data, 1)
 		require.True(t, psps.Data[0].Armed, "the PSP the fixture added is armed: %s", raw)
+	})
+
+	t.Run("OR-J38-S53/console-names-customers-by-username-then-email", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		require.NoError(t, err)
+		require.NotNil(t, alice.Contact)
+		// Two customers no directory holds, named by the merchant's own copy:
+		// one by username, one by email alone.
+		tag := uuid.NewString()[:8]
+		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		for _, id := range []billing.CustomerID{carol, dave} {
+			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
+			require.NoError(t, err)
+		}
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), dave, "", "dave-"+tag+"@declared.invalid")
+		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"named":      []string{deref(alice.Contact.Username), "carol-" + tag, "dave-" + tag + "@declared.invalid"},
+			"ids":        []string{sub.CustomerID.String(), carol.String(), dave.String()},
+			"subscriber": deref(alice.Contact.Username)}, nil,
+			"console-names-customers-by-username-then-email")
+		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
 	t.Run("OR-J38-S100/console-sidebar-is-the-viewports-height-whatever-the-page", func(t *testing.T) {
