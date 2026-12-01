@@ -464,7 +464,9 @@ func TestLimitDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-limit", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, func(w *world) {
+			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
+		})
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
 		_, price := usageMeter(t, w.alpha, 10_000_000)
 		price.Currency = "EUR"
@@ -479,9 +481,9 @@ func TestLimitDecisions(t *testing.T) {
 		require.NoError(t, err)
 		euro := usageInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
-		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "dollar", 6), euro)...)
+		settleUsage(t, w.alpha, newLease(), numbered(1, usageInput(customer, "dollar", 5), euro)...)
 		require.EqualValues(t, 100_000_000, customerLimit(t, w.alpha, customer, "hourly").Used,
-			"USD and EUR settle in the same USD limit at the fixture's 1:1 FX rate")
+			"50 USD and 40 EUR at 1.25 settle in the same USD limit")
 		more := reservation(customer, "over", 1)
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"
