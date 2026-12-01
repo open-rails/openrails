@@ -5123,6 +5123,11 @@
       "name": "An operator resends a message that failed its last attempt; a dry run lists it and changes nothing, and applying sends exactly one email"
     },
     {
+      "id": "OR-J39-S33",
+      "journey": "J39",
+      "name": "Mail outages snooze even on the last attempt, raise a finding after three sends and recover; a missing sender fails with a finding"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

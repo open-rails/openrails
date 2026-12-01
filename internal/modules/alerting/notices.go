@@ -31,6 +31,12 @@ const (
 	// FindingCustomerMessagesSenderRefused is a mail server that refused the
 	// merchant's sender, so its customer messages wait for it.
 	FindingCustomerMessagesSenderRefused reconcile.FindingType = "life.customer.messages_sender_refused"
+	// FindingCustomerMessagesSendFailing is a sender whose messages failed
+	// three attempts or more: they wait, or failed and can be resent.
+	FindingCustomerMessagesSendFailing reconcile.FindingType = "life.customer.messages_send_failing"
+	// FindingCustomerMessagesNoSender is a deployment with no mail sender, so
+	// its customer messages fail no_sender.
+	FindingCustomerMessagesNoSender reconcile.FindingType = "life.customer.messages_no_sender"
 	// FindingWebhookReplayRefused is a signed delivery dated before its
 	// replay record would be kept, refused unapplied.
 	FindingWebhookReplayRefused reconcile.FindingType = "life.webhook.replay_refused"
@@ -226,7 +232,7 @@ func RecordMessageSenderRefused(ctx context.Context, database *db.DB, now time.T
 	}
 	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
 		Type: FindingCustomerMessagesSenderRefused, SubjectKey: subject,
-		RecommendedAction: fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages are not sent; each is retried. Fix the sender's credentials or let it send as this address.",
+		RecommendedAction: fmt.Sprintf("The mail server refused %s at %s (%d %s), so customer messages wait and are tried again every 15 minutes until the sender is fixed. Fix the sender's credentials or let it send as this address.",
 			sender, r.Step, r.Code, r.Reply),
 		Evidence: map[string]any{"from_email": r.From, "step": r.Step, "reply_code": r.Code, "reply": r.Reply,
 			"message_id": r.MessageID.String(), "event_type": r.EventType, "observed_at": now.UTC().Format(time.RFC3339)},
@@ -244,6 +250,54 @@ func ResolveMessageSenderRefused(ctx context.Context, database *db.DB, from stri
 		return fmt.Errorf("message sender recovered: %w", err)
 	}
 	return nil
+}
+
+// MessageSendFailure is a customer message the sender failed again. It
+// names no recipient: an SMTP reply may quote the address.
+type MessageSendFailure struct {
+	From      string
+	Attempts  int32
+	MessageID uuid.UUID
+	EventType string
+}
+
+// RecordMessageSendFailing raises the sender's send-failing finding; a later
+// failure observes it again.
+func RecordMessageSendFailing(ctx context.Context, database *db.DB, f MessageSendFailure) error {
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesSendFailing, SubjectKey: senderSubject(f.From),
+		RecommendedAction: "Customer messages keep failing to send. Messages are waiting and are tried again; those that failed their last attempt can be resent with openrails messages resend. Check the email sender.",
+		Evidence: map[string]any{"from_email": f.From, "attempts": f.Attempts, "message_id": f.MessageID.String(),
+			"event_type": f.EventType},
+	})
+	if err != nil {
+		return fmt.Errorf("message send failing: %w", err)
+	}
+	return nil
+}
+
+// RecordMessageNoSender raises the merchant's no-sender finding.
+func RecordMessageNoSender(ctx context.Context, database *db.DB) error {
+	_, err := (&reconcile.PGStore{DB: database}).RaiseFinding(ctx, reconcile.RaisedFinding{
+		Type: FindingCustomerMessagesNoSender, SubjectKey: "no_sender",
+		RecommendedAction: "Customer messages failed because no email sender is configured. Wire a sender (Deps.Email / email_smtp), then resend with openrails messages resend --status failed.",
+	})
+	if err != nil {
+		return fmt.Errorf("message no sender: %w", err)
+	}
+	return nil
+}
+
+// ResolveMessageSendFailing closes the send-failing finding of from once the
+// sender accepts a message from it.
+func ResolveMessageSendFailing(ctx context.Context, database *db.DB, from string) error {
+	return (&reconcile.PGStore{DB: database}).ResolveRaisedFinding(ctx, FindingCustomerMessagesSendFailing, senderSubject(from))
+}
+
+// ResolveMessageNoSender closes the no-sender finding once a sender accepts a
+// message.
+func ResolveMessageNoSender(ctx context.Context, database *db.DB) error {
+	return (&reconcile.PGStore{DB: database}).ResolveRaisedFinding(ctx, FindingCustomerMessagesNoSender, "no_sender")
 }
 
 // WebhookReplay is a signed provider delivery refused as a replay.

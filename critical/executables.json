@@ -3297,6 +3297,11 @@
     "OR-J39-S32": [
       "TestCustomerMessages/OR-J39-S32/an-operator-resends-a-failed-message-after-a-dry-run"
     ],
+    "OR-J39-S33": [
+      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding",
+      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/an-outage-waits",
+      "TestCustomerMessages/OR-J39-S33/mail-outages-wait-and-a-missing-sender-raises-a-finding/no-sender-is-a-finding"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
