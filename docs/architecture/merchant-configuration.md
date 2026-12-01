@@ -37,6 +37,13 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   `merchant_slug_aliases`. `GetBySlug` resolves a current or unexpired former name.
 - **Soft delete.** `Service.SoftDelete` and `Service.Restore` keep every record; route
   gates refuse a merchant that is not live (`merchant_unresolved`).
+  A deleted merchant's customers could no longer cancel, pay or use what they paid
+  for, so `SoftDelete` refuses (`billing.ErrConflict`) while its billing still runs:
+  a live or pending subscription, subscription access still paid for, an open
+  invoice or an unfinished provider operation (`MerchantLiveBilling`, checked and
+  deleted in one transaction under the merchant's row lock). Wind it down first; to
+  stop its charges at once, hold its rebills, which leaves its customers able to
+  cancel. There is no bulk wind-down yet: each subscription is canceled.
 - **Retirement.** `Service.RetireUnused` refuses any activity (`MerchantHasActivity`),
   another group or a reserved name, tombstones the row and releases its group;
   `CompletePendingGroupReleases` retries a failed release.

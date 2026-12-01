@@ -819,6 +819,9 @@
     "OR-J32-S08": [
       "TestMerchantHost/OR-J32-S08/cli-create-sets-the-display-name-vault-holds"
     ],
+    "OR-J32-S09": [
+      "TestMerchantHost/OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted"
+    ],
     "OR-J34-S01": [
       "TestDestructiveControls/OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect"
     ],
@@ -1517,6 +1520,9 @@
     ],
     "OR-J27-S19": [
       "TestPublicEntitlements/OR-J27-S19/a-pass-bought-during-a-comp-starts-at-once-and-survives-its-revoke"
+    ],
+    "OR-J27-S20": [
+      "TestBillingPass/OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window"
     ],
     "OR-J04-S42": [
       "TestBillingPass/OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken"

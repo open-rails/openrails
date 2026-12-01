@@ -1238,6 +1238,11 @@
       "name": "With Vault holding merchant configuration, the operator CLI's merchants create claims the name, writes the display name --display-name gives into the merchant's Vault document and exits 0; run again it reports the merchant unchanged, and merchants get reads the display name back"
     },
     {
+      "id": "OR-J32-S09",
+      "journey": "J32",
+      "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
+    },
+    {
       "id": "OR-J34-S01",
       "journey": "J34",
       "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
@@ -2756,6 +2761,11 @@
       "id": "OR-J27-S19",
       "journey": "J27",
       "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+    },
+    {
+      "id": "OR-J27-S20",
+      "journey": "J27",
+      "name": "A window of a subscription that still bills, its period's or its renewal grace's, cannot be revoked alone (resource_conflict): canceling the subscription with its access revoked ends access and billing at once, and no later pass charges it or grants its grace again"
     },
     {
       "id": "OR-J04-S42",
