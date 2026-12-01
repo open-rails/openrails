@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db"
@@ -153,7 +154,8 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		anchor := string(next.Reset.Anchor)
 		params.ResetAnchor = &anchor
 	}
-	return q.UpsertCatalogLimit(ctx, params)
+	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogLimit(ctx, params) })
+	return err
 }
 
 // applyCatalogLimits applies a document's limits, then the limits of each
@@ -228,7 +230,9 @@ func setProductLimits(ctx context.Context, q *gen.Queries, merchantID, productID
 		if old, ok := current[limit]; ok && old == capacity {
 			continue
 		}
-		if err := q.UpsertCatalogProductLimit(ctx, gen.UpsertCatalogProductLimitParams{MerchantID: merchantID, ProductID: productID, LimitKey: limit, Capacity: capacity}); err != nil {
+		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+			return q.UpsertCatalogProductLimit(ctx, gen.UpsertCatalogProductLimitParams{MerchantID: merchantID, ProductID: productID, LimitKey: limit, Capacity: capacity})
+		}); err != nil {
 			return err
 		}
 	}
@@ -236,7 +240,9 @@ func setProductLimits(ctx context.Context, q *gen.Queries, merchantID, productID
 		if _, kept := capacities[limit]; kept {
 			continue
 		}
-		if err := q.DeleteCatalogProductLimit(ctx, gen.DeleteCatalogProductLimitParams{MerchantID: merchantID, ProductID: productID, LimitKey: limit}); err != nil {
+		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+			return q.DeleteCatalogProductLimit(ctx, gen.DeleteCatalogProductLimitParams{MerchantID: merchantID, ProductID: productID, LimitKey: limit})
+		}); err != nil {
 			return err
 		}
 	}

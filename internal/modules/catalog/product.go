@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -161,13 +162,19 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product, ed
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
+	if err := catalogrev.Authored(ctx, s.db.Gen(ctx), product.MerchantID); err != nil {
+		return err
+	}
 	if len(entitlements) == 0 {
 		return nil
 	}
-	_, err = s.db.Gen(ctx).AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
+	added, err := s.db.Gen(ctx).AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
 		MerchantID: product.MerchantID, ProductID: product.ID, Entitlements: entitlements, At: edit.At, Actor: edit.Actor,
 	})
-	return err
+	if err != nil || len(added) == 0 {
+		return err
+	}
+	return catalogrev.Authored(ctx, s.db.Gen(ctx), product.MerchantID)
 }
 
 func (s *ProductService) GetByID(ctx context.Context, id uuid.UUID) (*models.Product, error) {
@@ -351,15 +358,38 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 		}
 		rank = &value
 	}
-	row, err := s.db.Gen(ctx).PatchProduct(ctx, gen.PatchProductParams{MerchantID: queryMerchant.UUID(),
-		ID: id, DisplayName: params.DisplayName,
-		Description: params.Description, SetDescription: params.Description != nil,
-		CreditGrant: credit, SetCreditGrant: params.SetCreditGrant,
-		TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
-		TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
-		RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,
-		Archived: params.Archived, KeysChanged: change.Changed(),
+	var row gen.BillingProduct
+	err = db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		var before gen.BillingProduct
+		if params.SetTierGroup {
+			if before, err = q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {
+				return err
+			}
+		}
+		if row, err = q.PatchProduct(ctx, gen.PatchProductParams{MerchantID: queryMerchant.UUID(),
+			ID: id, DisplayName: params.DisplayName,
+			Description: params.Description, SetDescription: params.Description != nil,
+			CreditGrant: credit, SetCreditGrant: params.SetCreditGrant,
+			TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
+			TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
+			RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,
+			Archived: params.Archived, KeysChanged: change.Changed(),
+		}); err != nil {
+			return err
+		}
+		if err := catalogrev.Authored(ctx, q, queryMerchant.UUID()); err != nil {
+			return err
+		}
+		// The product's row is held by the patch: its subscriptions follow a
+		// moved tier group, unless a plan change of one is in flight.
+		if params.SetTierGroup && models.DerefStr(before.TierGroup) != models.DerefStr(row.TierGroup) {
+			return catalogrev.TierGroupMoved(ctx, q, queryMerchant.UUID(), id, row.TierGroup)
+		}
+		return nil
 	})
+	if errors.Is(err, catalogrev.ErrTierGroupInFlight) {
+		return nil, change, ErrProductTierGroupInUse
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		row, err = s.db.Gen(ctx).GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: queryMerchant.UUID(), ID: id})
 	}
@@ -402,19 +432,27 @@ func (s *ProductService) setEntitlements(ctx context.Context, merchantID, produc
 			change.Removed = append(change.Removed, row.Entitlement)
 		}
 	}
+	written := 0
 	if len(change.Removed) > 0 {
-		if _, err := q.RemoveProductEntitlements(ctx, gen.RemoveProductEntitlementsParams{
+		removed, err := q.RemoveProductEntitlements(ctx, gen.RemoveProductEntitlementsParams{
 			MerchantID: merchantID, ProductID: productID, Entitlements: change.Removed, At: edit.At,
-		}); err != nil {
+		})
+		if err != nil {
 			return change, err
 		}
+		written += len(removed)
 	}
 	if len(change.Added) > 0 {
-		if _, err := q.AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
+		added, err := q.AddProductEntitlements(ctx, gen.AddProductEntitlementsParams{
 			MerchantID: merchantID, ProductID: productID, Entitlements: change.Added, At: edit.At, Actor: edit.Actor,
-		}); err != nil {
+		})
+		if err != nil {
 			return change, err
 		}
+		written += len(added)
+	}
+	if written > 0 {
+		return change, catalogrev.Authored(ctx, q, merchantID)
 	}
 	return change, nil
 }

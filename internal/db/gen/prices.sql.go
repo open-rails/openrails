@@ -16,7 +16,8 @@ const createPrice = `-- name: CreatePrice :one
 
 INSERT INTO billing.prices (
     id, merchant_id, product_id, archived, amount, currency,
-    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at
+    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
+    revision, public_id
 ) SELECT
     $1,
     $2::uuid,
@@ -31,7 +32,8 @@ INSERT INTO billing.prices (
     $15::text[],
     $16::uuid, $17::jsonb, $18::int, $19::boolean,
     COALESCE(NULLIF($20::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($21::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now())
+    COALESCE(NULLIF($21::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $22::bigint, $23::text
 FROM billing.products catalog_product
 WHERE catalog_product.merchant_id=$2::uuid
   AND catalog_product.id=$3::uuid
@@ -61,6 +63,8 @@ type CreatePriceParams struct {
 	ProviderAccessDefault bool
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	Revision              int64
+	PublicID              string
 }
 
 // billing.prices.
@@ -87,6 +91,8 @@ func (q *Queries) CreatePrice(ctx context.Context, arg CreatePriceParams) (Billi
 		arg.ProviderAccessDefault,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.Revision,
+		arg.PublicID,
 	)
 	var i BillingPrice
 	err := row.Scan(
@@ -118,9 +124,10 @@ func (q *Queries) CreatePrice(ctx context.Context, arg CreatePriceParams) (Billi
 	return i, err
 }
 
-const deletePriceKey = `-- name: DeletePriceKey :exec
+const deletePriceKey = `-- name: DeletePriceKey :many
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND key = $3::text AND deleted_at IS NULL
+RETURNING product_id, key
 `
 
 type DeletePriceKeyParams struct {
@@ -129,15 +136,36 @@ type DeletePriceKeyParams struct {
 	Key        string
 }
 
-// Deletes every version of a price key nothing refers to.
-func (q *Queries) DeletePriceKey(ctx context.Context, arg DeletePriceKeyParams) error {
-	_, err := q.db.Exec(ctx, deletePriceKey, arg.MerchantID, arg.ProductID, arg.Key)
-	return err
+type DeletePriceKeyRow struct {
+	ProductID uuid.UUID
+	Key       string
 }
 
-const deleteProductPrices = `-- name: DeleteProductPrices :exec
+// Deletes every version of a price key nothing refers to.
+func (q *Queries) DeletePriceKey(ctx context.Context, arg DeletePriceKeyParams) ([]DeletePriceKeyRow, error) {
+	rows, err := q.db.Query(ctx, deletePriceKey, arg.MerchantID, arg.ProductID, arg.Key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeletePriceKeyRow
+	for rows.Next() {
+		var i DeletePriceKeyRow
+		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteProductPrices = `-- name: DeleteProductPrices :many
 UPDATE billing.prices SET archived = true, deleted_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND product_id = $2::uuid AND deleted_at IS NULL
+RETURNING product_id, key
 `
 
 type DeleteProductPricesParams struct {
@@ -145,10 +173,30 @@ type DeleteProductPricesParams struct {
 	ProductID  uuid.UUID
 }
 
+type DeleteProductPricesRow struct {
+	ProductID uuid.UUID
+	Key       string
+}
+
 // A deleted product's prices go with it; deleted is always archived.
-func (q *Queries) DeleteProductPrices(ctx context.Context, arg DeleteProductPricesParams) error {
-	_, err := q.db.Exec(ctx, deleteProductPrices, arg.MerchantID, arg.ProductID)
-	return err
+func (q *Queries) DeleteProductPrices(ctx context.Context, arg DeleteProductPricesParams) ([]DeleteProductPricesRow, error) {
+	rows, err := q.db.Query(ctx, deleteProductPrices, arg.MerchantID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeleteProductPricesRow
+	for rows.Next() {
+		var i DeleteProductPricesRow
+		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getCurrentPriceByKey = `-- name: GetCurrentPriceByKey :one
@@ -1274,9 +1322,10 @@ func (q *Queries) PricesHoldReferences(ctx context.Context, arg PricesHoldRefere
 	return referenced, err
 }
 
-const revivePrice = `-- name: RevivePrice :execrows
+const revivePrice = `-- name: RevivePrice :many
 UPDATE billing.prices AS price SET archived = $1::boolean, deleted_at = NULL, updated_at = now()
 WHERE price.merchant_id = $2::uuid AND price.id = $3::uuid AND price.deleted_at IS NOT NULL
+RETURNING price.product_id, price.key
 `
 
 type RevivePriceParams struct {
@@ -1285,20 +1334,42 @@ type RevivePriceParams struct {
 	ID         uuid.UUID
 }
 
-// Declaring a deleted price's terms again revives its row (the id is the
-// terms').
-func (q *Queries) RevivePrice(ctx context.Context, arg RevivePriceParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revivePrice, arg.Archived, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type RevivePriceRow struct {
+	ProductID uuid.UUID
+	Key       string
 }
 
-const updatePriceSellVia = `-- name: UpdatePriceSellVia :execrows
+// Declaring a deleted price's terms again revives its row (the id is the
+// terms').
+func (q *Queries) RevivePrice(ctx context.Context, arg RevivePriceParams) ([]RevivePriceRow, error) {
+	rows, err := q.db.Query(ctx, revivePrice, arg.Archived, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RevivePriceRow
+	for rows.Next() {
+		var i RevivePriceRow
+		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updatePriceSellVia = `-- name: UpdatePriceSellVia :many
+WITH prior AS (
+    SELECT sell_via FROM billing.prices WHERE merchant_id=$2::uuid AND id=$3::uuid FOR UPDATE
+)
 UPDATE billing.prices AS price SET
     sell_via=$1::text[], updated_at=now()
+FROM prior
 WHERE price.merchant_id=$2::uuid AND price.id=$3::uuid AND NOT price.provider_owned
+RETURNING price.product_id, price.key, (prior.sell_via IS DISTINCT FROM price.sell_via)::boolean AS changed
 `
 
 type UpdatePriceSellViaParams struct {
@@ -1307,19 +1378,43 @@ type UpdatePriceSellViaParams struct {
 	ID         uuid.UUID
 }
 
-func (q *Queries) UpdatePriceSellVia(ctx context.Context, arg UpdatePriceSellViaParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePriceSellVia, arg.SellVia, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type UpdatePriceSellViaRow struct {
+	ProductID uuid.UUID
+	Key       string
+	Changed   bool
 }
 
-const updatePriceStatus = `-- name: UpdatePriceStatus :execrows
+// changed: the methods moved (an equal write moves only updated_at).
+func (q *Queries) UpdatePriceSellVia(ctx context.Context, arg UpdatePriceSellViaParams) ([]UpdatePriceSellViaRow, error) {
+	rows, err := q.db.Query(ctx, updatePriceSellVia, arg.SellVia, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UpdatePriceSellViaRow
+	for rows.Next() {
+		var i UpdatePriceSellViaRow
+		if err := rows.Scan(&i.ProductID, &i.Key, &i.Changed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
+const updatePriceStatus = `-- name: UpdatePriceStatus :many
+
+WITH prior AS (
+    SELECT archived FROM billing.prices WHERE merchant_id=$2::uuid AND id=$3::uuid FOR UPDATE
+)
 UPDATE billing.prices AS price SET
     archived=$1::boolean, updated_at=now()
+FROM prior
 WHERE price.merchant_id=$2::uuid AND price.id=$3::uuid
+RETURNING price.product_id, price.key, (prior.archived IS DISTINCT FROM price.archived)::boolean AS changed
 `
 
 type UpdatePriceStatusParams struct {
@@ -1328,12 +1423,31 @@ type UpdatePriceStatusParams struct {
 	ID         uuid.UUID
 }
 
+type UpdatePriceStatusRow struct {
+	ProductID uuid.UUID
+	Key       string
+	Changed   bool
+}
+
 // A price's money and identity columns are immutable: a reprice creates a new
 // row and archives the old. Only archived is settable, by its own narrow query.
-func (q *Queries) UpdatePriceStatus(ctx context.Context, arg UpdatePriceStatusParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePriceStatus, arg.Archived, arg.MerchantID, arg.ID)
+// changed: the flag moved (an equal write moves only updated_at).
+func (q *Queries) UpdatePriceStatus(ctx context.Context, arg UpdatePriceStatusParams) ([]UpdatePriceStatusRow, error) {
+	rows, err := q.db.Query(ctx, updatePriceStatus, arg.Archived, arg.MerchantID, arg.ID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []UpdatePriceStatusRow
+	for rows.Next() {
+		var i UpdatePriceStatusRow
+		if err := rows.Scan(&i.ProductID, &i.Key, &i.Changed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

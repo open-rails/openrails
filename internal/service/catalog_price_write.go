@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -80,8 +81,17 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 		}
 
 		// The id is the terms': a deleted price of these terms revives.
-		if _, err := gen.New(tx).RevivePrice(ctx, gen.RevivePriceParams{MerchantID: tid.UUID(), ID: priceID, Archived: req.Archived}); err != nil {
+		revived, err := gen.New(tx).RevivePrice(ctx, gen.RevivePriceParams{MerchantID: tid.UUID(), ID: priceID, Archived: req.Archived})
+		if err != nil {
 			return fmt.Errorf("revive price %s: %w", priceID, err)
+		}
+		if len(revived) > 0 {
+			if err := catalogrev.StepPriceKeys(ctx, gen.New(tx), tid.UUID(), []catalogrev.PriceKey{{ProductID: revived[0].ProductID, Key: revived[0].Key}}); err != nil {
+				return err
+			}
+			if err := catalogrev.Authored(ctx, gen.New(tx), tid.UUID()); err != nil {
+				return err
+			}
 		}
 		existing, existErr := prices.GetByID(ctx, priceID)
 		if existErr != nil && !errors.Is(existErr, pgx.ErrNoRows) {

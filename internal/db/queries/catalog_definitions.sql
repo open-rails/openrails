@@ -20,10 +20,10 @@ FROM billing.catalog_rate_cards rc
 LEFT JOIN billing.products p ON p.merchant_id = rc.merchant_id AND p.id = rc.product_id
 WHERE rc.merchant_id = sqlc.arg(merchant_id)::uuid;
 
--- name: DeleteDefaultCatalogRateCard :exec
+-- name: DeleteDefaultCatalogRateCard :execrows
 DELETE FROM billing.catalog_rate_cards
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: DeleteCatalogMeter :exec
+-- name: DeleteCatalogMeter :execrows
 DELETE FROM billing.catalog_meters
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND key = sqlc.arg(meter_key)::text;

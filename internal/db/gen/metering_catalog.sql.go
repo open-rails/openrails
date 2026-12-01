@@ -35,7 +35,7 @@ func (q *Queries) DefaultUsageRateCardExists(ctx context.Context, arg DefaultUsa
 	return exists, err
 }
 
-const deleteDefaultUsageRateCard = `-- name: DeleteDefaultUsageRateCard :exec
+const deleteDefaultUsageRateCard = `-- name: DeleteDefaultUsageRateCard :execrows
 DELETE FROM billing.catalog_rate_cards
 WHERE merchant_id = $1
   AND meter_key = $2::text
@@ -46,9 +46,12 @@ type DeleteDefaultUsageRateCardParams struct {
 	MeterKey   string
 }
 
-func (q *Queries) DeleteDefaultUsageRateCard(ctx context.Context, arg DeleteDefaultUsageRateCardParams) error {
-	_, err := q.db.Exec(ctx, deleteDefaultUsageRateCard, arg.MerchantID, arg.MeterKey)
-	return err
+func (q *Queries) DeleteDefaultUsageRateCard(ctx context.Context, arg DeleteDefaultUsageRateCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDefaultUsageRateCard, arg.MerchantID, arg.MeterKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getActiveMeteringProductForShare = `-- name: GetActiveMeteringProductForShare :one
@@ -339,7 +342,7 @@ func (q *Queries) LockUsageRateCardProduct(ctx context.Context, lockKey string) 
 	return err
 }
 
-const upsertUsageMeter = `-- name: UpsertUsageMeter :exec
+const upsertUsageMeter = `-- name: UpsertUsageMeter :execrows
 INSERT INTO billing.catalog_meters
     (merchant_id, key, event_type, value_property, aggregation, unit, group_by)
 VALUES (
@@ -350,7 +353,10 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET event_type = EXCLUDED.event_type,
     value_property = EXCLUDED.value_property, aggregation = EXCLUDED.aggregation,
-    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now()
+    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_meters.event_type, catalog_meters.value_property, catalog_meters.aggregation, catalog_meters.unit, catalog_meters.group_by)
+        IS DISTINCT FROM ROW(EXCLUDED.event_type, EXCLUDED.value_property, EXCLUDED.aggregation, EXCLUDED.unit, EXCLUDED.group_by)
+        THEN catalog_meters.revision + 1 ELSE catalog_meters.revision END
 `
 
 type UpsertUsageMeterParams struct {
@@ -363,8 +369,8 @@ type UpsertUsageMeterParams struct {
 	GroupBy       []byte
 }
 
-func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterParams) error {
-	_, err := q.db.Exec(ctx, upsertUsageMeter,
+func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertUsageMeter,
 		arg.MerchantID,
 		arg.MeterKey,
 		arg.EventType,
@@ -373,10 +379,13 @@ func (q *Queries) UpsertUsageMeter(ctx context.Context, arg UpsertUsageMeterPara
 		arg.Unit,
 		arg.GroupBy,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const upsertUsageRateCard = `-- name: UpsertUsageRateCard :exec
+const upsertUsageRateCard = `-- name: UpsertUsageRateCard :execrows
 INSERT INTO billing.catalog_rate_cards
     (merchant_id, product_id, ordinal, meter_key, payment_term, filter, allowance, price, id, created_at)
 VALUES (
@@ -421,8 +430,8 @@ type UpsertUsageRateCardParams struct {
 	CreatedAt   *time.Time
 }
 
-func (q *Queries) UpsertUsageRateCard(ctx context.Context, arg UpsertUsageRateCardParams) error {
-	_, err := q.db.Exec(ctx, upsertUsageRateCard,
+func (q *Queries) UpsertUsageRateCard(ctx context.Context, arg UpsertUsageRateCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertUsageRateCard,
 		arg.MerchantID,
 		arg.ProductID,
 		arg.Ordinal,
@@ -434,5 +443,8 @@ func (q *Queries) UpsertUsageRateCard(ctx context.Context, arg UpsertUsageRateCa
 		arg.ID,
 		arg.CreatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

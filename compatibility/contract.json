@@ -5102,8 +5102,8 @@
       "uuid": "github.com/google/uuid"
     },
     "internal/reconcile/converge/converge_passes.go": {
+      "accesslog": "github.com/open-rails/openrails/internal/accesslog",
       "billing": "github.com/open-rails/openrails/billing",
-      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "credits": "github.com/open-rails/openrails/internal/modules/money/credits",
@@ -5128,8 +5128,8 @@
       "v5": "github.com/jackc/pgx/v5"
     },
     "internal/reconcile/destructive_run_converge.go": {
+      "accesslog": "github.com/open-rails/openrails/internal/accesslog",
       "billing": "github.com/open-rails/openrails/billing",
-      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
@@ -5558,6 +5558,7 @@
       "billing": "github.com/open-rails/openrails/billing",
       "billingauth": "github.com/open-rails/openrails/internal/billingauth",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
@@ -5574,6 +5575,7 @@
       "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
       "billing": "github.com/open-rails/openrails/billing",
       "bytes": "bytes",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
@@ -5594,6 +5596,7 @@
     "internal/service/catalog_sidecars.go": {
       "bytes": "bytes",
       "catalog": "github.com/open-rails/openrails/catalog",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "errors": "errors",
