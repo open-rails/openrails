@@ -9,8 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
+
+// newResumedEnds is newNMIEnds on a clock far enough back that a pause of
+// months still ends in the past: PostgreSQL refuses a payment dated ahead.
+func newResumedEnds(t *testing.T) *nmiEnds {
+	t.Helper()
+	a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) })
+	sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
+	armDestructive(t, a, true)
+	schedule := *sub.RailSubscriptionID
+	return &nmiEnds{a: a, p: p, sub: sub, schedule: schedule, vault: p.core.Schedule(schedule).Vault, due: *sub.CurrentPeriodEndsAt}
+}
 
 // pause is OpenRails collecting nothing from the schedule's renewal on, for
 // weeks more, while NMI's schedule declines each renewal with code. It
@@ -40,7 +52,7 @@ func (n *nmiEnds) card(code string) {
 
 func TestResumedCollection(t *testing.T) {
 	t.Run("OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt", func(t *testing.T) {
-		n := newNMIEnds(t)
+		n := newResumedEnds(t)
 		current := n.pause(t, 4, "202")
 		read := n.reads()
 		fleet := startFleet(t, n.a.world)
@@ -67,7 +79,7 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once", func(t *testing.T) {
-		n := newNMIEnds(t)
+		n := newResumedEnds(t)
 		n.pause(t, 4, "202")
 		fleet := startFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -83,7 +95,7 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S82/a-resumed-case-charges-only-the-current-period", func(t *testing.T) {
-		n := newNMIEnds(t)
+		n := newResumedEnds(t)
 		current := n.pause(t, 4, "202")
 		fleet := startFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -104,7 +116,7 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S83/a-subscription-unpaid-past-the-cutoff-ends-without-a-charge", func(t *testing.T) {
-		n := newNMIEnds(t)
+		n := newResumedEnds(t)
 		n.pause(t, 27, "202") // last paid over six months before collection resumes
 		fleet := startFleet(t, n.a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
