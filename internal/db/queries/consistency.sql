@@ -29,9 +29,9 @@ ORDER BY pa.id
 LIMIT sqlc.arg(row_limit)::int;
 
 
--- consistency.duplicate.ownership: more than one live purchased access grant for
--- one (customer, product), which the per-period charge check cannot see.
--- Bundle-included grants (source_id 'include:%') are excluded; a grant whose
+-- consistency.duplicate.ownership: more than one live purchased access window
+-- for one (customer, product), which the per-period charge check cannot see.
+-- Bundle-included windows (source_id 'include:%') are excluded; a window whose
 -- payment is refunded (status, or a linked refund row) drops out. Purchases are
 -- a jsonb array, oldest first: the last is the default cancel/refund target.
 -- name: ConDuplicateOwnershipGrants :many
@@ -40,18 +40,15 @@ WITH live_ownership AS (
            g.payment_id, g.starts_at, g.created_at,
            pay.amount AS payment_amount, pay.currency AS payment_currency,
            pay.purchased_at
-    FROM billing.grants g
+    FROM billing.product_access g
     LEFT JOIN billing.payments pay ON pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.id = g.payment_id AND pay.deleted_at IS NULL
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
       AND g.source_type = 'purchase'
+      AND g.revoked_at IS NULL AND g.deleted_at IS NULL
       AND (g.source_id IS NULL OR g.source_id NOT LIKE 'include:%')
       AND g.starts_at <= sqlc.arg(now)::timestamptz
       AND (g.ends_at IS NULL OR g.ends_at > sqlc.arg(now)::timestamptz)
       AND (sqlc.narg(customer_id)::uuid IS NULL OR g.customer_id = sqlc.narg(customer_id)::uuid)
-      AND NOT EXISTS (
-          SELECT 1 FROM billing.grants t
-          WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.supersedes_id = g.id AND t.event IN ('revoke', 'expire', 'supersede')
-      )
       AND (pay.id IS NULL OR (pay.status <> 'refunded' AND NOT EXISTS (
           SELECT 1 FROM billing.payments r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = pay.id AND r.deleted_at IS NULL
       )))
@@ -59,7 +56,7 @@ WITH live_ownership AS (
 SELECT lo.customer_id, lo.product_id, prod.key AS product_key,
        COUNT(*)::int AS count,
        jsonb_agg(jsonb_build_object(
-           'grant_id', lo.id,
+           'access_id', lo.id,
            'source_type', lo.source_type,
            'source_id', lo.source_id,
            'payment_id', lo.payment_id,

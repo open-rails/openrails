@@ -38,7 +38,7 @@ func newPruneCmd() *cobra.Command {
 			"Without --expect-rows it is a plan: it reports what it would remove and writes nothing. Applying needs the typed " +
 			"confirmation --expect-rows N, equal to the number the plan reported, for one PSP at a time (--psp when several are " +
 			"armed). An empty provider roster refuses rather than matching everything. Payments prune only inside a --since/--until " +
-			"window the provider listed completely. A subscription that fed the grant ledger, or a payment with protected " +
+			"window the provider listed completely. A subscription that granted access, or a payment with protected " +
 			"dependents, is skipped. An applied prune is reversed in one step with `openrails undo-run --run <id>`.",
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {

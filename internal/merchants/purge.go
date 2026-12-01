@@ -49,9 +49,9 @@ var merchantOwnedTables = []string{
 	// pushes them with.
 	"customer_contacts", "provisioning_tokens",
 	// money ledger (#512 hard cut): the single-entry money_blocks/money_transactions
-	// tables are gone. The append-only ledger_transfers/grants/credit_grants are immutable
+	// tables are gone. The append-only ledger_transfers/credit_grants are immutable
 	// (REVOKE DELETE) and intentionally NOT row-purged here — which is also why a
-	// merchant whose grants pin payments/products cannot be purged at all; see
+	// merchant whose credit lots pin payments/products cannot be purged at all; see
 	// ErrPurgeBlockedByRetainedHistory. Products, prices and their owner bindings are retained
 	// with the tombstoned merchant; they can only be archived. The configuration
 	// history (change_log) is append-only too and stays with them.
@@ -182,7 +182,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, grants, credit_grants, " +
+		"THE APPEND-ONLY SPINE. ledger_transfers, ledger_accounts, credit_grants, " +
 			"subscription_changes and the configuration history (change_log) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",
@@ -348,12 +348,12 @@ func (e *ErrPurgeInventoryStale) Error() string {
 
 // ErrPurgeBlockedByRetainedHistory: a row the purge tried to delete is pinned by
 // a table the purge deliberately does not touch — most often the append-only
-// grant log, which FK-references the payments and products it justifies.
+// ledger or credit lots, which FK-reference the payments and products they justify.
 //
 // This is a refusal, not a partial purge: the whole transaction rolls back, so
 // the merchant is untouched. It is the correct outcome. Removing the pin would
-// mean deleting the append-only record that entitlements are derived from,
-// which is not something a purge may do.
+// mean deleting append-only money records, which is not something a purge
+// may do.
 type ErrPurgeBlockedByRetainedHistory struct {
 	Slug       string
 	Constraint string
@@ -363,7 +363,7 @@ type ErrPurgeBlockedByRetainedHistory struct {
 func (e *ErrPurgeBlockedByRetainedHistory) Error() string {
 	return fmt.Sprintf(
 		"refusing to purge merchant %s: its retained history pins rows the purge would have to delete (constraint %q: %s). "+
-			"NOTHING was deleted — the transaction rolled back. The append-only ledger, grant log and status-transition history are "+
+			"NOTHING was deleted — the transaction rolled back. The append-only ledger, credit lots and status-transition history are "+
 			"never purged, and they reference the payments/products/prices they justify, so a merchant with real billing history "+
 			"cannot be purged this way. Retire the merchant (status/archived) instead, or take the question to a real per-merchant "+
 			"archive",

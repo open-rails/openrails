@@ -16,9 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -263,13 +264,9 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		// Purchase/subscription sources can share a textual id with a comp.
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			ledger := grants.New(database.NewWithPgxTx(tx).Gen(ctx), a.alpha.MerchantID().UUID())
-			for _, source := range []grants.SourceType{grants.Purchase, grants.Subscription} {
-				g, _, err := ledger.GrantAccessOnce(ctx, grants.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start})
-				if err != nil {
-					return err
-				}
-				if err := ledger.MaterializeGrant(ctx, g); err != nil {
+			access := entitlements.NewAccess(database.NewWithPgxTx(tx).Gen(ctx), a.alpha.MerchantID().UUID(), nil)
+			for _, source := range []models.AccessSourceType{models.AccessSourcePurchase, models.AccessSourceSubscription} {
+				if _, _, err := access.Grant(ctx, entitlements.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start}); err != nil {
 					return err
 				}
 			}
@@ -280,9 +277,9 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			var result string
 			filter := ""
 			if nativeOnly {
-				filter = " AND g.actor IS DISTINCT FROM 'import'"
+				filter = " AND pa.actor IS DISTINCT FROM 'import'"
 			}
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_object('grant', g, 'access', pa) ORDER BY g.id), '[]')::text FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id=g.merchant_id AND pa.grant_id=g.id WHERE g.merchant_id=$1"+filter, a.alpha.MerchantID().UUID()).Scan(&result))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(pa ORDER BY pa.id), '[]')::text FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" pa WHERE pa.merchant_id=$1"+filter, a.alpha.MerchantID().UUID()).Scan(&result))
 			return result
 		}
 		nativeBefore := state(true)

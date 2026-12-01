@@ -472,7 +472,7 @@ func (q *Queries) MarkDestructiveRunReversed(ctx context.Context, arg MarkDestru
 
 const paymentHasProtectedDependents = `-- name: PaymentHasProtectedDependents :one
 SELECT
-  EXISTS(SELECT 1 FROM billing.grants WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
@@ -486,8 +486,8 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds a grant or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
-// retracted through convergence (grant revoke), never pruned.
+// A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+// retracted through convergence, never pruned.
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
 	var protected *bool
@@ -876,7 +876,7 @@ func (q *Queries) RestoreSubscriptionsByDestructiveRun(ctx context.Context, arg 
 
 const subscriptionHasGrant = `-- name: SubscriptionHasGrant :one
 SELECT EXISTS(
-  SELECT 1 FROM billing.grants
+  SELECT 1 FROM billing.product_access
   WHERE merchant_id = $1::uuid
     AND source_type = 'subscription'
     AND source_id = $2::uuid::text
@@ -888,9 +888,8 @@ type SubscriptionHasGrantParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A subscription that fed the grant ledger is retracted through convergence
-// (grant revoke), never row-deleted, which would orphan the grant: prune only
-// surfaces it.
+// A subscription that granted access is retracted through convergence, never
+// row-deleted, which would orphan its access: prune only surfaces it.
 func (q *Queries) SubscriptionHasGrant(ctx context.Context, arg SubscriptionHasGrantParams) (bool, error) {
 	row := q.db.QueryRow(ctx, subscriptionHasGrant, arg.MerchantID, arg.SubscriptionID)
 	var has_grant bool

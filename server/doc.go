@@ -43,5 +43,5 @@
 // merchant's Vault configuration. RetireUnusedMerchant tombstones a merchant
 // with no activity at all and releases its name and AuthKit group;
 // CompletePendingMerchantRetirements retries failed group releases. Nothing
-// here revokes cards at a PSP or removes the grant log.
+// here revokes cards at a PSP or removes the ledger.
 package server

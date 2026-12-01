@@ -46,7 +46,7 @@ type PruneResult struct {
 	// `openrails undo-run --run <id>` reverses.
 	RunID                  uuid.UUID
 	Subscriptions          int // soft-deleted (Apply) or would-delete (dry-run)
-	SubscriptionsSkipped   int // excess but entangled with the grant ledger
+	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
 	PaymentsSkipped        int // excess but with protected dependents
 	InvoiceAttempts        int // dependents soft-deleted with their subscription
@@ -102,10 +102,9 @@ func (e *ErrPruneCountMismatch) Error() string {
 //     everything.
 //   - Pending payments and chargebacks the snapshot cannot list are excluded.
 //   - Applying requires a typed expected row count that must match.
-//   - A subscription that fed the grant ledger is skipped (removing it would
-//     orphan an append-only grant; convergence revokes instead), as is a
-//     payment with protected dependents (grant, refund, entitlement grant,
-//     invoice attempt).
+//   - A subscription that granted access is skipped (removing it would
+//     orphan its access; convergence revokes instead), as is a payment with
+//     protected dependents (access, credit lot, refund, invoice attempt).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {

@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -68,7 +67,7 @@ type Grant struct {
 	StartsAt       *time.Time
 	EndsAt         *time.Time
 	Hours          *int
-	Reason         grants.GrantReason
+	Reason         models.GrantReason
 	Note           *string
 	IdempotencyKey string
 	Actor          string
@@ -95,19 +94,15 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	if err != nil {
 		return nil, false, err
 	}
-	recorded, err := s.db.Gen(ctx).GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: g.IdempotencyKey})
+	recorded, err := s.db.Gen(ctx).GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: g.IdempotencyKey})
 	if err == nil {
 		if recorded.CustomerID != g.CustomerID || recorded.ProductID != g.ProductID || !sameGrantTerms(recorded, g) {
 			return nil, false, ErrIdempotencyKeyReused
 		}
-		window, err := s.db.Gen(ctx).GetProductAccessByGrant(ctx, gen.GetProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: recorded.ID})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if recorded.DeletedAt != nil {
 			return nil, false, ErrGrantedWindowRemoved
 		}
-		if err != nil {
-			return nil, false, err
-		}
-		return models.ProductAccessFromGen(window), false, nil
+		return models.ProductAccessFromGen(recorded), false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
@@ -147,32 +142,34 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 }
 
 // sameGrantTerms reports whether g asks for the grant recorded under its key.
-func sameGrantTerms(recorded gen.BillingGrant, g Grant) bool {
-	if *recorded.GrantReason != string(g.Reason) || (recorded.Reason == nil) != (g.Note == nil) {
+func sameGrantTerms(recorded gen.BillingProductAccess, g Grant) bool {
+	if *recorded.GrantReason != string(g.Reason) || (recorded.Note == nil) != (g.Note == nil) {
 		return false
 	}
-	if recorded.Reason != nil && *recorded.Reason != *g.Note {
+	if recorded.Note != nil && *recorded.Note != *g.Note {
 		return false
 	}
+	granted := recorded.GrantedEndsAt
 	switch {
 	case g.Hours != nil:
-		return recorded.EndsAt != nil && recorded.EndsAt.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
+		return granted != nil && granted.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
 	case g.EndsAt != nil:
-		return recorded.EndsAt != nil && recorded.EndsAt.Equal(g.EndsAt.Truncate(time.Microsecond))
+		return granted != nil && granted.Equal(g.EndsAt.Truncate(time.Microsecond))
 	default:
-		return recorded.EndsAt == nil
+		return granted == nil
 	}
 }
 
-// RevokeProductAccess revokes a window on actor's behalf; a revoked window
-// stays as it is. Not found reports found=false.
-func (s *Service) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, actor string) (bool, error) {
-	return s.RevokeProductAccessAsOf(ctx, accessID, reason, nil, actor)
+// RevokeProductAccess revokes a window as a destructive command, which
+// records who revoked it; a revoked window stays as it is. Not found reports
+// found=false.
+func (s *Service) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason) (bool, error) {
+	return s.RevokeProductAccessAsOf(ctx, accessID, reason, nil)
 }
 
 // RevokeProductAccessAsOf is the operator finding's explicit effective-time
 // revocation. Its admission time always comes from the command clock.
-func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time, actor string) (bool, error) {
+func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
 	ents := entitlements.NewEntitlementService(s.db, s.clock)
 	window, err := ents.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -210,7 +207,7 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if current.RevokedAt != nil || current.DeletedAt != nil || current.EndsAt != nil && !current.EndsAt.After(at) {
 			return false, nil
 		}
-		if err := local.RevokeGrantedAccess(ctx, current, reason, actor, asOf); err != nil {
+		if err := local.RevokeAccess(ctx, entitlements.RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
 			return true, err
 		}
 		return true, convergejob.Queue(ctx, txDB, billing.MerchantID(command.MerchantID), window.CustomerID)
@@ -311,7 +308,7 @@ func (s *Service) GrantProducts(ctx context.Context, key string, batch []Grant) 
 			return ErrIdempotencyKeyReused
 		}
 		if createdCount == 0 {
-			_, err := gen.New(tx).GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: fmt.Sprintf("%s:%d", key, len(batch))})
+			_, err := gen.New(tx).GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: fmt.Sprintf("%s:%d", key, len(batch))})
 			if err == nil {
 				return ErrIdempotencyKeyReused
 			}

@@ -51,21 +51,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(until)::timestamptz IS NULL OR purchased_at <= sqlc.narg(until)::timestamptz);
 
 -- name: SubscriptionHasGrant :one
--- A subscription that fed the grant ledger is retracted through convergence
--- (grant revoke), never row-deleted, which would orphan the grant: prune only
--- surfaces it.
+-- A subscription that granted access is retracted through convergence, never
+-- row-deleted, which would orphan its access: prune only surfaces it.
 SELECT EXISTS(
-  SELECT 1 FROM billing.grants
+  SELECT 1 FROM billing.product_access
   WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     AND source_type = 'subscription'
     AND source_id = sqlc.arg(subscription_id)::uuid::text
 ) AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds a grant or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
--- retracted through convergence (grant revoke), never pruned.
+-- A payment that feeds access or a credit lot, reverses a lot's payment, or backs a refund or invoice attempt is
+-- retracted through convergence, never pruned.
 SELECT
-  EXISTS(SELECT 1 FROM billing.grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)

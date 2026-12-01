@@ -4,18 +4,15 @@ import "fmt"
 
 // NeverRollbackableTables lists the tables no rollback may restore, with why;
 // PlanUndoRun refuses a run that would restore one:
-// the money spine, the grant log every derived effect is recomputed from, the
-// lifecycle audit trail, the operations and configuration histories and
+// the money spine, the lifecycle audit trail, the operations and configuration histories and
 // webhook dedup. A rollback restores state wrongly destroyed; it never retracts value wrongly
 // granted (that is a revoke, a compensating transfer and a refund).
 var NeverRollbackableTables = map[string]string{
-	"ledger_transfers":   "money. Reversal is a compensating transfer, never a deletion — and any row-level write bypassing the counter trigger silently corrupts every balance read",
-	"ledger_accounts":    "trigger-maintained balance projection; restoring a row desynchronises it from its transfers",
-	"ledger_daily":       "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
-	"ledger_type_totals": "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
-	"revenue_schedules":  "money: what each line funded and recognised, which its transfers posted; rewinding a row desynchronises it from them",
-	"grants": "the authority every grant effect is RE-DERIVED from. Roll it back and derived state becomes unrecoverable — " +
-		"this is the table that makes the whole design work (ID-8)",
+	"ledger_transfers":       "money. Reversal is a compensating transfer, never a deletion — and any row-level write bypassing the counter trigger silently corrupts every balance read",
+	"ledger_accounts":        "trigger-maintained balance projection; restoring a row desynchronises it from its transfers",
+	"ledger_daily":           "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
+	"ledger_type_totals":     "trigger-maintained rollup of the transfers; restoring a row desynchronises it from them",
+	"revenue_schedules":      "money: what each line funded and recognised, which its transfers posted; rewinding a row desynchronises it from them",
 	"credit_grants":          "credit lots whose counters the ledger keeps; restoring a row desynchronises it from its transfers",
 	"credit_reversal_shares": "money: each reversal's share of its lot, decided once and the record of its returned money; rewinding one lets a later pass split it again",
 	"ledger_units":           "the scale a unit's stored amounts were written at; rewinding it would let a configuration rescale them",
@@ -49,7 +46,7 @@ var NeverRollbackableTables = map[string]string{
 // reverse, mapped to what the operator must reach for instead. Refusing them by
 // name beats attempting a reversal that would silently restore nothing.
 var UnrecoverableRunKinds = map[string]string{
-	"merchant_purge": "a merchant purge hard-DELETEs append-only Class A rows (grants, the ledger, the intents and the operations history). " +
+	"merchant_purge": "a merchant purge hard-DELETEs append-only Class A rows (the ledger, the intents and the operations history). " +
 		"Nothing local restores them: recovery is tier 0 (cluster PITR) or a tier 2 snapshot taken before the purge",
 }
 

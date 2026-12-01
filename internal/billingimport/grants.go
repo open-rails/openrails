@@ -9,14 +9,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 // grants lands each comp by its source id, from its start (else the book's
 // as_of) to its end. A later book's window replaces it from now: the earlier
-// grant is superseded and the new window granted from now, or, for a window
-// that has ended by now, revoked. Naming only a source id and an end ends a
-// comp an earlier book landed.
+// window ends now and the new one is granted from now, or, for a window that
+// has ended by now, none is. Naming only a source id and an end ends a comp
+// an earlier book landed.
 func (l *landing) grants(ctx context.Context) error {
 	if len(l.book.AdminGrants) == 0 {
 		return nil
@@ -33,7 +34,7 @@ func (l *landing) grants(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ledger := grants.New(l.q, l.merchant)
+	access := entitlements.NewAccess(l.q, l.merchant, func() time.Time { return l.now })
 	seen := map[string]bool{}
 	for _, g := range l.book.AdminGrants {
 		if why := validSource(g.SourceID); why != "" {
@@ -45,9 +46,9 @@ func (l *landing) grants(ctx context.Context) error {
 		}
 		seen[g.SourceID] = true
 		endOnly := g.Customer.IsZero() && g.Product.IsZero()
-		var held *gen.BillingGrant
+		var held *gen.BillingProductAccess
 		if rec, ok := records[g.SourceID]; ok && rec.ObjectID != nil {
-			current, err := l.q.GetGrant(ctx, gen.GetGrantParams{MerchantID: l.merchant, ID: *rec.ObjectID})
+			current, err := l.q.GetProductAccessRecord(ctx, gen.GetProductAccessRecordParams{MerchantID: l.merchant, ID: *rec.ObjectID})
 			if err != nil {
 				return fmt.Errorf("read comp %s: %w", g.SourceID, err)
 			}
@@ -91,7 +92,7 @@ func (l *landing) grants(ctx context.Context) error {
 			l.res.Skipped = append(l.res.Skipped, g.SourceID)
 			continue
 		case held == nil:
-			granted, _, err := ledger.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), start, end, "import", grants.ReasonImport, nil)
+			granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), start, end, "import", models.GrantReasonImport, nil)
 			if err != nil {
 				return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 			}
@@ -103,10 +104,6 @@ func (l *landing) grants(ctx context.Context) error {
 			l.skipped(o)
 			continue
 		}
-		terminated, err := l.q.IsGrantTerminated(ctx, gen.IsGrantTerminatedParams{MerchantID: l.merchant, GrantID: held.ID})
-		if err != nil {
-			return err
-		}
 		// A changed window applies from now: access already past stays as
 		// the earlier window gave it.
 		from := start
@@ -114,27 +111,20 @@ func (l *landing) grants(ctx context.Context) error {
 			from = l.now.UTC().Truncate(time.Microsecond)
 		}
 		o.object = held.ID
+		ended, err := access.Bound(ctx, held.ID, l.now)
+		if err != nil {
+			return fmt.Errorf("end comp %s: %w", g.SourceID, err)
+		}
 		if end != nil && !end.After(from) {
-			if terminated {
+			if !ended {
 				l.skipped(o)
 				continue
-			}
-			if _, err := ledger.RevokeAsOf(ctx, held.ID, "import window ended", "import", l.now); err != nil {
-				return fmt.Errorf("end comp %s: %w", g.SourceID, err)
-			}
-			if err := ledger.MaterializeGrant(ctx, *held); err != nil {
-				return err
 			}
 			l.updated(o)
 			continue
 		}
-		if !terminated {
-			if _, err := ledger.SupersedeAsOf(ctx, held.ID, "import window changed", "import", l.now); err != nil {
-				return fmt.Errorf("replace comp %s: %w", g.SourceID, err)
-			}
-		}
 		// Keyed by the window the book declared, so its replay is a skip.
-		granted, _, err := ledger.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), from, end, "import", grants.ReasonImport, nil)
+		granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), from, end, "import", models.GrantReasonImport, nil)
 		if err != nil {
 			return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 		}

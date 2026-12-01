@@ -4,7 +4,7 @@ package retention
 type Class string
 
 const (
-	// Permanent rows are never pruned: money, grants, owed usage, receipts and
+	// Permanent rows are never pruned: money, credit lots, owed usage, receipts and
 	// the records they depend on.
 	Permanent Class = "permanent"
 	// Rows tables delete rows past a period, in bounded batches.
@@ -31,13 +31,12 @@ var Tables = map[string]Table{
 	"destructive_actions":          {Permanent, permanent},
 	"destructive_holds":            {Permanent, permanent},
 	"notification_issue_revisions": {Class: State},
-	// Money, grants, owed usage and receipts.
+	// Money, credit lots, owed usage and receipts.
 	"ledger_accounts":               {Permanent, permanent},
 	"ledger_transfers":              {Permanent, permanent},
 	"revenue_schedules":             {Permanent, permanent},
 	"ledger_daily":                  {Permanent, permanent},
 	"ledger_type_totals":            {Class: State},
-	"grants":                        {Permanent, permanent},
 	"credit_grants":                 {Permanent, permanent},
 	"credit_reversal_shares":        {Permanent, permanent},
 	"ledger_units":                  {Permanent, permanent},

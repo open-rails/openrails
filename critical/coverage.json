@@ -1065,7 +1065,7 @@
     {
       "id": "OR-J27-S05",
       "journey": "J27",
-      "name": "Subscription boundary repair records grant termination and never restores forbidden future access"
+      "name": "Subscription boundary closure removes future access, and repair never restores it"
     },
     {
       "id": "OR-J27-S06",
@@ -1073,19 +1073,9 @@
       "name": "Subscription closure is atomic under rollback and concurrent replay and leaves other sources intact"
     },
     {
-      "id": "OR-J27-S07",
-      "journey": "J27",
-      "name": "Missing projection repair rechecks a chargeback recorded after detection"
-    },
-    {
       "id": "OR-J27-S08",
       "journey": "J27",
-      "name": "Ordinary cancellation and uncertain subscription state preserve purchased grants"
-    },
-    {
-      "id": "OR-J27-S09",
-      "journey": "J27",
-      "name": "An ended subscription window still applies its recorded grant revocation without repeated repair"
+      "name": "Ordinary cancellation and uncertain subscription state keep purchased access"
     },
     {
       "id": "OR-J28-S01",
@@ -2616,11 +2606,6 @@
       "id": "OR-J27-S16",
       "journey": "J27",
       "name": "Exact checks and prefix pages stay on their indexes for a customer holding 10,000 of 40,000 products"
-    },
-    {
-      "id": "OR-J27-S17",
-      "journey": "J27",
-      "name": "A live access window wider than its grant is cut back to the grant's dates"
     },
     {
       "id": "OR-J04-S42",

@@ -158,7 +158,6 @@ WITH d AS (
         (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = $1::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
         (SELECT min(p.purchased_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
-        (SELECT min(g.starts_at) FROM billing.grants g WHERE g.merchant_id = $1::uuid AND g.customer_id = d.id),
         (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $1::uuid AND a.customer_id = d.id)) AS at
     FROM d
 )
@@ -173,8 +172,8 @@ type DateCustomersParams struct {
 }
 
 // A customer is created no later than the host's book says (created_at, when
-// given) nor than its first record here: a subscription's start, a payment,
-// a grant or access. It only ever moves earlier.
+// given) nor than its first record here: a subscription's start, a payment
+// or access. It only ever moves earlier.
 func (q *Queries) DateCustomers(ctx context.Context, arg DateCustomersParams) error {
 	_, err := q.db.Exec(ctx, dateCustomers, arg.MerchantID, arg.Rows)
 	return err

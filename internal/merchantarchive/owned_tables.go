@@ -29,7 +29,6 @@ var ownedTables = []string{
 	"destructive_run_before_images",
 	"disputes",
 	"fraud_reports",
-	"grants",
 	"idempotency_keys",
 	"lease_in_flight",
 	"leases",
