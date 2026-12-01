@@ -115,26 +115,23 @@ func (s Settings) TrustTier(currency string, explicit *string, netPaid int64, fi
 	if explicit != nil && *explicit != "" {
 		return *explicit
 	}
-	for _, r := range s.TrustRules[currency] {
-		if netPaid < r.NetPaidAmount {
-			continue
-		}
-		if r.Days != 0 && (firstPaidAt == nil || firstPaidAt.After(now.Add(-time.Duration(r.Days)*24*time.Hour))) {
-			continue
-		}
-		return r.Tier
-	}
-	return DefaultTrustLevel
+	tier, _ := s.earnedTier(currency, netPaid, firstPaidAt, now)
+	return tier
 }
 
 // AccountPolicy is the billing policy bound to a usage account from what its
 // customer is: assignment, explicit tier and paid totals in the currency.
 func (s Settings) AccountPolicy(currency string, assigned, explicitTier *string, netPaid int64, firstPaidAt *time.Time, now time.Time) (models.BillingPolicy, bool) {
+	return s.BoundAccountPolicy(assigned, s.TrustTier(currency, explicitTier, netPaid, firstPaidAt, now))
+}
+
+// BoundAccountPolicy resolves a persisted tier and any named account policy.
+func (s Settings) BoundAccountPolicy(assigned *string, tier string) (models.BillingPolicy, bool) {
 	name := ""
 	if assigned != nil {
 		name = *assigned
 	}
-	_, p, ok, _ := s.Policy(name, s.TrustTier(currency, explicitTier, netPaid, firstPaidAt, now))
+	_, p, ok, _ := s.Policy(name, tier)
 	return p, ok
 }
 

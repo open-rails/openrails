@@ -1,6 +1,6 @@
 // Package paymentlog keeps what a write of a payment, dispute or fraud report
 // changes beside it, in the write's transaction: the customer's paid totals
-// (customer_paid_totals, which trust tiers read), the card PSP's network
+// (customer_paid_totals, including the earned tier), the card PSP's network
 // activity (network_activity_daily), the host's payment.settled and the
 // Stripe fee reads (stripefees). Every
 // insert, update and delete of those rows calls it with the row before and
@@ -20,9 +20,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/stripefees"
 )
 
@@ -174,6 +176,14 @@ func paidTotals(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 		(before.first == nil) == (after.first == nil) && (before.first == nil || before.first.Equal(*after.first))) {
 		return nil
 	}
+	payment := updated
+	if payment == nil {
+		payment = old
+	}
+	u, err := merchantconfig.PrepareTierUpdate(ctx, q, payment.MerchantID, db.BusinessTimeOf(q, payment.PurchasedAt))
+	if err != nil {
+		return err
+	}
 	if had {
 		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: old.MerchantID, CustomerID: before.customer, Currency: before.currency, Amount: -before.amount}); err != nil {
 			return fmt.Errorf("paymentlog: paid totals: %w", err)
@@ -188,6 +198,14 @@ func paidTotals(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPa
 		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: updated.MerchantID, CustomerID: after.customer, Currency: after.currency, Amount: after.amount, FirstPaidAt: after.first}); err != nil {
 			return fmt.Errorf("paymentlog: paid totals: %w", err)
 		}
+	}
+	if had && (!has || before.customer != after.customer || before.currency != after.currency) {
+		if err := u.Refresh(ctx, before.customer, before.currency); err != nil {
+			return err
+		}
+	}
+	if has {
+		return u.Refresh(ctx, after.customer, after.currency)
 	}
 	return nil
 }
@@ -336,7 +354,7 @@ const rebuildPage = 1000
 
 // Rebuild writes a restored merchant's paid totals and network activity from
 // its payments, disputes and fraud reports: the archive carries neither.
-func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
+func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time) error {
 	totals := map[string]*paid{}
 	a := activity{}
 	var after uuid.UUID
@@ -387,12 +405,22 @@ func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 		}
 		after = page[len(page)-1].ID
 	}
-	for _, k := range slices.Sorted(maps.Keys(totals)) {
-		t := totals[k]
-		if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: merchant, CustomerID: t.customer, Currency: t.currency, Amount: t.amount, FirstPaidAt: t.first}); err != nil {
-			return fmt.Errorf("paymentlog: paid totals: %w", err)
+	if len(totals) != 0 {
+		u, err := merchantconfig.PrepareTierUpdate(ctx, q, merchant, now)
+		if err != nil {
+			return err
+		}
+		for _, key := range slices.Sorted(maps.Keys(totals)) {
+			t := totals[key]
+			if err := q.AddCustomerPaidTotal(ctx, gen.AddCustomerPaidTotalParams{MerchantID: merchant, CustomerID: t.customer, Currency: t.currency, Amount: t.amount, FirstPaidAt: t.first}); err != nil {
+				return fmt.Errorf("paymentlog: paid totals: %w", err)
+			}
+			if err := u.Refresh(ctx, t.customer, t.currency); err != nil {
+				return err
+			}
 		}
 	}
+
 	for after = uuid.Nil; ; {
 		page, err := q.ListDisputesAfter(ctx, gen.ListDisputesAfterParams{MerchantID: merchant, AfterID: after, RowLimit: rebuildPage})
 		if err != nil {

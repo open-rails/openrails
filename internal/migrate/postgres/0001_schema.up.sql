@@ -74,6 +74,8 @@ CREATE TABLE billing.merchants (
     retired_at timestamptz,
     group_release_completed_at timestamptz,
     catalog_revision bigint NOT NULL DEFAULT 0 CHECK (catalog_revision >= 0),
+    tier_rules_revision bigint NOT NULL DEFAULT 0,
+    tier_rules_digest text CHECK (tier_rules_digest IS NULL OR length(tier_rules_digest) = 64),
     slug_changed_at timestamptz,
     tenant_id uuid,
     PRIMARY KEY (id),
@@ -2462,22 +2464,21 @@ CREATE INDEX payments_refunded_payment_id_idx ON billing.payments (merchant_id, 
 CREATE INDEX payments_subscription_id_idx ON billing.payments (merchant_id, subscription_id)
     WHERE subscription_id IS NOT NULL;
 
--- Trust tiers graduate by what a customer paid. customer_paid_totals keeps,
--- per customer and currency, what it paid net of refunds and chargebacks and
--- when it first paid; paymentlog.Changed writes it in the transaction that
--- settles, refunds or charges back a payment, and merchantconfig.Settings.TrustTier
--- reads it with the merchant's rules.
-
 CREATE TABLE billing.customer_paid_totals (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     net_paid_amount bigint NOT NULL,
     first_paid_at timestamptz,
+    earned_tier text CHECK (earned_tier <> ''),
+    next_tier_at timestamptz,
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT customer_paid_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
-COMMENT ON TABLE billing.customer_paid_totals IS 'What each customer has paid per currency, net of refunds and chargebacks, and when it first paid; the merchant''s trust-tier rules read it.';
+COMMENT ON TABLE billing.customer_paid_totals IS 'Payments, first paid date, and the effective earned trust tier per customer and currency.';
+COMMENT ON COLUMN billing.customer_paid_totals.earned_tier IS 'Computed from the active merchant rules. NULL while waiting for a configuration refresh.';
+COMMENT ON COLUMN billing.customer_paid_totals.next_tier_at IS 'The next age threshold or required configuration refresh.';
+CREATE INDEX customer_paid_totals_next_tier_idx ON billing.customer_paid_totals (merchant_id, next_tier_at) WHERE next_tier_at IS NOT NULL;
 COMMENT ON COLUMN billing.customer_paid_totals.net_paid_amount IS 'Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.';
 COMMENT ON COLUMN billing.customer_paid_totals.first_paid_at IS 'The earliest settled receipt''s purchased_at; NULL when none counts.';
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,6 +34,7 @@ type runtimeBinding struct {
 	mu            sync.RWMutex
 	inserter      RiverJobInserter
 	config        MerchantConfig
+	now           func() time.Time
 	notifications *config.NotificationChannel
 	events        *eventstore.Store
 	usage         UsageLedger
@@ -56,6 +58,30 @@ func (d *DB) Notifications() *config.NotificationChannel {
 	d.river.mu.RLock()
 	defer d.river.mu.RUnlock()
 	return d.river.notifications
+}
+
+// SetBusinessClock makes the owning runtime's clock available to ledger writers.
+func (d *DB) SetBusinessClock(now func() time.Time) {
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.now = now
+}
+
+// BusinessTimeOf returns the runtime's business time, with a known event time
+// for direct writers whose transaction is not bound to a runtime.
+func BusinessTimeOf(q *gen.Queries, fallback time.Time) time.Time {
+	if tx, ok := q.DBTX().(schemaTx); ok && tx.river != nil {
+		tx.river.mu.RLock()
+		now := tx.river.now
+		tx.river.mu.RUnlock()
+		if now != nil {
+			return now().UTC()
+		}
+	}
+	return fallback.UTC()
 }
 
 // MerchantConfig is the merchants' configuration, which lives in a file or
