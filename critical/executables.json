@@ -2644,9 +2644,6 @@
     "OR-J41-S38": [
       "TestRevenueReversals/OR-J41-S38/an-unbooked-money-lots-refund-withdraws-its-units-and-books-its-cash-against-the-payment"
     ],
-    "OR-J41-S39": [
-      "TestRevenueReversals/OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster"
-    ],
     "OR-J04-S80": [
       "TestBillingPass/OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session"
     ],

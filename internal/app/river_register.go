@@ -133,10 +133,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add merchant health worker: %w", err)
 	}
-	// Daily ledger integrity and posting findings for every merchant.
-	if err := addWorker(workers, &riverjobs.LedgerIntegrityWorker{DB: r.DB}); err != nil {
-		return fmt.Errorf("add ledger integrity worker: %w", err)
-	}
 	// Accepted operations carry their own durable River lifecycle job.
 	if err := addWorker(workers, &riverjobs.ProviderOperationWorker{
 		DB: r.DB, Config: r.Config, Clock: clock, Runner: r.intentRunner(intentRegistry, clock),
