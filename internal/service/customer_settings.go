@@ -385,7 +385,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 	}
 	if c.setProfile {
-		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile, now); err != nil {
+		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
 		}
 	}
@@ -478,8 +478,12 @@ func invoiceProfileView(p *money.CustomerInvoiceProfile) *billing.InvoiceProfile
 	for _, c := range p.BillingContacts {
 		contacts = append(contacts, billing.InvoiceContact{Name: c.Name, Email: c.Email})
 	}
+	tax := p.Tax
+	if tax == nil {
+		tax = map[string]any{}
+	}
 	return &billing.InvoiceProfile{
 		NetTermsDays: p.NetTermsDays, CollectionMethod: billing.InvoiceCollectionMethod(p.CollectionMethod), PONumber: p.PONumber,
-		Tax: p.Tax, BillingContacts: contacts, Memo: p.Memo,
+		Tax: tax, BillingContacts: contacts, Memo: p.Memo,
 	}
 }

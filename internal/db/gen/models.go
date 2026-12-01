@@ -181,7 +181,14 @@ type BillingCustomer struct {
 	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
 	BillingPolicy *string
 	// When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.
-	SignedInAt *time.Time
+	SignedInAt          *time.Time
+	InvoiceNetTermsDays *int32
+	// The customer's invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).
+	InvoiceCollectionMethod *string
+	InvoicePoNumber         *string
+	InvoiceTax              []byte
+	InvoiceBillingContacts  []byte
+	InvoiceMemo             *string
 }
 
 // A customer's contact as the merchant's directory last reported it.
@@ -229,20 +236,6 @@ type BillingCustomerDestructiveReservation struct {
 	ActionKey  string
 	Kind       string
 	ReservedAt time.Time
-}
-
-// A customer's invoicing terms and document fields, copied onto its invoices.
-type BillingCustomerInvoiceProfile struct {
-	MerchantID       uuid.UUID
-	CustomerID       uuid.UUID
-	NetTermsDays     int32
-	CollectionMethod string
-	PoNumber         *string
-	Tax              []byte
-	BillingContacts  []byte
-	Memo             *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
 }
 
 // A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.

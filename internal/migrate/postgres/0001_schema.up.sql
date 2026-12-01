@@ -829,12 +829,24 @@ CREATE TABLE billing.customers (
     last_seen_at timestamptz NOT NULL DEFAULT now(),
     billing_policy text CHECK (billing_policy <> ''),
     signed_in_at timestamptz,
-    PRIMARY KEY (merchant_id, id)
+    invoice_net_terms_days integer CHECK (invoice_net_terms_days >= 0),
+    invoice_collection_method text CHECK (invoice_collection_method IN ('charge_automatically', 'send_invoice')),
+    invoice_po_number text CHECK (invoice_po_number <> ''),
+    invoice_tax jsonb,
+    invoice_billing_contacts jsonb,
+    invoice_memo text CHECK (invoice_memo <> ''),
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT customers_invoice_profile_check CHECK (
+        (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
+        AND (invoice_collection_method IS NOT NULL
+             OR (invoice_po_number IS NULL AND invoice_tax IS NULL AND invoice_billing_contacts IS NULL AND invoice_memo IS NULL))
+    )
 );
 COMMENT ON TABLE billing.customers IS 'A customer: (merchant_id, issuer, id), id being the issuer''s stable subject.';
 COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
 COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
+COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
 
 CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
     WHERE billing_policy IS NOT NULL;
@@ -866,22 +878,6 @@ CREATE INDEX customer_contacts_provisioned_idx ON billing.customer_contacts (mer
     WHERE provisioned_at IS NOT NULL;
 CREATE UNIQUE INDEX customer_contacts_user_name_key ON billing.customer_contacts (merchant_id, lower(user_name))
     WHERE provisioned_at IS NOT NULL;
-
-CREATE TABLE billing.customer_invoice_profiles (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    net_terms_days integer NOT NULL CHECK (net_terms_days >= 0),
-    collection_method text NOT NULL CHECK (collection_method IN ('charge_automatically', 'send_invoice')),
-    po_number text,
-    tax jsonb NOT NULL,
-    billing_contacts jsonb NOT NULL,
-    memo text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id),
-    CONSTRAINT customer_invoice_profiles_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.customer_invoice_profiles IS 'A customer''s invoicing terms and document fields, copied onto its invoices.';
 
 CREATE TABLE billing.customer_delinquency (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
