@@ -383,7 +383,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		return err
 	}
 	inserted, err := subscriptionlog.Write(ctx, l.q, l.merchant, nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+		return q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	})
 	if err != nil {
 		return fmt.Errorf("land the book's subscriptions: %w", err)
@@ -477,7 +477,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 		targets = append(targets, r.ID)
 	}
 	endedRows, err := subscriptionlog.Write(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	})
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
