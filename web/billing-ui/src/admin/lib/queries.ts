@@ -92,6 +92,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getProduct,
     getRenewal,
     getSubscription,
+    getDunningPlan,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
@@ -257,6 +258,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: queryKeys.subscription(id),
         queryFn: ({ signal }) => getSubscription(id, signal),
         enabled: Boolean(id),
+      }),
+    // The resumed backlog as the daily budget will take it.
+    dunningPlan: () =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), "dunning-plan"],
+        queryFn: ({ signal }) => getDunningPlan(signal),
+        meta: { errorAction: "Load the dunning plan" },
       }),
     // The prices staff can change the subscription to; a refusal says why
     // it cannot change.

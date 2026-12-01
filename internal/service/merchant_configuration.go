@@ -294,6 +294,9 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.DunningPolicy != nil {
 		current.DunningPolicy = patch.DunningPolicy
 	}
+	if patch.ResumedAttemptsPerDay != nil {
+		current.ResumedAttemptsPerDay = patch.ResumedAttemptsPerDay
+	}
 	if patch.Checkout != nil {
 		current.Checkout = patch.Checkout
 	}

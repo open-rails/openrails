@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -171,6 +172,26 @@ func (s *SubscriptionLifecycleService) queueNotice(ctx context.Context, d *db.DB
 	return n, nil
 }
 
+// PaymentIssueNoticeID is the one payment-issue notice of sub's dunning case
+// for the renewal it is due: the case's first failed attempt tells the
+// member whether and when it is retried, and its retries, and any later ask
+// for a card in the same case, tell them nothing more. The end is its own
+// notice.
+func PaymentIssueNoticeID(sub *models.Subscription) uuid.UUID {
+	key, at := "payment_issue", uuidutil.TimeOf(sub.ID)
+	if sub.CurrentPeriodEndsAt != nil {
+		key, at = key+":"+sub.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano), *sub.CurrentPeriodEndsAt
+	}
+	return uuidutil.DerivedV7(at, sub.ID, key)
+}
+
+// inDunning reports a notice of kind about sub's dunning case: a payment
+// issue while it is past_due or awaiting a card.
+func inDunning(sub *models.Subscription, kind lifecycle.NoticeKind) bool {
+	return (kind == lifecycle.NoticePaymentFailed || kind == lifecycle.NoticeUpdateMethod) &&
+		(sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod)
+}
+
 // NoticeOf is the customer notice of kind a transition of sub queues.
 func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *lifecycle.GrantPeriod, opts EffectOptions, now time.Time) *models.NotificationEvent {
 	data := opts.Notice
@@ -208,7 +229,11 @@ func NoticeOf(sub *models.Subscription, kind lifecycle.NoticeKind, granted *life
 			}
 		}
 	}
-	return &models.NotificationEvent{ID: uuidutil.DerivedV7(at, sub.ID, key), CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
+	id := uuidutil.DerivedV7(at, sub.ID, key)
+	if inDunning(sub, kind) {
+		id = PaymentIssueNoticeID(sub)
+	}
+	return &models.NotificationEvent{ID: id, CustomerID: sub.CustomerID, EventType: models.NotificationEventType(kind), Data: data, CreatedAt: now}
 }
 
 // ApplyScheduledTier opens a scheduled period-end tier change on a provider

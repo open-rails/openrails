@@ -198,6 +198,11 @@ func RenewalFailureID(sub *models.Subscription, cause string) uuid.UUID {
 // failed.
 const CancelIssuerDeferred = "issuer_deferred"
 
+// CancelResumeCutoff is the cancel feedback of a subscription whose renewal
+// missed during a pause was found unpaid more than six months after its last
+// paid period began: it ends unpaid, never charged.
+const CancelResumeCutoff = "unpaid_past_resume_cutoff"
+
 type FailMembershipParams struct {
 	// Prepared preserves the accepted engine charge cadence for retry policy.
 	// Native provider failures leave this nil.

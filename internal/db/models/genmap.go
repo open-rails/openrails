@@ -246,6 +246,7 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		LifecycleRev:          s.LifecycleRev,
 		RowVersion:            s.RowVersion,
 		DunningPolicy:         s.DunningPolicy,
+		ResumedAt:             s.ResumedAt,
 	}
 	if s.CancelType != nil {
 		ct := CancelType(*s.CancelType)

@@ -74,6 +74,8 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
+
 ### Removal
 
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
@@ -180,7 +182,7 @@ Account Updater checks are marked by triggers and read by due time
 `payment_methods_requires_action_idx`. Removals run only on request.
 
 Checks:
-- OR-J12-S10: only due cards of armed vaults are asked; OR-J12-S30: marked cards never starve a planned check.
+- OR-J12-S10: only due cards of armed vaults are asked; OR-J12-S30: marked cards never starve a planned check; OR-J12-S31: a card expiring before its renewal asks its member a week before, once.
 - OR-J12-S70: a save past its 24-hour cutoff is removed without waiting for a pass.
 
 ### 8. Abuse protection

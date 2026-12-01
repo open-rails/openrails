@@ -1170,6 +1170,11 @@
     "OR-J12-S30": [
       "TestStoredCardRefresh/OR-J12-S30/marked-cards-never-starve-a-planned-check"
     ],
+    "OR-J12-S31": [
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before",
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before/expiring",
+      "TestExpiringCard/OR-J12-S31/a-card-expiring-before-its-renewal-asks-its-member-a-week-before/valid-through-the-renewal"
+    ],
     "OR-J04-S41": [
       "TestBackgroundJobs/OR-J04-S41/job-health-reads-overrunning-discarded-and-completed-jobs-from-river"
     ],
@@ -1333,6 +1338,29 @@
     ],
     "OR-J16-S75": [
       "TestDueWork/OR-J16-S75/a-verified-stripe-row-records-every-invoice-stripe-collected-while-unanswered"
+    ],
+    "OR-J16-S80": [
+      "TestResumedCollection/OR-J16-S80/a-renewal-declined-during-a-pause-is-dunned-from-the-first-own-attempt"
+    ],
+    "OR-J16-S81": [
+      "TestResumedCollection/OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once"
+    ],
+    "OR-J16-S82": [
+      "TestResumedCollection/OR-J16-S82/a-resumed-case-charges-only-the-current-period"
+    ],
+    "OR-J16-S83": [
+      "TestResumedCollection/OR-J16-S83/a-subscription-unpaid-past-the-cutoff-ends-without-a-charge"
+    ],
+    "OR-J16-S84": [
+      "TestResumedCollection/OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first"
+    ],
+    "OR-J16-S85": [
+      "TestDunningPage/OR-J16-S85/staff-stop-a-dunning-case-as-a-failed-payment"
+    ],
+    "OR-J16-S86": [
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/planned",
+      "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/past-the-cutoff"
     ],
     "OR-J16-S54": [
       "TestDunningSchedule/OR-J16-S54/a-declared-failure-inside-the-merchants-longer-schedule-stays-in-dunning"
@@ -3279,6 +3307,11 @@
     ],
     "OR-J39-S28": [
       "TestReadonlyMessages/OR-J39-S28/a-readonly-merchants-customer-messages-end-readonly-and-are-never-sent"
+    ],
+    "OR-J39-S29": [
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most",
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/retries-then-the-end",
+      "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/a-retry-that-needs-a-new-card-sends-nothing-more"
     ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"

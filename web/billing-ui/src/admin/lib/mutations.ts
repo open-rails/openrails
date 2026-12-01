@@ -324,10 +324,13 @@ export function createMutations(
         mutationFn: ({
           reason,
           revokeAccess,
+          stopDunning,
         }: {
           reason: string
           revokeAccess: boolean
-        }) => cancelSubscription(subscriptionId, reason, revokeAccess),
+          stopDunning?: boolean
+        }) =>
+          cancelSubscription(subscriptionId, reason, revokeAccess, stopDunning),
         onSuccess: () =>
           Promise.all([
             queryClient.invalidateQueries({ queryKey: subscriptionsKey }),

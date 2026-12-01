@@ -2444,6 +2444,8 @@ type BillingSubscription struct {
 	ProviderIntervalMonths *int32
 	// The provider's cycle in hours (a day count times 24).
 	ProviderIntervalHours *int32
+	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
+	ResumedAt *time.Time
 }
 
 // Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.

@@ -2233,6 +2233,11 @@
       "name": "Marked cards never starve a planned ahead-of-renewal check"
     },
     {
+      "id": "OR-J12-S31",
+      "journey": "J12",
+      "name": "A card that still expires before its subscription's renewal a week before it asks its member for another card once that paid period; a card valid through the renewal asks nothing"
+    },
+    {
       "id": "OR-J12-S12",
       "journey": "J12",
       "name": "Mastercard 51 through 55 uses 16 digits; other supported cards and formatted values remain blocked"
@@ -2571,6 +2576,41 @@
       "id": "OR-J16-S75",
       "journey": "J16",
       "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing, imported paid through its first month (a claim), is verified with every invoice Stripe collected recorded: its record names only the latest, so the verifier reads its history since its period ended; the row is active with access"
+    },
+    {
+      "id": "OR-J16-S80",
+      "journey": "J16",
+      "name": "An NMI renewal declined while OpenRails was not collecting is charged only after a read of NMI finds it unpaid and the schedule live; its case collects NMI's current renewal and runs the merchant's schedule and window from OpenRails' first own attempt"
+    },
+    {
+      "id": "OR-J16-S81",
+      "journey": "J16",
+      "name": "A do-not-retry answer to a resumed case's first own attempt ends it at once and stops the NMI schedule"
+    },
+    {
+      "id": "OR-J16-S82",
+      "journey": "J16",
+      "name": "A resumed case's charge pays only NMI's current period: the weeks missed are never billed, and the paid period ends where NMI charges the next"
+    },
+    {
+      "id": "OR-J16-S83",
+      "journey": "J16",
+      "name": "A subscription last paid more than six months before collection resumes ends unpaid without a charge, and its NMI schedule is stopped"
+    },
+    {
+      "id": "OR-J16-S84",
+      "journey": "J16",
+      "name": "Resumed cases drain under the merchant's daily budget of resumed attempts: the most recently paid first, a started case's retries ahead of a new case's first attempt, and a case the budget delays still makes its whole schedule from its first own attempt"
+    },
+    {
+      "id": "OR-J16-S85",
+      "journey": "J16",
+      "name": "Staff stop a dunning case: it ends now as a failed payment (expired), access ends, nothing more is charged, and its NMI schedule's stop waits while destructive actions are disarmed"
+    },
+    {
+      "id": "OR-J16-S86",
+      "journey": "J16",
+      "name": "Before collection runs, the dunning plan lists each overdue NMI renewal no read has settled with the budget day of its first attempt, and one last paid more than six months before as ending unpaid"
     },
     {
       "id": "OR-J16-S54",
@@ -5046,6 +5086,11 @@
       "id": "OR-J39-S28",
       "journey": "J39",
       "name": "A readonly merchant's customer messages end readonly, queued before or recorded while readonly, and none is sent once writes turn on; a message recorded after is sent"
+    },
+    {
+      "id": "OR-J39-S29",
+      "journey": "J39",
+      "name": "A dunning case emails its member twice at most: its first failure, naming the amount and when it is retried, and its end, naming the renewal unpaid; no retry, and no later ask for a card in the same case, sends another"
     },
     {
       "id": "OR-J37-S76",

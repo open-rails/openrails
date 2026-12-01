@@ -50,6 +50,10 @@ type MerchantConfiguration struct {
 	// collection.DefaultPolicy.
 	DunningPolicy *billing.DunningPolicy `json:"dunning_policy,omitempty"`
 
+	// ResumedAttemptsPerDay caps the resumed dunning cases' attempts each UTC
+	// day. Nil ⇒ collection.DefaultResumedAttemptsPerDay.
+	ResumedAttemptsPerDay *int `json:"resumed_attempts_per_day,omitempty"`
+
 	// PSPRouting is the merchant's processor preference: ordered rules,
 	// first match wins. Empty ⇒ the built-in default order.
 	PSPRouting []PSPRoutingRule `json:"psp_routing,omitempty"`

@@ -204,13 +204,16 @@ func (w *DunningWorker) due(ctx context.Context) error {
 			}
 
 			failed := failures.New("subscriptions")
+			// Resumed cases charge first, in budget order, while the day's
+			// budget lasts; the main pages below leave their charges alone.
+			failed.Add("resumed cases", w.resumedPass(mctx, lifecycle, materialize, now))
 			// Page by (due instant, id): a row this pass leaves due is behind
 			// the cursor, so it never hides later due work.
 			for len(dueSubscriptions) > 0 {
 				total += len(dueSubscriptions)
 				w.Log.DebugContext(mctx, "Dunning: processing due subscriptions", "count", len(dueSubscriptions), "merchant_id", merchantID.String())
 				for _, sub := range dueSubscriptions {
-					outcome, processErr := w.processSubscription(mctx, &sub, lifecycle, materialize)
+					outcome, processErr := w.processSubscription(mctx, &sub, lifecycle, materialize, false)
 					// One subscription's refusal never fails the pass: it becomes a
 					// standing operator finding, and the row is due again at the
 					// next pass; one left a day is the pass's overdue report.
@@ -579,16 +582,20 @@ func nmiStep(kind DueKind) bool {
 	return true
 }
 
-// processSubscription takes one due subscription's next step.
+// processSubscription takes one due subscription's next step. A resumed
+// case's charge is taken only from its merchant's budget (budgeted).
 func (w *DunningWorker) processSubscription(
 	ctx context.Context,
 	sub *models.Subscription,
 	lifecycle *subscriptions.SubscriptionLifecycleService,
-	materialize bool,
+	materialize, budgeted bool,
 ) (dunningOutcome, error) {
 	step, err := w.PlanDue(ctx, w.DB, sub, materialize, w.now())
 	if err != nil {
 		return dunningOutcomeRefused, err
+	}
+	if step.Kind == DueManualRebill && sub.ResumedAt != nil && !budgeted {
+		return dunningOutcomeSettled, nil // resumedPass took it, or moved it to the next budget day
 	}
 	logEntry := w.Log.With("subscription_id", sub.ID)
 	if nmiStep(step.Kind) {
@@ -637,6 +644,52 @@ func (w *DunningWorker) processSubscription(
 		return dunningOutcomeFailed, nil
 	}
 	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, materialize)
+}
+
+// resumedPass takes one page of the merchant's resumed cases due an attempt
+// (renewals missed while OpenRails was not collecting), in budget order
+// (ListDueResumedSubscriptions), while the day's budget of resumed attempts
+// lasts (merchant setting resumed_attempts_per_day; the day is UTC). A charge
+// the budget cannot take moves to the next budget day: the case's window
+// runs from its attempt, so the budget delays it but never shortens it. Any
+// other step (an end, a stale park) is taken whatever the budget.
+func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool, now time.Time) error {
+	rows, err := subscriptions.NewSubscriptionRepo(w.DB).ListDueResumedSubscriptions(ctx, now)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	budget, err := subscriptions.ResumedAttemptsPerDay(ctx, w.DB)
+	if err != nil {
+		return err
+	}
+	used, err := w.DB.Gen(ctx).CountResumedAttempts(ctx, gen.CountResumedAttemptsParams{MerchantID: rows[0].MerchantID, OriginReason: intents.ResumedRecoveryReason(now)})
+	if err != nil {
+		return err
+	}
+	tomorrow := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	failed := failures.New("resumed subscriptions")
+	deferred := 0
+	for i := range rows {
+		sub := &rows[i]
+		if int(used) >= budget {
+			if step, err := w.PlanDue(ctx, w.DB, sub, materialize, now); err == nil && step.Kind == DueManualRebill {
+				failed.Add(sub.ID.String(), lifecycle.DeferResumedAttempt(ctx, w.DB, sub, tomorrow))
+				deferred++
+				continue
+			}
+		}
+		outcome, processErr := w.processSubscription(ctx, sub, lifecycle, materialize, true)
+		if err := w.recordSubscriptionOutcome(ctx, sub, processErr); err != nil {
+			failed.Add(sub.ID.String(), fmt.Errorf("record outcome: %w", err))
+		}
+		if outcome == dunningOutcomeMaterialized {
+			used++
+		}
+	}
+	if deferred > 0 {
+		w.noteOnce(ctx, dunningKey{rows[0].MerchantID, "budget"}, tomorrow.Format(time.DateOnly), slog.LevelInfo, "Dunning: the day's budget of resumed attempts is spent; the rest wait for the next budget day", "budget", budget, "deferred", deferred, "next_day", tomorrow)
+	}
+	return failed.Err()
 }
 
 // admitEngineCollection admits a due engine renewal or retry to collection.

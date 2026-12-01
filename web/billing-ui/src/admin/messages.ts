@@ -999,6 +999,22 @@ export const billingAdminMessages = {
   until: "until",
   "until the current period ends.": "until the current period ends.",
   "Cancel membership": "Cancel membership",
+  "Stop dunning": "Stop dunning",
+  "All subscriptions": "All subscriptions",
+  "In dunning": "In dunning",
+  "When collection runs": "When collection runs",
+  "Day ": "Day ",
+  "Ends unpaid": "Ends unpaid",
+  "Awaiting a read": "Awaiting a read",
+  "Resumed": "Resumed",
+  "Last paid": "Last paid",
+  "First attempt": "First attempt",
+  "No subscription is in dunning.": "No subscription is in dunning.",
+  "attempts a day: the resumed backlog in the order its first attempts will run. A read decides each overdue renewal first; one last paid more than six months ago ends unpaid without a charge.":
+    "attempts a day: the resumed backlog in the order its first attempts will run. A read decides each overdue renewal first; one last paid more than six months ago ends unpaid without a charge.",
+  "Stop dunning?": "Stop dunning?",
+  "No more attempts are made: the subscription ends now as a failed payment and its access ends.":
+    "No more attempts are made: the subscription ends now as a failed payment and its access ends.",
   "End access now instead (no refund is made)":
     "End access now instead (no refund is made)",
   "By the customer": "By the customer",

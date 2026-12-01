@@ -296,7 +296,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 			return err
 		}
 		if sub.Status != models.StatusCanceled {
-			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false)
+			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false, false)
 			if err != nil {
 				return err
 			}

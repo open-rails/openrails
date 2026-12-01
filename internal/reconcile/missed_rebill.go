@@ -114,7 +114,7 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			held = append(held, more...)
 			reason = nmiMissReason(sub, snaps[sub.ID], held)
 		}
-		if err := missCycle(ctx, database, lc, sub, reason, held, now); err != nil {
+		if err := missCycle(ctx, database, lc, sub, snaps[sub.ID], reason, held, now); err != nil {
 			errs = errors.Join(errs, fmt.Errorf("verify %s: rebill cycle: %w", sub.ID, err))
 		}
 	}
@@ -162,8 +162,10 @@ func cycleWindowStart(sub *models.Subscription) time.Time {
 
 // missCycle records the cycle as missed and raises its finding with what NMI
 // holds for it. A period NMI's schedule skipped is handed to OpenRails'
-// collection in the same transaction, unless the merchant is readonly.
-func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, reason string, held []nmi.CycleTransaction, now time.Time) error {
+// collection in the same transaction, unless the merchant is readonly; one
+// skipped while OpenRails was not collecting (older than its dunning window)
+// resumes collection on the schedule's current renewal (ResumeDecision).
+func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, reason string, held []nmi.CycleTransaction, now time.Time) error {
 	if sub.Price == nil {
 		return errors.New("subscription price not loaded")
 	}
@@ -177,6 +179,22 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		Owner: string(attempts.OwnerOf(sub.CollectionPolicy)), DueAt: due, Amount: &amount, Currency: sub.Price.Currency, Quantity: models.IntPtrTo32(sub.Quantity),
 	}
 	collect := reason == missProviderSkipped && !(controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly()
+	var resume *Decision
+	if collect {
+		window, err := dunningWindowOf(ctx, database, sub)
+		if err != nil {
+			return err
+		}
+		if now.Sub(due) > window {
+			d, ok := ResumeDecision(SubscriptionStateOf(sub), snap, now)
+			if ok {
+				d = gateCancelCertainty(d, EvidenceBundle{Snapshot: snap, EvidenceFloor: EvidenceFloorFor(ctx, database, sub.MerchantID)})
+				d.DecidedPeriodEnd = sub.CurrentPeriodEndsAt
+				resume = &d
+			}
+			collect = ok
+		}
+	}
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
@@ -190,6 +208,8 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "cycle_id": cycle, "period_end": due, "owner": sub.CollectionPolicy, "reason": reason, "collected": collect, "nmi_transactions": held})
 		action := fmt.Sprintf("subscription %s was due to rebill at %s and no attempt happened (%s). Check the provider's schedule; the member keeps access until the rebill is resolved.", sub.ID, due.Format(time.RFC3339), reason)
 		switch {
+		case resume != nil:
+			action = fmt.Sprintf("NMI's schedule passed subscription %s's rebill due at %s without charging it while OpenRails was not collecting. OpenRails resumes collection on the schedule's current renewal (%s); check the schedule at NMI.", sub.ID, due.Format(time.RFC3339), resume.Kind)
 		case collect:
 			action = fmt.Sprintf("NMI's schedule passed subscription %s's rebill due at %s without charging it. OpenRails charges the period now and duns a decline on the merchant's schedule; check the schedule at NMI.", sub.ID, due.Format(time.RFC3339))
 		case len(held) > 0:
@@ -199,6 +219,10 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 			MerchantID: sub.MerchantID, FindingType: FindingRebillMissed, SubjectKey: cycle.String(),
 			Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 		}); err != nil || !collect {
+			return err
+		}
+		if resume != nil {
+			_, err = ApplyDecision(ctx, txdb, lc, sub, *resume, now)
 			return err
 		}
 		_, err = lc.CollectSkippedRenewal(ctx, txdb, sub)
