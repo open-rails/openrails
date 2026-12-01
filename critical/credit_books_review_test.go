@@ -340,7 +340,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		require.EqualValues(t, 100, lotUnits(t, w, lot), "200 GOLD withdrawn")
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, w, billing.CreditGrantID(lot), "chargeback_deferred"), "in dollars")
 		var refunded int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credits_posted FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id=$1 AND book='units' AND currency='GOLD' AND account_type='units_refunded'",
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credits_posted FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id=$1 AND book='units' AND currency='GOLD' AND account_type='units_removed'",
 			w.alpha.MerchantID().UUID()).Scan(&refunded))
 		require.EqualValues(t, 200, refunded)
 		booksAudited(t, w)

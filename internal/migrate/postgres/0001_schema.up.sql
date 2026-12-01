@@ -1855,7 +1855,7 @@ CREATE TABLE billing.ledger_accounts (
         book = 'units' AND class = 'held' AND account_type = 'customer_units'
         OR book = 'units' AND class = 'owed' AND account_type = 'customer_owed'
         OR book = 'units' AND class = 'issued' AND account_type IN ('units_sold', 'units_granted')
-        OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_refunded')
+        OR book = 'units' AND class = 'retired' AND account_type IN ('units_redeemed', 'units_expired', 'units_removed')
         OR book = 'general' AND class = 'asset' AND account_type IN ('cash_clearing', 'external_receipts', 'usage_receivable')
         OR book = 'general' AND class = 'contra_asset' AND account_type = 'allowance_doubtful'
         OR book = 'general' AND class = 'liability' AND account_type IN ('unapplied_cash', 'deferred_revenue', 'deferred_revenue_credit', 'tax_payable')
@@ -1942,7 +1942,7 @@ CREATE TABLE billing.ledger_transfers (
     CONSTRAINT ledger_transfers_distinct_accounts_check CHECK (debit_account_id <> credit_account_id),
     CONSTRAINT ledger_transfers_amount_positive_check CHECK (amount > 0),
     CONSTRAINT ledger_transfers_type_check CHECK (
-        book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'usage_reversed')
+        book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_adjustment', 'usage_reversed')
         OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'opening_balance', 'usage_reversed')),
     CONSTRAINT ledger_transfers_coordinate_not_blank_check CHECK (operation <> '' AND source <> '' AND source_id <> ''),
     CONSTRAINT ledger_transfers_revenue_schedule_check CHECK (book = 'general' OR revenue_schedule_id IS NULL)

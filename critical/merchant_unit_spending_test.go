@@ -763,7 +763,7 @@ func unitRefundByLot(t *testing.T) {
 	for _, leg := range unitLegs(t, a, "GOLD") {
 		if leg.Lot != nil && *leg.Lot == lot.ID.UUID() && leg.Type != "deposit" && leg.Type != "credit_spend" {
 			sources[leg.Source] += leg.Amount
-			require.Equal(t, string(ledger.UnitsRefunded), leg.Credit, "a reversal's units go to units_refunded")
+			require.Equal(t, string(ledger.UnitsRemoved), leg.Credit, "a reversal's units go to units_removed")
 		}
 	}
 	require.Equal(t, map[string]int64{"credit": 300}, sources)
@@ -772,7 +772,7 @@ func unitRefundByLot(t *testing.T) {
 	dispute["status"] = "won"
 	notice("evt_gold_dispute_won", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	require.EqualValues(t, 300, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
+	require.EqualValues(t, 300, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 	require.EqualValues(t, -400, systemBalance(t, a, "GOLD", ledger.UnitsSold))
 	require.Equal(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, lot.ID.UUID()))
 	require.Zero(t, glBalance(t, a.world, "deferred_revenue_credit"))
@@ -857,7 +857,7 @@ func unitReversalsAsSettled(t *testing.T) {
 			continue
 		}
 		require.NotEqual(t, "consumed_credit", leg.Source, "none of it consumed")
-		if leg.Type == "credit_refund" {
+		if leg.Type == "credit_adjustment" {
 			refunded += leg.Amount
 		}
 	}
@@ -869,7 +869,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	notice("evt_invoice_dispute_won", "charge.dispute.closed", dispute)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 	require.Equal(t, []int64{15_000_000, 5_000_000, -15_000_000}, reversalCash(t, a, lot.ID.UUID()))
-	require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
+	require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 }
 
 // reversalCash is the cash each reversal of lot's payment returned, in the

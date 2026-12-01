@@ -616,7 +616,7 @@ func TestRevenueReversals(t *testing.T) {
 			applyLotReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-			require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
+			require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 			require.EqualValues(t, 30_000_000, cashMoved(t, a.world, r.String()), "30 moved for 30")
 			booksAudited(t, a.world)
 		})
@@ -836,7 +836,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 		require.EqualValues(t, 400, creditAdjustmentUnits(t, w, refund.ID))
-		require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRefunded))
+		require.EqualValues(t, 400, systemBalance(t, a, "GOLD", ledger.UnitsRemoved))
 		legs := glFor(t, w, "payment", refund.ID.String())
 		require.Len(t, legs, 1)
 		require.Equal(t, "cash_returned", legs[0].Type)
@@ -876,14 +876,14 @@ func TestRevenueReversals(t *testing.T) {
 		}))
 		balance(t, a.alpha, shop.customer, 21_000_000, 0, 21_000_000)
 
-		// Refunded whole: its units leave for units_refunded, as a booked
+		// Refunded whole: its units leave for units_removed, as a booked
 		// lot's do, and its $20 leaves the payment's unapplied cash.
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		refund, err := payments.NewPaymentService(configuredDB(t, w), w.clock).Refund(ctx, payment, "unbooked-usd-refund", 20_000_000, payments.ReversalRefund)
 		require.NoError(t, err)
 		balance(t, a.alpha, shop.customer, 1_000_000, 0, 1_000_000)
 		require.EqualValues(t, 20_000_000, creditAdjustmentUnits(t, w, refund.ID))
-		require.EqualValues(t, 20_000_000, systemBalance(t, a, "USD", ledger.UnitsRefunded))
+		require.EqualValues(t, 20_000_000, systemBalance(t, a, "USD", ledger.UnitsRemoved))
 		legs := glFor(t, w, "payment", refund.ID.String())
 		require.Len(t, legs, 1)
 		require.Equal(t, "cash_returned", legs[0].Type)

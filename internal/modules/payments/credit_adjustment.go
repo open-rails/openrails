@@ -55,11 +55,17 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	if err != nil {
 		return err
 	}
+	// A usage invoice can leave purchased change. Its ordinary cash path
+	// accounts for the repayment and any change without a credit line.
+	payment, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: mid, ID: original})
+	if err != nil {
+		return err
+	}
 	gl := books.New(q, mid)
 	var debited int64
 	for _, leg := range legs {
 		debited += leg.Amount
-		if *leg.CreditGrantID == grant.ID {
+		if *leg.CreditGrantID == grant.ID && payment.LedgerTransferID == nil {
 			continue // The cash posting releases this purchase's deferred value.
 		}
 		lot, err := lots.Get(ctx, *leg.CreditGrantID)

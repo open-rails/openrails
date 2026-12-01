@@ -35,7 +35,15 @@ func (l *Lots) AdjustDown(ctx context.Context, customer uuid.UUID, unit string, 
 	if err != nil {
 		return nil, err
 	}
-	to, err := l.money.EnsureSystemAccount(ctx, ledger.UnitsRefunded, unit)
+	balance, err := l.money.Balance(ctx, from)
+	if err != nil {
+		return nil, err
+	}
+	amount = min(amount, max(balance, 0))
+	if amount == 0 {
+		return nil, nil
+	}
+	to, err := l.money.EnsureSystemAccount(ctx, ledger.UnitsRemoved, unit)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +51,7 @@ func (l *Lots) AdjustDown(ctx context.Context, customer uuid.UUID, unit string, 
 	for _, lot := range live {
 		take := min(amount, lot.Available)
 		leg, err := l.money.Apply(ctx, ledger.Transfer{Debit: from, Credit: to, Amount: take, Currency: unit,
-			Type: ledger.CreditRefund, Coord: coord, CreditGrantID: &lot.ID, Customer: &customer})
+			Type: ledger.CreditAdjustment, Coord: coord, CreditGrantID: &lot.ID, Customer: &customer})
 		if err != nil {
 			return nil, err
 		}

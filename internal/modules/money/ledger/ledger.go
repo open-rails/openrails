@@ -34,8 +34,8 @@ const (
 	CustomerOwed  = books.CustomerOwed
 	UnitsExpired  = books.UnitsExpired
 	UnitsGranted  = books.UnitsGranted
-	// UnitsRefunded is where a refunded lot's units go.
-	UnitsRefunded = books.UnitsRefunded
+	// UnitsRemoved holds the units withdrawn by credit adjustments.
+	UnitsRemoved = books.UnitsRemoved
 )
 
 // TransferType is ledger_transfers.transfer_type; these are the units book's,
@@ -45,13 +45,13 @@ const (
 type TransferType = books.TransferType
 
 const (
-	// CreditRefund removes live units for a settled payment reversal.
-	CreditRefund TransferType = "credit_refund"
-	Deposit      TransferType = "deposit"       // units_sold -> customer_units
-	CreditSpend  TransferType = "credit_spend"  // customer_units -> units_redeemed
-	CreditExpire TransferType = "credit_expire" // unspent lot remainder, time-lapsed
-	OwedAccrual  TransferType = "owed_accrual"  // postpaid usage -> customer_owed
-	OwedPayment  TransferType = "owed_payment"  // arrears settled by an external charge
+	// CreditAdjustment withdraws live credit units.
+	CreditAdjustment TransferType = "credit_adjustment"
+	Deposit          TransferType = "deposit"       // units_sold -> customer_units
+	CreditSpend      TransferType = "credit_spend"  // customer_units -> units_redeemed
+	CreditExpire     TransferType = "credit_expire" // unspent lot remainder, time-lapsed
+	OwedAccrual      TransferType = "owed_accrual"  // postpaid usage -> customer_owed
+	OwedPayment      TransferType = "owed_payment"  // arrears settled by an external charge
 	// OwedWriteoff cancels accrued debt without money moving when a usage invoice
 	// is voided: the inverse of OwedAccrual. OwedPayment means a rail collected.
 	OwedWriteoff TransferType = "owed_writeoff"
@@ -70,7 +70,7 @@ const (
 
 // AllTransferTypes is the units book's whole vocabulary (OR-J40-S01 checks it
 // against ledger_transfers_type_check).
-var AllTransferTypes = []TransferType{Deposit, CreditRefund, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
+var AllTransferTypes = []TransferType{Deposit, CreditAdjustment, CreditSpend, CreditExpire, OwedAccrual, OwedPayment, OwedWriteoff, OwedRepayment, OwedReopened, UsageReversed}
 
 // fundingTransfers re-arm a customer's balance notices: money added to its
 // balance, and debt it paid.

@@ -953,7 +953,7 @@ products:
 		// activity are Go's: no SQL function or trigger keeps them.
 		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
 			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
-				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_refunding",
+				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach",
 				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
 				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
 				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})

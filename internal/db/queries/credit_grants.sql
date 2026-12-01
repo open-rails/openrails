@@ -150,7 +150,7 @@ LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
          sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
     AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
@@ -169,7 +169,7 @@ LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
          sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
     AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
@@ -188,7 +188,7 @@ LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
          sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
-         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_adjustment') AS refunded
   FROM billing.ledger_transfers lt
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
     AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
