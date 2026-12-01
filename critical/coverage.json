@@ -1675,7 +1675,7 @@
     {
       "id": "OR-J23-S47",
       "journey": "J23",
-      "name": "A customer's explicit trust level beats the merchant's tier rules, and a request's own trust level picks that request's spend windows"
+      "name": "A named customer tier overrides earned rules for admission until staff clear it"
     },
     {
       "id": "OR-J23-S48",
