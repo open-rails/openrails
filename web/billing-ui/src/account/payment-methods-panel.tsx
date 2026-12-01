@@ -5,6 +5,7 @@ import { z } from "zod"
 
 import type { BillingAppearance } from "#orck/appearance"
 import type { BillingError } from "#orck/client/errors"
+import type { PaymentMethodRemoval } from "#orck/client/generated/wire"
 import type { PaymentMethod } from "#orck/client/types"
 import { CardBrandPlate } from "#orck/components/card-brands"
 import {
@@ -54,9 +55,9 @@ function methodLabel(method: PaymentMethod, m: Translator): string {
   return cardText(method.card, m)
 }
 
-const removalStatusSchema = z.object({
+const removalStatusSchema: z.ZodType<PaymentMethodRemoval> = z.object({
   status: z.enum(["pending", "needs_support"]),
-  reference: z.string().min(1),
+  reference: z.string().startsWith("pin_"),
 })
 
 function removeMessage(error: BillingError, m: Translator): string {

@@ -2086,6 +2086,11 @@ export type PaymentMethodHealth = {
   active: boolean
 }
 
+export type PaymentMethodRemoval = {
+  status: "needs_support" | "pending"
+  reference: string
+}
+
 export type PaymentMethodSubscription = {
   id: string
   display_name: string

@@ -288,6 +288,13 @@ func (m *model) operation(r routes.Route) *obj {
 	if r.Limit != "" {
 		op.set("x-openrails-operation-limit", string(r.Limit))
 	}
+	if keys := errorMetadataKeys(r); len(keys) > 0 {
+		metadata := newObj()
+		for _, key := range keys {
+			metadata.set(key, m.schema(reflect.TypeOf(r.ErrorMetadata[key])))
+		}
+		op.set("x-openrails-error-metadata", metadata)
+	}
 	op.set("x-openrails-errors", r.Errors)
 	op.set("x-openrails-error-sets", r.ErrorSets())
 	return op
@@ -309,7 +316,7 @@ func (m *model) openAPI() ([]byte, error) {
 			"message", newObj("type", "string"),
 			"request_id", newObj("type", "string"),
 			"param", newObj("type", "string"),
-			"metadata", newObj("type", "object"),
+			"metadata", newObj("type", "object", "description", "An operation's typed members are its x-openrails-error-metadata."),
 			"invoice", newObj("$ref", "#/components/schemas/Invoice", "description", "The invoice a failed payment left open (402 card_error)."),
 		),
 		"required", []string{"type", "code", "message"}))

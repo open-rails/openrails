@@ -543,15 +543,13 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 			r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
 			return
 		}
-		status := "pending"
+		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
 		message := "Card removal is pending. You can retry this removal."
 		if processing.NeedsSupport {
-			status = "needs_support"
+			removal.Status = billing.PaymentMethodRemovalNeedsSupport
 			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
 		}
-		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{
-			"removal": map[string]string{"status": status, "reference": processing.Reference.String()},
-		}))
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{"removal": removal}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):

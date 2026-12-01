@@ -1010,6 +1010,8 @@ pkg openrails/billing, const PaymentFailed PaymentStatus = "failed"
 pkg openrails/billing, const PaymentMethodActive PaymentMethodStatus = "active"
 pkg openrails/billing, const PaymentMethodClosed PaymentMethodStatus = "closed"
 pkg openrails/billing, const PaymentMethodDisputed PaymentMethodStatus = "disputed"
+pkg openrails/billing, const PaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = "needs_support"
+pkg openrails/billing, const PaymentMethodRemovalPending PaymentMethodRemovalStatus = "pending"
 pkg openrails/billing, const PaymentMethodRemoved PaymentMethodStatus = "removed"
 pkg openrails/billing, const PaymentMethodReplaced PaymentMethodStatus = "replaced"
 pkg openrails/billing, const PaymentMethodRequiresAction PaymentMethodStatus = "requires_action"
@@ -3584,6 +3586,10 @@ pkg openrails/billing, type PaymentMethodID [16]byte
 pkg openrails/billing, type PaymentMethodListParams struct
 pkg openrails/billing, type PaymentMethodListParams struct, IDs []PaymentMethodID `form:"ids,comma"`
 pkg openrails/billing, type PaymentMethodListParams struct, embedded PageRequest
+pkg openrails/billing, type PaymentMethodRemoval struct
+pkg openrails/billing, type PaymentMethodRemoval struct, Reference ProviderIntentID `json:"reference"`
+pkg openrails/billing, type PaymentMethodRemoval struct, Status PaymentMethodRemovalStatus `json:"status"`
+pkg openrails/billing, type PaymentMethodRemovalStatus string
 pkg openrails/billing, type PaymentMethodStatus string
 pkg openrails/billing, type PaymentMethodSubscription struct
 pkg openrails/billing, type PaymentMethodSubscription struct, CreatedAt time.Time `json:"created_at"`

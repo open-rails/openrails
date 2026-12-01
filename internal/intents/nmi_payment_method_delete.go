@@ -33,7 +33,8 @@ import (
 // executes it inline. An ambiguous response can be verified during that request
 // or a later manual retry; workers never execute this operation. An absent
 // target only confirms an attempted removal under the same credential that
-// read the target before sending it.
+// read the target before sending it; otherwise an operator resolves it with
+// the card's vault id (resolveAbsent).
 //
 // OpenRails never deletes a stored payment method on its own: not on expiry,
 // a stolen card or cancellation. The only producer is
@@ -240,6 +241,64 @@ func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.B
 		return h.complete(ctx, intent, p, map[string]any{"verified_entry_absent": true, "vault_id": vaultID, "billing_id": pm.RailMethodRef})
 	}
 	return h.complete(ctx, intent, p, map[string]any{"verified_absent": true, "vault_id": vaultID})
+}
+
+var (
+	_ OperatorResolver = (*NMIPaymentMethodDeleteHandler)(nil)
+	_ UnsentResolver   = (*NMIPaymentMethodDeleteHandler)(nil)
+)
+
+// Resolve closes a removal whose absence no read can prove: the key changed
+// within the account while it awaited verification (resolveAbsent).
+func (h *NMIPaymentMethodDeleteHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+	return h.resolveAbsent(ctx, intent, resolution)
+}
+
+// ResolveUnsent closes a removal whose card NMI no longer holds before any
+// delete: deleted at NMI, or an imported vault that is gone (resolveAbsent).
+func (h *NMIPaymentMethodDeleteHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+	return h.resolveAbsent(ctx, intent, resolution)
+}
+
+// resolveAbsent completes the removal on the operator's attestation that the
+// PSP's current key is the card's NMI account. The receipt names the card's
+// vault, which that key must read as no longer holding the card. Nothing is
+// sent to NMI.
+func (h *NMIPaymentMethodDeleteHandler) resolveAbsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+	if resolution.NotExecuted || resolution.Step != "" {
+		return Outcome{}, fmt.Errorf("%w: a card removal accepts only --receipt naming the card's NMI vault id", ErrResolutionInvalid)
+	}
+	p, err := decodeNMIVaultDeletePayload(intent)
+	if err != nil {
+		return Outcome{}, err
+	}
+	pm, err := h.loadPaymentMethod(ctx, intent, p)
+	if err != nil {
+		return Outcome{}, RejectResolution("card removal cannot complete: %v", err)
+	}
+	vaultID := strings.TrimSpace(pm.RailCustomerRef)
+	if vaultID == "" || resolution.ProviderReference != vaultID {
+		return Outcome{}, RejectResolution("%q is not the card's NMI vault id", resolution.ProviderReference)
+	}
+	if h.Rails == nil {
+		return Outcome{}, RejectResolution("rail client resolver not wired")
+	}
+	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	if err != nil {
+		return Outcome{}, RejectResolution("no NMI client for the card's PSP: %v", err)
+	}
+	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
+	if err != nil {
+		return Outcome{}, RejectResolution("NMI read of vault %s failed: %v", vaultID, err)
+	}
+	if present && (!p.BillingEntryOnly || billingEntryPresent(customer, pm.RailMethodRef)) {
+		return Outcome{}, RejectResolution("NMI still holds the card in vault %s; retry the removal", vaultID)
+	}
+	evidence := map[string]any{"operator_attested_absent": true, "vault_id": vaultID, "operator_resolution": OperatorResolutionRecord(ctx)}
+	if p.BillingEntryOnly {
+		evidence["billing_id"] = pm.RailMethodRef
+	}
+	return h.complete(ctx, intent, p, evidence), nil
 }
 
 // Bind the proof to this attempt so a later retry only trusts its own preflight.

@@ -19,29 +19,27 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
 
-type cardRemovalReply struct {
-	Status    string `json:"status"`
-	Reference string `json:"reference"`
-}
-
-func readCardRemoval(t *testing.T, raw []byte) cardRemovalReply {
+func readCardRemoval(t *testing.T, raw []byte) billing.PaymentMethodRemoval {
 	t.Helper()
 	var response struct {
 		Error struct {
 			Code     billing.ErrorCode `json:"code"`
 			Metadata struct {
-				Removal cardRemovalReply `json:"removal"`
+				Removal billing.PaymentMethodRemoval `json:"removal"`
 			} `json:"metadata"`
 		} `json:"error"`
 	}
-	require.NoError(t, json.Unmarshal(raw, &response))
+	require.NoError(t, json.Unmarshal(raw, &response), "the reference is the operation's pin_ id: %s", raw)
 	require.Equal(t, billing.CodeServiceUnavailable, response.Error.Code, string(raw))
-	require.NoError(t, uuid.Validate(response.Error.Metadata.Removal.Reference), string(raw))
+	require.False(t, response.Error.Metadata.Removal.Reference.IsZero(), string(raw))
 	return response.Error.Metadata.Removal
 }
 
@@ -162,18 +160,18 @@ func TestMerchantCardRemoval(t *testing.T) {
 			err = a.pool.QueryRow(t.Context(), `SELECT i.status, m.park_reason FROM `+intents+` i JOIN `+methods+` m ON m.id::text = i.payload->>'payment_method_id' AND m.merchant_id = i.merchant_id WHERE i.intent_type = 'nmi_vault_delete' AND m.id = $1`, method.ID.UUID()).Scan(&operationStatus, &parkReason)
 			require.NoError(t, err)
 			require.True(t, strings.HasPrefix(parkReason, "delete:"), "an unresolved erasure retains its fence")
-			require.Equal(t, "delete:"+removal.Reference, parkReason)
+			require.Equal(t, "delete:"+removal.Reference.UUID().String(), parkReason)
 			if failReadBeforeDelete {
 				require.Equal(t, "failed_retryable", operationStatus)
 				require.Zero(t, deletes.Load(), "a missing preflight does not send a delete")
 				require.Len(t, journal.core.Vaults(), 1, "the original account still holds the card")
 				if preflightReply == `{"error_code":"E_NOT_FOUND"}` {
-					require.Equal(t, "needs_support", removal.Status)
+					require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
 				} else {
-					require.Equal(t, "pending", removal.Status)
+					require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 				}
 			} else {
-				require.Equal(t, "pending", removal.Status)
+				require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 				require.Equal(t, "unknown_needs_verify", operationStatus)
 				require.Empty(t, journal.core.Vaults(), "the ambiguous response followed an actual provider deletion")
 				require.EqualValues(t, 1, deletes.Load())
@@ -260,7 +258,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			removal := readCardRemoval(t, raw)
-			require.Equal(t, "pending", removal.Status)
+			require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 			require.EqualValues(t, 1, deletes.Load(), "a concurrent request cannot send another provider delete")
 			release()
 			finished := <-first
@@ -272,7 +270,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 			var ids []string
 			require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT array_agg(id::text) FROM `+intents+` WHERE intent_type = 'nmi_vault_delete' AND payload->>'payment_method_id' = $1`, method.ID.UUID().String()).Scan(&ids))
-			require.Equal(t, []string{removal.Reference}, ids)
+			require.Equal(t, []string{removal.Reference.UUID().String()}, ids)
 			require.Empty(t, journal.core.Vaults())
 		})
 		t.Run("changed-credential-cannot-confirm-an-uncertain-delete", func(t *testing.T) {
@@ -321,7 +319,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, path, a.aliceToken, nil)
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			pending := readCardRemoval(t, raw)
-			require.Equal(t, "pending", pending.Status)
+			require.Equal(t, billing.PaymentMethodRemovalPending, pending.Status)
 			require.EqualValues(t, 1, deletes.Load())
 			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": otherAccountKey}})
 			require.NoError(t, err)
@@ -330,7 +328,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 			support := readCardRemoval(t, raw)
 			require.Equal(t, pending.Reference, support.Reference)
-			require.Equal(t, "needs_support", support.Status)
+			require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, support.Status)
 			require.Positive(t, otherAccountReads.Load(), "verification used the changed key")
 			require.EqualValues(t, 1, deletes.Load())
 			require.Len(t, journal.core.Vaults(), 1)
@@ -346,6 +344,127 @@ func TestMerchantCardRemoval(t *testing.T) {
 			status, raw = a.request(t, http.MethodDelete, staffPath, a.alphaKey.Secret, nil)
 			require.Equal(t, http.StatusNoContent, status, string(raw))
 			require.Empty(t, journal.core.Vaults(), "the original key can still remove the card")
+		})
+		t.Run("support-resolves-a-removal-nmi-cannot-confirm", func(t *testing.T) {
+			t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
+			t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
+			vault := vaulttest.New(t)
+			a, journal := newNMIWorld(t, func(w *world) {
+				w.cfg.Vault = vault.Config()
+				w.deps.Vault = vault.Client()
+				for i := range w.cfg.Merchants {
+					w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
+				}
+			})
+			psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{
+				Key: "nmi", Rail: billing.RailNMI, Environment: "test", PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"},
+				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"},
+			})
+			require.NoError(t, err)
+			operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+			saveCard := func(token string) (billing.PaymentMethod, string) {
+				t.Helper()
+				status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", token, billing.CreatePaymentMethodParams{
+					PSPID: psp.ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+				})
+				require.Equal(t, http.StatusCreated, status, string(raw))
+				var method billing.PaymentMethod
+				require.NoError(t, json.Unmarshal(raw, &method))
+				var vaultID string
+				require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT rail_customer_ref FROM `+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
+					a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&vaultID))
+				return method, vaultID
+			}
+			rt := embedded.Graph(a.engine).Runtime
+			resolve := func(reference billing.ProviderIntentID, resolution intents.Resolution) error {
+				resolution.Actor, resolution.Reason = "support", "NMI's dashboard shows the card deleted under the merchant's current key"
+				return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+					_, err := rt.IntentRunner().Resolve(ctx, reference.UUID(), resolution)
+					return err
+				})
+			}
+			removed := func(reference billing.ProviderIntentID, token string) {
+				t.Helper()
+				var state, actor string
+				var attested bool
+				require.NoError(t, a.pool.QueryRow(t.Context(), `SELECT status, (result_evidence->>'operator_attested_absent')::boolean, result_evidence->'operator_resolution'->>'actor' FROM `+operations+` WHERE id = $1`,
+					reference.UUID()).Scan(&state, &attested, &actor))
+				require.Equal(t, "succeeded", state)
+				require.True(t, attested)
+				require.Equal(t, "support", actor)
+				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", token, nil)
+				require.Equal(t, http.StatusOK, status, string(raw))
+				var cards billing.ListPage[billing.PaymentMethod]
+				require.NoError(t, json.Unmarshal(raw, &cards))
+				require.Empty(t, cards.Items, "the resolved removal takes the card off the customer's list")
+			}
+			var deletes atomic.Int32
+			countDeletes := func() {
+				journal.core.Intercept(func(r *http.Request) bool {
+					return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/v5/customers/")
+				}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+					deletes.Add(1)
+					return next(), nil
+				})
+			}
+
+			// The card is gone at NMI before any delete: every retry reads it missing.
+			card, vaultID := saveCard(a.aliceToken)
+			gone := *journal.core.Vault(vaultID)
+			journal.core.RemoveVault(vaultID)
+			countDeletes()
+			status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			removal := readCardRemoval(t, raw)
+			require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status)
+			require.ErrorIs(t, resolve(removal.Reference, intents.Resolution{ProviderReference: "vault-of-another-card"}), intents.ErrResolutionRejected)
+			require.ErrorIs(t, resolve(removal.Reference, intents.Resolution{NotExecuted: true}), intents.ErrResolutionInvalid)
+			journal.core.PutVault(gone)
+			err = resolve(removal.Reference, intents.Resolution{ProviderReference: vaultID})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected, "a vault the current key still reads is not attested away")
+			require.ErrorContains(t, err, "still holds the card")
+			journal.core.RemoveVault(vaultID)
+			require.NoError(t, resolve(removal.Reference, intents.Resolution{ProviderReference: vaultID}))
+			removed(removal.Reference, a.aliceToken)
+			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
+			require.Equal(t, http.StatusNoContent, status, string(raw))
+			require.Zero(t, deletes.Load(), "an attested absence sends nothing to NMI")
+			journal.core.ClearIntercepts()
+
+			// The key rotates within the account while a sent removal awaits verification.
+			card, vaultID = saveCard(a.bobToken)
+			deletes.Store(0)
+			journal.core.Intercept(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/v5/customers/"+vaultID) },
+				func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+					if r.Method == http.MethodDelete {
+						deletes.Add(1)
+						response := next()
+						_ = response.Body.Close()
+						return nil, io.ErrUnexpectedEOF
+					}
+					if deletes.Load() > 0 {
+						return answer(r, http.StatusNotFound, "route not found"), nil
+					}
+					return next(), nil
+				})
+			path := "/v1/me/payment-methods/" + card.ID.String()
+			status, raw = a.request(t, http.MethodDelete, path, a.bobToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
+			require.Nil(t, journal.core.Vault(vaultID), "the delete landed; only its answer was lost")
+			journal.core.ClearIntercepts()
+			countDeletes()
+			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-rotated-nmi-key"}})
+			require.NoError(t, err)
+			a.clock.Advance(time.Hour)
+			status, raw = a.request(t, http.MethodDelete, path, a.bobToken, nil)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			removal = readCardRemoval(t, raw)
+			require.Equal(t, billing.PaymentMethodRemovalNeedsSupport, removal.Status, "the rotated key cannot prove the original removal")
+			require.NoError(t, resolve(removal.Reference, intents.Resolution{ProviderReference: vaultID}))
+			removed(removal.Reference, a.bobToken)
+			require.EqualValues(t, 1, deletes.Load(), "neither verification nor resolution sends another delete")
+			journal.core.ClearIntercepts()
 		})
 	})
 	t.Run("OR-J12-S72/a-card-with-history-is-never-hard-deleted", func(t *testing.T) {

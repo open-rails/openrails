@@ -34,7 +34,7 @@ type Resolution struct {
 var (
 	ErrResolutionInvalid     = errors.New("invalid operator resolution")
 	ErrResolutionUnsupported = errors.New("operation type has no operator resolution")
-	ErrResolutionNotUnknown  = errors.New("only an unknown_needs_verify operation can be resolved (a never-submitted operation of a type that supports it accepts --not-executed)")
+	ErrResolutionNotUnknown  = errors.New("only an unknown_needs_verify operation can be resolved (a pending or retryable one only where its type accepts the evidence)")
 	ErrResolutionBusy        = errors.New("operation is leased by another worker")
 	ErrResolutionRejected    = errors.New("provider evidence does not establish this operation's outcome")
 )
@@ -47,10 +47,11 @@ type OperatorResolver interface {
 }
 
 // UnsentResolver is implemented by handlers whose pending or retryable
-// operations an operator may release with NotExecuted when the operation's
-// own write-ahead fence proves nothing was ever submitted (a parked-forever
-// operation holding a local claim). The handler must reject any operation
-// carrying a submission fence; only its verifier may close those.
+// operations accept operator evidence; the handler names which. A release
+// with NotExecuted needs the operation's own write-ahead fence to prove
+// nothing was ever submitted (a parked-forever operation holding a local
+// claim), so the handler rejects any operation carrying a submission fence;
+// only its verifier may close those. A rejection parks the operation.
 type UnsentResolver interface {
 	ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error)
 }
@@ -164,12 +165,11 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 	return r.applyResolution(ctx, logEntry, claimed, resolution, outcome, now)
 }
 
-// resolveUnsent releases a never-submitted operation on operator NotExecuted
-// evidence. The lease is the executor's; a rejection parks the operation back
-// exactly as it was.
+// resolveUnsent applies operator evidence to a pending or retryable
+// operation. The lease is the executor's; a rejection parks the operation.
 func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderIntent, resolution Resolution) (gen.BillingProviderIntent, error) {
 	resolver, ok := r.Registry.Lookup(row.IntentType).(UnsentResolver)
-	if !ok || !resolution.NotExecuted {
+	if !ok {
 		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
 	}
 	now := r.now()
@@ -191,8 +191,8 @@ func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderInten
 	outcome, rerr := resolver.ResolveUnsent(ctx, claimed, resolution)
 	stopBeat()
 	if rerr != nil {
-		if err := r.Store.Park(ctx, claimed.ID, now.Add(ParkRetryInterval), "operator release rejected: "+rerr.Error()); err != nil {
-			logEntry.ErrorContext(ctx, "operator release: park failed; lease expiry will re-surface the operation", logx.Err(err))
+		if err := r.Store.Park(ctx, claimed.ID, now.Add(ParkRetryInterval), "operator resolution rejected: "+rerr.Error()); err != nil {
+			logEntry.ErrorContext(ctx, "operator resolution: park failed; lease expiry will re-surface the operation", logx.Err(err))
 		}
 		return claimed, rerr
 	}
