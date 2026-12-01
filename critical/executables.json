@@ -1417,7 +1417,7 @@
       "TestCCBillIdentity/OR-J38-S37",
       "TestCCBillIdentity/OR-J38-S37/another-number-matches-nothing",
       "TestCCBillIdentity/OR-J38-S37/cancellation-applies-and-takes-the-providers-spelling",
-      "TestCCBillIdentity/OR-J38-S37/chargeback-applies-and-takes-the-providers-spelling",
+      "TestCCBillIdentity/OR-J38-S37/chargeback-is-booked-without-changing-subscription-state",
       "TestCCBillIdentity/OR-J38-S37/renewal-extends-paid-through-and-access",
       "TestCCBillIdentity/OR-J38-S37/a-replayed-legacy-book-names-the-respelled-row",
       "TestCCBillIdentity/OR-J38-S37/expiration-ends-a-lapsed-membership"
@@ -1900,7 +1900,7 @@
       "TestCustomerMessages/OR-J39-S27/a-fact-recorded-twice-queues-one-message-and-one-send-job"
     ],
     "OR-J28-S16": [
-      "TestProviderTime/OR-J28-S16/access-restored-after-an-nmi-chargeback-survives-a-replayed-batch"
+      "TestProviderTime/OR-J28-S16/replaying-an-nmi-chargeback-books-once-and-keeps-access"
     ],
     "OR-J48-S13": [
       "TestMerchantUnits/OR-J48-S13/a-unit-priced-invoices-revenue-is-its-lots-money-scheduled-per-currency"
@@ -2043,12 +2043,11 @@
     ],
     "OR-J46-S02": [
       "TestDisputes/OR-J46-S02/an-inquiry-books-and-cancels-nothing/webhooks",
-      "TestDisputes/OR-J46-S02/an-inquiry-books-and-cancels-nothing/reconcile-pull",
-      "TestDisputes/OR-J46-S02/an-inquiry-books-and-cancels-nothing/a-notice-releases-a-pulled-case",
+      "TestDisputes/OR-J46-S02/an-inquiry-books-and-cancels-nothing/reconcile-pull-and-notice",
       "TestDisputes/OR-J46-S02/an-inquiry-books-and-cancels-nothing"
     ],
     "OR-J46-S01": [
-      "TestDisputes/OR-J46-S01/a-chargeback-is-recorded-reversed-and-ends-its-charge"
+      "TestDisputes/OR-J46-S01/a-chargeback-books-its-reversal-without-changing-access"
     ],
     "OR-J46-S03": [
       "TestDisputes/OR-J46-S03/a-prevented-dispute-is-no-chargeback/rdr-resolution-is-a-refund",
@@ -2066,13 +2065,7 @@
       "TestDisputes/OR-J46-S06/a-ccbill-chargeback-is-recorded"
     ],
     "OR-J46-S07": [
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/refunds-by-default",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/a-disputed-charge-is-not-refunded",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/unactionable-stays-so",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/record-only",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/a-held-response-waits-and-wakes",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge/nothing-to-refund-still-ends",
-      "TestDisputes/OR-J46-S07/an-early-fraud-warning-refunds-its-charge"
+      "TestDisputes/OR-J46-S07/an-early-fraud-warning-is-counted-without-a-refund"
     ],
     "OR-J46-S08": [
       "TestDisputes/OR-J46-S08/the-monitor-raises-and-escalates-alerting-findings"
@@ -2087,10 +2080,10 @@
       "TestDisputes/OR-J46-S14/refunds-carry-their-reason-and-count-in-no-ratio"
     ],
     "OR-J46-S11": [
-      "TestDisputes/OR-J46-S11/a-charged-back-card-is-never-charged-again"
+      "TestDisputes/OR-J46-S11/a-chargeback-leaves-other-engine-subscriptions-eligible"
     ],
     "OR-J46-S15": [
-      "TestDisputes/OR-J46-S15/a-chargeback-blocks-the-charged-card-only"
+      "TestDisputes/OR-J46-S15/a-chargeback-leaves-both-saved-cards-active"
     ],
     "OR-J46-S16": [
       "TestDisputes/OR-J46-S16/a-report-on-an-unknown-charge-is-answered"
@@ -2107,7 +2100,7 @@
       "TestDisputes/OR-J46-S18/an-nmi-chargeback-of-a-refunded-charge-books-nothing-and-raises-no-unbooked-finding/not-refunded"
     ],
     "OR-J46-S19": [
-      "TestDisputes/OR-J46-S19/a-chargebacks-cancel-of-another-nmi-schedule-on-the-card-is-final"
+      "TestDisputes/OR-J46-S19/a-chargeback-leaves-a-separate-nmi-schedule-in-place"
     ],
     "OR-J46-S20": [
       "TestDisputes/OR-J46-S20/a-stripe-subscription-ended-by-a-chargeback-is-not-resumable"
@@ -3369,6 +3362,9 @@
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
     ],
+    "OR-J55-S26": [
+      "TestImportThroughput/OR-J55-S26/a-fresh-merchants-first-thousand-landed-rows-analyze-the-tables-books-fill"
+    ],
     "OR-J40-S66": [
       "TestProcessorFees/OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee"
     ],
@@ -3529,7 +3525,7 @@
       "TestImportBook/OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end"
     ],
     "OR-J61-S21": [
-      "TestImportBook/OR-J61-S21/a-chargeback-keeps-its-reason-over-a-books-pending-end"
+      "TestImportBook/OR-J61-S21/an-nmi-chargeback-does-not-replace-a-pending-end"
     ],
     "OR-J61-S22": [
       "TestImportBook/OR-J61-S22/a-ccbill-end-keeps-the-members-reason-and-feedback-from-the-book"
@@ -3614,6 +3610,12 @@
     "OR-J38-S121": [
       "TestMerchantConsole/OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss"
     ],
+    "OR-J38-S123": [
+      "TestMerchantConsole/OR-J38-S123/console-duplicate-records-approve-needs-customer-manage"
+    ],
+    "OR-J38-S124": [
+      "TestMerchantConsole/OR-J38-S124/console-holds-show-the-deployments-trip-and-when-it-ends"
+    ],
     "OR-J38-S122": [
       "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ],
@@ -3621,7 +3623,7 @@
       "TestCalendarProductLimits/OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary"
     ],
     "OR-J23-S52": [
-      "TestLimitDecisions/OR-J23-S52/totals-past-int64-saturate-and-never-free-a-limit-or-fail-a-view"
+      "TestLimitDecisions/OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound"
     ],
     "OR-J23-S53": [
       "TestLimitDecisions/OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read"
@@ -3648,6 +3650,9 @@
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
+    ],
+    "OR-J34-S52": [
+      "TestDestructiveBreaker/OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends"
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"

@@ -436,3 +436,7 @@ func (c Customer) Next(ctx context.Context, def Definition, w Window) (*Window, 
 	}
 	return nil, nil
 }
+
+// MaxUnits bounds the units one usage item can count toward a limit and
+// one in-flight report can hold.
+const MaxUnits = int64(1) << 53

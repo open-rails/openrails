@@ -730,7 +730,8 @@ function ResolveFindingDialog({
 }
 
 // DestructiveHolds lists the open holds the destructive-action limit put on
-// refunds, revokes and cancels, and lets a different person clear one.
+// refunds, revokes and cancels, the deployment's wherever it tripped, each
+// with when it ends by itself, and lets a different person clear one.
 function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
   const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
@@ -750,19 +751,38 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
           <div
             key={hold.id}
             className="flex flex-wrap items-center justify-between gap-3"
+            data-hold-scope={hold.scope}
           >
             <div className="min-w-0 text-sm">
               <p>
                 {adminText(
-                  hold.scope === "actor"
-                    ? "A staff member reached the limit of"
-                    : "Staff reached the limit of"
+                  hold.scope === "deployment"
+                    ? "All merchants together reached the deployment's limit of"
+                    : hold.scope === "actor"
+                      ? "A staff member reached the limit of"
+                      : "Staff reached the limit of"
                 )}{" "}
                 {hold.ceiling}{" "}
                 {adminText(
                   hold.window === "hour"
-                    ? "refunds, revokes or cancels in an hour. These are paused until someone clears the hold."
-                    : "refunds, revokes or cancels in a day. These are paused until someone clears the hold."
+                    ? "refunds, revokes or cancels in an hour."
+                    : "refunds, revokes or cancels in a day."
+                )}{" "}
+                {adminText(
+                  hold.scope === "deployment"
+                    ? "They are paused at every merchant"
+                    : "These are paused"
+                )}{" "}
+                {hold.ends_at ? (
+                  <>
+                    {adminText("until about")}{" "}
+                    <time dateTime={hold.ends_at} data-testid="hold-ends-at">
+                      {formatDate(hold.ends_at)}
+                    </time>
+                    {adminText(", or until someone clears the hold.")}
+                  </>
+                ) : (
+                  adminText("until someone clears the hold.")
                 )}
               </p>
               <p className="text-xs text-muted-foreground">

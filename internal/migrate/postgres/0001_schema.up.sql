@@ -3458,7 +3458,6 @@ CREATE TABLE billing.disputes (
     recovery_payment_id uuid,
     absorbed_refund_ref text CHECK (absorbed_refund_ref <> ''),
     observed_via text NOT NULL CHECK (observed_via IN ('notice', 'pull')),
-    responded_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
@@ -3488,8 +3487,7 @@ COMMENT ON COLUMN billing.disputes.chargeback_at IS 'When the case became a char
 COMMENT ON COLUMN billing.disputes.reversal_payment_id IS 'The negative payments row that reversed the charge.';
 COMMENT ON COLUMN billing.disputes.recovery_payment_id IS 'The positive payments row that returned a won dispute''s money.';
 COMMENT ON COLUMN billing.disputes.absorbed_refund_ref IS 'The provider refund an RDR resolution absorbed (Stripe re_), so it is booked once.';
-COMMENT ON COLUMN billing.disputes.observed_via IS 'A case a pull found is acted on only once the merchant is armed.';
-COMMENT ON COLUMN billing.disputes.responded_at IS 'When the automatic response (card blocked, its other provider-billed subscriptions canceled at period end) finished.';
+COMMENT ON COLUMN billing.disputes.observed_via IS 'Whether a provider read or notice reported the case. A later notice takes precedence.';
 
 CREATE INDEX disputes_disputed_at_id_idx ON billing.disputes (merchant_id, disputed_at DESC, id DESC);
 CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes (merchant_id, customer_id, disputed_at DESC)
@@ -3497,7 +3495,6 @@ CREATE INDEX disputes_customer_id_disputed_at_idx ON billing.disputes (merchant_
 CREATE INDEX disputes_payment_id_idx ON billing.disputes (merchant_id, payment_id) WHERE payment_id IS NOT NULL;
 CREATE INDEX disputes_chargeback_at_idx ON billing.disputes (merchant_id, chargeback_at) WHERE chargeback_at IS NOT NULL;
 CREATE INDEX disputes_closed_at_idx ON billing.disputes (merchant_id, closed_at) WHERE closed_at IS NOT NULL;
-CREATE INDEX disputes_waiting_idx ON billing.disputes (merchant_id, id) WHERE kind = 'chargeback' AND responded_at IS NULL;
 
 CREATE TABLE billing.fraud_reports (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3513,31 +3510,20 @@ CREATE TABLE billing.fraud_reports (
     amount bigint NOT NULL CHECK (amount > 0),
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     reported_at timestamptz NOT NULL,
-    action text NOT NULL CHECK (action IN ('pending', 'recorded', 'refunded', 'nothing_to_refund', 'disputed')),
-    refund_payment_id uuid,
-    ended_at timestamptz,
-    responded_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT fraud_reports_psp_id_provider_ref_key UNIQUE (merchant_id, psp_id, provider_ref),
     CONSTRAINT fraud_reports_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
     CONSTRAINT fraud_reports_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT fraud_reports_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT fraud_reports_customer_id_refund_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, refund_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT fraud_reports_refund_check CHECK ((action = 'refunded') = (refund_payment_id IS NOT NULL))
+    CONSTRAINT fraud_reports_customer_id_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id)
 );
-COMMENT ON TABLE billing.fraud_reports IS 'An issuer''s fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning) and the response to it, such as a refund to head off a dispute. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.fraud_reports IS 'An issuer''s fraud report on a charge (Visa TC40, Mastercard SAFE, a Stripe early fraud warning). Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.fraud_reports.provider_ref IS 'A Stripe early fraud warning id.';
 COMMENT ON COLUMN billing.fraud_reports.actionable IS 'Whether the charge could still be refunded to head off a dispute when the report arrived.';
-COMMENT ON COLUMN billing.fraud_reports.action IS 'pending: an actionable report awaiting the merchant''s refund; recorded: the report only; disputed: a dispute or chargeback decides the charge.';
-COMMENT ON COLUMN billing.fraud_reports.ended_at IS 'When the charge was refunded, what it paid for ended and its card blocked.';
-COMMENT ON COLUMN billing.fraud_reports.responded_at IS 'When the response, canceling the card''s other provider-billed subscriptions at period end, finished.';
 
 CREATE INDEX fraud_reports_payment_id_idx ON billing.fraud_reports (merchant_id, payment_id);
 CREATE INDEX fraud_reports_reported_at_idx ON billing.fraud_reports (merchant_id, reported_at);
-CREATE INDEX fraud_reports_waiting_idx ON billing.fraud_reports (merchant_id, id)
-    WHERE responded_at IS NULL AND action IN ('pending', 'refunded', 'nothing_to_refund');
 
 CREATE TABLE billing.network_activity_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

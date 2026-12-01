@@ -112,49 +112,6 @@ func queueChargeAfterCancelRefund(ctx context.Context, d *db.DB, merchantID uuid
 	return queued, err
 }
 
-const fraudWarningRefundKey = "fraud_warning"
-
-// QueueFraudWarningRefund queues, in d's transaction, the full refund of a
-// charge an issuer reported as fraud. It answers the reservation the refund
-// completes, or nil when the rail cannot refund automatically or nothing
-// remains to refund.
-func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) (*uuid.UUID, error) {
-	if d == nil || d.Pool() != nil || payment == nil {
-		return nil, errors.New("fraud warning refund requires the reporting transaction")
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// A charge no refund can reach (no money moved at the rail, a usage
-	// invoice's settlement, a rail that refunds nothing, no provider target)
-	// has nothing to refund; what it paid for still ends.
-	svc := payments.NewPaymentService(d, clock)
-	refunded, err := svc.GetRefundTotalByPaymentID(ctx, payment.ID)
-	if err != nil {
-		return nil, err
-	}
-	remaining := payment.Amount - refunded
-	if remaining <= 0 || svc.ValidateRefund(ctx, payment, remaining) != nil {
-		return nil, nil
-	}
-	if _, _, _, err := RefundIntentFor(payment, fraudWarningRefundKey); err != nil {
-		return nil, nil
-	}
-	if payment.Rail == models.RailStripe {
-		if _, err := subscriptions.ResolveStripeRefundTarget(payment); err != nil {
-			return nil, nil
-		}
-	}
-	key := RefundIdempotencyKey(payment.ID, fraudWarningRefundKey)
-	queued, reservation, err := queueFullRefund(ctx, d, mid.UUID(), payment, key, fraudWarningRefundKey, "the issuer reported fraud", billing.RefundFraudWarning,
-		map[string]any{"fraud_warning": true}, timeutil.FirstClock(clock))
-	if err != nil || queued == "" {
-		return nil, err
-	}
-	return &reservation, nil
-}
-
 // queueFullRefund reserves and enqueues the refund of what remains of
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.

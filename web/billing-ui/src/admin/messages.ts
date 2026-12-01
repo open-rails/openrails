@@ -1060,12 +1060,19 @@ export const billingAdminMessages = {
     "More customers match. Choose one, or search for more of the name or email.",
   "customers match. Choose one.": "customers match. Choose one.",
   "Holds on refunds and cancels": "Holds on refunds and cancels",
+  "All merchants together reached the deployment's limit of":
+    "All merchants together reached the deployment's limit of",
   "A staff member reached the limit of": "A staff member reached the limit of",
   "Staff reached the limit of": "Staff reached the limit of",
-  "refunds, revokes or cancels in an hour. These are paused until someone clears the hold.":
-    "refunds, revokes or cancels in an hour. These are paused until someone clears the hold.",
-  "refunds, revokes or cancels in a day. These are paused until someone clears the hold.":
-    "refunds, revokes or cancels in a day. These are paused until someone clears the hold.",
+  "refunds, revokes or cancels in an hour.":
+    "refunds, revokes or cancels in an hour.",
+  "refunds, revokes or cancels in a day.":
+    "refunds, revokes or cancels in a day.",
+  "They are paused at every merchant": "They are paused at every merchant",
+  "These are paused": "These are paused",
+  "until about": "until about",
+  ", or until someone clears the hold.": ", or until someone clears the hold.",
+  "until someone clears the hold.": "until someone clears the hold.",
   "Held since": "Held since",
   "Clear hold": "Clear hold",
   "Clear this hold?": "Clear this hold?",

@@ -31,8 +31,9 @@ func (id *DestructiveHoldID) UnmarshalText(b []byte) error {
 }
 
 // DestructiveHold is an incident raised by destructive-action admission.
-// The merchant identifies where the incident originated; actor/deployment
-// scope can hold new admissions at other merchants too.
+// The merchant identifies where the incident originated: a merchant lists its
+// own and the deployment's open trip, which holds its admissions too,
+// wherever it opened.
 type DestructiveHold struct {
 	ID         DestructiveHoldID `json:"id"`
 	MerchantID MerchantID        `json:"merchant_id"`
@@ -44,6 +45,11 @@ type DestructiveHold struct {
 	Ceiling    int64             `json:"ceiling"`
 	OpenedAt   time.Time         `json:"opened_at"`
 	ClearedAt  *time.Time        `json:"cleared_at"`
+	// EndsAt is when an open trip's windows roll back under quota should
+	// nothing more be counted, to the minute: the next destructive action
+	// then ends it. Null once it ended, for an erasure hold, and while
+	// actions in flight alone keep it over quota.
+	EndsAt *time.Time `json:"ends_at"`
 }
 
 // DestructiveHoldListParams pages a merchant's incidents. IDs instead reads 1
