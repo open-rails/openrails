@@ -1187,7 +1187,12 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
 	require.EqualValues(t, 3_000_000, lotUnits(t, w, lotB.UUID()))
-	balance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
+	after, err := a.alpha.GetBalance(t.Context(), s.customer, billing.GetBalanceParams{Currency: "USD"})
+	require.NoError(t, err)
+	require.EqualValues(t, 3_000_000, after.BalanceAmount)
+	require.EqualValues(t, 3_000_000, after.AvailableAmount)
+	require.Zero(t, after.PendingAmount)
+	require.Zero(t, after.OwedAmount)
 }
 
 // A chargeback blocks the card the charge was taken from, never the card the
