@@ -193,17 +193,24 @@ func (q *Queries) NotificationFactExists(ctx context.Context, arg NotificationFa
 const premiumEndedNotificationExistsSince = `-- name: PremiumEndedNotificationExistsSince :one
 SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id=$1::uuid
 AND subject_id=$2::uuid::text AND event_type='premium_ended' AND source='notification'
-AND occurred_at>=$3::timestamptz)::boolean AS found
+AND data->>'product_id'=$3::text
+AND occurred_at>=$4::timestamptz)::boolean AS found
 `
 
 type PremiumEndedNotificationExistsSinceParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
+	ProductID  string
 	Since      time.Time
 }
 
 func (q *Queries) PremiumEndedNotificationExistsSince(ctx context.Context, arg PremiumEndedNotificationExistsSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, premiumEndedNotificationExistsSince, arg.MerchantID, arg.CustomerID, arg.Since)
+	row := q.db.QueryRow(ctx, premiumEndedNotificationExistsSince,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.Since,
+	)
 	var found bool
 	err := row.Scan(&found)
 	return found, err

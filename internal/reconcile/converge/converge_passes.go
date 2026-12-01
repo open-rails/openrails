@@ -519,7 +519,8 @@ const accessLapseLookback = 25 * time.Hour
 
 // notifyPass sends access-ended notices for grant and purchase ends and payment
 // reversals, and finds missing notices only for subscription and grace ends.
-// Any premium_ended event at or after the close deduplicates the notice.
+// A premium_ended event for the same product at or after the close
+// deduplicates the notice.
 type notifyPass struct {
 	e        *ConvergeEngine
 	lookback time.Duration
@@ -545,7 +546,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		}
 		closedAt := c.ClosedAt.UTC()
 		already, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{
-			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, Since: closedAt,
+			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, ProductID: billing.ProductID(c.ProductID).String(), Since: closedAt,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("notify: check premium_ended dedupe: %w", err)

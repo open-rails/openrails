@@ -30,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -292,6 +293,32 @@ func TestCustomerMessages(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "premium_renewed", "Your subscription to Alpha has renewed")
 		require.Contains(t, receipt.Text, "Amount: 10.00 USD")
+	})
+	t.Run("OR-J39-S44/access-ended-notices-are-deduplicated-per-product", func(t *testing.T) {
+		w := newWorld(t, func(w *world) {
+			w.posture = "full"
+			publicPastClock(w, 0)
+		})
+		customer := billing.CustomerID(uuid.New())
+		productA, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass-a", DisplayName: "Pass A"})
+		require.NoError(t, err)
+		productB, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass-b", DisplayName: "Pass B"})
+		require.NoError(t, err)
+		_, err = w.alpha.CreateProductAccess(t.Context(), "pass-a", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: productA.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		// A lapses untold; product B's ending is told after A closed, as a
+		// subscription end processed late is.
+		w.clock.Advance(90 * time.Minute)
+		now := w.clock.Now()
+		require.NoError(t, subscriptions.NewNotificationService(database).RecordAccessEnded(ctx, customer.UUID(), productB.ID, billing.SubscriptionID{}, now, now, "critical"))
+		require.Equal(t, 1, accessEndedNotices(t, w, customer))
+		id := customer.UUID()
+		_, err = converge.NewConvergeEngine(database, w.clock).Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+		require.NoError(t, err)
+		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
 	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
