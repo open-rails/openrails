@@ -92,7 +92,7 @@ var excludedColumns = map[string]string{
 	"webhook_health_daily":              "merchant_id psp_id custodian_id day_at rejected drift",
 	"leases":                            "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"lease_in_flight":                   "merchant_id lease_id customer_id limit_key unit amount updated_at",
-	"payment_attempts":                  "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code",
+	"payment_attempts":                  "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
 	"rebill_cycles":                     "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
 	"idempotency_keys":                  "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                             "merchant_id customer_id lines last_changed_at created_at",
@@ -112,7 +112,7 @@ var excludedColumns = map[string]string{
 	"solana_pay_references":             "merchant_id reference invoice_attempt_id kind status expires_at watch_ends_at next_poll_at signature seen_until scan_stack scan_below built_transaction built_valid_height created_at updated_at",
 	"solana_pay_receipts":               "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"reconciliation_findings":           "id merchant_id finding_type rail psp_id cause_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id import_id dismissed_at episode opened_at previous_resolved_at subject_count alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by last_subject_key",
-	"finding_subjects":                  "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at",
+	"finding_subjects":                  "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at dismissed_at dismissed_by",
 	"destructive_run_before_images":     "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
 
 	"price_keys":              "merchant_id product_id key revision created_at updated_at",
