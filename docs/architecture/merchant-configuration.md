@@ -126,8 +126,8 @@ answers `503`, so the provider retries.
   `RebuildUsageDue`), live operations queued for their due time (`queueWakes`), the
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
-- **Not moved**: configuration and credentials, `customer_contacts`,
-  `provisioning_tokens`, the directory (`internal/merchantarchive/checks.go`). The
+- **Source deployment data** stays with the source: configuration and credentials,
+  kept directory contacts, and `provisioning_tokens` (`internal/merchantarchive/checks.go`). The
   destination identity is prepared first (`ProvisionForRestore`, `RegisterForRestore`,
   `openrails billing prepare-target`); `openrails merchant writes full` restores writes.
 
@@ -240,8 +240,7 @@ Checks:
 Configuration edits are admitted destructive actions with an actor. A purge needs its
 phrase, row count, inventory, the destructive gate and an actor; retirement refuses
 any activity; archives fence provider writes until an operator arms (`set_by`). Gaps:
-`SoftDelete`, `Restore` and `Rename` record no actor, and a purge leaves
-`customer_contacts` and `provisioning_tokens`.
+`SoftDelete`, `Restore` and `Rename` record no actor. Purge clears the customer contact fields and deletes provisioning tokens.
 
 Checks:
 - `Cache.admittedWrite` admits `destructive.ConfigurationChange`, one unit per changed

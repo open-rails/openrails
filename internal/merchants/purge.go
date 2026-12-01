@@ -25,8 +25,8 @@ import (
 // asked for it").
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
-// merchantOwnedTables are the openrails.* tables that carry the persisted
-// merchant_id column, IN PURGE ORDER: children before the rows they reference.
+// merchantOwnedTables lists the merchant-owned data in purge order.
+// The customer_contacts inventory key counts the directory fields on customers.
 //
 // The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
 // and invoice_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
@@ -556,7 +556,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), merchantOwnedTables)
+	`, s.pool.Schema(), append([]string{"customers"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -572,6 +572,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	present["customer_contacts"] = present["customers"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))
 	for _, t := range merchantOwnedTables {

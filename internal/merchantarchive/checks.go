@@ -41,7 +41,6 @@ var excludedTables = map[string]string{
 	"rebill_cycles":                 "rebill analytics: expected rebills, derived from subscriptions",
 	"idempotency_keys":              "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":             "presentation",
-	"customer_contacts":             "a copy of the merchant's directory; the directory provisions the destination again",
 	"customer_messages":             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"provisioning_tokens":           "credentials; the destination mints its own",
 	"carts":                         "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
@@ -89,7 +88,6 @@ var excludedColumns = map[string]string{
 	"idempotency_keys":              "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                         "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":             "merchant_id layout updated_at updated_by",
-	"customer_contacts":             "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
 	"customer_messages":             "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
 	"provisioning_tokens":           "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_issue_revisions":  "merchant_id customer_id issue_key revision withdrawn source_event",
@@ -119,9 +117,9 @@ var excludedColumns = map[string]string{
 // credential watermarks, or explicitly excluded raw/operational
 // data. A new unclassified column fails closed even when currently empty.
 var omittedColumns = map[string]string{
-	// A customer's own sign-in is evidence about the person, and an archive is
-	// the merchant's to edit: the customer signs in again at the destination.
-	"customers": "signed_in_at",
+	// Sign-ins and the directory's copy belong to the source deployment.
+	// The customer signs in and the directory provisions again at the destination.
+	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_active contact_provisioned_at contact_directory_updated_at contact_updated_at",
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.

@@ -99,7 +99,6 @@ var Tables = map[string]Table{
 	"run_leases":                 {Class: State},
 	"solana_crankers":            {Class: State},
 	"dashboard_configs":          {Class: State},
-	"customer_contacts":          {Class: State},
 	"imports":                    {Class: State},
 	"import_records":             {Class: State},
 	"provider_catalog_objects":   {Class: State},
