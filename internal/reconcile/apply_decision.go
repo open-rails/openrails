@@ -117,6 +117,13 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 		return transition(ctx, database, lc, sub, d, now)
 
+	case TransitionFirstPeriod:
+		if d.NewPeriodStart == nil || d.NewPeriodEnd == nil || sub.CurrentPeriodEndsAt != nil ||
+			sub.Status != models.StatusUnverified && sub.Status != models.StatusActive {
+			return false, nil
+		}
+		return transition(ctx, database, lc, sub, d, now)
+
 	case TransitionAwaitMethod:
 		return applyAdvisedCard(ctx, lc, sub, d)
 
@@ -146,6 +153,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 // eventFor is the lifecycle event a decision asserts about the locked row.
 // Only a payment renews; a live schedule without one (Adopt) only confirms
 // an unverified row whose paid period is still running, and never moves it.
+// A row no source dated takes the period its provider's read states (FirstPeriod).
 func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Event {
 	switch d.Kind {
 	case TransitionPastDue:
@@ -164,6 +172,8 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 		return lifecycle.RenewalPaid{PeriodStart: start, PeriodEnd: d.NewPeriodEnd.UTC()}
 	case TransitionAdoptPeriodEnd:
 		return lifecycle.ProviderConfirmedCurrent{At: now}
+	case TransitionFirstPeriod:
+		return lifecycle.PeriodStated{PeriodStart: d.NewPeriodStart.UTC(), PeriodEnd: d.NewPeriodEnd.UTC()}
 	default:
 		at := d.EvidenceAt
 		if at.IsZero() {

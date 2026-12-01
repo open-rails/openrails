@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -154,7 +155,11 @@ func merchantDunningPolicy(ctx context.Context, database *db.DB) collection.Poli
 // transaction id), materialize the provider customer id, then ApplyDecision.
 // Repeat calls against the same truth are no-ops. Must run merchant-scoped.
 // Terminal/pending rows take no transition, but their charges are still
-// backfilled: money truth is not lifecycle truth.
+// backfilled: money truth is not lifecycle truth. Nor does lifecycle truth
+// wait on money truth: a charge no bill can hold stays its finding and the
+// decision, which rests on the provider's record, applies. An NMI schedule
+// its provider ended is ended first, so its charges land as an ended
+// subscription's history.
 func ConvergeSubscriptionFromSnapshot(ctx context.Context, logger *slog.Logger, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration) (SubscriptionConvergence, error) {
 	var floor time.Time
 	if database != nil && sub != nil {
@@ -194,11 +199,18 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	d.Backfill = snapshotChargesFor(sub, snap)
 	out.Decision = d
 
-	backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback)
-	if err != nil {
-		return out, err
+	mirror := func() error {
+		backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback)
+		out.Backfilled = backfilled
+		return err
 	}
-	out.Backfilled = backfilled
+	endFirst := d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
+	if !endFirst {
+		// A renewal rests on the bills its charges settle.
+		if err := mirror(); err != nil {
+			return out, err
+		}
+	}
 
 	applied, err := ApplyDecision(ctx, database, lc, sub, d, now)
 	if err != nil {
@@ -235,6 +247,11 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			out.Decision = next
 		}
 	}
+	if endFirst {
+		if err := mirror(); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
@@ -263,7 +280,8 @@ func snapshotChargesFor(sub *models.Subscription, snap *RemoteSnapshot) []Remote
 func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time, lookbackCap time.Duration) (int, bool, error) {
 	q := database.Gen(ctx)
 	backfilled, err := backfillSubscriptionPayments(ctx, database, sub, d.Backfill, now, lookbackCap)
-	if err != nil {
+	var unplaced *UnresolvedReceiptError
+	if err != nil && !errors.As(err, &unplaced) {
 		return 0, false, fmt.Errorf("converge: backfill %s: %w", sub.ID, err)
 	}
 	if err := recordScheduleAttempts(ctx, q, sub, d.Backfill); err != nil {

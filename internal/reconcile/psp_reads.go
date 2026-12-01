@@ -243,8 +243,8 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			roster = append(roster, read...)
 			due = due[n:]
 		}
-		// The recurring terms the run read are accepted as a pull's are,
-		// once a run: its live subscriptions bill on them.
+		// Terms a read could not accept (its price disagrees) are each a
+		// finding of this pass over the PSP's unresolved schedules.
 		if backoff != nil {
 			return nil
 		}
@@ -350,6 +350,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	}
 	var live []*models.Subscription
 	snaps := map[uuid.UUID]*RemoteSnapshot{}
+	w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
 	for _, sub := range subs {
 		read := reads[sub.ID]
 		if read == nil {
@@ -358,12 +359,18 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		if read.Err == nil {
 			read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
 		}
+		decide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
+		if decide {
+			// It is decided as its read settled it (its price and start), on
+			// the terms the read states: its charges then land in their cycles.
+			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
+		}
 		if read.Err != nil {
 			failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
 			continue
 		}
 		settled[sub.ID] = true
-		if read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status) {
+		if decide {
 			live, snaps[sub.ID] = append(live, sub), read.Snapshot
 			if read.Terms != nil && read.Terms.NextBillingAt != nil {
 				roster = append(roster, *read.Terms)
@@ -424,6 +431,20 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", psp, logx.Err(err))
 	}
 	return roster, nil
+}
+
+// acceptReadTerms accepts the recurring terms a read of a live provider
+// record states as the subscription's provider schedule, and answers the
+// subscription as its read left it.
+func acceptReadTerms(ctx context.Context, w *PGLocalWriter, repo *subscriptions.SubscriptionRepo, sub *models.Subscription, terms *RemoteSubscription) (*models.Subscription, error) {
+	current, err := repo.GetByID(ctx, sub.ID)
+	if err != nil {
+		return sub, err
+	}
+	if err := w.AcceptReadSchedule(ctx, current, terms); err != nil {
+		return sub, fmt.Errorf("accept the provider's terms: %w", err)
+	}
+	return current, nil
 }
 
 // settleHistory records the terms each settled row's provider states and
