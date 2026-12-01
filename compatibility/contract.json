@@ -2082,7 +2082,7 @@
       "type transactionData struct {\n\tTransactionID         string    `json:\"transaction_id\"`\n\tOriginalTransactionID string    `json:\"original_transaction_id,omitempty\"`\n\tType                  string    `json:\"type\"`\n\tSuccess               bool      `json:\"success\"`\n\tAmount                int64     `json:\"amount,string\"`\n\tCurrency              string    `json:\"currency\"`\n\tOccurredAt            time.Time `json:\"occurred_at\"`\n\n\tDecimal string `json:\"decimal,omitempty\"`\n\n\tRecurring bool `json:\"recurring,omitempty\"`\n\n\tRemote *reconcile.RemoteTransaction `json:\"remote,omitempty\"`\n}"
     ],
     "internal/reconcile": [
-      "func (k *TransitionKind) UnmarshalText(b []byte) error {\n\tfor _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod, TransitionResume} {\n\t\tif v.String() == string(b) {\n\t\t\t*k = v\n\t\t\treturn nil\n\t\t}\n\t}\n\treturn fmt.Errorf(\"unknown transition %q\", b)\n}",
+      "func (k *TransitionKind) UnmarshalText(b []byte) error {\n\tfor _, v := range []TransitionKind{TransitionNone, TransitionRenew, TransitionAdoptPeriodEnd, TransitionPastDue, TransitionParkUnknown, TransitionCancel, TransitionAwaitMethod, TransitionResume, TransitionFirstPeriod} {\n\t\tif v.String() == string(b) {\n\t\t\t*k = v\n\t\t\treturn nil\n\t\t}\n\t}\n\treturn fmt.Errorf(\"unknown transition %q\", b)\n}",
       "func (k TransitionKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }",
       "type CCBillHistoryArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tPSPID      uuid.UUID `json:\"psp_id\" river:\"unique\"`\n}",
       "type CCBillTerms struct {\n\tSource        string    `json:\"source\"`\n\tTransactionID string    `json:\"transaction_id,omitempty\"`\n\tAt            time.Time `json:\"at\"`\n\tAmount        string    `json:\"amount\"`\n\tCurrency      string    `json:\"currency,omitempty\"`\n\n\tAccounting bool `json:\"accounting,omitempty\"`\n\tCycleDays  int  `json:\"cycle_days,omitempty\"`\n\n\tInitialAmount string `json:\"initial_amount,omitempty\"`\n\tInitialDays   int    `json:\"initial_days,omitempty\"`\n\n\tRenewedOn time.Time `json:\"renewed_on,omitzero\"`\n\tNextOn    time.Time `json:\"next_on,omitzero\"`\n}",
@@ -5274,12 +5274,14 @@
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "logx": "github.com/open-rails/openrails/internal/logx",
+      "maps": "maps",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
+      "slices": "slices",
       "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",

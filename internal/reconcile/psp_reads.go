@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -93,6 +95,10 @@ type PSPReader interface {
 	// Read answers what the provider holds of each of subs, by id; one it
 	// could not read has Err set.
 	Read(ctx context.Context, subs []*models.Subscription, now time.Time) map[uuid.UUID]*PSPRead
+	// ChargeSchedules answers, by transaction id, the schedule each charge
+	// billed, as the provider's record of it names it or its attachment rule
+	// ties it, "" for neither. A charge the provider does not hold is absent.
+	ChargeSchedules(ctx context.Context, charges []string) (map[string]string, error)
 }
 
 // PSPRead is what a provider holds of one subscription.
@@ -238,8 +244,8 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			roster = append(roster, read...)
 			due = due[n:]
 		}
-		// The recurring terms the run read are accepted as a pull's are,
-		// once a run: its live subscriptions bill on them.
+		// Terms a read could not accept (its price disagrees) are each a
+		// finding of this pass over the PSP's unresolved schedules.
 		if backoff != nil {
 			return nil
 		}
@@ -287,7 +293,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	q := v.DB.Gen(ctx)
 	var roster []RemoteSubscription
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
-	var subs []*models.Subscription
+	var subs, charged []*models.Subscription
 	var gone []gen.ListDuePSPReadsRow
 	for _, row := range due {
 		sub, err := repo.GetByID(ctx, row.SubscriptionID)
@@ -297,12 +303,29 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		} else if err != nil {
 			return nil, err
 		}
+		if sub.RailSubscriptionID == "" {
+			// No schedule to read: its book's charge finds it.
+			charged = append(charged, sub)
+			continue
+		}
 		subs = append(subs, sub)
 	}
+	charges, err := importCharges(ctx, q, mid.UUID(), charged)
+	if err != nil {
+		return nil, err
+	}
 	reads := reader.Read(ctx, subs, now)
+	var schedules map[string]string
+	var chargeErr error
+	if len(charges) > 0 {
+		schedules, chargeErr = reader.ChargeSchedules(ctx, slices.Compact(slices.Sorted(maps.Values(charges))))
+	}
 	if err := ctx.Err(); err != nil {
 		// The job ended (a shutdown): no read failed, and its rows stay due.
 		return nil, err
+	}
+	if _, ok := BackoffUntil(chargeErr); ok {
+		return nil, chargeErr
 	}
 	for _, r := range reads {
 		if r != nil {
@@ -317,8 +340,18 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	for _, row := range gone {
 		settled[row.SubscriptionID] = true
 	}
+	resolving := resolveSchedules(ctx, v.DB, charged, charges, schedules, chargeErr, now)
+	var resolved []uuid.UUID
+	for id, err := range resolving {
+		if err != nil {
+			failed.Add(billing.SubscriptionID(id).String(), err)
+		} else {
+			resolved = append(resolved, id)
+		}
+	}
 	var live []*models.Subscription
 	snaps := map[uuid.UUID]*RemoteSnapshot{}
+	w := &PGLocalWriter{DB: v.DB, Now: func() time.Time { return now }}
 	for _, sub := range subs {
 		read := reads[sub.ID]
 		if read == nil {
@@ -327,12 +360,18 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		if read.Err == nil {
 			read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
 		}
+		decide := read.Err == nil && read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status)
+		if decide {
+			// It is decided as its read settled it (its price and start), on
+			// the terms the read states: its charges then land in their cycles.
+			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
+		}
 		if read.Err != nil {
 			failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
 			continue
 		}
 		settled[sub.ID] = true
-		if read.Snapshot != nil && !read.Unheld && liveStatus(sub.Status) {
+		if decide {
 			live, snaps[sub.ID] = append(live, sub), read.Snapshot
 			if read.Terms != nil && read.Terms.NextBillingAt != nil {
 				roster = append(roster, *read.Terms)
@@ -356,7 +395,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		failed.Add("history", err)
 	}
 	// What the batch settled counts down its imports' waiting reads.
-	var read []uuid.UUID
+	read := resolved
 	for id := range settled {
 		read = append(read, id)
 	}
@@ -365,16 +404,22 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	}
 	var done []uuid.UUID
 	for _, row := range due {
-		if settled[row.SubscriptionID] {
-			done = append(done, row.SubscriptionID)
+		id := row.SubscriptionID
+		cause, charge := resolving[id]
+		switch {
+		case charge && cause == nil:
+			continue // its resolution took it off the queue
+		case settled[id]:
+			done = append(done, id)
 			continue
+		case charge:
+		case reads[id] != nil && reads[id].Err != nil:
+			cause = reads[id].Err
+		default:
+			cause = errors.New("the provider read failed")
 		}
-		cause := "the provider read failed"
-		if r := reads[row.SubscriptionID]; r != nil && r.Err != nil {
-			cause = truncate(r.Err.Error(), 400)
-		}
-		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: cause,
-			MerchantID: mid.UUID(), Ids: []uuid.UUID{row.SubscriptionID}}); err != nil {
+		if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{DueAt: now.Add(pspReadBackoff(row.Attempts)), LastError: truncate(cause.Error(), 400),
+			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}}); err != nil {
 			return nil, err
 		}
 	}
@@ -387,6 +432,20 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		v.Log.WarnContext(ctx, "psp reads: rows deferred", "psp_id", psp, logx.Err(err))
 	}
 	return roster, nil
+}
+
+// acceptReadTerms accepts the recurring terms a read of a live provider
+// record states as the subscription's provider schedule, and answers the
+// subscription as its read left it.
+func acceptReadTerms(ctx context.Context, w *PGLocalWriter, repo *subscriptions.SubscriptionRepo, sub *models.Subscription, terms *RemoteSubscription) (*models.Subscription, error) {
+	current, err := repo.GetByID(ctx, sub.ID)
+	if err != nil {
+		return sub, err
+	}
+	if err := w.AcceptReadSchedule(ctx, current, terms); err != nil {
+		return sub, fmt.Errorf("accept the provider's terms: %w", err)
+	}
+	return current, nil
 }
 
 // settleHistory records the terms each settled row's provider states and

@@ -395,41 +395,57 @@ func spans(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) bool {
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose
-// schedule a transaction report filtered by it returns the charge for: one
-// report per candidate schedule, nmi.MaxQueryIDs charges at a time.
+// schedule ties it (tieCharges).
 func tieByFilteredReport(ctx context.Context, client *nmi.NMIClient, charges []*nmiCharge) error {
-	bySchedule := map[string][]*nmiCharge{}
+	candidates := map[string][]string{}
+	byTxn := map[string]*nmiCharge{}
 	subOf := map[string]uuid.UUID{}
 	for _, c := range charges {
+		id := strings.TrimSpace(c.raw.TransactionID)
+		byTxn[id] = c
 		for _, s := range c.candidates {
 			if s.RailSubscriptionID != nil && *s.RailSubscriptionID != "" {
-				bySchedule[*s.RailSubscriptionID] = append(bySchedule[*s.RailSubscriptionID], c)
+				candidates[id] = append(candidates[id], *s.RailSubscriptionID)
 				subOf[*s.RailSubscriptionID] = s.ID
 			}
 		}
 	}
-	for schedule, cs := range bySchedule {
-		for len(cs) > 0 {
-			n := min(len(cs), nmi.MaxQueryIDs)
-			ids := make([]string, n)
-			byTxn := map[string]*nmiCharge{}
-			for i, c := range cs[:n] {
-				ids[i] = strings.TrimSpace(c.raw.TransactionID)
-				byTxn[ids[i]] = c
-			}
-			report, err := client.TransactionReport(nmi.Bulk(ctx), nmi.QueryFilter{TransactionID: strings.Join(ids, ","), SubscriptionID: schedule})
-			if err != nil {
-				return fmt.Errorf("nmi filtered report of %s: %w", schedule, err)
-			}
-			for _, t := range report.Transactions {
-				if c := byTxn[strings.TrimSpace(t.TransactionID)]; c != nil && c.sub == uuid.Nil {
-					c.sub = subOf[schedule]
-				}
-			}
-			cs = cs[n:]
+	ties, err := tieCharges(ctx, client, candidates)
+	for id, schedule := range ties {
+		byTxn[id].sub = subOf[schedule]
+	}
+	return err
+}
+
+// tieCharges is NMI's attachment rule for a charge that names no schedule
+// among candidate schedules (by charge): the one whose transaction report
+// filtered by it returns the charge. One report per candidate schedule,
+// nmi.MaxQueryIDs charges at a time; a charge no report returns is absent.
+func tieCharges(ctx context.Context, client *nmi.NMIClient, candidates map[string][]string) (map[string]string, error) {
+	bySchedule := map[string][]string{}
+	for charge, schedules := range candidates {
+		for _, s := range schedules {
+			bySchedule[s] = append(bySchedule[s], charge)
 		}
 	}
-	return nil
+	ties := map[string]string{}
+	for schedule, charges := range bySchedule {
+		for len(charges) > 0 {
+			n := min(len(charges), nmi.MaxQueryIDs)
+			report, err := client.TransactionReport(nmi.Bulk(ctx), nmi.QueryFilter{TransactionID: strings.Join(charges[:n], ","), SubscriptionID: schedule})
+			if err != nil {
+				return ties, fmt.Errorf("nmi filtered report of %s: %w", schedule, err)
+			}
+			for _, t := range report.Transactions {
+				id := strings.TrimSpace(t.TransactionID)
+				if _, asked := candidates[id]; asked && ties[id] == "" {
+					ties[id] = schedule
+				}
+			}
+			charges = charges[n:]
+		}
+	}
+	return ties, nil
 }
 
 // recordUnplacedCharge records an approved sale no subscription holds as its

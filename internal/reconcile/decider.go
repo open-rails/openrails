@@ -198,6 +198,10 @@ const (
 	// on the schedule's current renewal (ResumeDue), the earlier periods
 	// passed over unbilled.
 	TransitionResume
+	// TransitionFirstPeriod: a subscription no source dated, whose provider's
+	// live schedule's last attempt was approved → active with the period that
+	// schedule is in (NewPeriodStart, NewPeriodEnd), granted.
+	TransitionFirstPeriod
 )
 
 func (k TransitionKind) String() string {
@@ -216,6 +220,8 @@ func (k TransitionKind) String() string {
 		return "await_method"
 	case TransitionResume:
 		return "resume"
+	case TransitionFirstPeriod:
+		return "first_period"
 	default:
 		return "none"
 	}
@@ -305,7 +311,9 @@ func DunsDecline(sub *models.Subscription, d Decision) bool {
 //
 // Law, in evidence order:
 //  1. A provider snapshot (when present and the row has a provider handle)
-//     decides: verified renewal charge → renew; roster alive with a future
+//     decides. A row no source dated takes the period its live NMI schedule
+//     is in, or resumes collection on it (firstPeriodDecision). Otherwise:
+//     verified renewal charge → renew; roster alive with a future
 //     boundary and no decline → adopt end (never lifting past_due); declared
 //     failure → past_due within the window, cancel beyond; roster dead or
 //     absent from an exhaustive roster → cancel.
@@ -366,6 +374,9 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	// Stage 1: provider truth.
 	var carried Decision // backfill/customer-id survive an inconclusive snapshot
 	if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
+		if d, ok := firstPeriodDecision(sub, ev.Snapshot, now); ok {
+			return gateCancelCertainty(d, ev)
+		}
 		cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
 		d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
 		if d.Kind == TransitionCancel && d.Reason == reasonDeclinedBeyondWindow && d.Certainty == "" && !d.RemoteGone {
@@ -820,6 +831,91 @@ func ResumeDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) 
 // reasonResumeCutoff is a renewal missed during a pause on a subscription
 // last paid more than ResumeCutoff months before: it ends unpaid.
 const reasonResumeCutoff = "unpaid_past_resume_cutoff"
+
+// firstPeriodDecision is what a read decides of an NMI schedule's
+// subscription no source dated (an import's: no paid period) while NMI holds
+// the schedule live with its next charge ahead. The period it is in runs from
+// that charge less one cycle (NMI's, else its price's), never before its last
+// approved charge, to that charge. Its last attempt approved, it is active in
+// that period (TransitionFirstPeriod): NMI holds it live and recorded no
+// failure since. Its last attempt declined, the renewal is unpaid and
+// collection resumes on that period as after any pause (TransitionResume), or
+// it ends past ResumeCutoff. NMI recording no attempt at all proves nothing:
+// it stays as it is. ok is false for anything else.
+func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
+	if sub.PeriodEnd != nil || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil || snap.Provider != ProviderNMI {
+		return Decision{}, false
+	}
+	var remote *RemoteSubscription
+	for i := range snap.Subscriptions {
+		if rails.SameSubscription(sub.Rail, snap.Subscriptions[i].RailSubscriptionID, sub.RailSubscriptionID) {
+			remote = &snap.Subscriptions[i]
+			break
+		}
+	}
+	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+		return Decision{}, false
+	}
+	cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+	if !cycle.known() {
+		cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
+	}
+	if !cycle.known() {
+		return Decision{}, false
+	}
+	var txns []RemoteTransaction
+	var approved, declined *RemoteTransaction
+	for i := range snap.Transactions {
+		t := snap.Transactions[i]
+		if !rails.SameSubscription(sub.Rail, t.SubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		txns = append(txns, t)
+		switch {
+		case (t.Type == TransactionTypeSale || t.Type == TransactionTypeSettlement) && t.Success:
+			if approved == nil || t.OccurredAt.After(approved.OccurredAt) {
+				approved = &t
+			}
+		case t.Type == TransactionTypeDecline || t.Type == TransactionTypeSale && !t.Success:
+			if declined == nil || t.OccurredAt.After(declined.OccurredAt) {
+				declined = &t
+			}
+		}
+	}
+	base := Decision{Backfill: txns, RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt}
+	next := remote.NextBillingAt.UTC()
+	start := cycle.add(next, -1)
+	if approved != nil && approved.OccurredAt.After(start) {
+		start = approved.OccurredAt.UTC()
+	}
+	switch {
+	case approved == nil && declined == nil:
+		base.Reason = "first_read_no_attempt"
+		return base, true
+	case declined == nil || approved != nil && !declined.OccurredAt.After(approved.OccurredAt):
+		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &start, &next, "first_read_current_period"
+		return base, true
+	}
+	// Unpaid: collected on the period NMI's schedule is in, unless its last
+	// paid one began more than ResumeCutoff months ago.
+	due := start
+	if due.After(now) {
+		due = now
+	}
+	var last *time.Time
+	switch {
+	case approved != nil:
+		last = &approved.OccurredAt
+	case remote.StartedAt != nil:
+		last = remote.StartedAt
+	}
+	if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+		base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, snap.FetchedAt, reasonResumeCutoff
+		return base, true
+	}
+	base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "first_read_unpaid"
+	return base, true
+}
 
 // reasonAbsentFromRoster is a subscription an exhaustive roster omits. On NMI,
 // whose roster omits a deleted schedule and one it never held alike, only the
