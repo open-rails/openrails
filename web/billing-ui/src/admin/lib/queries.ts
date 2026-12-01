@@ -83,6 +83,7 @@ const queryErrorMeta = (errorAction?: string) =>
 export function createQueries(client: AdminClient, api: AdminAPI) {
   const { queryRoot } = client
   const {
+    getCatalogDocument,
     getCustomer,
     getMerchantConfiguration,
     getMerchantControls,
@@ -407,6 +408,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         meta: queryErrorMeta(options.errorAction),
+      }),
+    catalogDocument: () =>
+      queryOptions({
+        queryKey: [...queryKeys.catalog(), "document"],
+        queryFn: ({ signal }) => getCatalogDocument(signal),
+        meta: { errorAction: "Load the catalog document" },
       }),
     price: (
       id: string,

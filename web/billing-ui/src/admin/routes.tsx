@@ -16,9 +16,6 @@ const routes = [
   page("/payments/health", () =>
     import("./pages/payments/health").then((m) => m.PaymentHealthPage)
   ),
-  page("/catalog/prices", () =>
-    import("./pages/catalog").then((m) => m.CatalogPricesPage)
-  ),
   page("/subscriptions/dunning", () =>
     import("./pages/subscriptions/dunning-page").then((m) => m.DunningPage)
   ),
@@ -38,7 +35,7 @@ const routes = [
     import("./pages/dashboard/reports").then((m) => m.ReportsPage)
   ),
   page("/catalog", () =>
-    import("./pages/catalog").then((m) => m.CatalogProductsPage)
+    import("./pages/catalog").then((m) => m.CatalogPage)
   ),
   page("/invoices", () =>
     import("./pages/invoices").then((m) => m.InvoicesPage)
@@ -51,9 +48,6 @@ const routes = [
   ),
   page("/ops/imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
-  ),
-  page("/ops/provider-prices", () =>
-    import("./pages/provider-prices").then((m) => m.ProviderPricesPage)
   ),
   page("/ops/proposals", () =>
     import("./pages/proposals").then((m) => m.ProposalsPage)

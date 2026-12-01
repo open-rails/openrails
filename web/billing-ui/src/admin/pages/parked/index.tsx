@@ -34,7 +34,7 @@ import {
 import {
   MapButton,
   MapPriceDialog,
-} from "#orck/admin/pages/provider-prices/map-dialog"
+} from "#orck/admin/pages/catalog/map-dialog"
 
 const REASONS: ParkedSubscription["reason"][] = [
   "price_unmapped",

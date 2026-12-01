@@ -405,6 +405,7 @@ return nil
 | Method | Use it to |
 |---|---|
 | `ApplyCatalog` | apply a document (`catalog.ReadFile`, `catalog.ParseApplicationYAML`); `Force` overrides conflicts |
+| `GetCatalogDocument` | read the catalog as the document `ApplyCatalog` takes (`GET /v1/catalog/document`); applying it changes nothing, so it starts a file from what the console and edits made |
 | `ListProducts`, `GetProduct` | products with their current prices; filter by `Keys`, `Entitlements`, `ForSale`, `Archived` |
 | `CreateProduct`, `UpdateProduct`, `DeleteProduct` | edit products; `ExpectedRevision` refuses an edit or delete of a product changed since it was read (`409 revision_mismatch`); delete only one nothing ever referred to (else `409 product_in_use`: archive it) |
 | `ListPrices`, `GetPrice`, `ListPriceHistory` | prices and the movements of a price key |

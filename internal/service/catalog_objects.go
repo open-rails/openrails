@@ -88,8 +88,10 @@ type catalogObjectState struct {
 	fields    map[string]json.RawMessage
 	hidden    json.RawMessage
 	productID uuid.UUID
-	priceID   uuid.UUID       // a price key's current version
-	publicID  billing.PriceID // and its public id
+	priceID   uuid.UUID         // a price key's current version
+	publicID  billing.PriceID   // and its public id
+	versions  int               // a price key's versions
+	binding   map[string]string // a provider price's binding at its PSP
 }
 
 type catalogState map[catalogObject]*catalogObjectState
@@ -202,8 +204,13 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		obj := priceObject(productKeys[p.ProductID], p.Key)
 		// Rows come oldest version first: the key's current version is its live
 		// one, or else its newest.
-		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" {
-			continue
+		versions := 1
+		if prior := state[obj]; prior != nil {
+			versions = prior.versions + 1
+			if string(prior.fields["archived"]) == "false" {
+				prior.versions = versions
+				continue
+			}
 		}
 		customer := json.RawMessage("null")
 		if len(p.CustomerAmount) > 0 && string(p.CustomerAmount) != "null" {
@@ -233,9 +240,10 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			}
 			links = map[string]map[string]string{prior["psp_key"]: prior}
 		}
+		var binding map[string]string
 		for key, link := range links {
 			if p.ProviderOwned {
-				provider = catalogJSON(providerFieldValue(key, link))
+				provider, binding = catalogJSON(providerFieldValue(key, link)), link
 			} else {
 				plans[key] = link
 			}
@@ -244,7 +252,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		if p.SellVia != nil {
 			sellVia = catalogJSON(p.SellVia)
 		}
-		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
+		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions, binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
 			"currency":                catalogJSON(p.Currency),
 			"unit_amount":             catalogMoney(p.Amount),
 			"access_duration_hours":   catalogOptionalHours(p.AccessDurationHours),
