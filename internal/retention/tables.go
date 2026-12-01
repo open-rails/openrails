@@ -143,6 +143,7 @@ var Tables = map[string]Table{
 	"solana_subscriptions":       {Class: State},
 	"product_access":             {Class: State},
 	"money_settings":             {Class: State},
+	"usage_deliveries":           {Class: State},
 	"balance_watches":            {Class: State},
 	"psp_refresh_watermarks":     {Class: State},
 	"psp_sync_state":             {Class: State},

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Lease timing. None is a setting: the bound holds for any value, and only
@@ -206,6 +207,9 @@ func (h Holder) Units(ctx context.Context, key string, from, to time.Time) ([]ev
 	}
 	if store == nil {
 		return nil, eventstore.Required("a usage limit")
+	}
+	if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
+		return nil, err
 	}
 	return store.LimitUnits(ctx, billing.CustomerID(h.CustomerID), key, from, to)
 }

@@ -4158,6 +4158,20 @@ COMMENT ON COLUMN billing.leases.receipts IS 'The latest settlements'' receipts,
 
 CREATE INDEX leases_last_sync_at_idx ON billing.leases (merchant_id, last_sync_at);
 
+CREATE TABLE billing.usage_deliveries (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    lease_id uuid NOT NULL,
+    customer_ids uuid[] NOT NULL CHECK (cardinality(customer_ids) > 0),
+    events bytea NOT NULL CHECK (octet_length(events) > 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id)
+);
+COMMENT ON TABLE billing.usage_deliveries IS 'Accepted lease usage awaiting ClickHouse. Retention: state, deleted on acknowledgment. The lease may be pruned before delivery.';
+CREATE INDEX usage_deliveries_lease_idx ON billing.usage_deliveries (merchant_id, lease_id, id);
+CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
+CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);
+
 CREATE TABLE billing.lease_in_flight (
     merchant_id uuid NOT NULL,
     lease_id uuid NOT NULL,

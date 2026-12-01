@@ -2400,6 +2400,16 @@ type BillingUsageCardPrint struct {
 	CreatedAt  time.Time
 }
 
+// Accepted lease usage awaiting ClickHouse. Retention: state, deleted on acknowledgment. The lease may be pruned before delivery.
+type BillingUsageDelivery struct {
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	LeaseID     uuid.UUID
+	CustomerIds []uuid.UUID
+	Events      []byte
+	CreatedAt   time.Time
+}
+
 // The usage posting queue: a customer and currency with unposted usage or running charges.
 type BillingUsagePending struct {
 	MerchantID uuid.UUID
