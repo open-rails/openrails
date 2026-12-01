@@ -178,7 +178,7 @@ func countPlannedCancellations(findings []Finding) int {
 
 // cancellationCapFinding is the operator-facing record of a halted pass. One
 // stable subject per provider, so re-runs update rather than pile up.
-func cancellationCapFinding(provider Provider, planned, localLive, remoteLive int, reason string) Finding {
+func cancellationCapFinding(provider Provider, planned, endable, remoteLive int, reason string) Finding {
 	return Finding{
 		Provider:      provider,
 		Type:          FindingCancellationCapped,
@@ -188,7 +188,7 @@ func cancellationCapFinding(provider Provider, planned, localLive, remoteLive in
 		RequiresAdmin: true,
 		LocalEvidence: map[string]any{
 			"planned_cancellations": planned,
-			"local_live":            localLive,
+			"local_endable":         endable,
 		},
 		RemoteEvidence: map[string]any{
 			"remote_live": remoteLive,
