@@ -37,7 +37,7 @@ var fraudTypes = map[string]bool{"card_never_received": true, "fraudulent_card_a
 // RecordFraudReport writes the report once, in d's transaction; added is
 // false for a report already recorded. A report stays actionable only while
 // every report of it says so. A new report queues its PSP's monitor. One the
-// merchant refunds is pending, decided by its response, when it is
+// merchant refunds is pending review by the fraud-warning policy when it is
 // actionable and the merchant refunds reports as it arrives; a merchant who
 // later starts refunding leaves the reports recorded before alone.
 func (s *Service) RecordFraudReport(ctx context.Context, d *db.DB, r FraudReport) (gen.BillingFraudReport, bool, error) {
@@ -97,12 +97,12 @@ func (s *Service) RecordFraudReport(ctx context.Context, d *db.DB, r FraudReport
 		if !r.Actionable || !waitingReport(out) {
 			return nil
 		}
-		return disputejob.QueueResponse(ctx, txDB, mid.UUID(), disputejob.SubjectFraudReport, out.ID)
+		return disputejob.QueueProtection(ctx, txDB, mid.UUID(), disputejob.SubjectFraudReport, out.ID)
 	})
 	return out, added, err
 }
 
-// waitingReport reports whether a report's response has yet to finish.
+// waitingReport reports whether a fraud warning still needs protection.
 func waitingReport(r gen.BillingFraudReport) bool {
 	return r.RespondedAt == nil && (r.Action == fraudPending || r.Action == fraudRefunded || r.Action == fraudNothingToRefund)
 }

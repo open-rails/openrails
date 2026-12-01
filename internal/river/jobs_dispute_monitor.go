@@ -37,23 +37,22 @@ func (w DisputeMonitorWorker) Work(ctx context.Context, job *river.Job[disputejo
 	})
 }
 
-// DisputeResponseWorker carries out what one chargeback or fraud report calls
-// for. A response a gate holds is left waiting with its finding; the change
-// that releases it queues it again.
-type DisputeResponseWorker struct {
+// PaymentProtectionWorker applies protection for a chargeback or a fraud warning.
+// A held step waits with its finding until the condition holding it changes.
+type PaymentProtectionWorker struct {
 	WorkerDefaults[disputejob.ResponseArgs]
 	DB       *db.DB
 	Disputes *disputes.Service
 }
 
-func (DisputeResponseWorker) Kind() string { return disputejob.ResponseKind }
+func (PaymentProtectionWorker) Kind() string { return disputejob.ProtectionKind }
 
-func (w DisputeResponseWorker) Work(ctx context.Context, job *river.Job[disputejob.ResponseArgs]) error {
+func (w PaymentProtectionWorker) Work(ctx context.Context, job *river.Job[disputejob.ResponseArgs]) error {
 	if w.Disputes == nil {
 		return nil
 	}
 	mid := billing.MerchantID(job.Args.MerchantID)
 	return w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		return w.Disputes.Respond(ctx, job.Args)
+		return w.Disputes.ApplyProtection(ctx, job.Args)
 	})
 }
