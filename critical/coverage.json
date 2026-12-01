@@ -5666,6 +5666,11 @@
       "id": "OR-J07-S19",
       "journey": "J07",
       "name": "A directory's dates pin nothing and a deleted User is provisioned again"
+    },
+    {
+      "id": "OR-J07-S21",
+      "journey": "J07",
+      "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
     }
   ]
 }

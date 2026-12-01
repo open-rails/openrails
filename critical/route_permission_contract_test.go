@@ -454,6 +454,30 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Contains(t, string(raw), `"userName":"older-post"`)
 	})
+	t.Run("OR-J07-S21/a-patch-of-name-parts-and-attributes-not-kept-applies-the-rest", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})
+		require.NoError(t, err)
+		id := uuid.NewString()
+		status, raw := a.request(t, "POST", scimUsers, token.Token, scimUser(id, "ada"))
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		// An identity provider's default mapping sends a surname change as
+		// name.familyName, beside attributes this service does not keep.
+		patch := map[string]any{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": []any{
+			map[string]any{"op": "Replace", "path": "name.familyName", "value": "Byron"},
+			map[string]any{"op": "Add", "path": "name.givenName", "value": "Ada"},
+			map[string]any{"op": "Add", "path": `phoneNumbers[type eq "work"].value`, "value": "+1 555 0100"},
+			map[string]any{"op": "Replace", "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", "value": "Analytics"},
+			map[string]any{"op": "Replace", "path": "displayName", "value": "Ada Byron"},
+		}}
+		status, raw = a.request(t, "PATCH", scimUsers+"/"+id, token.Token, patch)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Contains(t, string(raw), `"displayName":"Ada Byron"`)
+		customer, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		require.NoError(t, err)
+		require.NotNil(t, customer.Contact)
+		require.Equal(t, "Ada Byron", deref(customer.Contact.Name))
+	})
 	t.Run("OR-J07-S07/an-application-without-the-provisioning-permission-is-refused", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		without := roleKey(t, a, "no-provisioning", merchantPermissions(billing.MerchantProvisioningRead, billing.MerchantProvisioningManage)...)
