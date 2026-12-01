@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -206,8 +207,9 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			return nil
 		}
 		if touches {
-			// The provider's evidence now owns the row: a host book skips it.
-			if _, err := q.TakeProviderFacts(ctx, gen.TakeProviderFactsParams{MerchantID: a.mid, Ids: []uuid.UUID{touched}}); err != nil {
+			// An approved proposal rests on a read of the provider: the row is
+			// its provider's now, and an import no longer changes its end.
+			if err := subscriptions.StampProviderRead(ctx, q, a.mid, touched, now); err != nil {
 				return err
 			}
 			after, err := lockSubscription(ctx, txdb, touched)

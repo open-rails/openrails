@@ -377,7 +377,6 @@ func TestTransactionPooler(t *testing.T) {
 			}
 		}
 		exclusive("usage policy", func(ctx context.Context) (func(), error) { return database.LockUsagePolicy(ctx, mid) })
-		exclusive("billing import", func(ctx context.Context) (func(), error) { return reconcile.LockDeclaredBooks(ctx, database, mid) })
 
 		// A merchant pull's lease is a row through the pooler: one holder.
 		lease, err := reconcile.LockMerchantPull(t.Context(), database, mid.UUID())

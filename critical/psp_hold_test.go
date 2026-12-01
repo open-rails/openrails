@@ -160,8 +160,7 @@ func TestPSPHolds(t *testing.T) {
 		c := h.claimWorld
 		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
 		require.NoError(t, err)
-		start := c.now.Add(-20 * claimDay)
-		m := c.schedule(t, start, c.now.Add(claimDay))
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
 		vault := c.p.core.Vault(m.vault)
 		require.NoError(t, c.p.persist(t.Context()))
 
@@ -171,15 +170,11 @@ func TestPSPHolds(t *testing.T) {
 		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 
 		// The import lands the member without its price and queues the read.
-		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
-			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
-			"customers": []any{map[string]any{"customer": m.customer}},
-			"payment_methods": []any{map[string]any{"customer": m.customer, "rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID,
-				"created_at": start}},
-			"subscriptions": []any{map[string]any{"source_id": "unpriced", "customer": m.customer, "product": price.ProductID, "rail": "nmi", "rail_subscription_id": m.schedule,
-				"started_at": start, "paid_through": c.now.Add(claimDay),
-				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID}}},
-		}))
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "unpriced", Customer: m.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: m.schedule}},
+		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
@@ -212,7 +207,9 @@ func TestPSPHolds(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id) == 1
 		}, 30*time.Second, 50*time.Millisecond, "the key wakes the read, which takes the price from NMI's plan")
-		require.Equal(t, string(c.price), wire(t, onlySubscription(t, c.a.alpha, m.customer), "price_id"))
+		read := onlySubscription(t, c.a.alpha, m.customer)
+		require.NotNil(t, read.PriceID)
+		require.Equal(t, c.price, *read.PriceID)
 		require.Len(t, logged(t, h.logs, heldMessage), 1)
 		require.Len(t, logged(t, h.logs, "PSP no longer held"), 1)
 	})

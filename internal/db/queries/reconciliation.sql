@@ -68,7 +68,7 @@ WHERE ctid IN (
       AND f.last_seen_run IS DISTINCT FROM sqlc.arg(run_id)
       AND f.finding_type = ANY (sqlc.arg(finding_types)::text[])
       -- A proposal a pull raised vanishes only on a later pull.
-      AND (sqlc.arg(include_pulled)::boolean OR f.pull_id IS NULL)
+      AND (sqlc.arg(include_pulled)::boolean OR f.import_id IS NULL)
     LIMIT sqlc.arg(row_limit)::int
 );
 
@@ -238,7 +238,6 @@ WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(kind)::text IS NULL OR f.change->>'kind' = sqlc.narg(kind)::text)
   AND (sqlc.narg(source)::text IS NULL OR f.source = sqlc.narg(source)::text)
-  AND (sqlc.narg(pull_id)::uuid IS NULL OR f.pull_id = sqlc.narg(pull_id)::uuid)
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
           > (sqlc.narg(after_rank)::int, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -921,18 +920,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 DELETE FROM billing.nmi_bulk_checkpoints
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
 
--- The PSP's subscriptions whose imported provider schedule is unresolved,
--- each named by its open life.import.schedule_unresolved finding; keyset
--- paged by subject.
+-- The PSP's live provider schedules with no accepted terms: each landed
+-- without them (an import, an adoption) or whose terms a read did not prove
+-- (its finding while the subscription is an open record of life.schedule
+-- .unresolved, else the nil id); keyset paged by subject.
 -- name: ListUnresolvedScheduleSubscriptions :many
-SELECT f.id AS finding_id, fs.subject_key, s.id AS subscription_id
-FROM billing.finding_subjects fs
-JOIN billing.reconciliation_findings f ON f.merchant_id = fs.merchant_id AND f.id = fs.finding_id
-JOIN billing.subscriptions s ON s.merchant_id = fs.merchant_id AND s.id = substr(fs.subject_key, 14)::uuid
-WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid AND fs.finding_type = 'life.import.schedule_unresolved'
-  AND f.psp_id IS NULL AND fs.cleared_at IS NULL
-  AND fs.subject_key > sqlc.arg(after)::text AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
-ORDER BY fs.subject_key
+SELECT COALESCE(f.finding_id, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS finding_id, ('subscription:' || s.id::text)::text AS subject_key, s.id AS subscription_id
+FROM billing.subscriptions s
+LEFT JOIN billing.finding_subjects f ON f.merchant_id = s.merchant_id AND f.finding_type = 'life.schedule.unresolved'
+    AND f.subject_key = 'subscription:' || s.id::text AND f.cleared_at IS NULL
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
+  AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
+  AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
+  AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id)
+  AND 'subscription:' || s.id::text > sqlc.arg(after)::text
+ORDER BY 2
 LIMIT sqlc.arg(row_limit)::int;
 
 -- Open unresolved-receipt findings of the named subscriptions on one PSP.
@@ -945,43 +947,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'pull.bill.un
 ORDER BY cause_key
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ListPullCorrections :many
--- The import's open proposals its Apply approves: recorded charges and cards,
--- renewals and period ends, and corrections that keep access, none a person
--- ever dismissed. Corrections go first: a charge is placed on the schedule a
--- correction accepts.
-SELECT id FROM billing.reconciliation_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND pull_id = sqlc.arg(pull_id)::uuid
-  AND status IN ('reconcile_required', 'requires_review') AND dismissed_at IS NULL AND (
-    change->>'kind' IN ('record_charge', 'update_card')
-    OR change->>'kind' = 'adopt_subscription' AND change->'to'->>'transition' IN ('renew', 'adopt_period_end')
-    OR change->>'kind' = 'correct_subscription' AND NOT COALESCE((change->'effects'->>'ends_access')::boolean, false))
-ORDER BY change->>'kind' = 'correct_subscription' DESC, created_at, id;
-
--- name: FlipPSPImportBasis :execrows
--- Apply hands to the provider's evidence the held subscriptions a host book
--- landed, at the row version the import read: one statement, so a row moved
--- meanwhile is left.
-UPDATE billing.subscriptions s SET facts_authority = 'provider'
-FROM billing.psp_import_basis b JOIN billing.psp_imports i ON i.merchant_id = b.merchant_id AND i.id = b.import_id
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.import_id = sqlc.arg(import_id)::uuid
-  AND s.merchant_id = b.merchant_id AND s.id = b.subscription_id
-  AND s.row_version = b.row_version AND s.facts_authority = 'host' AND s.deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM billing.psp_import_records r
-      WHERE r.merchant_id = b.merchant_id AND r.import_id = b.import_id AND r.kind = 'subscription'
-        AND r.state = 'held' AND billing.rail_subscription_key(i.rail, r.ref) = s.rail_subscription_key);
-
--- name: TakeProviderFacts :execrows
--- The provider's evidence now owns these subscriptions: a host book skips them.
-UPDATE billing.subscriptions SET facts_authority = 'provider'
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND facts_authority = 'host';
-
--- derive.grant_effect.mismatch (window direction): a live window that starts
--- before its grant or ends after it. Every writer copies the grant's dates or
--- narrows them, so the wider part has no grant behind it. A window outside
--- its grant altogether has no trustworthy dates and goes to an operator.
--- Terminated grants are derive.grant_effect.excess's. NULL customer_id =
--- merchant-wide.
 -- name: ListAccessWindowsWiderThanGrant :many
 SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
        pa.starts_at, pa.ends_at, COALESCE(g.starts_at, g.first_seen_at)::timestamptz AS grant_starts_at, g.ends_at AS grant_ends_at,

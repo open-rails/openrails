@@ -48,7 +48,6 @@ Checks:
 A finding records a disagreement; a proposal applies only while what it was computed on still holds (`basis`: the subscription's row version, and evidence at most seven days old), else it is `superseded`. A provider read resolves the findings it no longer sees; a park closes when its subscription lands by any path.
 
 Checks:
-- OR-J38-S32: a stale approval is superseded; OR-J38-S24: a row that moved after the roster read gets no state proposal.
 - OR-J15-S09 to OR-J15-S14: a parked subscription lands exactly once when its cause is fixed or an import lands it.
 
 ### 3. Exact money
@@ -93,15 +92,14 @@ Checks:
 Approving proposals is a person's act, at most 100 ids a call; each cancellation is admitted through the destructive policy before it applies, disarmed destructive actions and readonly writes hold what they cover, and each call's changes are one approval run `openrails undo-run` can reverse. A destructive hold's finding, alert job and host event commit with the hold, alert at critical, go to every channel, and cannot be resolved around the hold.
 
 Checks:
-- `holdFor` holds access-ending and provider-writing changes while destructive actions are disarmed, and money-moving and provider-writing ones while writes are readonly (OR-J38-S32).
-- OR-J38-S71: proposal cancellations spend the actor allowance per affected subscription and a replay spends nothing.
+- `holdFor` holds access-ending and provider-writing changes while destructive actions are disarmed, and money-moving and provider-writing ones while writes are readonly.
 - `projectDestructiveHold` inserts the finding, the alert job and the host event in one transaction; `Service.Channels` selects email and webhooks for a hold regardless of severity.
 - OR-J34-S04: a hold's finding cannot be resolved around the hold.
 
 ## Tests
 
 - Findings: OR-J37-S09 (a cranker low-gas finding raised and resolved), OR-J06-S65 (silent webhooks), OR-J29-S37 and OR-J29-S73 (stuck and abandoned operations), OR-J34-S04 (a hold's finding).
-- Proposals: OR-J38-S24, OR-J38-S29, OR-J38-S32, OR-J38-S71.
+- Proposals: OR-J38-S27.
 - Parking: OR-J15-S08 to OR-J15-S17, OR-J15-S20, OR-J15-S21, OR-J38-S33 (mapping a parked signup's price from the console).
 - Alerts: OR-J06-S87 (an undeclared account alerts once), OR-J06-S64 (failed email retried, sent once), OR-J06-S05 (webhook URL refusal), OR-J06-S70 (a held terminal outcome), OR-J06-S71 (repairs of one cause are one finding and one alert).
 - Incidents: OR-J06-S11 (one unmapped price, many subscriptions: one finding, one alert), OR-J06-S12 (an ended subscription raises nothing), OR-J06-S13 (a reopened finding alerts again), OR-J06-S14 (a flapping threshold does not re-email), OR-J06-S15 (the bell counts findings, not records, and no informational one), OR-J06-S16 (acknowledge and snooze an episode; a new episode needs its own).

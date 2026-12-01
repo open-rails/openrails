@@ -43,13 +43,13 @@ type Observation struct {
 	RecommendedAction *string
 	Evidence          []byte
 	RunID             *uuid.UUID
-	// A pull.* proposal's change, what raised it, its evidence digest and
-	// the import whose pull raised it.
+	// A pull.* proposal's change, what raised it and its evidence digest;
+	// ImportID is the import an import.* finding names.
 	Change         []byte
 	Source         *string
 	EvidenceDigest *string
-	PullID         *uuid.UUID
-	// DeferToPull leaves a proposal a pull raised alone: Raise then answers
+	ImportID       *uuid.UUID
+	// DeferToPull leaves a finding an import raised alone: Raise then answers
 	// pgx.ErrNoRows.
 	DeferToPull bool
 }
@@ -82,7 +82,7 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, SubjectKey: subject, Severity: severity, Status: status,
 		RecommendedAction: o.RecommendedAction, Evidence: o.Evidence, RunID: o.RunID, PspID: o.PspID, Change: o.Change,
-		Source: o.Source, EvidenceDigest: o.EvidenceDigest, PullID: o.PullID, DeferToPull: o.DeferToPull,
+		Source: o.Source, EvidenceDigest: o.EvidenceDigest, ImportID: o.ImportID, DeferToPull: o.DeferToPull,
 		Aggregate: spec.Cause != CauseSubject,
 	})
 	if err != nil {
@@ -96,6 +96,13 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	})
 	if err != nil {
 		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
+	}
+	if spec.Cause != CauseType && spec.Cause != CauseSubject && IsOpen(row.Status) {
+		// A record has one named cause: it leaves the type's other findings.
+		if _, err := q.ClearFindingSubjectElsewhere(ctx, gen.ClearFindingSubjectElsewhereParams{MerchantID: row.MerchantID,
+			FindingType: row.FindingType, SubjectKey: subject, FindingID: row.ID}); err != nil {
+			return row, fmt.Errorf("move %s subject %q: %w", o.FindingType, subject, err)
+		}
 	}
 	return row, nil
 }

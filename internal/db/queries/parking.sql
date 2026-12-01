@@ -90,10 +90,10 @@ LIMIT 2;
 -- import owns it and its park raises no finding. A failed import owns
 -- nothing.
 SELECT i.id AS import_id, i.status, COALESCE(r.state, '')::text AS staged_state
-FROM billing.psp_imports i
-LEFT JOIN billing.psp_import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
-    AND r.kind = 'subscription' AND r.ref = sqlc.arg(subscription_ref)::text
-WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.psp_id = sqlc.arg(psp_id)::uuid
+FROM billing.imports i
+LEFT JOIN billing.import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
+    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || sqlc.arg(subscription_ref)::text
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.psp_id = sqlc.arg(psp_id)::uuid AND i.kind = 'roster'
   AND i.status <> 'failed'
 ORDER BY i.created_at DESC, i.id DESC
 LIMIT 1;

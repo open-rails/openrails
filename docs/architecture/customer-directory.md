@@ -10,7 +10,7 @@ Who a merchant's customers are: their email, name and username. OpenRails bills 
   only for the kept copy. The API shape is `billing.CustomerContact`.
 - **Directory**: `identity.Directory`, what every reader calls: `Contacts(ctx, merchantID, ids)`, `Search(ctx, merchantID, query, limit)` (people the directory holds, customers or not) and `SearchCustomers` (only the merchant's customers). A customer without a contact is absent, never an error.
 - **Live directory**: `identity.Live` over `Deps.UserInfo` (AuthKit's `userinfo.Lookup`). Nothing is copied from it.
-- **Kept copy**: `identity.Kept` over `billing.customer_contacts`: what the merchant's import declared, and without a live directory what SCIM pushed and the customer gate recorded from a verified credential's claims (`Kept.Record`).
+- **Kept copy**: `identity.Kept` over `billing.customer_contacts`: what the merchant's import declared (a host's book, `LandBookContacts`, dated its `as_of`), and without a live directory what SCIM pushed and the customer gate recorded from a verified credential's claims (`Kept.Record`).
 - **Layered directory**: `identity.Layered`, a live directory with the merchant's kept copy behind it.
 - **Provisioning token**: a merchant's SCIM bearer secret (`orscim_…`), kept as its
   SHA-256 in `billing.provisioning_tokens`.

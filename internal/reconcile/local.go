@@ -149,9 +149,6 @@ type LocalState struct {
 	// PriceIDs is the public ID of every price the subscriptions and prices
 	// reference.
 	PriceIDs map[uuid.UUID]billing.PriceID
-	// Attributions are the snapshot's provider transactions a declared book
-	// attributed to a subscription: transaction id to subscription.
-	Attributions map[string]uuid.UUID
 }
 
 // PGLocalStateLoader loads local state through the sqlc layer on a

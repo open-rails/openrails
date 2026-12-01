@@ -461,7 +461,7 @@ func TestMRRRisk(t *testing.T) {
 		// expires. (A default held outside NMI cannot be set while an NMI
 		// schedule follows it, so the schedule comes after the default.)
 		schedule, _ := importNMISchedule(t, v.authorityWorld, v.journal, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
-			book.Subscriptions[0].PaymentMethod = nil
+			book.PaymentMethods = nil
 		})
 		require.Nil(t, schedule.PaymentMethodID)
 		require.True(t, schedule.CurrentPeriodEndsAt.After(boundary))

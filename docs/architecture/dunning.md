@@ -237,7 +237,7 @@ A terminal outcome needs a certainty leg and an open `destructive.Gate`. Under `
 `subscription_status_transitions` records the actor of each status change.
 
 Checks:
-- The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too; a declared book holds it through `HoldTerminal` (OR-J34-S35).
+- The engine, NMI, converge and Solana crank callers pass `TerminalBlocked` from `destructive.Gate` (OR-J34-S39), for any decline, since spending the schedule is terminal too.
 - `ExpireAwaitingMethod` keeps a blocked row (OR-J16-S31).
 
 ## Tests

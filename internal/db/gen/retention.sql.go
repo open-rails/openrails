@@ -508,12 +508,6 @@ FROM (
         AND rc.due_at < $5::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT ra.merchant_id AS mid
-       FROM billing.reported_attempts ra
-      WHERE ($1::uuid IS NULL OR ra.merchant_id > $1::uuid)
-        AND ra.kind = 'checkout' AND ra.reported_at < $5::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT st.merchant_id AS mid
        FROM billing.subscription_status_transitions st
       WHERE ($1::uuid IS NULL OR st.merchant_id > $1::uuid)

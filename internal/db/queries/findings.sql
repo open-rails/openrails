@@ -14,7 +14,7 @@
 INSERT INTO billing.reconciliation_findings AS f (
     merchant_id, finding_type, cause_key, last_subject_key, severity, status,
     recommended_action, evidence, resolved_at, resolution,
-    first_seen_run, last_seen_run, psp_id, rail, change, source, evidence_digest, pull_id, alert_pending_at
+    first_seen_run, last_seen_run, psp_id, rail, change, source, evidence_digest, import_id, alert_pending_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(cause_key)::text, sqlc.arg(subject_key)::text,
     sqlc.arg(severity)::text, sqlc.arg(status)::text, sqlc.narg(recommended_action)::text,
@@ -24,11 +24,11 @@ INSERT INTO billing.reconciliation_findings AS f (
     sqlc.narg(run_id)::uuid, sqlc.narg(run_id)::uuid, sqlc.narg(psp_id)::uuid,
     -- A finding on a PSP carries its rail (the psps FK checks they agree).
     (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.narg(psp_id)::uuid),
-    sqlc.narg(change)::jsonb, sqlc.narg(source)::text, sqlc.narg(evidence_digest)::text, sqlc.narg(pull_id)::uuid,
+    sqlc.narg(change)::jsonb, sqlc.narg(source)::text, sqlc.narg(evidence_digest)::text, sqlc.narg(import_id)::uuid,
     CASE WHEN sqlc.arg(status)::text = 'requires_review' THEN now() END
 )
 ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
-    pull_id = COALESCE(EXCLUDED.pull_id, f.pull_id),
+    import_id = COALESCE(EXCLUDED.import_id, f.import_id),
     -- An open aggregate keeps the gravest severity of its episode.
     severity = CASE
         WHEN f.status IN ('reconcile_required', 'requires_review') AND sqlc.arg(aggregate)::boolean
@@ -102,9 +102,9 @@ ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
     last_seen_run = COALESCE(EXCLUDED.last_seen_run, f.last_seen_run),
     last_seen_at = now(),
     updated_at = now()
--- A finding a pull raised is the import's: a writer naming no pull leaves it
+-- A finding an import raised is the import's: a writer naming none leaves it
 -- (defer_to_pull), and gets no row back.
-WHERE NOT (sqlc.arg(defer_to_pull)::boolean AND f.pull_id IS NOT NULL)
+WHERE NOT (sqlc.arg(defer_to_pull)::boolean AND f.import_id IS NOT NULL)
 RETURNING *;
 
 -- name: UpsertFindingSubject :exec
@@ -269,3 +269,30 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(findin
 SELECT EXISTS (SELECT 1 FROM billing.finding_subjects
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
       AND subject_key = sqlc.arg(subject_key)::text)::boolean AS recorded;
+
+-- name: ClearFindingSubjectElsewhere :execrows
+-- A record of a named cause has one cause: it clears from the type's other
+-- findings when raised on one.
+UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
+  AND subject_key = sqlc.arg(subject_key)::text AND finding_id <> sqlc.arg(finding_id)::uuid AND cleared_at IS NULL;
+
+-- name: ListOpenFindingSubjectsOnPSP :many
+-- The open records of a type's findings on one PSP.
+SELECT s.subject_key FROM billing.finding_subjects s
+JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type = sqlc.arg(finding_type)::text
+  AND f.psp_id = sqlc.arg(psp_id)::uuid AND s.cleared_at IS NULL
+ORDER BY s.subject_key;
+
+-- name: ClearSettledImportRecords :execrows
+-- The records of the merchant's import findings whose subscription's import
+-- record no longer holds the state the finding names (unresolved, conflict).
+UPDATE billing.finding_subjects fs SET cleared_at = now(), updated_at = now()
+WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND fs.finding_type IN ('import.subscription.unreadable', 'import.subscription.conflict')
+  AND fs.cleared_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM billing.import_records r
+      WHERE r.merchant_id = fs.merchant_id AND r.kind = 'subscription' AND r.object_id IS NOT NULL
+        AND 'subscription:' || r.object_id::text = fs.subject_key
+        AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END);

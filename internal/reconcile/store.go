@@ -66,8 +66,8 @@ type FindingRecord struct {
 	Source         string     `json:"-"`
 	EvidenceDigest string     `json:"-"`
 	ApprovalRunID  *uuid.UUID `json:"-"`
-	// PullID is the PSP import whose pull last raised it.
-	PullID *uuid.UUID `json:"-"`
+	// ImportID is the import that last raised it.
+	ImportID *uuid.UUID `json:"-"`
 }
 
 // Quiet reports a finding about a provider object this book did not create:
@@ -147,12 +147,12 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	var pspID, pullID *uuid.UUID
+	var pspID, importID *uuid.UUID
 	if f.PSPID != uuid.Nil {
 		pspID = &f.PSPID
 	}
-	if f.PullID != uuid.Nil {
-		pullID = &f.PullID
+	if f.ImportID != uuid.Nil {
+		importID = &f.ImportID
 	}
 	proposal, err := proposalColumns(f)
 	if err != nil {
@@ -170,11 +170,11 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 		Change:            proposal.change,
 		Source:            proposal.source,
 		EvidenceDigest:    proposal.digest,
-		PullID:            pullID,
+		ImportID:          importID,
 		// A run naming no pull (the engine) leaves a pull's proposal alone.
-		DeferToPull: pullID == nil,
+		DeferToPull: importID == nil,
 	})
-	if errors.Is(err, pgx.ErrNoRows) && pullID == nil {
+	if errors.Is(err, pgx.ErrNoRows) && importID == nil {
 		row, err = s.DB.Gen(ctx).GetPSPFindingByIdentity(ctx, gen.GetPSPFindingByIdentityParams{
 			MerchantID: tid.UUID(), FindingType: string(f.Type), PspID: pspID, CauseKey: f.SubjectKey})
 	}
@@ -657,7 +657,7 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 		Episode:        row.Episode,
 		OpenedAt:       row.OpenedAt,
 		ApprovalRunID:  row.ApprovalRunID,
-		PullID:         row.PullID,
+		ImportID:       row.ImportID,
 
 		PSPID: row.PspID,
 	}

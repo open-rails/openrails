@@ -40,7 +40,7 @@ var pendingActionsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/pending-actions/proposals", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListProposals", Level: LevelRead, Permission: needPendingActionsRead,
 		Doc: "ListProposals pages the changes OpenRails will not make without a person: what a read of the merchant's " +
 			"providers found. Open ones unless Status is set, most severe first, then oldest; params narrow them to a PSP, " +
-			"a change kind or what raised them. Pull names the PSP import whose pull raised them.",
+			"a change kind or what raised them.",
 		Query: billing.ProposalListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Finding]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListProposals)},
 	{Method: POST, Path: "/v1/merchant/pending-actions/proposals/approve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ApproveProposals", Level: LevelUpdate, Permission: needPendingActions, Person: true, IdempotencyKey: true,
 		Doc: "ApproveProposals applies 1 to 100 proposals, each in its own transaction, under one approval run " +

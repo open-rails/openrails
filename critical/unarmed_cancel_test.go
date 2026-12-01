@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,19 +75,18 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
 			price := ccbillMemberPrice(t, a.alpha)
 			alice := customerOf(a.alice)
 			now := a.clock.Now().UTC().Truncate(time.Second)
-			paid := now.Add(5 * 24 * time.Hour)
 			const ref, sale = "556677889900117788", "0812233445566770011"
-			importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(alice, price, ref, sale, paid))
+			paid := now.Add(5 * 24 * time.Hour)
+			importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, sale, paid))
 			dataLink.AddMember(ccbillmock.Member{SubscriptionID: ref, Username: "alice-ccbill", Email: "alice-ccbill@critical.invalid", Signup: paid.Add(-720 * time.Hour), Rebill: &paid})
-			page, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: alice})
-			require.NoError(t, err)
-			require.Len(t, page.Items, 1)
-			sub := page.Items[0]
-			require.Equal(t, billing.SubscriptionActive, sub.Status)
+			sub := onlySubscription(t, a.alpha, alice)
+			require.Equal(t, billing.SubscriptionActive, sub.Status, "CCBill's renewal pays the period")
+			require.NotNil(t, sub.CurrentPeriodEndsAt)
+			paid = *sub.CurrentPeriodEndsAt
 			fleet := quietFleet(t, a.world)
 			canceled := customerCancel(t, a, sub.ID)
 			require.False(t, canceled.Resumable, "CCBill has no resume")
@@ -140,21 +138,9 @@ func TestUnarmedCancels(t *testing.T) {
 			customers, tokens := others(t, a)
 			schedules := map[billing.CustomerID]string{}
 			sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
-				started, due, price := book.AsOf, *book.Subscriptions[0].PaidThrough, book.Subscriptions[0].Price
 				for i, customer := range customers {
-					vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-					vault := p.core.Vault(vaultID)
-					schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: fmt.Sprintf("other-nmi-membership-%d", i)})
-					initial := p.core.AddScheduleSale(schedule, started)
-					schedules[customer] = schedule
-					method := billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}
-					book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
-					book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}})
-					book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("other-nmi-membership-%d", i), Customer: customer, Price: price, Rail: "nmi", RailSubscriptionID: schedule, StartedAt: started, PaidThrough: &due, PaymentMethod: &method,
-						AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}})
-					book.Transactions = append(book.Transactions, billing.DeclaredTransaction{SourceID: fmt.Sprintf("other-nmi-receipt-%d", i), RailSubscriptionID: schedule, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due})
+					schedules[customer], _ = nmiMember(t, p, book, book.Subscriptions[0].Price, customer, fmt.Sprintf("other-nmi-membership-%d", i))
 				}
-				require.NoError(t, p.persist(t.Context()))
 			})
 			for i, customer := range customers {
 				page, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
@@ -186,21 +172,20 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
 			price := ccbillMemberPrice(t, a.alpha)
 			customers, tokens := others(t, a)
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			paid := now.Add(5 * 24 * time.Hour)
-			land := importLegacyCCBill(t, a.alpha, now)
+			land := importLegacyCCBill(t, a, now)
 			member := func(customer billing.CustomerID, i int) billing.SubscriptionID {
 				t.Helper()
 				ref, sale := fmt.Sprintf("5566778899001188%02d", i), fmt.Sprintf("08122334455667700%02d", i)
 				land(legacyCCBillMember(customer, price, ref, sale, paid))
 				dataLink.AddMember(ccbillmock.Member{SubscriptionID: ref, Username: fmt.Sprintf("ccbill-member-%d", i), Email: fmt.Sprintf("ccbill-member-%d@critical.invalid", i), Signup: paid.Add(-720 * time.Hour), Rebill: &paid})
-				page, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-				require.NoError(t, err)
-				require.Len(t, page.Items, 1)
-				return page.Items[0].ID
+				sub := onlySubscription(t, a.alpha, customer)
+				require.Equal(t, billing.SubscriptionActive, sub.Status, "CCBill's renewal pays member %d's period", i)
+				return sub.ID
 			}
 			alice := member(customerOf(a.alice), 0)
 			for i, customer := range customers {
@@ -248,4 +233,10 @@ func TestUnarmedCancels(t *testing.T) {
 		customerCancel(t, a, sub.ID)
 		noHeldCancel(t, a)
 	})
+}
+
+// ccbillWebhooksFromLoopback admits CCBill's webhooks from loopback, as a
+// world whose CCBill posts them there needs.
+func ccbillWebhooksFromLoopback(w *world) {
+	w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 }

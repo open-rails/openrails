@@ -137,7 +137,7 @@ func ccbillEnd(row ccbill.DataLinkExportRow) (staged, bool) {
 	if canceled, ok := ccbillDate(row.CancelDate()); ok {
 		data["canceled_at"] = canceled
 		if canceled.UTC().Truncate(24 * time.Hour).Before(expires.UTC().Truncate(24 * time.Hour)) {
-			data["end_kind"] = string(billing.EndUserCanceled)
+			data["end_kind"] = "user_canceled"
 		}
 	}
 	f := facts{}

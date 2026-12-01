@@ -97,6 +97,7 @@ var registry = []Spec{
 	{Type: "life.sale.unresolved", Label: "Sale outcome unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.solana.cranker_low_gas", Label: "Solana cranker low on gas", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail, Hold: thresholdHold},
 	{Type: "life.submission.unresolved", Label: "Renewal charge outcome unknown", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
+	{Type: "life.schedule.unresolved", Label: "Provider schedules with unproven terms", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},
 	{Type: "life.subscription.price_mismatch", Label: "Provider bills other terms than the price", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.subscription.unattributed", Label: "Provider subscription with no customer", Severity: SeverityHigh, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.terminal_outcome.held", Label: "Subscription endings held", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
@@ -107,23 +108,10 @@ var registry = []Spec{
 	{Type: "life.webhook.replay_refused", Label: "Replayed provider webhook refused", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.webhooks.silent", Label: "Provider webhooks silent", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertEmail, Hold: thresholdHold},
 
-	// Import findings of the host's legacy book, one per type until the
-	// general import replaces them.
-	{Type: "life.import.anchor_unconfirmed", Label: "Imported anchor unconfirmed", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.end_contradicted", Label: "Imported end contradicted", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.end_unknown", Label: "Imported subscriptions without an end", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.no_recurring_anchor", Label: "Imported subscriptions without an anchor", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "life.import.paid_through_refuted", Label: "Imported paid-through refuted", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.price_unknown", Label: "Imported subscriptions without a price", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.purchase_amount_unknown", Label: "Imported purchases without an amount", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.purchase_refused", Label: "Imported purchases refused", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "life.import.reported_attempt_corrected", Label: "Reported attempt corrected", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPerson, Alert: AlertNone},
-	{Type: "life.import.runway_refuted", Label: "Imported runway refuted", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.schedule_unresolved", Label: "Imported schedules unresolved", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.start_unknown", Label: "Imported subscriptions without a start", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
-	{Type: "life.import.transaction_reattributed", Label: "Imported transaction reattributed", Severity: SeverityMedium, Class: ClassInfo, Resolver: ResolvedByRecovery, Alert: AlertNone},
-	{Type: "life.import.transaction_ref_refused", Label: "Imported transaction references refused", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
-	{Type: "life.import.transaction_unverified", Label: "Imported transactions unverified", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
+	// Imports: a cause many imported subscriptions share, each a record.
+	{Type: "import.reads.awaiting", Label: "Imported subscriptions awaiting a provider read", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertNone},
+	{Type: "import.subscription.conflict", Label: "Book ends subscriptions the provider holds live", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},
+	{Type: "import.subscription.unreadable", Label: "Imported subscriptions no read can place", Severity: SeverityMedium, Class: ClassIssue, Cause: "cause", Resolver: ResolvedByRead, Alert: AlertWebhook},
 
 	// Customer notices converge sends: a log.
 	{Type: "notify.access_ended.missing", Label: "Access-ended notice sent", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
@@ -150,6 +138,5 @@ var registry = []Spec{
 	{Type: "pull.subscription.mismatch", Label: "Subscription status differs at the provider", Severity: SeverityMedium, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertWebhook},
 	{Type: "pull.subscription.missing", Label: "Provider bills an unknown subscription", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertEmail},
 	{Type: "pull.subscription.orphaned_schedule", Label: "Provider schedule outlives its subscription", Severity: SeverityMedium, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertWebhook},
-	{Type: "pull.subscription.paid_through", Label: "Provider states another paid-through", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertNone},
 	{Type: "pull.subscription.provider_absent", Label: "Provider has no such subscription", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 }

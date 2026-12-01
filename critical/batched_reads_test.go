@@ -23,47 +23,31 @@ func TestBatchedProviderReads(t *testing.T) {
 		c := newClaimWorld(t)
 		const members = 120
 		start := c.now.Add(-60 * claimDay)
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
-		last := map[string]time.Time{}
+		book := billing.DeclaredBilling{}
+		var ms []claimed
 		for i := range members {
 			m := c.schedule(t, start, c.now.Add(claimDay))
 			c.p.core.AddScheduleSale(m.schedule, start)
-			paid := start.Add(time.Duration(1+i%5) * 7 * claimDay).Truncate(time.Second)
-			c.p.core.AddScheduleSale(m.schedule, paid)
+			c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(1+i%5)*7*claimDay).Truncate(time.Second))
 			c.p.core.DeleteSchedule(m.schedule)
-			last[m.schedule] = paid
+			ms = append(ms, m)
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
 			// The source recorded that it ended, not when.
-			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown}})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-"+m.schedule, &billing.DeclaredEnd{}))
 		}
-		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), book)
-		require.NoError(t, err)
+		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
-		require.Equal(t, members, c.count(t, "subscriptions", "last_seen_at IS NOT NULL AND ended_at IS NULL"), "each end lands undated")
+		require.Equal(t, members, c.count(t, "subscriptions", "status = 'canceled' AND ended_at IS NULL"), "each end lands undated")
+		require.Equal(t, members, c.count(t, "psp_reads", "true"), "each is queued for its read")
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		reads, searches := c.p.core.Reads(), len(c.p.core.Searches())
-		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.import_recovery")
-		require.Eventually(t, func() bool {
-			return c.count(t, "subscriptions", "last_seen_at > $2", start.Add(claimDay)) == members
-		}, 3*time.Minute, 100*time.Millisecond, "NMI's last charge of each schedule is read")
+		c.readAll(t, ms...)
 
-		seen := map[string]time.Time{}
-		rows, err := c.a.pool.Query(t.Context(), "SELECT rail_subscription_id, last_seen_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1",
-			c.a.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		for rows.Next() {
-			var id string
-			var at time.Time
-			require.NoError(t, rows.Scan(&id, &at))
-			seen[id] = at
-		}
-		require.NoError(t, rows.Err())
-		for id, paid := range last {
-			require.WithinDuration(t, paid, seen[id], time.Second, "schedule %s was live until at least its last charge", id)
+		for _, m := range ms {
+			s := c.stored(t, m)
+			require.NotNil(t, s.Started, "NMI's record states its start")
+			require.WithinDuration(t, start, *s.Started, claimDay, "schedule %s", m.schedule)
 		}
 		require.Equal(t, members, c.count(t, "subscriptions", "ended_at IS NULL"), "NMI records no end of a deleted schedule: none is invented")
 		require.Eventually(t, func() bool {
@@ -110,11 +94,11 @@ func TestBatchedProviderReads(t *testing.T) {
 			return claimed{customer: billing.CustomerID(uuid.New()), schedule: id, vault: vault, start: start, end: end}
 		}
 		ann, bea := member("12.00"), member("10.00")
-		book := billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+		var book billing.DeclaredBilling
 		for _, m := range []claimed{ann, bea} {
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{At: end, Reason: billing.EndUserCanceled, CanceledAt: &canceled}})
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser, CanceledAt: &canceled}})
 		}
 		// Cal and Dan are live on the same price, NMI billing them $12.00 a
 		// week too: one cause.
@@ -127,14 +111,12 @@ func TestBatchedProviderReads(t *testing.T) {
 			customer := billing.CustomerID(uuid.New())
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + who, Customer: customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: id, StartedAt: joined, PaidThrough: &paid, AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "legacy-" + id,
-					Amount: 12_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: paid}})
+				RailSubscriptionID: id})
 		}
-		res := c.importBook(t, book)
+		res := c.post(t, book)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 
 		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.import_recovery")
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			return c.count(t, "payments", "status = 'succeeded'") >= 6 && c.count(t, "psp_reads", "true") == 0
@@ -181,12 +163,10 @@ func TestPSPHistoryRead(t *testing.T) {
 		foreign := c.p.core.AddSale(nmimock.Sale{Vault: stranger, Amount: "7.00", Currency: "USD", OrderID: "elsewhere", At: start.Add(-10 * claimDay)})
 		require.NoError(t, c.p.persist(t.Context()))
 		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
-				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
-				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
 		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
@@ -238,12 +218,10 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		c.p.core.DeleteSchedule(later)
 		require.NoError(t, c.p.persist(t.Context()))
 		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID, CreatedAt: start,
-				Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, End: &billing.DeclaredEnd{Reason: billing.EndUnknown},
-				PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}}},
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{}}},
 		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
@@ -274,15 +252,9 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))
 		c.p.core.AddScheduleSale(m.schedule, start)
-		paid := c.now.Add(2 * claimDay)
-		require.NoError(t, c.p.persist(t.Context()))
 		// The book names the member's schedule and nothing of its card or terms.
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
-			Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, StartedAt: start, PaidThrough: &paid}},
-		})
-		require.NoError(t, err)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NULL", id))
@@ -309,9 +281,8 @@ func TestDailyTransactionsRead(t *testing.T) {
 		c := newClaimWorld(t)
 		start := c.now.Add(-20 * claimDay)
 		m := c.schedule(t, start, c.now.Add(2*claimDay))
-		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), c.liveBook(m, c.now.Add(2*claimDay)))
-		require.NoError(t, err)
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 

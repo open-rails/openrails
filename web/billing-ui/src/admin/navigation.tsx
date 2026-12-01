@@ -95,7 +95,6 @@ const billing: Entry[] = [
         path: "/ops/pending-actions",
         grant: pending,
       },
-      { title: "Access report", path: "/ops/access-report", grant: pending },
       { title: "Connections", path: "/ops/connections", grant: config },
       { title: "PSP imports", path: "/ops/imports", grant: config },
       { title: "Parked", path: "/ops/parked", grant: config },

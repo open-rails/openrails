@@ -322,10 +322,6 @@ func (e *Executor) List(ctx context.Context, p billing.ProposalListParams) (bill
 		source := string(p.Source)
 		params.Source = &source
 	}
-	if !p.Pull.IsZero() {
-		pull := p.Pull.UUID()
-		params.PullID = &pull
-	}
 	rows, err := q.ListProposals(ctx, params)
 	if err != nil {
 		return billing.ListPage[billing.Finding]{}, err

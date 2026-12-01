@@ -49,9 +49,6 @@ const routes = [
   page("/ops/imports/:id/records", () =>
     import("./pages/imports/records").then((m) => m.ImportRecordsPage)
   ),
-  page("/ops/access-report", () =>
-    import("./pages/access-report").then((m) => m.AccessReportPage)
-  ),
   page("/ops/pending-actions", () =>
     import("./pages/pending-actions").then((m) => m.PendingActionsPage)
   ),

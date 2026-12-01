@@ -86,22 +86,24 @@ func TestEnrollmentContracts(t *testing.T) {
 				// interval. Catalog metadata is no authority to rewrite that agreement.
 				p.core.AddPlan(nmimock.Plan{ID: "intro-weekly", Name: "Weekly after introduction", Amount: "10.00", Days: 7})
 				start, due := a.clock.Now(), a.clock.Now().Add(time.Duration(introDays)*24*time.Hour)
-				vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-				vault := p.core.Vault(vaultID)
-				schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "intro-weekly", Amount: "2.00", Days: 7, Created: start, NextBilling: due, Order: "legacy-paid-introduction"})
-				initial := p.core.AddScheduleSale(schedule, start)
+				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+				book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+				// NMI charged the $2 introduction, then bills $10 a week from due.
+				schedule, _ := nmiMember(t, p, &book, price.ID, customer, "intro-membership", func(s *nmimock.Schedule) {
+					s.Plan, s.Amount, s.NextBilling = "intro-weekly", "2.00", due
+				})
 				p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.Amount = "10.00" })
 				require.NoError(t, p.persist(t.Context()))
-				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-				book := billing.DeclaredBilling{AsOf: start, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: customer}}, PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: start}}, Subscriptions: []billing.DeclaredSubscription{{SourceID: "intro-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule, StartedAt: start, PaidThrough: &due, PaymentMethod: &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}, AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}}, Transactions: []billing.DeclaredTransaction{{SourceID: "intro-receipt", RailSubscriptionID: schedule, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 2_000_000, Currency: "USD", OccurredAt: start, NextBillingAt: &due}}}
-				result, err := a.alpha.ImportBilling(t.Context(), book)
-				require.NoError(t, err)
-				require.Empty(t, result.Blocked, "%+v", result.Reasons)
+				landBook(t, a.alpha, book)
+				settleImport(t, a.world)
 				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, subs.Items, 1)
 				sub, err := a.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
 				require.NoError(t, err)
+				require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the introduction")
+				require.NotNil(t, sub.CurrentPeriodStartsAt)
+				require.NotNil(t, sub.CurrentPeriodEndsAt)
 				require.Equal(t, start, *sub.CurrentPeriodStartsAt)
 				require.Equal(t, due, *sub.CurrentPeriodEndsAt)
 				payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})

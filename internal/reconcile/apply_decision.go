@@ -27,16 +27,30 @@ import (
 // the decision was made on, and the event applied with Transition and
 // ApplyEffects in one transaction. Only a payment fact renews and only a
 // decline fact opens dunning, and every cancel passes the cancel gate.
-// Returns whether a transition was attempted.
+// Returns whether a transition was attempted. A decision on a read of the
+// provider stamps the row as settled by it (subscriptions.StampProviderRead),
+// whether or not it moves it.
 func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
 	if database == nil || lc == nil || sub == nil {
 		return false, fmt.Errorf("apply decision: db, lifecycle and subscription are required")
 	}
-	if d.Kind == TransitionNone || d.stale(sub) {
+	if d.stale(sub) {
 		return false, nil
 	}
-	// A decision on a read of the provider rests on it; a declared book or
-	// first-party evidence on what OpenRails knows of the PSP.
+	id, merchantID := sub.ID, sub.MerchantID
+	applied, err := applyDecision(ctx, database, lc, sub, d, now)
+	if err != nil || d.ReadAt.IsZero() {
+		return applied, err
+	}
+	return applied, subscriptions.StampProviderRead(ctx, database.Gen(ctx), merchantID, id, d.ReadAt)
+}
+
+func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
+	if d.Kind == TransitionNone {
+		return false, nil
+	}
+	// A decision on a read of the provider rests on it; first-party evidence
+	// on what OpenRails knows of the PSP.
 	if !d.ReadAt.IsZero() {
 		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
 	}
@@ -54,7 +68,7 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	// A provider renewal needs a settled renewal bill reaching past the paid
 	// period. Its verified bounds outrank a cadence inferred from the previous
 	// period, which may have been a shorter or longer introductory period.
-	if d.Kind == TransitionRenew && sub.CollectionPolicy != models.CollectionPolicyEngine && !d.Declared {
+	if d.Kind == TransitionRenew && sub.CollectionPolicy != models.CollectionPolicyEngine {
 		var verifiedStart, verifiedEnd time.Time
 		for _, receipt := range d.Backfill {
 			// Of bills ending together, the latest charge's is the period.
@@ -78,7 +92,7 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if sub.Status != models.StatusActive && sub.Status != models.StatusUnverified {
 			return false, nil // a recorded decline already dunned the period
 		}
-		if d.Decline == nil && !d.Declared && subscriptions.OwnerOf(sub) != lifecycle.Provider {
+		if d.Decline == nil && subscriptions.OwnerOf(sub) != lifecycle.Provider {
 			// A stalled provider date is no decline: the row is verified
 			// instead of dunned.
 			if sub.Status != models.StatusActive {
@@ -101,11 +115,6 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if sub.Status != models.StatusUnverified {
 			return false, nil
 		}
-		// A live schedule confirms no paid-through its source only claimed:
-		// the claim's settlement reads the provider's payments.
-		if claimed, err := claimedPaidThrough(ctx, database.Gen(ctx), sub); err != nil || claimed {
-			return false, err
-		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionAwaitMethod:
@@ -118,9 +127,6 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue)
 
 	case TransitionCancel:
-		if book := declaredBookOf(ctx); book != nil {
-			return book.cancel(ctx, database, lc, sub, d, now)
-		}
 		held, err := cancelHeld(ctx, database, sub, d, now)
 		if err != nil {
 			return false, err
@@ -164,14 +170,6 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			at = now
 		}
 		switch {
-		case d.RemoteGone && d.Declared:
-			// A host's book saying it ended is no provider's word: a lapse,
-			// which a later charge restores, of the reason the book recorded.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: true, Kind: d.DeclaredKind}
-			if d.KeepsPaidTime && d.PaidThrough != nil {
-				ev.PaidThrough = d.PaidThrough.UTC()
-			}
-			return ev
 		case d.RemoteGone && !d.KeepsPaidTime && cur.Rail == models.RailCCBill:
 			// CCBill's own end is its member's only where CCBill says so,
 			// else of unknown reason, never a failed payment: its
@@ -235,14 +233,9 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		certainty = collection.CertaintyNonRetryableDecline
 	}
 	// Any decline may end the membership: a non-recoverable one, or one that
-	// spends the schedule. Either waits for the destructive switch; in a
-	// declared book it is one of the book's admitted cancels.
+	// spends the schedule. Either waits for the destructive switch.
 	blocked := ""
-	var hold func() subscriptions.TerminalHold
-	book := declaredBookOf(ctx)
-	if book != nil {
-		ctx, hold = book.terminal(ctx, database, sub)
-	} else if gate := destructive.New(database).Check(ctx, sub.MerchantID); !gate.Allowed {
+	if gate := destructive.New(database).Check(ctx, sub.MerchantID); !gate.Allowed {
 		blocked = gate.Reason
 	}
 	applied := false
@@ -257,7 +250,6 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		AttemptRecorded:   true,
 		TerminalCertainty: certainty,
 		TerminalBlocked:   blocked,
-		HoldTerminal:      hold,
 		GraceEndsAt:       d.GraceEndsAt,
 		Expect: func(cur *models.Subscription) bool {
 			applied = (cur.Status == models.StatusActive || cur.Status == models.StatusUnverified) && !d.stale(cur) &&
@@ -265,14 +257,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 			return applied
 		},
 	})
-	if err != nil || !applied || book == nil || !book.admitted {
-		return applied && err == nil, err
-	}
-	after, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, sub.ID)
-	if err != nil || after.Status != models.StatusCanceled {
-		return true, err
-	}
-	return true, book.finish(ctx, database, destructive.OutcomeSucceeded)
+	return applied && err == nil, err
 }
 
 // applyAdvisedCard hands an NMI schedule's renewal its updater paused to
@@ -334,7 +319,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				return err
 			}
 		}
-		notices, opts := customerNotices(effects, d.Declared, d.RemoteGone), subscriptions.EffectOptions{}
+		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
 		if d.Certainty == collection.CertaintyResumeCutoff {
 			// An end for failure to pay, told as one, naming the renewal.
 			notices, opts = effects, subscriptions.UnpaidEndOptions(ctx, txdb, cur)
@@ -388,12 +373,11 @@ func paidThroughOf(sub *models.Subscription) time.Time {
 
 // customerNotices keeps a mirrored transition's effects, except: the end of
 // access notice, which the converge NOTIFY pass sends once for every ending;
-// every notice when the decision replays declared history; and a provider
-// cancel for a schedule the provider already ended.
-func customerNotices(effects []lifecycle.Effect, silent, gone bool) []lifecycle.Effect {
+// and a provider cancel for a schedule the provider already ended.
+func customerNotices(effects []lifecycle.Effect, gone bool) []lifecycle.Effect {
 	out := effects[:0:0]
 	for _, e := range effects {
-		if n, ok := e.(lifecycle.Notify); ok && (silent || n.Kind == lifecycle.NoticeEnded) {
+		if n, ok := e.(lifecycle.Notify); ok && n.Kind == lifecycle.NoticeEnded {
 			continue
 		}
 		if _, ok := e.(lifecycle.QueueProviderCancel); ok && gone {

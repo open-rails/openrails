@@ -919,31 +919,6 @@ func TestRevenueRecognition(t *testing.T) {
 		require.EqualValues(t, 2_722_221, unappliedCash(t, a.world, "USD"))
 		require.Contains(t, hostCLI(t, a.world, "ledger-audit", "--merchant", "id:"+a.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
-
-	t.Run("OR-J41-S17/an-imported-purchase-is-applied-over-the-access-its-import-grants", func(t *testing.T) {
-		start := time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC)
-		a, _ := newPaymentWorld(t, atClock(start))
-		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		paid := start.Add(-240 * time.Hour)
-		imported, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-			Purchases: []billing.DeclaredPurchase{{SourceID: "imported-pass", Customer: customer, Rail: "stripe", TransactionID: "ch_imported_pass", Currency: "USD", Amount: ptr[int64](9_000_000), PaidAt: paid,
-				Lines: []billing.DeclaredInvoiceLine{{Price: pass, Quantity: ptr(1), UnitAmount: ptr[int64](9_000_000)}}}}})
-		require.NoError(t, err)
-		require.Empty(t, imported.Blocked)
-
-		// Recorded with its pass waiting, then applied again once the import
-		// granted the access: over the window it granted, from when it was paid.
-		schedules := schedulesWhere(t, a.world, "customer_id=$2", customer.UUID())
-		require.Len(t, schedules, 1)
-		require.NotNil(t, schedules[0].ProductAccess)
-		require.Equal(t, revenueSchedule{Method: "ratable", Account: "one_time_revenue", Funded: 9_000_000, Starts: paid, Ends: paid.Add(720 * time.Hour), Through: paid,
-			Next: ptr(time.Date(2026, time.July, 1, 0, 0, 0, 0, time.UTC))}, schedules[0].terms())
-		require.Zero(t, unappliedCash(t, a.world, "USD"))
-		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.line.unapplied"})
-		require.NoError(t, err)
-		require.Empty(t, found.Items)
-	})
 }
 
 // catalogLine is a one-off price of a new product, and that product.

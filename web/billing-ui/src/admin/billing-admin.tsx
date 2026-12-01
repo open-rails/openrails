@@ -288,7 +288,7 @@ function areaOf(
       allowed: access.admin === "read" || access.admin === "update",
     }
   // The inbox is the pending actions' own, without the configuration.
-  if (under("/ops/pending-actions") || under("/ops/access-report"))
+  if (under("/ops/pending-actions"))
     return {
       name: "pending actions",
       allowed:

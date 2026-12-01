@@ -32,6 +32,15 @@ async function confirmTyped(page: Page, word: string, action: string) {
 const cell = (page: Page, kind: string, state: string) =>
   page.locator(`tr[data-kind="${kind}"] [data-state="${state}"]`)
 
+// applied counts a kind's records an apply landed: each awaits a read of its
+// provider, which the running fleet makes, or one has settled it.
+async function applied(page: Page, kind: string) {
+  let n = 0
+  for (const state of ["awaiting_read", "read"])
+    n += Number(await cell(page, kind, state).textContent())
+  return n
+}
+
 test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   const fx = await fixture<{ carol: string; vault: string; gold: string }>(page)
   await open(page, "/ops/imports")
@@ -112,68 +121,16 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   )
   await page.getByRole("button", { name: "Apply", exact: true }).click()
   await confirmTyped(page, "nmi", "Apply")
-  await expect(cell(page, "subscription", "imported")).toHaveText("3")
+  await expect.poll(() => applied(page, "subscription")).toBe(3)
   await expect(cell(page, "subscription", "unmatched")).toHaveText("0")
   await page.getByRole("button", { name: "Apply again" }).click()
   await confirmTyped(page, "nmi", "Apply again")
-  await expect(cell(page, "subscription", "imported")).toHaveText("3")
+  await expect.poll(() => applied(page, "subscription")).toBe(3)
 
   // Verify reads the provider price's terms at NMI again.
   await open(page, `/catalog/prices/${encodeURIComponent(fx.gold)}`)
   await page.getByRole("button", { name: "Verify", exact: true }).click()
   await expect(page.getByText("in_sync", { exact: true })).toBeVisible()
-})
-
-test("console-mapping-upload-and-ccbill-price", async ({ page }) => {
-  const fx = await fixture<{ csv: string; blocked: string; picked: string }>(
-    page
-  )
-  await open(page, "/ops/imports")
-  await page.getByRole("button", { name: "Upload mappings" }).click()
-  const upload = page.getByRole("dialog")
-  await upload.getByLabel("Mappings file").setInputFiles({
-    name: "mappings.csv",
-    mimeType: "text/csv",
-    buffer: Buffer.from(fx.csv),
-  })
-  await expect(upload).toContainText("149 to set, 1 to delete, in 2 requests.")
-  await upload.getByRole("button", { name: "Upload", exact: true }).click()
-  await expect(upload).toContainText("Mappings set: 149, deleted: 1")
-  await upload.getByRole("button", { name: "Re-link" }).click()
-  await expect(page.getByText("Re-link requested")).toBeVisible()
-  await page.keyboard.press("Escape")
-
-  await page.locator("tr[data-import]").getByRole("link").click()
-  const detail = page.url()
-  await expect(cell(page, "subscription", "linked")).toHaveText("2")
-  await expect(cell(page, "subscription", "unmatched")).toHaveText("1")
-  await cell(page, "subscription", "linked").getByRole("link").click()
-  const linked = page.locator("tbody tr")
-  await expect(linked).toHaveCount(2)
-  for (const row of await linked.all())
-    await expect(row).toContainText("via rule:1")
-
-  await page.goto(detail)
-  await page.getByRole("button", { name: "Apply", exact: true }).click()
-  await confirmTyped(page, "ccbill", "Apply")
-  await expect(cell(page, "subscription", "blocked")).toHaveText("1")
-  await expect(cell(page, "subscription", "imported")).toHaveText("1")
-  await cell(page, "subscription", "blocked").getByRole("link").click()
-  const blocked = page.locator(`tr[data-ref="${fx.blocked}"]`)
-  await expect(blocked).toContainText("2 match")
-  await blocked.getByRole("button", { name: "Set price" }).click()
-  const pick = page.getByRole("dialog")
-  await pick.getByLabel("Provider price").selectOption(fx.picked)
-  await pick.getByRole("button", { name: "Set price", exact: true }).click()
-  await expect(page.getByText("Price saved: re-linking")).toBeVisible()
-  await expect(blocked).toHaveCount(0)
-
-  // A re-link returns the import to pulled: it applies again as Apply.
-  await page.goto(detail)
-  await page.getByRole("button", { name: "Apply", exact: true }).click()
-  await confirmTyped(page, "ccbill", "Apply")
-  await expect(cell(page, "subscription", "imported")).toHaveText("2")
-  await expect(cell(page, "subscription", "unmatched")).toHaveText("1")
 })
 
 test("console-parked-signup-lands-after-mapping", async ({ page }) => {
@@ -510,9 +467,6 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
     page.locator(`tr[data-import="${fx.stripeImport}"]`)
   ).toContainText("Failed")
   await expect(page.getByRole("button", { name: "Pull" })).toHaveCount(0)
-  await expect(
-    page.getByRole("button", { name: "Upload mappings" })
-  ).toHaveCount(0)
 
   await open(page, `/ops/imports/${fx.stripeImport}`, "reader")
   const failure = page.getByRole("alert")

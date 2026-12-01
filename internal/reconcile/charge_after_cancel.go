@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
 // One rule for a provider's charge after a subscription ended, on every rail
@@ -165,4 +166,30 @@ func proposeScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscr
 		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
+}
+
+// retainingUnresolved runs one subscription's backfill, setting aside each
+// receipt no accepted bill can hold: it stays a durable finding and the rest
+// land. A failed attempt rolls back before the next.
+func retainingUnresolved(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, run func([]RemoteTransaction) error) error {
+	for {
+		err := run(txns)
+		var unresolved *UnresolvedReceiptError
+		if !errors.As(err, &unresolved) {
+			return err
+		}
+		kept := make([]RemoteTransaction, 0, len(txns))
+		for _, t := range txns {
+			if (t.TransactionID != unresolved.TransactionID && (sub.Rail != models.RailNMI || t.OriginalTransactionID != unresolved.TransactionID)) || !rails.SameSubscription(string(sub.Rail), t.SubscriptionID, sub.RailSubscriptionID) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == len(txns) {
+			return err
+		}
+		if err := recordUnresolvedReceipt(ctx, database.Gen(ctx), sub, unresolved); err != nil {
+			return err
+		}
+		txns = kept
+	}
 }

@@ -3,8 +3,6 @@ import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
   DunningPlan,
-  AccessReport,
-  AccessReportLine,
   AdminAccess,
   AlertWebhook,
   Allowance,
@@ -171,12 +169,6 @@ export const CYCLE_FILTERS = [
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
-// AccessReportLineFilter narrows an access report's lines.
-export interface AccessReportLineFilter {
-  verdict?: AccessReportLine["verdict"]
-  psp_id?: string
-}
-
 // ProposalFilter narrows the proposals: ids alone names up to 100.
 export interface ProposalFilter {
   ids?: string
@@ -747,27 +739,6 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
-  // --- Access report ---
-
-  // startAccessReport replaces the merchant's access report with a new one,
-  // read in the background. It changes nothing: its ends and access changes
-  // are proposals the pending actions approve.
-  const startAccessReport = () =>
-    api<AccessReport>("/merchant/access-report", { method: "POST" })
-
-  const getAccessReport = (signal?: AbortSignal) =>
-    api<AccessReport>("/merchant/access-report", { signal })
-
-  const listAccessReportLines = (
-    filter: AccessReportLineFilter,
-    page: PageRequest,
-    signal?: AbortSignal
-  ) =>
-    api<ListPage<AccessReportLine>>("/merchant/access-report/lines", {
-      query: { ...filter, ...page },
-      signal,
-    })
-
   // listProposals pages the changes OpenRails will not make without a
   // person: open ones, most severe first, then oldest.
   const listProposals = (
@@ -947,9 +918,6 @@ export function createEndpoints(client: AdminClient) {
     getForecast,
     listPendingActions,
     decidePendingActions,
-    startAccessReport,
-    getAccessReport,
-    listAccessReportLines,
     listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
