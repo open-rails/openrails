@@ -25,6 +25,9 @@ const routes = [
   page("/customers", () =>
     import("./pages/customers").then((m) => m.CustomersPage)
   ),
+  page("/customers/shared-cards", () =>
+    import("./pages/customers/shared-cards").then((m) => m.SharedCardsPage)
+  ),
   page("/payments", () =>
     import("./pages/payments").then((m) => m.PaymentsPage)
   ),

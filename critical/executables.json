@@ -3474,6 +3474,12 @@
     ],
     "OR-J15-S121": [
       "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"
+    ],
+    "OR-J38-S121": [
+      "TestMerchantConsole/OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss"
+    ],
+    "OR-J38-S122": [
+      "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ]
   }
 }

@@ -1624,3 +1624,110 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   )
   await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
 })
+
+test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
+  page,
+}) => {
+  const fx = await fixture<{
+    finding: string
+    approve: string
+    dismiss: string
+    customer: string
+    kept: string
+  }>(page)
+  await open(page, `/ops?finding=${fx.finding}`)
+  const finding = page.locator("tr", {
+    hasText: "consistency.subscription.duplicate",
+  })
+  // Decided record by record, never resolved whole.
+  await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
+  const records = page.getByTestId("duplicate-records")
+  const approve = records.locator(`[data-duplicate="${fx.approve}"]`)
+  const dismiss = records.locator(`[data-duplicate="${fx.dismiss}"]`)
+  // Each names its customer, both subscriptions and what it would refund.
+  await expect(
+    approve.locator(`[data-customer="${fx.customer}"]`)
+  ).toBeVisible()
+  await expect(approve.locator('[data-match="customer"]')).toHaveText(
+    "Same customer"
+  )
+  await expect(approve.locator('tr[data-leg="duplicate"]')).toContainText(
+    "$10.00"
+  )
+  await expect(approve.locator('tr[data-leg="kept"] a')).toHaveAttribute(
+    "href",
+    new RegExp(`/subscriptions/${fx.kept}$`)
+  )
+  await expect(approve.getByTestId("duplicate-refund")).toContainText(
+    "2 charges, $20.00"
+  )
+
+  // The X dismisses its record at once.
+  await dismiss.getByRole("button", { name: "Dismiss" }).click()
+  await expect(page.getByText("Record dismissed")).toBeVisible()
+  await expect(dismiss).toHaveCount(0)
+  await expect(approve).toBeVisible()
+
+  // Cancel and refund asks first, saying a read-only merchant holds the writes.
+  await approve
+    .getByRole("button", { name: "Cancel duplicate and refund" })
+    .click()
+  const confirm = page.getByRole("alertdialog")
+  await expect(confirm.getByTestId("duplicate-writes-note")).toContainText(
+    "read-only"
+  )
+  await expect(confirm).toContainText("$20.00")
+  await confirm
+    .getByRole("button", { name: "Cancel duplicate and refund" })
+    .click()
+  await expect(
+    page.getByText("Duplicate canceled; 2 refunds queued")
+  ).toBeVisible()
+  await expect(approve).toHaveCount(0)
+})
+
+test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
+  type Person = { id: string; email: string }
+  const fx = await fixture<{
+    ann: Person
+    ben: Person
+    cat: Person
+    eve: Person
+  }>(page)
+  // Customers › Shared cards: one group per card two subscribed customers
+  // hold, newest first; a card no one shares is absent.
+  await open(page, "/customers/shared-cards")
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Shared cards"
+  )
+  const groups = page.locator("[data-shared-card]")
+  await expect(groups).toHaveCount(2)
+  await expect(groups.first()).toHaveAttribute("data-shared-card", "4242")
+  await expect(page.locator('[data-shared-card="4444"]')).toHaveCount(0)
+  const shared = page.locator('[data-shared-card="4242"]')
+  await expect(shared).toContainText("••••4242")
+  await expect(shared).toContainText("12/2035")
+  await expect(shared.locator("tbody tr")).toHaveCount(2)
+  await expect(
+    shared.locator(`tr[data-customer="${fx.ben.id}"]`)
+  ).toContainText("NMI membership")
+  // Each customer links to its page, which notes the card's other account.
+  await shared
+    .locator(`tr[data-customer="${fx.ann.id}"]`)
+    .getByRole("link", { name: fx.ann.email })
+    .click()
+  await expect(page).toHaveURL(new RegExp(`/customers/${fx.ann.id}$`))
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.ann.email)
+  const note = page.getByTestId("shared-card-note")
+  await expect(note).toContainText("••••4242")
+  await note.getByRole("link", { name: fx.ben.email }).click()
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.ben.email)
+  await expect(page.getByTestId("shared-card-note")).toContainText(fx.ann.email)
+  // Cat shares a card too; Eve's is hers alone.
+  await open(page, `/customers/${fx.cat.id}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.cat.email)
+  await expect(page.getByTestId("shared-card-note")).toContainText("••••1881")
+  await open(page, `/customers/${fx.eve.id}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.eve.email)
+  await expect(page.getByTestId("shared-card-note")).toHaveCount(0)
+})

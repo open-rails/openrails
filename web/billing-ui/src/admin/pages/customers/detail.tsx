@@ -76,6 +76,7 @@ import { cn } from "#orck/admin/lib/utils"
 
 import { CustomerInvoiceProfileSection } from "./invoice-profile"
 import { DefaultCardBadges } from "./default-card-badges"
+import { SharedCardNote } from "./shared-cards"
 import { CustomerCreditSupportSection } from "./credits"
 import { SpendingLimits } from "./spending-limits"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
@@ -160,6 +161,7 @@ export function CustomerDetailPage() {
         )}
       </div>
 
+      <SharedCardNote customerId={customer.id} />
       <CustomerContactCard contact={customer.contact} />
       {host.userHref && (
         <a className="underline" href={host.userHref(customer.id)}>

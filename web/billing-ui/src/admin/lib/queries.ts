@@ -86,6 +86,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomerPaymentMethods,
     listCustomerProductAccess,
     listCustomers,
+    listSharedCards,
     listFindings,
     listFindingSubjects,
     getFindingSummary,
@@ -141,6 +142,24 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listCustomers(filter, limit, cursor, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load customers" },
+      }),
+    // sharedCards pages the cards two or more subscribed customers hold;
+    // customer_id keeps one customer's.
+    sharedCards: (
+      filter: { customer_id?: string },
+      limit: number,
+      cursor: string
+    ) =>
+      queryOptions({
+        queryKey: [
+          ...queryKeys.customers(),
+          "shared-cards",
+          { ...filter, limit, cursor },
+        ],
+        queryFn: ({ signal }) =>
+          listSharedCards(filter, limit, cursor || undefined, signal),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load shared cards" },
       }),
     customer: (id: string) =>
       queryOptions({

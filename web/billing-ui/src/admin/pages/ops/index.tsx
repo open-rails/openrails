@@ -42,6 +42,7 @@ import { formatDate } from "#orck/admin/lib/format"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 
+import { DUPLICATE_SUBSCRIPTION, DuplicateRecords } from "./duplicate-records"
 import {
   useCatalogWrites,
   useMerchantConfig,
@@ -316,6 +317,7 @@ function FindingsTab() {
                           finding={f}
                           canUpdate={canUpdate}
                           onResolve={() => setResolving(f)}
+                          onReview={() => setExpanded(f.id)}
                         />
                       </div>
                     </TableCell>
@@ -323,8 +325,10 @@ function FindingsTab() {
                   {expanded === f.id && (
                     <TableRow className="hover:bg-transparent">
                       <TableCell colSpan={canUpdate ? 8 : 7}>
-                        {f.finding_type === "catalog.price.unmapped" &&
-                        f.psp_id ? (
+                        {f.finding_type === DUPLICATE_SUBSCRIPTION ? (
+                          <DuplicateRecords finding={f} canUpdate={canUpdate} />
+                        ) : f.finding_type === "catalog.price.unmapped" &&
+                          f.psp_id ? (
                           <ParkedOnPlan finding={f} psp={f.psp_id} />
                         ) : (
                           <AffectedRecords finding={f} />
@@ -468,18 +472,27 @@ function AffectedRecords({ finding }: { finding: Finding }) {
 // FindingAction is what a person does with an open finding. A pull's
 // proposal is approved or dismissed in the inbox, never resolved here; an
 // unmapped provider price is mapped to a product in the catalog, or
-// dismissed here as not the merchant's.
+// dismissed here as not the merchant's; a duplicate subscription is decided
+// record by record.
 function FindingAction({
   finding: f,
   canUpdate,
   onResolve,
+  onReview,
 }: {
   finding: Finding
   canUpdate: boolean
   onResolve: () => void
+  onReview: () => void
 }) {
   const catalogWrites = useCatalogWrites()
   if (f.resolved_at) return null
+  if (f.finding_type === DUPLICATE_SUBSCRIPTION)
+    return (
+      <Button variant="outline" size="sm" onClick={onReview}>
+        <AdminMessage id={"Review"} />
+      </Button>
+    )
   if (f.finding_type.startsWith("pull."))
     return (
       <Link

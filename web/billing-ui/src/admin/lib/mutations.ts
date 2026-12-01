@@ -25,6 +25,7 @@ import {
   type AttemptFilters,
   type CustomerFilter,
   type DefaultUsageRateCardRequest,
+  type FindingOutcome,
   type PaymentFilters,
   type ProductGrant,
   type ProductRequest,
@@ -220,7 +221,8 @@ export function createMutations(
           ),
       })
     },
-    // A resolved finding leaves the findings and the bell.
+    // A resolved finding leaves the findings and the bell; an approved
+    // recommendation may also have changed subscriptions and payments.
     resolveFinding: (queryClient: QueryClient) => {
       const keys = merchantQueryKeys()
       const opsKey = keys.ops()
@@ -233,15 +235,19 @@ export function createMutations(
           subjectKey,
         }: {
           id: string
-          outcome: "approve" | "resolve"
+          outcome: FindingOutcome
           notes: string
           subjectKey?: string
         }) => resolveFinding(id, outcome, notes, subjectKey),
-        onSuccess: () =>
+        onSuccess: (_, { outcome }) =>
           Promise.all(
-            [opsKey, keys.notifications()].map((queryKey) =>
-              queryClient.invalidateQueries({ queryKey })
-            )
+            [
+              opsKey,
+              keys.notifications(),
+              ...(outcome === "approve"
+                ? [keys.subscriptions(), keys.payments(), keys.customers()]
+                : []),
+            ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
           ),
       })
     },

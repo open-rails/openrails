@@ -42,6 +42,7 @@ import type {
   RatePrice,
   Renewal,
   RefundPaymentParams,
+  SharedCard,
   SubscriptionChangeOption,
   SubscriptionHistory,
   UpdateAlertWebhookParams,
@@ -73,6 +74,10 @@ export interface ProductGrant {
   reason?: "comp" | "staff"
   note?: string
 }
+
+// FindingOutcome is what a person does with a finding: approve its
+// recommendation, resolve it, or dismiss one record of it.
+export type FindingOutcome = "approve" | "resolve" | "dismiss"
 
 // --- Customers ---
 
@@ -246,6 +251,19 @@ export function createEndpoints(client: AdminClient) {
         limit,
         cursor,
       },
+      signal,
+    })
+
+  // listSharedCards pages the cards two or more subscribed customers hold,
+  // newest shared subscription first; customer_id keeps one customer's.
+  const listSharedCards = (
+    filter: { customer_id?: string },
+    limit: number,
+    cursor?: string,
+    signal?: AbortSignal
+  ) =>
+    api<ListPage<SharedCard>>("/admin/shared-cards", {
+      query: { ...filter, limit, cursor },
       signal,
     })
 
@@ -684,9 +702,11 @@ export function createEndpoints(client: AdminClient) {
       body: { ids, until },
     })
 
+  // resolveFinding approves the recommendation of a finding or of one record
+  // of it (subjectKey), resolves the finding, or dismisses one record.
   const resolveFinding = (
     id: string,
-    outcome: "approve" | "resolve",
+    outcome: FindingOutcome,
     notes: string,
     subjectKey?: string
   ) =>
@@ -864,6 +884,7 @@ export function createEndpoints(client: AdminClient) {
     api<void>(`/merchant/alert-webhooks/${id}`, { method: "DELETE" })
   return {
     listCustomers,
+    listSharedCards,
     getCustomer,
     listCustomerEntitlements,
     listCustomerProductAccess,

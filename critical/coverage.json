@@ -5386,6 +5386,16 @@
       "id": "OR-J15-S121",
       "journey": "J15",
       "name": "Customers holding one card (its fingerprint, else NMI's brand, last four and expiry) are one shared-card group while two of them hold a live subscription, newest first, each named with its live subscriptions; a card only one of them still subscribes on is not listed, a customer's own groups are listed by customer_id, and nothing is raised"
+    },
+    {
+      "id": "OR-J38-S121",
+      "journey": "J38",
+      "name": "The console's findings page shows each consistency.subscription.duplicate record with its customer, how it matched, both subscriptions' start, last charge and amount and the charges to refund; its X dismisses that record at once, and Cancel duplicate and refund asks first, saying a read-only merchant holds the refunds and the provider cancel, then cancels the duplicate in OpenRails with the writes held"
+    },
+    {
+      "id": "OR-J38-S122",
+      "journey": "J38",
+      "name": "The console's Customers › Shared cards lists each card two subscribed customers hold, newest first, linking to each customer; a customer's page notes the card's other account with a link to it, and a customer whose card is its own shows no note"
     }
   ]
 }
