@@ -15007,7 +15007,7 @@
           "merchant_config"
         ],
         "operationId": "CreateProvisioningToken",
-        "description": "CreateProvisioningToken mints a token the merchant's directory presents at /scim/v2 as its bearer. The answer holds the token, which is never shown again.",
+        "description": "CreateProvisioningToken mints a token the merchant's directory presents at /v1/app/scim/v2 as its bearer. The answer holds the token, which is never shown again.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",

@@ -37,32 +37,22 @@ The standalone server refuses a host `Engine.UserInfo` and installs `customerDir
 
 **The copy behind a live directory.** `Layered` asks the live sources first and the copy only for the customers none of them names, in reads and searches alike: a customer a live source names is never shown or found by its kept contact, so a stale copy never stands in for a live contact. The copy holds only what was declared for that merchant's own customers, so it names no account to a merchant the account never signed in at; behind a live directory the customer gate records no claims into it (`recordContact` writes only to `identity.Kept` alone). `Layered.SearchCustomers` ranks both answers together, an exact username or email first, then the newest customers; a live search too broad to answer is refused whatever the copy holds.
 
-**SCIM writes.** `scim.Server` (`internal/scim`) serves Users only. `externalId`
-must be a UUID; it is the customer id and the SCIM `id`. Each write is one merchant
-transaction; `createUser` first ensures the customer row (`db.EnsureCustomerRowQ`),
-and updates go through `write` (`UpdateCustomerContact`).
+**SCIM writes.** `scim.Server` (`internal/scim`) serves Users only. `externalId` must be the user's id at the host, a UUID; it is the customer id and the SCIM `id`. Each write is one merchant transaction; `createUser` first ensures the customer row (`db.EnsureCustomerRowQ`), and updates go through `write` (`UpdateCustomerContact`).
 
-- Newest wins: `directory_updated_at` holds the directory's date
-  (`meta.lastModified`, else arrival). A POST or PUT older than it keeps the stored
-  values (`newer`). A PATCH is dated by its arrival.
-- `DELETE /Users/{id}` clears the values and `provisioned_at`, keeps the row and dates it by its arrival, so an older report cannot restore them. It also erases the customer's notification facts in the event log (`eventlog.EraseCustomer`) and message log (`EraseCustomerMessages`); billing stays. It is a destructive command (`destructive.EraseContact`) with a budget of its own; past it the contact still goes at once and the rest waits (guarantee 9).
-- `userName` is unique per merchant, ignoring case, among provisioned rows
-  (`customer_contacts_user_name_key`); a clash is `409 uniqueness`.
-- Bulk applies each operation alone, in order, up to `MaxOperations` (1000) and
-  `MaxPayloadSize` (1 MiB); `failOnErrors` stops early. A list pages by
-  `startIndex` and `count` (at most `MaxResults`, 200) with one `eq` filter.
+- OpenRails dates each SCIM write by its own clock and ignores `meta`; `directory_updated_at` holds that server date. Client dates order nothing.
+- `DELETE /Users/{id}` clears the values and `provisioned_at`, keeps the row and dates it by its arrival. A deleted User can be provisioned again. It also erases the customer's notification facts in the event log (`eventlog.EraseCustomer`) and message log (`EraseCustomerMessages`); billing stays. It is a destructive command (`destructive.EraseContact`) with a budget of its own; past it the contact still goes at once and the rest waits (guarantee 9).
+- PATCH of an attribute not kept (`name.givenName`, `name.familyName`, `phoneNumbers` or another schema's attributes) answers `400 invalidPath`; use `displayName` or `name.formatted` for the name.
+- `userName` is unique per merchant, ignoring case, among provisioned rows (`customer_contacts_user_name_key`); a clash is `409 uniqueness`.
+- Bulk applies each operation alone, in order, up to `MaxOperations` (1000) and `MaxPayloadSize` (1 MiB); `failOnErrors` stops early. A list pages by `startIndex` and `count` (at most `MaxResults`, 200) with one `eq` filter.
 - `active` is stored and shown, never enforced.
+
+**IdP mapping (Okta, Entra ID).** Map `externalId` explicitly to the user's id at the host, a UUID. The defaults send none or a non-UUID such as `mailNickname`: create refuses either with `400`, and an `externalId` filter with a non-UUID matches nothing. Map `displayName` or `name.formatted` rather than `name.givenName` or `name.familyName`, and send no `password`, `phoneNumbers` or enterprise-extension attributes: a PATCH naming any attribute OpenRails does not keep is refused whole with `400 invalidPath`.
 
 **Claims.** With the kept copy, the customer gate (`customerCheck` in `internal/http/routes/gate.go`) records what an admitted customer's credential claims, `email` (only with `email_verified`) and the username, as its contact (`Kept.Record`, `RecordCustomerContactClaims`), after the customer row is admitted. The Authenticator's `auth.Identity` carries no `name`, `phone_number` or `updated_at`, so these claims are undated. One statement writes only what changed, so a repeated token writes nothing: a new contact at once; a kept one only when the claims are dated no earlier than it, so undated claims replace only undated claims and never a SCIM push or an erasure, both dated; an absent claim keeps the kept value. A username another provisioned contact holds is left out. A failure to record is logged and never refuses the request. A mapped customer (`CustomerRoutes.Resolve`) and a pay URL's customer record nothing: their credential's subject is not the customer.
 
 **Authentication.** `provisioningGate` (`internal/http/routes/gate.go`) admits a provisioning token, resolved by its SHA-256 (`scim.Tokens.Resolve`) and bound to its row's merchant, or else what the programmatic gates admit: an application bound to the merchant holding the route's permission (`merchant:provisioning:read` for reads, `merchant:provisioning:manage` for writes, or their `root:` twins), never a person. The token is the deliberate exception to a permission: it opens only these routes and acts as itself (`provisioningActor`, issuer `ProvisioningIssuer`, its id the subject). Both pass `boundMerchant`, which requires a live merchant. `scimMerchant` takes the merchant from the admitted token's or application's binding, never from the request. A refusal before the SCIM server runs is rewritten as a SCIM error (`scimRefusals`).
 
-**Tokens.** `Tokens.Create` mints `TokenPrefix` plus 32 random bytes and answers it
-once; `Tokens.Delete` revokes. A declaration's `secrets.scim_token` (at least
-`MinDeclaredToken`, 32 characters) is applied by `scim.Declare` whenever the
-merchant's configuration loads (`syncMerchantConfig`); a shorter one rejects the
-merchant document. `TouchProvisioningToken` records `last_used_at`, at most once a
-minute.
+**Tokens.** `Tokens.Create` mints `TokenPrefix` plus 32 random bytes and answers it once; `Tokens.Delete` revokes. A declaration's `secrets.scim_token` (at least `MinDeclaredToken`, 32 characters) is applied by `scim.Declare` whenever the merchant's configuration loads (`syncMerchantConfig`); a shorter one rejects the merchant document. With `Deps.UserInfo`, a declared `secrets.scim_token` is refused because the deployment reads the host's directory and serves no SCIM. `TouchProvisioningToken` records `last_used_at`, at most once a minute.
 
 **Readers.** Each reads `Runtime.Contacts` within one merchant.
 
@@ -167,13 +157,13 @@ Checks:
 - `SearchCustomerContacts` receives a LIKE pattern escaped by `likeEscaper`.
 
 ### 9. Destructive-action safeguards
-A `DELETE` erases only contact values, notification facts and the message log; the customer, its ledger and subscriptions stay. Each erasure is a destructive command, `destructive.EraseContact`, naming the token or application that asked, admitted to the merchant's own erasure scope (`destructive.AdmitErasure`, under the merchant's own lock): its budget (`ErasurePerHour`, `ErasurePerDay`, floors that rise to a fiftieth an hour and a tenth a day of the provisioned contacts) and its hold count and hold only erasures, and no other command counts toward or is held by them. The User leaves the directory and its contact's values go at once either way (`clearContact`): the directory can push them again. Within the budget, with nothing queued before it and no hold, the rest runs at once (`RunErasure`): the notification facts in the event log and the message log, which nothing restores. Otherwise that waits and is never refused: the answer is still `204`, and the first erasure past the budget opens the erasure hold. Waiting erasures run oldest first within the budget (`DrainErasures`, job `openrails.contact_erasures`, which every admitted erasure queues) once the hold is cleared: by a person holding `merchant:provisioning:manage` (`ClearErasureHold`) or a root operator holding `root:admin-rate-limits:unlock`. A new token is under the same hold. A create dated before an erasure (`meta.lastModified`, else its arrival) loses to it: `createUser` answers `409`, so a stale report restores nothing. Erasures do not read the merchant's destructive arming, which governs automated cancels and provider deletes and is off for a new merchant.
+A `DELETE` erases only contact values, notification facts and the message log; the customer, its ledger and subscriptions stay. Each erasure is a destructive command, `destructive.EraseContact`, naming the token or application that asked, admitted to the merchant's own erasure scope (`destructive.AdmitErasure`, under the merchant's own lock): its budget (`ErasurePerHour`, `ErasurePerDay`, floors that rise to a fiftieth an hour and a tenth a day of the provisioned contacts) and its hold count and hold only erasures, and no other command counts toward or is held by them. The User leaves the directory and its contact's values go at once either way (`clearContact`): the directory can push them again. Within the budget, with nothing queued before it and no hold, the rest runs at once (`RunErasure`): the notification facts in the event log and the message log, which nothing restores. Otherwise that waits and is never refused: the answer is still `204`, and the first erasure past the budget opens the erasure hold. Waiting erasures run oldest first within the budget (`DrainErasures`, job `openrails.contact_erasures`, which every admitted erasure queues) once the hold is cleared: by a person holding `merchant:provisioning:manage` (`ClearErasureHold`) or a root operator holding `root:admin-rate-limits:unlock`. A new token is under the same hold. A User created again after its erasure is provisioned anew, and a waiting erasure leaves the new provisioning's contact alone. Erasures do not read the merchant's destructive arming, which governs automated cancels and provider deletes and is off for a new merchant.
 
 Checks:
 - `withdraw` and `RunErasure` write only `customer_contacts`, `eventlog_events` and `customer_messages`; `RunErasure` records its outcome in the same transaction.
 - Every budget query but `CountErasureUnits` leaves out `kind = 'erase_contact'`, and `holdKeys` fences an erasure with its scope's key alone.
 - OR-J07-S08: two erasures run at once, name the token and queue their drain; the third waits under an erasure hold, its contact already gone; a rotated token's erasure waits too; two actors' revocations still fit the merchant's limit, the third opening the merchant's hold; a configuration-only person cannot clear the erasure hold, a provisioning-only person can, and so can a root operator holding the unlock.
-- OR-J07-S09: a waiting erasure leaves no contact on a customer read, a search or a message, and a create dated before it is refused.
+- OR-J07-S09: a waiting erasure leaves no contact on a customer read, a search or a message, and the directory can provision the User again, even with an old client date.
 
 ## Tests
 
@@ -186,8 +176,7 @@ Checks:
 - The rest of OR-J07-S03 exercises `internal/scim`: a token from
   `CreateProvisioningToken` creates a User at `/v1/app/scim/v2/Users`, opens no
   admin route, and is `401` once deleted.
-- OR-J07-S04: with `Deps.UserInfo`, contacts are live and both route families are
-  `404`.
+- OR-J07-S04: with `Deps.UserInfo`, contacts are live, both route families are `404`, and a declared `secrets.scim_token` is refused.
 - OR-J07-S05: customer reads keep their contact and billing without hosted
   link storage.
 - OR-J38-S41 (console, live directory): staff lists name the customer, still list
@@ -195,7 +184,6 @@ Checks:
 - OR-J38-S53 (console): every list names a customer by username, else email, the merchant's copy behind the directory alike, and shows its id only on its own page.
 - OR-J07-S10: a search finds the merchant's customer after a dozen people of the host's directory who are not its customers match first. OR-J07-S11: a kept search lists the exact match first, then the newest.
 - OR-J07-S12: a customer's verified email in its token becomes its kept contact and its receipt is sent there. OR-J07-S13: an unverified email is not kept, undated claims replace undated claims, and neither a SCIM push nor an erasure is undone by them. OR-J07-S14: on the standalone server, an asserted customer's verified email is its contact and finds it. OR-J07-S15: on the standalone server, an account names only a customer who signed in at the merchant itself. OR-J07-S16: behind a live directory, the merchant's copy names a customer no directory holds, in reads, lists and search, and never one the directory names. OR-J07-S17: on the standalone server, a merchant's declared contact names its customer to it alone, and the account wins once it signs in there. `internal/identity` tests the large-merchant path, the refusal, `Holders`, the server's sources and `Layered` against fakes.
-- Gaps: no scenario covers `internal/scim`'s newest-wins dating, PUT, PATCH,
-  Bulk, filters, `secrets.scim_token`, or erasure blocking an older replay; nor a
-  search across trusted issuers. `internal/scim` and `internal/identity` have no
-  tests of their own.
+- OR-J07-S18: the host's `EraseCustomer` erases the contact and message log while keeping billing, works again after contact restoration, and is a no-op for a customer never billed. OR-J07-S19: client dates pin nothing, PUT ignores future and old `meta.lastModified`, and a deleted User can be provisioned again.
+- `internal/scim`'s own tests: `meta` is ignored, malformed dates included; `400 invalidPath` for attributes not kept and supported PATCH changes; and the busy-drain `503` mapping and generic `500` erasure error.
+- Gaps: no `internal/scim` scenario covers supported PATCH, Bulk or filters; no scenario covers a busy drain or a search across trusted issuers.

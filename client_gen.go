@@ -1537,8 +1537,8 @@ func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.Prov
 }
 
 // CreateProvisioningToken mints a token the merchant's directory presents at
-// /scim/v2 as its bearer. The answer holds the token, which is never shown
-// again.
+// /v1/app/scim/v2 as its bearer. The answer holds the token, which is never
+// shown again.
 func (c *Client) CreateProvisioningToken(ctx context.Context, params billing.CreateProvisioningTokenParams) (*billing.CreatedProvisioningToken, error) {
 	var out billing.CreatedProvisioningToken
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/merchant/provisioning-tokens", body: params}, &out); err != nil {
