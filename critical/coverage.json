@@ -1758,6 +1758,16 @@
       "name": "An alert whose email has no sender is canceled, not retried for days, and raises a finding that alerts cannot be delivered; a delivery outage retries at most an hour apart"
     },
     {
+      "id": "OR-J06-S126",
+      "journey": "J06",
+      "name": "A charge after cancellation is one proposal keyed by its payment, whichever path finds it: high when its refund is queued, critical when none is"
+    },
+    {
+      "id": "OR-J06-S127",
+      "journey": "J06",
+      "name": "A provider charge after cancellation that is not recorded yet alerts through its critical record-charge proposal; approving it records the charge and raises its refund proposal keyed by the payment"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

@@ -64,6 +64,15 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 			return err
 		}
 		changed = count > 0
+		cancelType := ""
+		if sub.CancelType != nil {
+			cancelType = string(*sub.CancelType)
+		}
+		if chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, a.PurchasedAt) {
+			if err := ProposeRefundAfterCancel(ctx, d, sub, a.TransactionID, w.now()); err != nil {
+				return err
+			}
+		}
 		// The lifecycle convergence path applies the verified paid period.
 		// Replaying a money fact never grants today's catalog/current period.
 		return nil
