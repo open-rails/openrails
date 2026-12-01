@@ -362,11 +362,14 @@ func TestMRRRisk(t *testing.T) {
 
 	t.Run("OR-J42-S15/usage-delinquency-puts-the-customers-mrr-at-risk-now-from-state-and-paying-clears-it", func(t *testing.T) {
 		a, p, customer := usageBillingWorld(t, true)
+		oneUsage(t, a.alpha, usageInput(customer, "overdue-work", 3))
+		// The membership starts once the usage month ends: its NMI renewal
+		// falls after the scenario, so no unanswered renewal puts it at risk.
+		nextMonth(a.world)
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 		began := a.clock.Now()
-		oneUsage(t, a.alpha, usageInput(customer, "overdue-work", 3))
 		fleet := startFleet(t, a.world)
-		postUsageMonth(t, a.world, fleet)
+		postDays(t, fleet)
 		runUsageDue(t, fleet)
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -333,19 +334,31 @@ func TestVerificationBinding(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
-		// The pull reads the switch as on, then the operator turns it off
-		// while the pull is reading the provider.
-		// The hold catches the pull's own first read, NMI's vault roster while
-		// the pull runs, not another job's request.
+		// A pull reads in links, a run each, and each run reads the switch
+		// as it starts. The run of the link holding the renewal reads it on,
+		// then the operator turns it off while that run reads NMI's
+		// transactions through the renewal; an earlier link's read ends
+		// before it.
 		pulling := func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			jobs, err := fleet.JobList(ctx, river.NewJobListParams().Kinds("openrails.provider_refresh_requested").States(rivertype.JobStateRunning))
 			return err == nil && len(jobs.Jobs) > 0
 		}
-		hold := p.core.Hold(func(r *http.Request) bool {
-			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/customers") && pulling()
-		}, nmimock.HoldRequest)
+		readsRenewal := func(r *http.Request) bool {
+			if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "query.php") {
+				return false
+			}
+			body, err := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, perr := url.ParseQuery(string(body))
+			if err != nil || perr != nil || form.Get("start_date") == "" || form.Get("action_type") != "" {
+				return false
+			}
+			end := form.Get("end_date")
+			return end == "" || end >= due.UTC().Format(nmi.QueryTimeFormat)
+		}
+		hold := p.core.Hold(func(r *http.Request) bool { return readsRenewal(r) && pulling() }, nmimock.HoldRequest)
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
 		job, err := fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: a.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh"})
@@ -353,7 +366,7 @@ func TestVerificationBinding(t *testing.T) {
 		select {
 		case <-hold.Arrived():
 		case <-time.After(30 * time.Second):
-			t.Fatal("the pull never read the provider")
+			t.Fatal("the pull never read the renewal")
 		}
 		armDestructive(t, a, false)
 		hold.Release()

@@ -1,25 +1,32 @@
 -- name: StampProviderRead :many
 -- A read of its provider settled the subscription at read_at. A start the
 -- provider stated none of is the earliest evidence (its period, a charge, its
--- cancel decision, its end, its record); an end of a canceled one, the last
+-- cancel decision, its end), or stays NULL; an end of a canceled one, the last
 -- (its start, its cancel decision, its paid period, a charge).
 WITH charges AS (
     SELECT min(p.purchased_at) AS first_at, max(p.purchased_at) AS last_at
       FROM billing.payments p
      WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(id)::uuid
        AND p.deleted_at IS NULL AND p.status IN ('succeeded', 'refunded') AND p.amount > 0
+), dates AS (
+    SELECT s.id,
+        COALESCE(s.started_at, LEAST(s.current_period_starts_at,
+            CASE WHEN s.canceled_at <= sqlc.arg(read_at)::timestamptz THEN s.canceled_at END,
+            CASE WHEN s.ended_at <= sqlc.arg(read_at)::timestamptz THEN s.ended_at END, c.first_at)) AS started_at,
+        CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
+            GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
+            ELSE s.ended_at END AS ended_at
+    FROM billing.subscriptions s CROSS JOIN charges c
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
 )
 UPDATE billing.subscriptions s SET provider_read_at = sqlc.arg(read_at)::timestamptz,
-    started_at = COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.ended_at, s.created_at, c.first_at)),
-    ended_at = CASE WHEN s.status = 'canceled' THEN COALESCE(s.ended_at,
-        GREATEST(COALESCE(s.started_at, LEAST(s.current_period_starts_at, s.canceled_at, s.created_at, c.first_at)), s.canceled_at, s.current_period_ends_at, c.last_at))
-        ELSE s.ended_at END,
+    started_at = d.started_at, ended_at = d.ended_at,
     lifecycle_rev = s.lifecycle_rev + CASE WHEN s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    row_version = s.row_version + CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL THEN 1 ELSE 0 END,
-    updated_at = CASE WHEN s.started_at IS NULL OR s.status = 'canceled' AND s.ended_at IS NULL
+    row_version = s.row_version + CASE WHEN ROW(s.started_at, s.ended_at) IS DISTINCT FROM ROW(d.started_at, d.ended_at) THEN 1 ELSE 0 END,
+    updated_at = CASE WHEN ROW(s.started_at, s.ended_at) IS DISTINCT FROM ROW(d.started_at, d.ended_at)
         THEN GREATEST(s.updated_at, sqlc.arg(read_at)::timestamptz) ELSE s.updated_at END
-  FROM charges c
- WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
+  FROM dates d
+ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = d.id
    AND (s.provider_read_at IS NULL OR s.provider_read_at <= sqlc.arg(read_at)::timestamptz)
 RETURNING s.*;
 
