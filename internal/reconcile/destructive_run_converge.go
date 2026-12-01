@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -272,10 +273,15 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		res.SubscriptionsChanged, res.AccessCaptured = counts.SubscriptionsUnrestored, counts.ProductAccess
 		// Class D: invalidate, do not restore. The follow-up Converge rebuilds
 		// each window from the grant that justifies it.
-		if res.AccessInvalidated, e = tq.InvalidateAccessFromBeforeImages(ctx, gen.InvalidateAccessFromBeforeImagesParams{
+		invalidated, e := tq.InvalidateAccessFromBeforeImages(ctx, gen.InvalidateAccessFromBeforeImagesParams{
 			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
+		})
+		if e != nil {
 			return fmt.Errorf("invalidate derived entitlements: %w", e)
+		}
+		res.AccessInvalidated = int64(len(invalidated))
+		if e := books.SyncAccessEnds(ctx, tq, mid, invalidated); e != nil {
+			return e
 		}
 
 		// The manifest is read INSIDE the transaction, after the supersede, so

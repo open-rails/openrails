@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -147,6 +148,9 @@ func (s *Service) Record(ctx context.Context, d *db.DB, r Report) (Case, error) 
 		row, err := q.InsertDispute(ctx, params)
 		switch {
 		case err == nil:
+			if err := paymentlog.DisputeChanged(ctx, q, nil, &row); err != nil {
+				return err
+			}
 			out = Case{BillingDispute: row, BecameChargeback: r.Kind == billing.DisputeChargeback}
 		case errors.Is(err, pgx.ErrNoRows):
 			existing, err := q.GetDisputeForUpdate(ctx, gen.GetDisputeForUpdateParams{MerchantID: mid.UUID(), PspID: r.PSPID, ProviderRef: params.ProviderRef})
@@ -236,6 +240,9 @@ func (s *Service) update(ctx context.Context, q *gen.Queries, existing gen.Billi
 	row, err := q.UpdateDispute(ctx, next)
 	if err != nil {
 		return Case{}, fmt.Errorf("update dispute %s: %w", existing.ProviderRef, err)
+	}
+	if err := paymentlog.DisputeChanged(ctx, q, &existing, &row); err != nil {
+		return Case{}, err
 	}
 	return Case{BillingDispute: row, BecameChargeback: became, Noticed: existing.ObservedVia == "pull" && row.ObservedVia == "notice"}, nil
 }

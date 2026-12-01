@@ -59,12 +59,6 @@ CREATE FUNCTION billing.rail_subscription_key(rail text, ref text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ SELECT CASE WHEN rail = 'ccbill' THEN ltrim(ref, '0') ELSE ref END $$;
 COMMENT ON FUNCTION billing.rail_subscription_key(rail text, ref text) IS 'The identity of a provider subscription id on its rail: a CCBill id without its leading zeros, any other rail''s id as spelled.';
 
-CREATE FUNCTION billing.running_charge_total(p_rate_per_hour bigint, p_started_at timestamptz, p_at timestamptz) RETURNS bigint
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT div(p_rate_per_hour::numeric * greatest(floor(extract(epoch FROM p_at - p_started_at)), 0) * 2 + 3600, 7200)::bigint
-$$;
-COMMENT ON FUNCTION billing.running_charge_total(p_rate_per_hour bigint, p_started_at timestamptz, p_at timestamptz) IS 'What a running charge has charged by p_at: its rate times the whole seconds since p_started_at (never negative), over 3600, rounded half up.';
-
 -- Reporting helpers.
 CREATE FUNCTION billing.billing_cycle_label(p_hours integer) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -154,35 +148,30 @@ BEGIN
  DELETE FROM "billing".eventlog_pending WHERE transaction_id=pg_current_xact_id();
 END $$;
 
--- Everything a transaction keeps at commit, after every statement-time lock,
--- in one order: each merchant's ledger rollups, then each merchant's MRR,
--- merchants in id order, again until neither queue holds work, then the event
--- streams. A new commit-time step takes its place in this sequence. Ledger or
--- MRR work queued once the streams are flushing would lock out of order: it
--- is refused.
+-- Everything a transaction keeps at commit, after every statement-time lock
+-- and after the ledger rollups Go writes before COMMIT (db.CommitWork), in
+-- one order: each merchant's MRR, merchants in id order, until no queue holds
+-- work, then the event streams. MRR work queued once the streams are flushing
+-- would lock out of order: it is refused.
 CREATE FUNCTION billing.settle_commit(p_schema text) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 DECLARE
     v_merchant uuid;
 BEGIN
     IF current_setting('openrails.event_log_flushed', true) = 'true'
-       AND (EXISTS (SELECT 1 FROM billing.ledger_rollup_pending) OR EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty)) THEN
-        RAISE EXCEPTION 'settle_commit: ledger or MRR work queued after the event log flushed' USING ERRCODE = '55000';
+       AND EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty) THEN
+        RAISE EXCEPTION 'settle_commit: MRR work queued after the event log flushed' USING ERRCODE = '55000';
     END IF;
     LOOP
-        FOR v_merchant IN SELECT DISTINCT merchant_id FROM billing.ledger_rollup_pending ORDER BY merchant_id LOOP
-            PERFORM billing.settle_ledger_rollups(v_merchant);
-        END LOOP;
         FOR v_merchant IN SELECT DISTINCT merchant_id FROM billing.subscription_mrr WHERE dirty ORDER BY merchant_id LOOP
             PERFORM billing.settle_mrr(v_merchant);
         END LOOP;
-        EXIT WHEN NOT EXISTS (SELECT 1 FROM billing.ledger_rollup_pending)
-              AND NOT EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty);
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty);
     END LOOP;
     PERFORM set_config('openrails.event_log_flushed', 'true', true);
     PERFORM billing.flush_event_log(p_schema);
-    IF EXISTS (SELECT 1 FROM billing.ledger_rollup_pending) OR EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty) THEN
-        RAISE EXCEPTION 'settle_commit: ledger or MRR work queued after the event log flushed' USING ERRCODE = '55000';
+    IF EXISTS (SELECT 1 FROM billing.subscription_mrr WHERE dirty) THEN
+        RAISE EXCEPTION 'settle_commit: MRR work queued after the event log flushed' USING ERRCODE = '55000';
     END IF;
 END;
 $$;
@@ -193,9 +182,7 @@ $$;
 CREATE FUNCTION billing.settle_at_commit() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' SET enable_seqscan TO off SET plan_cache_mode TO force_custom_plan AS $$
 BEGIN
-    IF TG_TABLE_NAME = 'ledger_rollup_pending' THEN
-        PERFORM 1 FROM billing.ledger_rollup_pending WHERE merchant_id = NEW.merchant_id AND transfer_id = NEW.transfer_id;
-    ELSIF TG_TABLE_NAME = 'subscription_mrr' THEN
+    IF TG_TABLE_NAME = 'subscription_mrr' THEN
         PERFORM 1 FROM billing.subscription_mrr WHERE merchant_id = NEW.merchant_id AND customer_id = NEW.customer_id AND subscription_id = NEW.subscription_id AND dirty;
     ELSE
         PERFORM 1 FROM billing.eventlog_pending WHERE ordinal = NEW.ordinal;
@@ -913,7 +900,6 @@ BEGIN
                   'leases',
                   'ledger_accounts',
                   'ledger_daily',
-                  'ledger_rollup_pending',
                   'ledger_transfers',
                   'ledger_type_totals',
                   'ledger_units',
@@ -1071,8 +1057,6 @@ BEGIN
     IF NOT billing.billing_restore_active(p_merchant) OR p_digest IS NULL OR p_rows IS NULL OR p_digest !~ '^[0-9a-f]{64}$' OR p_rows<0 THEN
         RAISE EXCEPTION 'invalid billing restore finalization' USING ERRCODE='23514';
     END IF;
-    SET CONSTRAINTS billing.ledger_rollups_settle IMMEDIATE;
-    SET CONSTRAINTS billing.credit_grants_require_books IMMEDIATE;
     UPDATE billing.maintenance_runs SET status='completed',finished_at=now(),summary=jsonb_build_object('digest',p_digest,'rows',p_rows)
         WHERE merchant_id=p_merchant AND kind='billing_restore' AND id::text=current_setting('openrails.billing_restore_id',true);
 END;
@@ -2726,26 +2710,6 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.void_ended_renewal_invoices() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.status = 'canceled' OR NEW.deleted_at IS NOT NULL THEN
-        WITH voided AS (
-            UPDATE billing.invoices o
-            SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
-            WHERE o.merchant_id = NEW.merchant_id AND o.subscription_id = NEW.id AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
-            RETURNING o.id, o.customer_id, o.total, o.currency)
-        INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-        SELECT NEW.merchant_id, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
-               jsonb_build_object('customer_id', v.customer_id, 'status', 'void', 'payment_status', 'requires_payment_method'),
-               'invoice.voided:' || v.id
-        FROM voided v
-        ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
 CREATE TRIGGER subscriptions_close_landed_park AFTER INSERT ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.close_landed_park();
 CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions
@@ -2760,8 +2724,6 @@ CREATE TRIGGER subscriptions_release_ownership_claims AFTER UPDATE OF status, de
     FOR EACH ROW EXECUTE FUNCTION billing.release_ended_ownership_claims();
 CREATE TRIGGER subscriptions_row_version BEFORE UPDATE ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_row_version();
-CREATE TRIGGER subscriptions_void_renewal_invoices AFTER UPDATE OF status, deleted_at ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.void_ended_renewal_invoices();
 CREATE TRIGGER trg_subscriptions_billing_changes AFTER UPDATE OF payment_method_id, next_retry_at, last_retry_at, retry_attempts, transient_retries, grace_ends_at ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_billing_change();
 
@@ -3090,7 +3052,7 @@ CREATE TABLE billing.ledger_accounts (
 COMMENT ON TABLE billing.ledger_accounts IS 'Double-entry accounts of two books: the units book (a customer''s units held and owed, at face) and the general ledger (money, registry currencies only). One account belongs to one (merchant, book, currency); its counters are maintained from immutable ledger_transfers, except a merchant-wide general-ledger account''s, which stay 0: its balance is its ledger_type_totals row. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.ledger_accounts.customer_id IS 'Set for customer-scoped accounts (customer_units, customer_owed, usage_receivable, deferred_revenue_credit); NULL for system accounts, one per merchant, currency and PSP.';
 COMMENT ON COLUMN billing.ledger_accounts.account_type IS 'The account''s role in its book (books.Chart). customer_owed is per customer: its negated balance is what the customer owes, read O(1) on the admission path.';
-COMMENT ON COLUMN billing.ledger_accounts.debits_must_not_exceed_credits IS 'Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. The units book refuses a breach, less a floor the transfer supplies; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account''s on its type total at commit.';
+COMMENT ON COLUMN billing.ledger_accounts.debits_must_not_exceed_credits IS 'Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. books.Write refuses a units-book breach; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account''s on its type total at commit.';
 COMMENT ON COLUMN billing.ledger_accounts.credits_posted IS 'Maintained counter: posted credits, for O(1) balance reads.';
 COMMENT ON COLUMN billing.ledger_accounts.debits_posted IS 'Maintained counter: posted debits, for O(1) balance reads.';
 COMMENT ON COLUMN billing.ledger_accounts.book IS 'units or general. A transfer never crosses books.';
@@ -3104,18 +3066,15 @@ CREATE UNIQUE INDEX ledger_accounts_account_type_currency_psp_id_key ON billing.
 CREATE UNIQUE INDEX ledger_accounts_customer_id_account_type_currency_key ON billing.ledger_accounts (merchant_id, customer_id, account_type, currency)
     WHERE customer_id IS NOT NULL;
 
+-- An account's facts never change and its counters only grow: books.Write
+-- moves them with each transfer it posts.
 CREATE FUNCTION billing.guard_ledger_account_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    -- Only a nested trigger may maintain counters. The existing transfer
-    -- AFTER INSERT trigger is their sole writer; ordinary UPDATE cannot forge
-    -- trigger nesting, and no caller-set session setting grants this permission.
-    -- Keep the existing row locks/arithmetic: rescanning transfers here would
-    -- change multi-row insertion and concurrent transfer snapshot semantics.
-    IF TG_OP='DELETE' OR pg_trigger_depth()<2
-       OR (to_jsonb(NEW)-ARRAY['debits_posted','credits_posted']) IS DISTINCT FROM
-          (to_jsonb(OLD)-ARRAY['debits_posted','credits_posted']) THEN
-        RAISE EXCEPTION 'ledger account facts are immutable; counters are maintained by transfer insertion' USING ERRCODE='23514';
+    IF TG_OP = 'DELETE'
+       OR (to_jsonb(NEW) - ARRAY['debits_posted', 'credits_posted']) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['debits_posted', 'credits_posted'])
+       OR NEW.credits_posted < OLD.credits_posted OR NEW.debits_posted < OLD.debits_posted THEN
+        RAISE EXCEPTION 'ledger account facts are immutable and its counters only grow' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -3134,7 +3093,6 @@ CREATE TABLE billing.ledger_transfers (
     amount bigint NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     transfer_type text NOT NULL,
-    allow_debit_negative_up_to bigint NOT NULL,
     source text NOT NULL CHECK (octet_length(source) BETWEEN 1 AND 512),
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 512),
     credit_grant_id uuid,
@@ -3158,14 +3116,10 @@ CREATE TABLE billing.ledger_transfers (
     CONSTRAINT ledger_transfers_type_check CHECK (
         book = 'units' AND transfer_type IN ('deposit', 'credit_spend', 'credit_expire', 'credit_revoke', 'credit_reinstate', 'owed_accrual', 'owed_payment', 'owed_writeoff', 'owed_repayment', 'owed_reopened', 'credit_refund', 'credit_refund_restore', 'credit_refund_funding', 'usage_reversed')
         OR book = 'general' AND transfer_type IN ('cash_received', 'cash_applied', 'cash_returned', 'revenue_adjusted', 'revenue_recognized', 'refund_deferred', 'refund_recognized', 'chargeback_deferred', 'chargeback_recognized', 'dispute_won', 'credit_released', 'credit_breakage', 'credit_forfeited', 'credit_forfeit_reversed', 'promotional_credit_applied', 'usage_accrued', 'usage_collected', 'usage_repaid', 'usage_waived', 'usage_reopened', 'bad_debt', 'bad_debt_recovery', 'processor_fee', 'chargeback_fee', 'payout_sent', 'cash_deposited', 'reserve_held', 'reserve_released', 'opening_balance', 'usage_reversed')),
-    CONSTRAINT ledger_transfers_debit_floor_nonnegative_check CHECK (allow_debit_negative_up_to >= 0),
     CONSTRAINT ledger_transfers_coordinate_not_blank_check CHECK (operation <> '' AND source <> '' AND source_id <> ''),
-    -- A general-ledger transfer carries no floor: its sign rules never refuse.
-    CONSTRAINT ledger_transfers_general_floor_check CHECK (book = 'units' OR allow_debit_negative_up_to = 0),
     CONSTRAINT ledger_transfers_revenue_schedule_check CHECK (book = 'general' OR revenue_schedule_id IS NULL)
 );
-COMMENT ON TABLE billing.ledger_transfers IS 'Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. ledger_accounts counters and the ledger_daily and ledger_type_totals rollups are maintained projections of this table. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.ledger_transfers.allow_debit_negative_up_to IS 'Debit-account floor used by the counter trigger for debits_must_not_exceed_credits accounts. Usually 0; arrears paths pass the current credit-line allowance.';
+COMMENT ON TABLE billing.ledger_transfers IS 'Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. Its one writer, books.Write, keeps the ledger_accounts and credit_grants counters with it and the ledger_daily and ledger_type_totals rollups at commit. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.ledger_transfers.source IS 'Opaque origin key (e.g. ''grant''/grant_id, ''payment''/transaction_id). Ledger purity: business joins live in control-plane tables.';
 COMMENT ON COLUMN billing.ledger_transfers.credit_grant_id IS 'The credit lot the leg moves units of, or attributes money to. invoice_id and customer_id carry no foreign keys: the append-only ledger never blocks or cascades on business rows.';
 COMMENT ON COLUMN billing.ledger_transfers.operation IS 'Engine-composed money-operation kind (capture / spend / withdraw / usage:<event_type> / deposit / ...). Part of the idempotency coordinate together with (source, source_id): two different operations sharing a caller key must not alias.';
@@ -3185,90 +3139,17 @@ CREATE INDEX ledger_transfers_debit_account_id_idx ON billing.ledger_transfers (
 CREATE UNIQUE INDEX ledger_transfers_credit_grant_id_transfer_type_key ON billing.ledger_transfers (merchant_id, credit_grant_id, transfer_type)
     WHERE credit_grant_id IS NOT NULL AND transfer_type IN ('deposit', 'credit_expire');
 CREATE UNIQUE INDEX ledger_transfers_operation_once_key ON billing.ledger_transfers (merchant_id, customer_id, currency, transfer_type, operation, source, source_id, credit_grant_id, invoice_line_id, book) NULLS NOT DISTINCT;
-COMMENT ON INDEX billing.ledger_transfers_operation_once_key IS 'The structural once-only key for EVERY transfer type. ledger.ApplyIdempotent and books.Post insert ON CONFLICT DO NOTHING against this index, so a replay is refused by the database rather than by a check-then-insert in Go. credit_grant_id, invoice_line_id and book are part of the identity (one debit per operation per FIFO lot; one posting per invoice line; usage_reversed''s leg in each book); NULLS NOT DISTINCT because the owed/payment legs carry no lot and system transfers carry no customer.';
+COMMENT ON INDEX billing.ledger_transfers_operation_once_key IS 'The structural once-only key for EVERY transfer type. books.Write inserts ON CONFLICT DO NOTHING against this index, so a replay is refused by the database rather than by a check-then-insert in Go. credit_grant_id, invoice_line_id and book are part of the identity (one debit per operation per FIFO lot; one posting per invoice line; usage_reversed''s leg in each book); NULLS NOT DISTINCT because the owed/payment legs carry no lot and system transfers carry no customer.';
 CREATE INDEX ledger_transfers_source_source_id_idx ON billing.ledger_transfers (merchant_id, source, source_id);
-
--- The general ledger records what happened and never refuses a posting for a
--- sign rule: a breach is the finding books.sign_breach, one per account type,
--- currency and (for a customer's account) customer, reopened by a later
--- breach once resolved and kept if ignored.
-CREATE FUNCTION billing.record_sign_breach(p_merchant uuid, p_account_type text, p_currency text, p_customer uuid, p_credits bigint, p_debits bigint) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    v_id uuid;
-    v_evidence jsonb := jsonb_strip_nulls(jsonb_build_object('account_type', p_account_type, 'currency', p_currency, 'customer_id', p_customer,
-                                                             'credits_posted', p_credits::text, 'debits_posted', p_debits::text));
-BEGIN
-    INSERT INTO billing.reconciliation_findings AS f (merchant_id, finding_type, cause_key, last_subject_key, severity, status, recommended_action, evidence, alert_pending_at)
-    VALUES (p_merchant, 'books.sign_breach', p_account_type || '/' || p_currency, COALESCE('customer:' || p_customer::text, p_account_type || '/' || p_currency), 'high', 'requires_review',
-            'The general ledger''s ' || p_account_type || ' in ' || p_currency || ' crossed its sign rule. Find the posting that drew it (a reversal of money received before the books, or a writer bound by a balance it cannot read) and correct it.',
-            v_evidence, now())
-    ON CONFLICT (merchant_id, finding_type, psp_id, cause_key) DO UPDATE SET
-        episode = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.episode ELSE f.episode + 1 END,
-        opened_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.opened_at ELSE now() END,
-        previous_resolved_at = CASE WHEN f.status IN ('reconcile_required', 'requires_review') THEN f.previous_resolved_at ELSE f.resolved_at END,
-        alert_pending_at = CASE WHEN f.status = 'requires_review' THEN f.alert_pending_at ELSE now() END,
-        status = 'requires_review', resolved_at = NULL, resolution = NULL, resolved_by = NULL,
-        severity = EXCLUDED.severity, recommended_action = EXCLUDED.recommended_action,
-        evidence = EXCLUDED.evidence, last_subject_key = EXCLUDED.last_subject_key, last_seen_at = now(), updated_at = now()
-    RETURNING f.id INTO v_id;
-    INSERT INTO billing.finding_subjects AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, evidence)
-    VALUES (p_merchant, v_id, 'books.sign_breach', COALESCE('customer:' || p_customer::text, p_account_type || '/' || p_currency), now(), v_evidence)
-    ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
-        last_seen_at = now(), cleared_at = NULL, evidence = EXCLUDED.evidence, updated_at = now();
-END;
-$$;
-
-CREATE FUNCTION billing.ledger_transfers_apply_counters() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'billing', 'pg_catalog' AS $$
-DECLARE
-    acc billing.ledger_accounts%ROWTYPE;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    FOR acc IN
-        SELECT *
-        FROM billing.ledger_accounts
-        WHERE merchant_id = NEW.merchant_id
-          AND id IN (NEW.debit_account_id, NEW.credit_account_id)
-          AND (book = 'units' OR customer_id IS NOT NULL)
-        ORDER BY id
-        -- Counters do not change account keys. FK checks may already hold
-        -- KEY SHARE locks; upgrading those to FOR UPDATE can deadlock peers.
-        FOR NO KEY UPDATE
-    LOOP
-        IF acc.id = NEW.debit_account_id THEN
-            IF acc.debits_must_not_exceed_credits AND acc.credits_posted - acc.debits_posted - NEW.amount < -NEW.allow_debit_negative_up_to THEN
-                IF acc.book = 'units' THEN
-                    RAISE EXCEPTION 'ledger_insufficient_funds: balance %, amount %, floor %', acc.credits_posted - acc.debits_posted, NEW.amount, NEW.allow_debit_negative_up_to;
-                END IF;
-                PERFORM billing.record_sign_breach(NEW.merchant_id, acc.account_type, acc.currency, acc.customer_id, acc.credits_posted, acc.debits_posted + NEW.amount);
-            END IF;
-            UPDATE billing.ledger_accounts SET debits_posted = debits_posted + NEW.amount
-             WHERE merchant_id = NEW.merchant_id AND id = acc.id;
-        ELSE
-            IF acc.credits_must_not_exceed_debits AND acc.debits_posted - acc.credits_posted - NEW.amount < 0 THEN
-                IF acc.book = 'units' THEN
-                    RAISE EXCEPTION 'ledger_credit_constraint: credit account % would exceed debits', acc.id;
-                END IF;
-                PERFORM billing.record_sign_breach(NEW.merchant_id, acc.account_type, acc.currency, acc.customer_id, acc.credits_posted + NEW.amount, acc.debits_posted);
-            END IF;
-            UPDATE billing.ledger_accounts SET credits_posted = credits_posted + NEW.amount
-             WHERE merchant_id = NEW.merchant_id AND id = acc.id;
-        END IF;
-    END LOOP;
-    RETURN NEW;
-END;
-$$;
 
 CREATE TRIGGER immutable_ledger_transfers BEFORE DELETE OR UPDATE ON billing.ledger_transfers
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_ledger_transfers_truncate BEFORE TRUNCATE ON billing.ledger_transfers
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER trg_ledger_transfers_apply_counters AFTER INSERT ON billing.ledger_transfers
-    FOR EACH ROW EXECUTE FUNCTION billing.ledger_transfers_apply_counters();
 
--- A transfer stays in one book and currency, and a customer's account moves
--- only in that customer's transfers.
+-- The ledger's balance invariant, whichever writer inserts: a transfer stays
+-- in one book and currency, and a customer's account moves only in that
+-- customer's transfers.
 CREATE FUNCTION billing.ledger_transfers_book_rules() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 DECLARE
@@ -3313,7 +3194,7 @@ CREATE TABLE billing.ledger_type_totals (
     CONSTRAINT ledger_type_totals_account_type_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, psp_id, bank_account_id),
     CONSTRAINT ledger_type_totals_posted_check CHECK (credits_posted >= 0 AND debits_posted >= 0)
 );
-COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers.';
+COMMENT ON TABLE billing.ledger_type_totals IS 'What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account''s balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account''s sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.';
 
 CREATE TABLE billing.ledger_daily (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3330,100 +3211,32 @@ CREATE TABLE billing.ledger_daily (
     CONSTRAINT ledger_daily_bucket_key UNIQUE NULLS NOT DISTINCT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id),
     CONSTRAINT ledger_daily_amounts_check CHECK (credits >= 0 AND debits >= 0)
 );
-COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account''s PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.ledger_daily IS 'What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account''s PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.ledger_daily.bucket_at IS 'The start of the 15-minute UTC bucket: date_bin(''15 minutes'', effective_at, ''2000-01-01 00:00:00+00'').';
 
--- Only the commit-time settlement writes the rollups.
+-- A rollup row is never deleted and its sums only grow.
 CREATE FUNCTION billing.guard_ledger_rollups() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+DECLARE
+    sums text[] := CASE TG_TABLE_NAME WHEN 'ledger_daily' THEN ARRAY['credits', 'debits'] ELSE ARRAY['credits_posted', 'debits_posted'] END;
 BEGIN
-    IF TG_OP = 'DELETE' OR pg_trigger_depth() < 2 THEN
-        RAISE EXCEPTION '% is maintained by transfer insertion', TG_TABLE_NAME USING ERRCODE = '23514';
+    IF TG_OP = 'DELETE' OR (to_jsonb(NEW) - sums) IS DISTINCT FROM (to_jsonb(OLD) - sums)
+       OR (to_jsonb(NEW) ->> sums[1])::bigint < (to_jsonb(OLD) ->> sums[1])::bigint
+       OR (to_jsonb(NEW) ->> sums[2])::bigint < (to_jsonb(OLD) ->> sums[2])::bigint THEN
+        RAISE EXCEPTION '% rows are never deleted and their sums only grow', TG_TABLE_NAME USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER guard_ledger_type_totals BEFORE INSERT OR DELETE OR UPDATE ON billing.ledger_type_totals
+CREATE TRIGGER guard_ledger_type_totals BEFORE DELETE OR UPDATE ON billing.ledger_type_totals
     FOR EACH ROW EXECUTE FUNCTION billing.guard_ledger_rollups();
 CREATE TRIGGER immutable_ledger_type_totals_truncate BEFORE TRUNCATE ON billing.ledger_type_totals
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER guard_ledger_daily BEFORE INSERT OR DELETE OR UPDATE ON billing.ledger_daily
+CREATE TRIGGER guard_ledger_daily BEFORE DELETE OR UPDATE ON billing.ledger_daily
     FOR EACH ROW EXECUTE FUNCTION billing.guard_ledger_rollups();
 CREATE TRIGGER immutable_ledger_daily_truncate BEFORE TRUNCATE ON billing.ledger_daily
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
--- The rollups are kept at commit, once every account the transaction moves is
--- locked: a transfer only queues itself here, and the first deferred firing
--- folds every queued transfer in, locking rollup rows in one order.
-CREATE TABLE billing.ledger_rollup_pending (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    transfer_id uuid NOT NULL,
-    PRIMARY KEY (merchant_id, transfer_id)
-);
-COMMENT ON TABLE billing.ledger_rollup_pending IS 'Transfers this transaction posted whose rollups it has not yet kept: transaction scratch, empty at commit.';
-
-CREATE FUNCTION billing.ledger_transfers_queue_rollups() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    INSERT INTO billing.ledger_rollup_pending (merchant_id, transfer_id) VALUES (NEW.merchant_id, NEW.id);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER trg_ledger_transfers_rollups AFTER INSERT ON billing.ledger_transfers
-    FOR EACH ROW EXECUTE FUNCTION billing.ledger_transfers_queue_rollups();
-
--- Folds a merchant's queued transfers into the rollups: each total, then each
--- bucket, in key order, then empties the queue. A merchant-wide general-ledger
--- account's total this settlement moved, locked here, that crosses the
--- account's sign rule raises books.sign_breach; it never refuses the commit.
-CREATE FUNCTION billing.settle_ledger_rollups(p_merchant uuid) RETURNS void
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    INSERT INTO billing.ledger_type_totals AS r (merchant_id, book, currency, account_type, psp_id, bank_account_id, credits_posted, debits_posted)
-    SELECT p_merchant, t.book, t.currency, a.account_type, a.psp_id, a.bank_account_id,
-           sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
-           sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
-      FROM billing.ledger_rollup_pending p
-      JOIN billing.ledger_transfers t ON t.merchant_id = p.merchant_id AND t.id = p.transfer_id
-      JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
-     WHERE p.merchant_id = p_merchant
-     GROUP BY 2, 3, 4, 5, 6
-     ORDER BY 2, 3, 4, 5, 6
-    ON CONFLICT (merchant_id, book, currency, account_type, psp_id, bank_account_id) DO UPDATE
-    SET credits_posted = r.credits_posted + EXCLUDED.credits_posted, debits_posted = r.debits_posted + EXCLUDED.debits_posted;
-    PERFORM billing.record_sign_breach(p_merchant, t.account_type, t.currency, NULL, t.credits_posted, t.debits_posted)
-       FROM billing.ledger_type_totals t
-       JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.book = t.book AND a.customer_id IS NULL
-        AND a.account_type = t.account_type AND a.currency = t.currency AND a.psp_id IS NOT DISTINCT FROM t.psp_id
-        AND a.bank_account_id IS NOT DISTINCT FROM t.bank_account_id
-      WHERE t.merchant_id = p_merchant AND t.book = 'general'
-        AND (a.debits_must_not_exceed_credits AND t.debits_posted > t.credits_posted
-             OR a.credits_must_not_exceed_debits AND t.credits_posted > t.debits_posted)
-        AND EXISTS (SELECT 1 FROM billing.ledger_rollup_pending p
-                      JOIN billing.ledger_transfers x ON x.merchant_id = p.merchant_id AND x.id = p.transfer_id
-                     WHERE p.merchant_id = p_merchant AND a.id IN (x.debit_account_id, x.credit_account_id))
-      ORDER BY t.account_type, t.currency;
-    INSERT INTO billing.ledger_daily AS r (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id, credits, debits)
-    SELECT p_merchant, t.book, t.currency, a.account_type, date_bin('15 minutes', t.effective_at, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
-           t.transfer_type, a.psp_id, a.bank_account_id, t.product_id,
-           sum(CASE WHEN a.id = t.credit_account_id THEN t.amount ELSE 0 END)::bigint,
-           sum(CASE WHEN a.id = t.debit_account_id THEN t.amount ELSE 0 END)::bigint
-      FROM billing.ledger_rollup_pending p
-      JOIN billing.ledger_transfers t ON t.merchant_id = p.merchant_id AND t.id = p.transfer_id
-      JOIN billing.ledger_accounts a ON a.merchant_id = t.merchant_id AND a.id IN (t.debit_account_id, t.credit_account_id)
-     WHERE p.merchant_id = p_merchant
-     GROUP BY 2, 3, 4, 5, 6, 7, 8, 9
-     ORDER BY 2, 3, 4, 5, 6, 7, 8, 9
-    ON CONFLICT (merchant_id, book, currency, account_type, bucket_at, transfer_type, psp_id, bank_account_id, product_id) DO UPDATE
-    SET credits = r.credits + EXCLUDED.credits, debits = r.debits + EXCLUDED.debits;
-    DELETE FROM billing.ledger_rollup_pending WHERE merchant_id = p_merchant;
-END;
-$$;
-
-CREATE CONSTRAINT TRIGGER ledger_rollups_settle AFTER INSERT ON billing.ledger_rollup_pending DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION billing.settle_at_commit();
 
 -- Which of a merchant's own units the units book counts, at the scale every
 -- amount in it was written at: a configuration that later rescales or
@@ -3457,6 +3270,7 @@ CREATE TRIGGER immutable_books_starts BEFORE DELETE OR UPDATE ON billing.books_s
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_books_starts_truncate BEFORE TRUNCATE ON billing.books_starts
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
 
 CREATE FUNCTION billing.check_billing_restore_ledger(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -3851,31 +3665,9 @@ CREATE INDEX payments_refunded_payment_id_idx ON billing.payments (merchant_id, 
 CREATE INDEX payments_subscription_id_idx ON billing.payments (merchant_id, subscription_id)
     WHERE subscription_id IS NOT NULL;
 
-CREATE FUNCTION billing.enqueue_payment_settlement_event() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    IF NEW.status = 'succeeded'
-       AND NEW.amount > 0
-       AND NEW.refunded_payment_id IS NULL
-       AND NEW.money_movement = 'rail'
-       AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status)
-    THEN
-        INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, payment_id, amount, currency, occurred_at, dedupe_key)
-        VALUES (NEW.merchant_id, 'payment.settled', 'payment', NEW.id, NEW.id, NEW.amount, NEW.currency,
-                COALESCE(NEW.purchased_at, NEW.created_at, now()), 'payment:' || NEW.id::text)
-        ON CONFLICT (merchant_id, dedupe_key) DO NOTHING;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER payments_enqueue_settlement_event AFTER INSERT OR UPDATE OF status ON billing.payments
-    FOR EACH ROW EXECUTE FUNCTION billing.enqueue_payment_settlement_event();
-
 -- Trust tiers graduate by what a customer paid. customer_paid_totals keeps,
 -- per customer and currency, what it paid net of refunds and chargebacks and
--- when it first paid; the payments trigger writes it in the transaction that
+-- when it first paid; paymentlog.Changed writes it in the transaction that
 -- settles, refunds or charges back a payment, and billing.trust_tier reads it
 -- with the merchant's rules.
 
@@ -3888,48 +3680,9 @@ CREATE TABLE billing.customer_paid_totals (
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT customer_paid_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
 );
-COMMENT ON TABLE billing.customer_paid_totals IS 'What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant''s trust tier rules read. Written only by the payments trigger, which rebuilds it on restore.';
+COMMENT ON TABLE billing.customer_paid_totals IS 'What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant''s trust tier rules read. Written only by paymentlog.Changed; a restore rebuilds it.';
 COMMENT ON COLUMN billing.customer_paid_totals.net_paid_amount IS 'Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.';
 COMMENT ON COLUMN billing.customer_paid_totals.first_paid_at IS 'The earliest settled receipt''s purchased_at; NULL when none counts.';
-
--- A payment's part in its customer's paid totals: a settled receipt adds its
--- amount and may be the first payment; a settled refund, chargeback or won
--- dispute of a receipt adds its own signed amount. A receipt that stops
--- counting (pruned or deleted) hands first_paid_at to the next one.
-CREATE FUNCTION billing.payment_paid_totals() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    sign integer;
-    p record;
-    receipt boolean;
-BEGIN
-    FOREACH sign IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[1] WHEN 'DELETE' THEN ARRAY[-1] ELSE ARRAY[-1, 1] END LOOP
-        IF sign < 0 THEN p := OLD; ELSE p := NEW; END IF;
-        CONTINUE WHEN p.deleted_at IS NOT NULL;
-        receipt := p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
-            AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL);
-        CONTINUE WHEN NOT receipt AND NOT (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
-            AND EXISTS (SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
-                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)));
-        INSERT INTO billing.customer_paid_totals AS t (merchant_id, customer_id, currency, net_paid_amount, first_paid_at)
-        VALUES (p.merchant_id, p.customer_id, p.currency, sign * p.amount, CASE WHEN receipt AND sign > 0 THEN p.purchased_at END)
-        ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE
-            SET net_paid_amount = t.net_paid_amount + EXCLUDED.net_paid_amount, first_paid_at = LEAST(t.first_paid_at, EXCLUDED.first_paid_at);
-        IF receipt AND sign < 0 THEN
-            UPDATE billing.customer_paid_totals t SET first_paid_at = (
-                SELECT min(o.purchased_at) FROM billing.payments o
-                WHERE o.merchant_id = p.merchant_id AND o.customer_id = p.customer_id AND o.currency = p.currency
-                  AND o.deleted_at IS NULL AND o.reversal_kind IS NULL AND o.amount > 0 AND o.status IN ('succeeded', 'refunded')
-                  AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL))
-            WHERE t.merchant_id = p.merchant_id AND t.customer_id = p.customer_id AND t.currency = p.currency
-              AND t.first_paid_at = p.purchased_at;
-        END IF;
-    END LOOP;
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER payments_paid_totals AFTER INSERT OR DELETE OR UPDATE OF status, amount, currency, deleted_at, purchased_at, money_movement, psp_id ON billing.payments
-    FOR EACH ROW EXECUTE FUNCTION billing.payment_paid_totals();
 
 -- A customer's trust tier in one currency: its explicit level, else the
 -- highest tier whose rule its paid totals meet at p_now, else the default.
@@ -4273,11 +4026,11 @@ COMMENT ON COLUMN billing.credit_grants.paid_amount IS 'What was paid for the lo
 COMMENT ON COLUMN billing.credit_grants.source IS 'The label the funding named, part of its once-only key.';
 COMMENT ON COLUMN billing.credit_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the lot. Unique per customer.';
 COMMENT ON COLUMN billing.credit_grants.invoker IS 'Who funded the lot: the customer, or the staff or host that granted it.';
-COMMENT ON COLUMN billing.credit_grants.revoked_at IS 'When the lot''s live revocation took effect; kept by its credit_grant_events.';
-COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by ledger_transfers_apply_lot_counters.';
+COMMENT ON COLUMN billing.credit_grants.revoked_at IS 'When the lot''s live revocation took effect: set and cleared with its credit_grant_events.';
+COMMENT ON COLUMN billing.credit_grants.units_credited IS 'Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.';
 COMMENT ON COLUMN billing.credit_grants.units_debited IS 'Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.';
-COMMENT ON COLUMN billing.credit_grants.units_refunding IS 'Units pending refunds of the lot''s payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by billing.credit_grant_refunding.';
-COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by ledger_transfers_apply_lot_deferred.';
+COMMENT ON COLUMN billing.credit_grants.units_refunding IS 'Units pending refunds of the lot''s payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.';
+COMMENT ON COLUMN billing.credit_grants.deferred_credited IS 'Money of the lot''s price the general ledger deferred: legs crediting its customer''s deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.';
 COMMENT ON COLUMN billing.credit_grants.deferred_debited IS 'Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.';
 
 CREATE UNIQUE INDEX credit_grants_customer_id_source_id_key ON billing.credit_grants (merchant_id, customer_id, source_id)
@@ -4299,96 +4052,30 @@ CREATE INDEX credit_grants_unposted_idx ON billing.credit_grants (merchant_id, c
 CREATE INDEX credit_grants_revoked_idx ON billing.credit_grants (merchant_id, customer_id)
     WHERE revoked_at IS NOT NULL AND units_credited > units_debited;
 
--- The money counters are the ledger's, like the unit counters.
+-- A lot's facts never change: books.Write moves its counters, which only
+-- grow, with the transfers that name it; its revocations set revoked_at and
+-- its pending refunds units_refunding.
 CREATE FUNCTION billing.guard_credit_grant_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
-    IF TG_OP = 'INSERT' THEN
-        IF (NEW.units_credited <> 0 OR NEW.units_debited <> 0 OR NEW.units_refunding <> 0 OR NEW.revoked_at IS NOT NULL
-            OR NEW.deferred_credited <> 0 OR NEW.deferred_debited <> 0)
-           AND NOT billing.billing_restore_active(NEW.merchant_id) THEN
-            RAISE EXCEPTION 'a credit grant starts with no posted, refunding, deferred or revoked units' USING ERRCODE = '23514';
-        END IF;
-        RETURN NEW;
-    END IF;
-    -- Only a nested trigger moves the counters and revoked_at: the transfer
-    -- and event inserts are their writers. units_refunding is state.
     IF TG_OP = 'DELETE'
        OR (to_jsonb(NEW) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited']) IS DISTINCT FROM
           (to_jsonb(OLD) - ARRAY['units_credited', 'units_debited', 'units_refunding', 'revoked_at', 'deferred_credited', 'deferred_debited'])
-       OR (pg_trigger_depth() < 2 AND (NEW.units_credited, NEW.units_debited, NEW.revoked_at, NEW.deferred_credited, NEW.deferred_debited)
-           IS DISTINCT FROM (OLD.units_credited, OLD.units_debited, OLD.revoked_at, OLD.deferred_credited, OLD.deferred_debited)) THEN
-        RAISE EXCEPTION 'credit grant facts are immutable; its ledger transfers and events keep its counters' USING ERRCODE = '23514';
+       OR NEW.units_credited < OLD.units_credited OR NEW.units_debited < OLD.units_debited
+       OR NEW.deferred_credited < OLD.deferred_credited OR NEW.deferred_debited < OLD.deferred_debited THEN
+        RAISE EXCEPTION 'credit grant facts are immutable and its counters only grow' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$;
 
--- A paid lot defers its price in the transaction that records it: its
--- credit_issue leg exists at commit, or the books.credit.unapplied finding
--- that its payment brought too little to apply. A restore brings lots and
--- legs as they were, a lot from before the credit books with none.
-CREATE FUNCTION billing.credit_grants_require_books() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) OR NEW.paid_amount IS NULL THEN RETURN NULL; END IF;
-    IF NOT EXISTS (SELECT 1 FROM billing.ledger_transfers
-        WHERE merchant_id = NEW.merchant_id AND credit_grant_id = NEW.id AND book = 'general' AND operation = 'credit_issue')
-       AND NOT EXISTS (SELECT 1 FROM billing.finding_subjects
-        WHERE merchant_id = NEW.merchant_id AND finding_type = 'books.credit.unapplied' AND subject_key = 'credit_grant:' || NEW.id) THEN
-        RAISE EXCEPTION 'credit_books_unposted: paid credit lot % has no general-ledger issue', NEW.id USING ERRCODE = '23514';
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER guard_credit_grant_facts BEFORE INSERT OR DELETE OR UPDATE ON billing.credit_grants
+CREATE TRIGGER guard_credit_grant_facts BEFORE DELETE OR UPDATE ON billing.credit_grants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_credit_grant_facts();
 CREATE TRIGGER immutable_credit_grants_truncate BEFORE TRUNCATE ON billing.credit_grants
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE CONSTRAINT TRIGGER credit_grants_require_books AFTER INSERT ON billing.credit_grants DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION billing.credit_grants_require_books();
 
 ALTER TABLE billing.ledger_transfers ADD CONSTRAINT ledger_transfers_credit_grant_id_fkey
     FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants (merchant_id, id);
-
--- A leg on its lot's balance account moves the lot's counters; a leg that
--- names the lot on another account (a cash or revenue leg) does not.
-CREATE FUNCTION billing.ledger_transfers_apply_lot_counters() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    UPDATE billing.credit_grants
-    SET units_credited = units_credited + CASE WHEN account_id = NEW.credit_account_id THEN NEW.amount ELSE 0 END,
-        units_debited = units_debited + CASE WHEN account_id = NEW.debit_account_id THEN NEW.amount ELSE 0 END
-    WHERE merchant_id = NEW.merchant_id AND id = NEW.credit_grant_id
-      AND account_id IN (NEW.debit_account_id, NEW.credit_account_id);
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_ledger_transfers_apply_lot_counters AFTER INSERT ON billing.ledger_transfers
-    FOR EACH ROW WHEN (NEW.credit_grant_id IS NOT NULL) EXECUTE FUNCTION billing.ledger_transfers_apply_lot_counters();
-
--- A general-ledger leg on the lot's deferred account moves its money
--- counters; one that names the lot on another account does not.
-CREATE FUNCTION billing.ledger_transfers_apply_lot_deferred() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    UPDATE billing.credit_grants g
-    SET deferred_credited = g.deferred_credited + CASE WHEN a.id = NEW.credit_account_id THEN NEW.amount ELSE 0 END,
-        deferred_debited = g.deferred_debited + CASE WHEN a.id = NEW.debit_account_id THEN NEW.amount ELSE 0 END
-    FROM billing.ledger_accounts a
-    WHERE g.merchant_id = NEW.merchant_id AND g.id = NEW.credit_grant_id
-      AND a.merchant_id = NEW.merchant_id AND a.id IN (NEW.debit_account_id, NEW.credit_account_id)
-      AND a.account_type = 'deferred_revenue_credit' AND a.customer_id = g.customer_id AND a.currency = COALESCE(g.paid_currency, g.unit);
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_ledger_transfers_apply_lot_deferred AFTER INSERT ON billing.ledger_transfers
-    FOR EACH ROW WHEN (NEW.book = 'general' AND NEW.credit_grant_id IS NOT NULL) EXECUTE FUNCTION billing.ledger_transfers_apply_lot_deferred();
 
 CREATE TABLE billing.credit_grant_events (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -4411,23 +4098,6 @@ CREATE INDEX credit_grant_events_credit_grant_id_idx ON billing.credit_grant_eve
 CREATE UNIQUE INDEX credit_grant_events_request_key_key ON billing.credit_grant_events (merchant_id, credit_grant_id, request_key)
     WHERE request_key IS NOT NULL;
 
-CREATE FUNCTION billing.credit_grant_events_apply() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    UPDATE billing.credit_grants
-    SET revoked_at = CASE WHEN NEW.event = 'revoke' THEN NEW.effective_at END
-    WHERE merchant_id = NEW.merchant_id AND id = NEW.credit_grant_id
-      AND (revoked_at IS NULL) = (NEW.event = 'revoke');
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'a credit grant is revoked only while live and reinstated only while revoked' USING ERRCODE = '23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER trg_credit_grant_events_apply AFTER INSERT ON billing.credit_grant_events
-    FOR EACH ROW EXECUTE FUNCTION billing.credit_grant_events_apply();
 CREATE TRIGGER immutable_credit_grant_events BEFORE DELETE OR UPDATE ON billing.credit_grant_events
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_credit_grant_events_truncate BEFORE TRUNCATE ON billing.credit_grant_events
@@ -4461,21 +4131,7 @@ CREATE TRIGGER immutable_credit_reversal_shares BEFORE DELETE OR UPDATE ON billi
 CREATE TRIGGER immutable_credit_reversal_shares_truncate BEFORE TRUNCATE ON billing.credit_reversal_shares
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- What a lot's pending refunds withdrew: their credit_refund legs, less what
--- a release restored.
-CREATE FUNCTION billing.credit_grant_refunding(p_merchant uuid, p_lot uuid) RETURNS bigint
-LANGUAGE sql STABLE SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-    SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)::bigint
-    FROM billing.credit_grants g
-    JOIN billing.payments r ON r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
-        AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL
-    JOIN billing.ledger_transfers lt ON lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
-        AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
-        AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
-    WHERE g.merchant_id = p_merchant AND g.id = p_lot AND g.payment_id IS NOT NULL
-$$;
-
--- A restore skips the triggers: its lots must agree with their legs, money
+-- A restore brings lots as they were: they must agree with their legs, money
 -- included, and events.
 CREATE FUNCTION billing.check_billing_restore_credit_grants(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -4573,55 +4229,6 @@ CREATE TRIGGER immutable_revenue_schedules_truncate BEFORE TRUNCATE ON billing.r
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_revenue_schedule_facts BEFORE DELETE OR UPDATE ON billing.revenue_schedules
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('funded', 'recognized_net', 'ended_at', 'recognized_through_at', 'next_recognition_at', 'reinstatements', 'forfeited', 'updated_at');
-
--- A service that ends early ends its schedules there: they fall due then, and
--- the recognition job forfeits what remains. An end undone or moved later
--- (a reactivation, a destructive run's undo) makes them due at the old end, and
--- the job takes back what it forfeited and recognises on. A replaced
--- subscription's schedules (an upgrade) keep running.
-CREATE FUNCTION billing.end_revenue_schedules() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    ended timestamptz;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NULL; END IF;
-    IF TG_TABLE_NAME = 'subscriptions' THEN
-        ended := CASE WHEN NEW.cancel_type IS DISTINCT FROM 'upgrade' THEN NEW.ended_at END;
-        UPDATE billing.revenue_schedules s
-           SET ended_at = CASE WHEN ended < s.service_ends_at THEN GREATEST(ended, s.service_starts_at) END,
-               next_recognition_at = LEAST(s.next_recognition_at, s.ended_at), updated_at = now()
-         WHERE s.merchant_id = NEW.merchant_id AND s.subscription_id = NEW.id
-           AND s.ended_at IS NOT NULL AND (ended IS NULL OR ended > s.ended_at);
-        UPDATE billing.revenue_schedules s
-           SET ended_at = GREATEST(ended, s.service_starts_at),
-               next_recognition_at = LEAST(s.next_recognition_at, GREATEST(ended, s.service_starts_at)), updated_at = now()
-         WHERE s.merchant_id = NEW.merchant_id AND s.subscription_id = NEW.id
-           AND s.next_recognition_at IS NOT NULL AND ended < s.service_ends_at
-           AND (s.ended_at IS NULL OR ended < s.ended_at);
-        RETURN NULL;
-    END IF;
-    ended := LEAST(COALESCE(NEW.revoked_at, 'infinity'), COALESCE(NEW.deleted_at, 'infinity'), COALESCE(NEW.ends_at, 'infinity'));
-    UPDATE billing.revenue_schedules s
-       SET ended_at = CASE WHEN ended < s.service_ends_at THEN GREATEST(ended, s.service_starts_at) END,
-           next_recognition_at = LEAST(s.next_recognition_at, s.ended_at), updated_at = now()
-     WHERE s.merchant_id = NEW.merchant_id AND s.product_access_id = NEW.id
-       AND s.ended_at IS NOT NULL AND ended > s.ended_at;
-    UPDATE billing.revenue_schedules s
-       SET ended_at = GREATEST(ended, s.service_starts_at),
-           next_recognition_at = LEAST(s.next_recognition_at, GREATEST(ended, s.service_starts_at)), updated_at = now()
-     WHERE s.merchant_id = NEW.merchant_id AND s.product_access_id = NEW.id
-       AND s.next_recognition_at IS NOT NULL AND ended < s.service_ends_at
-       AND (s.ended_at IS NULL OR ended < s.ended_at);
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER subscriptions_end_revenue_schedules AFTER UPDATE OF ended_at, cancel_type ON billing.subscriptions
-    FOR EACH ROW WHEN (NEW.ended_at IS DISTINCT FROM OLD.ended_at OR NEW.cancel_type IS DISTINCT FROM OLD.cancel_type)
-    EXECUTE FUNCTION billing.end_revenue_schedules();
-CREATE TRIGGER product_access_end_revenue_schedules AFTER UPDATE OF revoked_at, deleted_at, ends_at ON billing.product_access
-    FOR EACH ROW WHEN (NEW.revoked_at IS DISTINCT FROM OLD.revoked_at OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.ends_at IS DISTINCT FROM OLD.ends_at)
-    EXECUTE FUNCTION billing.end_revenue_schedules();
 
 CREATE TABLE billing.carts (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -5220,28 +4827,6 @@ ALTER TABLE billing.mandates ADD CONSTRAINT mandates_storing_attempt_id_fkey
 -- Disputes and network activity
 -- ---------------------------------------------------------------------------
 
-CREATE FUNCTION billing.card_network(p_brand text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT CASE lower(regexp_replace(coalesce(p_brand, ''), '[^A-Za-z]', '', 'g'))
-    WHEN '' THEN 'unknown'
-    WHEN 'unknown' THEN 'unknown'
-    WHEN 'visa' THEN 'visa'
-    WHEN 'mastercard' THEN 'mastercard'
-    WHEN 'mc' THEN 'mastercard'
-    WHEN 'amex' THEN 'amex'
-    WHEN 'americanexpress' THEN 'amex'
-    WHEN 'discover' THEN 'discover'
-    WHEN 'disc' THEN 'discover'
-    WHEN 'jcb' THEN 'jcb'
-    WHEN 'diners' THEN 'diners'
-    WHEN 'dinersclub' THEN 'diners'
-    WHEN 'unionpay' THEN 'unionpay'
-    WHEN 'chinaunionpay' THEN 'unionpay'
-    ELSE 'other'
-END
-$$;
-COMMENT ON FUNCTION billing.card_network(p_brand text) IS 'The card network a brand as a provider spells it belongs to: visa, mastercard, amex, discover, jcb, diners, unionpay, other, or unknown when none is named.';
-
 CREATE TABLE billing.disputes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -5287,7 +4872,7 @@ COMMENT ON TABLE billing.disputes IS 'One provider dispute case: an issuer''s in
 COMMENT ON COLUMN billing.disputes.provider_ref IS 'The case as its rail names it: a Stripe dispute id, an NMI chargeback id (else the charge''s transaction id) or a CCBill transaction id (else the subscription id); its reversal''s transaction id is chargeback:<provider_ref> on NMI and CCBill.';
 COMMENT ON COLUMN billing.disputes.payment_id IS 'The disputed charge; NULL when the rail''s report matched no single charge (customer_id is NULL with it).';
 COMMENT ON COLUMN billing.disputes.kind IS 'inquiry (the issuer asked; nothing was withdrawn), chargeback, prevented (resolved before it was filed: an RDR refund or a Compelling Evidence 3.0 block), or unknown (a status the rail had not reported before: nothing is booked). Only a chargeback counts in a network ratio.';
-COMMENT ON COLUMN billing.disputes.network IS 'The card network, as billing.card_network names it.';
+COMMENT ON COLUMN billing.disputes.network IS 'The card network, as billing.CardNetwork names it.';
 COMMENT ON COLUMN billing.disputes.reason IS 'The reason family the network code or the provider''s reason belongs to.';
 COMMENT ON COLUMN billing.disputes.reason_code IS 'The network''s reason code (Visa 10.4, Mastercard 4853), verbatim.';
 COMMENT ON COLUMN billing.disputes.provider_reason IS 'The provider''s reason, verbatim.';
@@ -5370,95 +4955,9 @@ CREATE TABLE billing.network_activity_daily (
     PRIMARY KEY (merchant_id, psp_id, network, currency, day_at),
     CONSTRAINT network_activity_daily_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.network_activity_daily IS 'Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. Triggers on payments, disputes and fraud_reports keep it for every writer, a restore included. currency is empty for a chargeback that named none.';
+COMMENT ON TABLE billing.network_activity_daily IS 'Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. paymentlog keeps it with every write of a payment, dispute or fraud report; a restore rebuilds it. currency is empty for a chargeback that named none.';
 
 CREATE INDEX network_activity_daily_day_at_idx ON billing.network_activity_daily (merchant_id, day_at);
-
-CREATE FUNCTION billing.add_network_activity(p_merchant uuid, p_psp uuid, p_rail text, p_network text, p_currency text, p_at timestamptz, p_measure text, p_count bigint, p_amount bigint) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-INSERT INTO billing.network_activity_daily AS d (merchant_id, psp_id, rail, network, currency, day_at,
-    sales, sales_amount, refunds, refund_amount, chargebacks, chargeback_amount,
-    fraud_chargebacks, fraud_chargeback_amount, fraud_reports, fraud_report_amount)
-VALUES (p_merchant, p_psp, p_rail, p_network, p_currency, date_trunc('day', p_at, 'UTC'),
-    CASE WHEN p_measure = 'sale' THEN p_count ELSE 0 END, CASE WHEN p_measure = 'sale' THEN p_amount ELSE 0 END,
-    CASE WHEN p_measure = 'refund' THEN p_count ELSE 0 END, CASE WHEN p_measure = 'refund' THEN p_amount ELSE 0 END,
-    CASE WHEN p_measure = 'chargeback' THEN p_count ELSE 0 END, CASE WHEN p_measure = 'chargeback' THEN p_amount ELSE 0 END,
-    CASE WHEN p_measure = 'fraud_chargeback' THEN p_count ELSE 0 END, CASE WHEN p_measure = 'fraud_chargeback' THEN p_amount ELSE 0 END,
-    CASE WHEN p_measure = 'fraud_report' THEN p_count ELSE 0 END, CASE WHEN p_measure = 'fraud_report' THEN p_amount ELSE 0 END)
-ON CONFLICT (merchant_id, psp_id, network, currency, day_at) DO UPDATE SET
-    sales = d.sales + EXCLUDED.sales, sales_amount = d.sales_amount + EXCLUDED.sales_amount,
-    refunds = d.refunds + EXCLUDED.refunds, refund_amount = d.refund_amount + EXCLUDED.refund_amount,
-    chargebacks = d.chargebacks + EXCLUDED.chargebacks, chargeback_amount = d.chargeback_amount + EXCLUDED.chargeback_amount,
-    fraud_chargebacks = d.fraud_chargebacks + EXCLUDED.fraud_chargebacks, fraud_chargeback_amount = d.fraud_chargeback_amount + EXCLUDED.fraud_chargeback_amount,
-    fraud_reports = d.fraud_reports + EXCLUDED.fraud_reports, fraud_report_amount = d.fraud_report_amount + EXCLUDED.fraud_report_amount
-$$;
-REVOKE ALL ON FUNCTION billing.add_network_activity(p_merchant uuid, p_psp uuid, p_rail text, p_network text, p_currency text, p_at timestamptz, p_measure text, p_count bigint, p_amount bigint) FROM PUBLIC;
-
--- A settled card sale and a succeeded refund count on their own day; a pruned
--- row stops counting and an undo counts it again.
-CREATE FUNCTION billing.payment_network_activity() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    sign integer;
-    p record;
-    measure text;
-BEGIN
-    FOREACH sign IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[1] WHEN 'DELETE' THEN ARRAY[-1] ELSE ARRAY[-1, 1] END LOOP
-        IF sign < 0 THEN p := OLD; ELSE p := NEW; END IF;
-        measure := CASE
-            WHEN p.channel <> 'rail' OR p.rail NOT IN ('nmi', 'stripe', 'ccbill') OR p.deleted_at IS NOT NULL THEN NULL
-            WHEN p.reversal_kind IS NULL AND p.money_movement = 'rail' AND p.amount > 0 AND p.status IN ('succeeded', 'refunded') THEN 'sale'
-            WHEN p.reversal_kind = 'refund' AND p.status = 'succeeded' THEN 'refund'
-        END;
-        IF measure IS NOT NULL THEN
-            PERFORM billing.add_network_activity(p.merchant_id, p.psp_id, p.rail, billing.card_network(p.card_brand), p.currency, p.purchased_at, measure, sign, sign * abs(p.amount));
-        END IF;
-    END LOOP;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER payments_network_activity AFTER INSERT OR DELETE OR UPDATE OF status, amount, currency, deleted_at, card_brand, purchased_at, psp_id, money_movement ON billing.payments
-    FOR EACH ROW EXECUTE FUNCTION billing.payment_network_activity();
-
-CREATE FUNCTION billing.dispute_network_activity() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    sign integer;
-    d record;
-BEGIN
-    FOREACH sign IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[1] WHEN 'DELETE' THEN ARRAY[-1] ELSE ARRAY[-1, 1] END LOOP
-        IF sign < 0 THEN d := OLD; ELSE d := NEW; END IF;
-        IF d.kind = 'chargeback' THEN
-            PERFORM billing.add_network_activity(d.merchant_id, d.psp_id, d.rail, d.network, coalesce(d.currency, ''), d.chargeback_at, 'chargeback', sign, sign * coalesce(d.amount, 0));
-            IF d.reason IN ('fraud', 'unrecognized') THEN
-                PERFORM billing.add_network_activity(d.merchant_id, d.psp_id, d.rail, d.network, coalesce(d.currency, ''), d.chargeback_at, 'fraud_chargeback', sign, sign * coalesce(d.amount, 0));
-            END IF;
-        END IF;
-    END LOOP;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER disputes_network_activity AFTER INSERT OR DELETE OR UPDATE OF kind, chargeback_at, network, reason, amount, currency ON billing.disputes
-    FOR EACH ROW EXECUTE FUNCTION billing.dispute_network_activity();
-
-CREATE FUNCTION billing.fraud_report_network_activity() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE
-    sign integer;
-    f record;
-BEGIN
-    FOREACH sign IN ARRAY CASE TG_OP WHEN 'INSERT' THEN ARRAY[1] WHEN 'DELETE' THEN ARRAY[-1] ELSE ARRAY[-1, 1] END LOOP
-        IF sign < 0 THEN f := OLD; ELSE f := NEW; END IF;
-        PERFORM billing.add_network_activity(f.merchant_id, f.psp_id, f.rail, f.network, f.currency, f.reported_at, 'fraud_report', sign, sign * f.amount);
-    END LOOP;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER fraud_reports_network_activity AFTER INSERT OR DELETE OR UPDATE OF network, amount, currency, reported_at ON billing.fraud_reports
-    FOR EACH ROW EXECUTE FUNCTION billing.fraud_report_network_activity();
 
 -- What a dispute response waits for changing wakes the waiting responses:
 -- the destructive switch, a merchant's policy or write posture, the book
@@ -5747,10 +5246,7 @@ CREATE TABLE billing.running_charges (
     CONSTRAINT running_charges_reference_key UNIQUE (merchant_id, reference),
     CONSTRAINT running_charges_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE RESTRICT,
     CHECK (reference <> '' AND reference = btrim(reference) AND octet_length(reference) <= 255),
-    CONSTRAINT running_charges_posted_check CHECK (
-        posted_through_at >= started_at
-        AND posted_amount = billing.running_charge_total(rate_per_hour, started_at, posted_through_at)
-    ),
+    CONSTRAINT running_charges_posted_check CHECK (posted_through_at >= started_at AND posted_amount >= 0),
     CHECK (rate_per_hour > 0 AND rate_per_hour <= '1000000000000'::bigint),
     -- A stop posts nothing: a stopped charge is posted through its stop later.
     CONSTRAINT running_charges_stopped_at_check CHECK (stopped_at IS NULL OR posted_through_at <= stopped_at)
@@ -5758,7 +5254,7 @@ CREATE TABLE billing.running_charges (
 COMMENT ON TABLE billing.running_charges IS 'One row per running charge: a customer charged rate_per_hour (native units of currency) from started_at until stopped_at. No row changes while it runs but at its postings, which move what accrued through posted_through_at to the ledger; a stop posts nothing, and a stopped charge is posted through stopped_at by a later posting. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.running_charges.reference IS 'The host''s name for what it charges for: unique per merchant, and the identity a repeated start or stop is matched on.';
 COMMENT ON COLUMN billing.running_charges.overdraft_amount IS 'How far below zero this charge lets a prepaid customer''s capacity reach; the smallest among a customer''s running charges applies.';
-COMMENT ON COLUMN billing.running_charges.posted_amount IS 'What the ledger has been posted: running_charge_total through posted_through_at.';
+COMMENT ON COLUMN billing.running_charges.posted_amount IS 'What the ledger has been posted: the charge''s total through posted_through_at (money.RunningChargeTotal).';
 
 CREATE INDEX running_charges_customer_id_currency_idx ON billing.running_charges (merchant_id, customer_id, currency)
     WHERE stopped_at IS NULL;

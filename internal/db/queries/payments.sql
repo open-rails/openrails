@@ -316,9 +316,9 @@ ORDER BY ABS(EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(target_at)::timestamp
          p.purchased_at DESC
 LIMIT 2;
 
--- name: SnapshotPaymentCards :exec
+-- name: SnapshotPaymentCards :many
 -- Fill a card snapshot onto Stripe payments, and the refunds of them, that
--- still lack one.
+-- still lack one; each row filled, with the brand it had.
 UPDATE billing.payments
 SET card_brand = sqlc.arg(card_brand)::text,
     card_last4 = sqlc.arg(card_last4)::text
@@ -332,7 +332,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
         AND charge.transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
         AND charge.deleted_at IS NULL))
   AND card_last4 IS NULL
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+RETURNING id, old.card_brand AS old_card_brand;
 
 -- name: MergeStripePaymentMetadata :exec
 UPDATE billing.payments

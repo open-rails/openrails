@@ -29,7 +29,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Refund reason**: `payments.refund_reason`, set exactly on refund rows.
 - **Network activity**: `network_activity_daily`, card sales, refunds,
   chargebacks and fraud reports per PSP, network, currency and UTC day, kept by
-  triggers on `payments`, `disputes` and `fraud_reports`.
+  `paymentlog` with each write of a payment, dispute or fraud report.
 - **Ledger repair**: a `consistency.ledger.unbooked` finding for a provider
   reversal OpenRails could not book (`alerting.RecordLedgerRepair`), one per
   event: its idempotency key, else its operation, transaction and the

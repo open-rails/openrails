@@ -139,7 +139,7 @@ FROM restorable b
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = b.row_id;
 
--- name: InvalidateAccessFromBeforeImages :execrows
+-- name: InvalidateAccessFromBeforeImages :many
 -- Soft-deletes and stamps the access windows this run captured; Converge then
 -- rebuilds them from the grant log (a re-derived window cannot disagree with its
 -- grant, a restored one can). Left in place, a bounded but unrevoked window
@@ -155,7 +155,8 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid
   AND b.table_name = 'product_access'
   AND e.merchant_id = b.merchant_id
   AND e.id = b.row_id
-  AND e.deleted_at IS NULL;
+  AND e.deleted_at IS NULL
+RETURNING e.id;
 
 -- name: CountBeforeImagesForRun :one
 SELECT

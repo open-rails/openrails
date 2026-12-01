@@ -221,16 +221,16 @@ type BillingCreditGrant struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	// When the lot's live revocation took effect; kept by its credit_grant_events.
+	// When the lot's live revocation took effect: set and cleared with its credit_grant_events.
 	RevokedAt *time.Time
-	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by ledger_transfers_apply_lot_counters.
+	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.
 	UnitsCredited int64
 	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
-	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by billing.credit_grant_refunding.
+	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
 	UnitsRefunding int64
 	CreatedAt      time.Time
-	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by ledger_transfers_apply_lot_deferred.
+	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
 	// Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
@@ -398,7 +398,7 @@ type BillingCustomerMessage struct {
 	UpdatedAt time.Time
 }
 
-// What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant's trust tier rules read. Written only by the payments trigger, which rebuilds it on restore.
+// What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant's trust tier rules read. Written only by paymentlog.Changed; a restore rebuilds it.
 type BillingCustomerPaidTotal struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -495,7 +495,7 @@ type BillingDispute struct {
 	PaymentID *uuid.UUID
 	// inquiry (the issuer asked; nothing was withdrawn), chargeback, prevented (resolved before it was filed: an RDR refund or a Compelling Evidence 3.0 block), or unknown (a status the rail had not reported before: nothing is booked). Only a chargeback counts in a network ratio.
 	Kind string
-	// The card network, as billing.card_network names it.
+	// The card network, as billing.CardNetwork names it.
 	Network string
 	// The reason family the network code or the provider's reason belongs to.
 	Reason string
@@ -587,7 +587,7 @@ type BillingEventlogStream struct {
 	MerchantID    *uuid.UUID
 }
 
-// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with its finding.
+// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.
 type BillingFindingSubject struct {
 	MerchantID uuid.UUID
 	FindingID  uuid.UUID
@@ -953,7 +953,7 @@ type BillingLedgerAccount struct {
 	// The account's role in its book (books.Chart). customer_owed is per customer: its negated balance is what the customer owes, read O(1) on the admission path.
 	AccountType string
 	Currency    string
-	// Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. The units book refuses a breach, less a floor the transfer supplies; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account's on its type total at commit.
+	// Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. books.Write refuses a units-book breach; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account's on its type total at commit.
 	DebitsMustNotExceedCredits bool
 	CreditsMustNotExceedDebits bool
 	// Maintained counter: posted credits, for O(1) balance reads.
@@ -971,7 +971,7 @@ type BillingLedgerAccount struct {
 	BankAccountID *uuid.UUID
 }
 
-// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
+// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
 type BillingLedgerDaily struct {
 	MerchantID  uuid.UUID
 	Book        string
@@ -987,13 +987,7 @@ type BillingLedgerDaily struct {
 	BankAccountID *uuid.UUID
 }
 
-// Transfers this transaction posted whose rollups it has not yet kept: transaction scratch, empty at commit.
-type BillingLedgerRollupPending struct {
-	MerchantID uuid.UUID
-	TransferID uuid.UUID
-}
-
-// Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. ledger_accounts counters and the ledger_daily and ledger_type_totals rollups are maintained projections of this table. Retention: permanent, never pruned.
+// Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. Its one writer, books.Write, keeps the ledger_accounts and credit_grants counters with it and the ledger_daily and ledger_type_totals rollups at commit. Retention: permanent, never pruned.
 type BillingLedgerTransfer struct {
 	ID              uuid.UUID
 	MerchantID      uuid.UUID
@@ -1002,8 +996,6 @@ type BillingLedgerTransfer struct {
 	Amount          int64
 	Currency        string
 	TransferType    string
-	// Debit-account floor used by the counter trigger for debits_must_not_exceed_credits accounts. Usually 0; arrears paths pass the current credit-line allowance.
-	AllowDebitNegativeUpTo int64
 	// Opaque origin key (e.g. 'grant'/grant_id, 'payment'/transaction_id). Ledger purity: business joins live in control-plane tables.
 	Source   string
 	SourceID string
@@ -1028,7 +1020,7 @@ type BillingLedgerTransfer struct {
 	RevenueScheduleID *uuid.UUID
 }
 
-// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers.
+// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
 type BillingLedgerTypeTotal struct {
 	MerchantID    uuid.UUID
 	Book          string
@@ -1305,7 +1297,7 @@ type BillingMrrRiskEpisode struct {
 	MrrAtExit      *int64
 }
 
-// Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. Triggers on payments, disputes and fraud_reports keep it for every writer, a restore included. currency is empty for a chargeback that named none.
+// Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. paymentlog keeps it with every write of a payment, dispute or fraud report; a restore rebuilds it. currency is empty for a chargeback that named none.
 type BillingNetworkActivityDaily struct {
 	MerchantID            uuid.UUID
 	PspID                 uuid.UUID
@@ -2015,7 +2007,7 @@ type BillingPspFreshness struct {
 	ImportedFrom *string
 }
 
-// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds; requested is one a person asked to read now. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -2064,13 +2056,13 @@ type BillingRebillCycle struct {
 	Quantity *int32
 }
 
-// Durable reconciliation findings ledger. Stable identity per (merchant, finding_type, psp_id, subject_key): pull.*, catalog.price.unmapped and life.subscription.unattributed findings name the PSP whose read raised them. Statuses: reconcile_required, requires_review, auto_fixed, fixed, ignored. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
+// Findings: one incident per cause, keyed by (merchant, finding_type, psp_id, cause_key), with the records it affects in finding_subjects. internal/findings registers each type (severity, class issue/info/proposal, cause, resolver, alert). Statuses: reconcile_required and requires_review (open), auto_fixed, fixed, ignored (a dismissed or foreign proposal only). A finding closes when its last record clears, and clears its records when it closes. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
 type BillingReconciliationFinding struct {
 	ID          uuid.UUID
 	MerchantID  uuid.UUID
 	FindingType string
 	Rail        *string
-	// pull.*, catalog.price.unmapped and life.subscription.unattributed findings: the PSP whose read raised the finding. Part of the identity; absence can be proven only by a complete read of this PSP.
+	// The PSP the cause is on, when it is on one; part of the identity. A pull.* finding names the PSP whose read raised it: absence can be proven only by a complete read of this PSP.
 	PspID *uuid.UUID
 	// What one finding stands for within (merchant, finding_type, psp_id): empty for one finding per type and PSP, else the named cause (a plan, a price, an import) or, for a finding of one record, the record.
 	CauseKey          string
@@ -2084,17 +2076,17 @@ type BillingReconciliationFinding struct {
 	LastSeenAt  time.Time
 	ResolvedAt  *time.Time
 	Resolution  *string
-	// Operator-entered notes attached when a finding is fixed or ignored manually.
+	// Operator-entered notes attached when a finding is resolved manually, and the failures of an approve.
 	OperatorNotes *string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	// Machine-readable finding evidence. Optional nested keys: provider, local, remote, intent, resolution.
 	Evidence []byte
-	// Authenticated admin identity stamped on manual resolution (approve/ignore via the findings queue); NULL for automatic resolutions.
+	// Authenticated admin identity stamped on manual resolution (approve or resolve via the findings queue, or a proposal's approve or dismiss); NULL for automatic resolutions.
 	ResolvedBy *string
-	// Last time this OPEN finding pushed an operator notification; NULL = not yet notified this open episode. Cleared to NULL on every resolution so a reopened finding notifies again.
+	// When the finding last alerted.
 	NotifiedAt *time.Time
-	// Severity at last notification; a further increase while still open re-fires, re-observation at the same/lower severity does not.
+	// The severity notified_episode alerted (or was claimed) at; a graver one alerts again.
 	NotifiedSeverity *string
 	// A pull.* proposal's change: its kind, subject, from and to, effects, the basis it was computed against, when its evidence was observed, the provider evidence and what approving it executes. NULL on findings only dismissing resolves.
 	Change []byte
@@ -2185,7 +2177,7 @@ type BillingRunningCharge struct {
 	StartedAt       time.Time
 	StoppedAt       *time.Time
 	PostedThroughAt time.Time
-	// What the ledger has been posted: running_charge_total through posted_through_at.
+	// What the ledger has been posted: the charge's total through posted_through_at (money.RunningChargeTotal).
 	PostedAmount int64
 	CreatedAt    time.Time
 	UpdatedAt    time.Time

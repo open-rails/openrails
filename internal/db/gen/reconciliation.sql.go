@@ -101,8 +101,8 @@ type AutoResolveRecoveredAbandonedIntentFindingsParams struct {
 	Now        time.Time
 }
 
-// life.provider_intent.abandoned findings close subject-first once their
-// operation is no longer abandoned (it ran after all, or is gone).
+// A life.provider_intent.abandoned record clears once its operation is no
+// longer abandoned (it ran after all, or is gone).
 func (q *Queries) AutoResolveRecoveredAbandonedIntentFindings(ctx context.Context, arg AutoResolveRecoveredAbandonedIntentFindingsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, autoResolveRecoveredAbandonedIntentFindings, arg.MerchantID, arg.Now)
 	if err != nil {
@@ -133,10 +133,10 @@ type AutoResolveRecoveredStuckIntentFindingsParams struct {
 	VerifyCutoff time.Time
 }
 
-// life.provider_intent.stuck findings recover subject-first: an open finding
-// whose intent no longer meets the stuck criteria (executed, superseded, or
-// re-scheduled) auto-resolves on the next LIFE pass. Cutoffs mirror the
-// detection (ListStuckProviderIntents) exactly — edit together.
+// A life.provider_intent.stuck record whose intent no longer meets the stuck
+// criteria (executed, superseded, or re-scheduled) clears on the next LIFE
+// pass. Cutoffs mirror the detection (ListStuckProviderIntents) exactly: edit
+// together.
 func (q *Queries) AutoResolveRecoveredStuckIntentFindings(ctx context.Context, arg AutoResolveRecoveredStuckIntentFindingsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, autoResolveRecoveredStuckIntentFindings, arg.MerchantID, arg.ActionCutoff, arg.VerifyCutoff)
 	if err != nil {
@@ -480,8 +480,10 @@ func (q *Queries) GetReconciliationFinding(ctx context.Context, id uuid.UUID) (B
 }
 
 const insertNewSubscriptionFindings = `-- name: InsertNewSubscriptionFindings :exec
+
 WITH seen AS (
-    SELECT * FROM jsonb_to_recordset($2::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+    SELECT r.ord, r.finding_type, r.subject_key, r.severity, r.status, r.recommended_action, r.evidence
+    FROM jsonb_to_recordset($2::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
 ), causes AS (
     INSERT INTO billing.reconciliation_findings AS f (merchant_id, finding_type, cause_key, last_subject_key, severity, status, recommended_action, alert_pending_at)
     SELECT DISTINCT ON (seen.finding_type) $1::uuid, seen.finding_type, '', seen.subject_key, seen.severity, 'requires_review', seen.recommended_action, now()
@@ -507,8 +509,11 @@ type InsertNewSubscriptionFindingsParams struct {
 	Rows       []byte
 }
 
-// UpsertReconciliationFinding of PSP-less findings about subscriptions this
-// transaction created, which no finding can name yet: each inserts.
+// Reconciliation findings, the engine's local-state reads, and the
+// enforce appliers' idempotent local writes. Statements that read
+// billing.current_merchant_id() need a merchant-pinned connection.
+// Raises PSP-less findings about subscriptions this transaction created: one
+// finding per type, each subscription a record of it.
 func (q *Queries) InsertNewSubscriptionFindings(ctx context.Context, arg InsertNewSubscriptionFindingsParams) error {
 	_, err := q.db.Exec(ctx, insertNewSubscriptionFindings, arg.MerchantID, arg.Rows)
 	return err
@@ -3031,7 +3036,7 @@ type ResolveClearedCustomerFindingsParams struct {
 	Keep         []string
 }
 
-// Open findings of the given standing types about one customer that its
+// Open records of the given standing types about one customer that its
 // converge no longer reports (keep, as ResolveClearedFindings) have cleared,
 // unless another pass saw them after this one began to look.
 func (q *Queries) ResolveClearedCustomerFindings(ctx context.Context, arg ResolveClearedCustomerFindingsParams) (int64, error) {
@@ -3065,10 +3070,11 @@ type ResolveClearedFindingsParams struct {
 	Keep         []string
 }
 
-// Open findings of the given standing types that a merchant-wide converge no
+// Open records of the given standing types that a merchant-wide converge no
 // longer reports (keep = type || chr(31) || subject) have cleared, unless
 // another pass saw them after this one began to look: an overlapping pass
-// that scanned earlier never closes what a later one found.
+// that scanned earlier never clears what a later one found. A finding closes
+// with its last record.
 func (q *Queries) ResolveClearedFindings(ctx context.Context, arg ResolveClearedFindingsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveClearedFindings,
 		arg.MerchantID,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
@@ -18,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -172,6 +174,9 @@ func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) er
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
+	if err := s.changed(ctx, params.MerchantID, params.ID, nil); err != nil {
+		return err
+	}
 	if params.Amount > 0 && params.RefundedPaymentID == nil {
 		if err := s.receive(ctx, params.MerchantID, params.ID); err != nil {
 			return err
@@ -237,6 +242,9 @@ func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.
 	}
 	rows, err := s.db.Gen(ctx).CreatePaymentIfNotExists(ctx, gen.CreatePaymentIfNotExistsParams(params))
 	if err != nil || rows == 0 {
+		return false, err
+	}
+	if err := s.changed(ctx, params.MerchantID, params.ID, nil); err != nil {
 		return false, err
 	}
 	if params.Amount > 0 && params.RefundedPaymentID == nil {
@@ -472,6 +480,10 @@ func (s *PaymentService) completeRefundReservation(ctx context.Context, reservat
 	if err != nil {
 		return err
 	}
+	old, err := s.before(ctx, queryMerchant.UUID(), reservationID)
+	if err != nil {
+		return err
+	}
 	rows, err := s.db.Gen(ctx).CompleteRefundReservation(ctx, gen.CompleteRefundReservationParams{MerchantID: queryMerchant.UUID(),
 		ID:            reservationID,
 		TransactionID: refundTransactionID,
@@ -484,7 +496,7 @@ func (s *PaymentService) completeRefundReservation(ctx context.Context, reservat
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
-	return nil
+	return s.changed(ctx, queryMerchant.UUID(), reservationID, old)
 }
 
 // GetByNMISubscriptionOrder reads the attempt an NMI subscription order
@@ -533,6 +545,10 @@ func (s *PaymentService) completeProviderAttempt(ctx context.Context, attemptID 
 	if err != nil {
 		return err
 	}
+	old, err := s.before(ctx, queryMerchant.UUID(), attemptID)
+	if err != nil {
+		return err
+	}
 	rows, err := s.db.Gen(ctx).CompleteProviderAttempt(ctx, gen.CompleteProviderAttemptParams{MerchantID: queryMerchant.UUID(),
 		ID:            attemptID,
 		TransactionID: strings.TrimSpace(providerTransactionID),
@@ -543,6 +559,9 @@ func (s *PaymentService) completeProviderAttempt(ctx context.Context, attemptID 
 	}
 	if rows < 1 {
 		return errors.New("no rows affected")
+	}
+	if err := s.changed(ctx, queryMerchant.UUID(), attemptID, old); err != nil {
+		return err
 	}
 	// The attempt settled at the rail: its money is booked, and it is a sale
 	// on its PSP.
@@ -570,6 +589,10 @@ func (s *PaymentService) completeProviderAttemptInPlace(ctx context.Context, att
 	if err != nil {
 		return err
 	}
+	old, err := s.before(ctx, queryMerchant.UUID(), attemptID)
+	if err != nil {
+		return err
+	}
 	rows, err := s.db.Gen(ctx).CompleteProviderAttemptInPlace(ctx, gen.CompleteProviderAttemptInPlaceParams{MerchantID: queryMerchant.UUID(),
 		ID:       attemptID,
 		Metadata: meta,
@@ -580,7 +603,7 @@ func (s *PaymentService) completeProviderAttemptInPlace(ctx context.Context, att
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
-	return nil
+	return s.changed(ctx, queryMerchant.UUID(), attemptID, old)
 }
 
 // ListPage is one page of payments, newest first.
@@ -726,5 +749,36 @@ func (s *PaymentService) markFailed(ctx context.Context, id uuid.UUID) error {
 		return queryScopeErr
 	}
 
-	return s.db.Gen(ctx).MarkPaymentFailed(ctx, gen.MarkPaymentFailedParams{MerchantID: queryMerchant.UUID(), ID: id})
+	old, err := s.before(ctx, queryMerchant.UUID(), id)
+	if err != nil || old == nil {
+		return err
+	}
+	if err := s.db.Gen(ctx).MarkPaymentFailed(ctx, gen.MarkPaymentFailedParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {
+		return err
+	}
+	return s.changed(ctx, queryMerchant.UUID(), id, old)
+}
+
+// before is a payment as it stands before a write changes it, locked; nil
+// when there is none.
+func (s *PaymentService) before(ctx context.Context, merchantID, id uuid.UUID) (*gen.BillingPayment, error) {
+	row, err := s.db.Gen(ctx).GetPaymentForChange(ctx, gen.GetPaymentForChangeParams{MerchantID: merchantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// changed keeps what a write of payment id changed (paymentlog.Changed): old
+// is the row before it, nil for an insert.
+func (s *PaymentService) changed(ctx context.Context, merchantID, id uuid.UUID, old *gen.BillingPayment) error {
+	q := s.db.Gen(ctx)
+	row, err := q.GetPaymentForChange(ctx, gen.GetPaymentForChangeParams{MerchantID: merchantID, ID: id})
+	if err != nil {
+		return fmt.Errorf("read payment %s: %w", id, err)
+	}
+	return paymentlog.Changed(ctx, q, old, &row)
 }

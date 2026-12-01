@@ -6,7 +6,8 @@
 -- Raises PSP-less findings about subscriptions this transaction created: one
 -- finding per type, each subscription a record of it.
 WITH seen AS (
-    SELECT * FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
+    SELECT r.ord, r.finding_type, r.subject_key, r.severity, r.status, r.recommended_action, r.evidence
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, finding_type text, subject_key text, severity text, status text, recommended_action text, evidence jsonb)
 ), causes AS (
     INSERT INTO billing.reconciliation_findings AS f (merchant_id, finding_type, cause_key, last_subject_key, severity, status, recommended_action, alert_pending_at)
     SELECT DISTINCT ON (seen.finding_type) sqlc.arg(merchant_id)::uuid, seen.finding_type, '', seen.subject_key, seen.severity, 'requires_review', seen.recommended_action, now()

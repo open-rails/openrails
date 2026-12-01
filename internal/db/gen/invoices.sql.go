@@ -1984,6 +1984,34 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 	return result.RowsAffected(), nil
 }
 
+const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :exec
+WITH voided AS (
+    UPDATE billing.invoices o
+    SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+    WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
+      AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+    RETURNING o.id, o.customer_id, o.total, o.currency
+)
+INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
+SELECT $1::uuid, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
+       jsonb_build_object('customer_id', v.customer_id, 'status', 'void', 'payment_status', 'requires_payment_method'),
+       'invoice.voided:' || v.id
+FROM voided v
+ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
+`
+
+type VoidEndedRenewalInvoicesParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A canceled or deleted subscription's open engine renewal invoices are void,
+// each told to the host once (invoices.VoidEndedRenewals).
+func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) error {
+	_, err := q.db.Exec(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
+	return err
+}
+
 const voidPassedOverRenewals = `-- name: VoidPassedOverRenewals :execrows
 UPDATE billing.invoices
 SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, payment_status = 'requires_payment_method'

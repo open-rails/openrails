@@ -870,11 +870,11 @@ func (q *Queries) ListOpenThresholdFindings(ctx context.Context, arg ListOpenThr
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var subject_key string
-		if err := rows.Scan(&subject_key); err != nil {
+		var cause_key string
+		if err := rows.Scan(&cause_key); err != nil {
 			return nil, err
 		}
-		items = append(items, subject_key)
+		items = append(items, cause_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

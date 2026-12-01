@@ -117,7 +117,7 @@ func (q *Queries) CountBeforeImagesForRun(ctx context.Context, arg CountBeforeIm
 	return i, err
 }
 
-const invalidateAccessFromBeforeImages = `-- name: InvalidateAccessFromBeforeImages :execrows
+const invalidateAccessFromBeforeImages = `-- name: InvalidateAccessFromBeforeImages :many
 UPDATE billing.product_access e
 SET deleted_at = $1::timestamptz,
     destructive_run_id = $2::uuid,
@@ -129,6 +129,7 @@ WHERE b.merchant_id = $3::uuid
   AND e.merchant_id = b.merchant_id
   AND e.id = b.row_id
   AND e.deleted_at IS NULL
+RETURNING e.id
 `
 
 type InvalidateAccessFromBeforeImagesParams struct {
@@ -142,12 +143,24 @@ type InvalidateAccessFromBeforeImagesParams struct {
 // grant, a restored one can). Left in place, a bounded but unrevoked window
 // would read as already present and block the rebuild. Uniques ignore
 // soft-deleted rows, so the rebuilt window does not collide.
-func (q *Queries) InvalidateAccessFromBeforeImages(ctx context.Context, arg InvalidateAccessFromBeforeImagesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, invalidateAccessFromBeforeImages, arg.Now, arg.RunID, arg.MerchantID)
+func (q *Queries) InvalidateAccessFromBeforeImages(ctx context.Context, arg InvalidateAccessFromBeforeImagesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, invalidateAccessFromBeforeImages, arg.Now, arg.RunID, arg.MerchantID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listProviderIntentsForRun = `-- name: ListProviderIntentsForRun :many

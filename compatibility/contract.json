@@ -1922,7 +1922,9 @@
       "type Overapplication struct {\n\tPaymentID string `json:\"payment_id\"`\n\tCurrency  string `json:\"currency\"`\n\tReceived  int64  `json:\"received\"`\n\tApplied   int64  `json:\"applied\"`\n}",
       "type ReceivableDrift struct {\n\tCustomerID uuid.UUID `json:\"customer_id\"`\n\tCurrency   string    `json:\"currency\"`\n\tOwed       int64     `json:\"owed\"`\n\tReceivable int64     `json:\"receivable\"`\n}",
       "type UnpostedPayment struct {\n\tPaymentID uuid.UUID `json:\"payment_id\"`\n\n\tKind     string `json:\"kind\"`\n\tCurrency string `json:\"currency\"`\n\tAmount   int64  `json:\"amount\"`\n}",
-      "type UnscheduledLine struct {\n\tInvoiceID     uuid.UUID `json:\"invoice_id\"`\n\tInvoiceLineID uuid.UUID `json:\"invoice_line_id\"`\n\tCurrency      string    `json:\"currency\"`\n\tAmount        int64     `json:\"amount\"`\n\tReason        string    `json:\"reason\"`\n}"
+      "type UnscheduledLine struct {\n\tInvoiceID     uuid.UUID `json:\"invoice_id\"`\n\tInvoiceLineID uuid.UUID `json:\"invoice_line_id\"`\n\tCurrency      string    `json:\"currency\"`\n\tAmount        int64     `json:\"amount\"`\n\tReason        string    `json:\"reason\"`\n}",
+      "type dailyRow struct {\n\ttotalRow\n\tBucketAt     time.Time  `json:\"bucket_at\"`\n\tTransferType string     `json:\"transfer_type\"`\n\tProductID    *uuid.UUID `json:\"product_id\"`\n}",
+      "type totalRow struct {\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPspID         *uuid.UUID `json:\"psp_id\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id\"`\n\tCredits       int64      `json:\"credits\"`\n\tDebits        int64      `json:\"debits\"`\n}"
     ],
     "internal/modules/money/fees": [
       "type balanceTransaction struct {\n\tID       string `json:\"id\"`\n\tFee      int64  `json:\"fee\"`\n\tCurrency string `json:\"currency\"`\n\tCreated  int64  `json:\"created\"`\n}"
@@ -2052,6 +2054,9 @@
     "internal/pagination": [
       "type SortedTimeID struct {\n\tSort string    `json:\"s\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}",
       "type TimeID struct {\n\tAt time.Time `json:\"t\"`\n\tID uuid.UUID `json:\"i\"`\n}"
+    ],
+    "internal/paymentlog": [
+      "type dayRow struct {\n\tPspID                 uuid.UUID `json:\"psp_id\"`\n\tRail                  string    `json:\"rail\"`\n\tNetwork               string    `json:\"network\"`\n\tCurrency              string    `json:\"currency\"`\n\tDayAt                 time.Time `json:\"day_at\"`\n\tSales                 int64     `json:\"sales\"`\n\tSalesAmount           int64     `json:\"sales_amount\"`\n\tRefunds               int64     `json:\"refunds\"`\n\tRefundAmount          int64     `json:\"refund_amount\"`\n\tChargebacks           int64     `json:\"chargebacks\"`\n\tChargebackAmount      int64     `json:\"chargeback_amount\"`\n\tFraudChargebacks      int64     `json:\"fraud_chargebacks\"`\n\tFraudChargebackAmount int64     `json:\"fraud_chargeback_amount\"`\n\tFraudReports          int64     `json:\"fraud_reports\"`\n\tFraudReportAmount     int64     `json:\"fraud_report_amount\"`\n}"
     ],
     "internal/proposals": [
       "type position struct {\n\tRank int32     `json:\"r\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}"
@@ -3760,6 +3765,7 @@
     "internal/merchantarchive/archive.go": {
       "archivewire": "github.com/open-rails/openrails/internal/archivewire",
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "contract": "github.com/open-rails/openrails/internal/merchantarchive/contract",
@@ -3770,6 +3776,7 @@
       "intents": "github.com/open-rails/openrails/internal/intents",
       "io": "io",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "paymentlog": "github.com/open-rails/openrails/internal/paymentlog",
       "pgconn": "github.com/jackc/pgx/v5/pgconn",
       "strings": "strings",
       "time": "time",
@@ -4056,6 +4063,22 @@
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
       "strconv": "strconv",
       "uuid": "github.com/google/uuid"
+    },
+    "internal/modules/money/books/rollup.go": {
+      "bytes": "bytes",
+      "cmp": "cmp",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
     },
     "internal/modules/money/fees/stripe.go": {
       "billing": "github.com/open-rails/openrails/billing",
@@ -4400,6 +4423,7 @@
       "json": "encoding/json",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "paymentlog": "github.com/open-rails/openrails/internal/paymentlog",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "strings": "strings",
       "time": "time",
@@ -4885,6 +4909,20 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "internal/paymentlog/paymentlog.go": {
+      "bytes": "bytes",
+      "cmp": "cmp",
+      "context": "context",
+      "disputerules": "github.com/open-rails/openrails/internal/disputerules",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
+    },
     "internal/proposals/proposals.go": {
       "api": "github.com/open-rails/openrails/internal/api",
       "billing": "github.com/open-rails/openrails/billing",
@@ -5024,6 +5062,7 @@
     },
     "internal/reconcile/converge/converge_passes.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "credits": "github.com/open-rails/openrails/internal/modules/money/credits",
@@ -5048,6 +5087,7 @@
     },
     "internal/reconcile/destructive_run_converge.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",

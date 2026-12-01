@@ -13,16 +13,13 @@ WHERE merchant_id = $1 AND customer_id = $2
 ORDER BY currency;
 
 -- name: GetAdmissionCapacity :one
--- Affordability snapshot: customer_units counters, pending usage and
--- running-charge accrual (as GetUnpostedAmounts reads them), money_settings
--- (missing = prepaid, no credit line) and outstanding owed.
+-- Affordability snapshot: customer_units counters, pending usage,
+-- money_settings (missing = prepaid, no credit line) and outstanding owed;
+-- the running charges' accrual is ledger.Accrued's.
 SELECT
     (a.credits_posted - a.debits_posted)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, LEAST(sqlc.arg(as_of)::timestamptz, rc.stopped_at)) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = a.merchant_id AND rc.customer_id = a.customer_id AND rc.currency = a.currency AND rc.stopped_at IS DISTINCT FROM rc.posted_through_at), 0)::bigint AS accrued,
     -- A revoked collection agreement leaves only the balance to spend.
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
@@ -54,9 +51,6 @@ SELECT
     COALESCE(a.credits_posted - a.debits_posted, 0)::bigint AS balance,
     COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
               WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = c.id AND p.currency = sqlc.arg(currency)::text), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, LEAST(sqlc.arg(as_of)::timestamptz, rc.stopped_at)) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = sqlc.arg(merchant_id)::uuid AND rc.customer_id = c.id AND rc.currency = sqlc.arg(currency)::text AND rc.stopped_at IS DISTINCT FROM rc.posted_through_at), 0)::bigint AS accrued,
     CASE WHEN s.collection_revoked_at IS NULL THEN COALESCE(s.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(s.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     COALESCE(s.credit_limit_override, false)::boolean AS credit_limit_override,
@@ -186,14 +180,16 @@ FROM billing.money_settings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND default_payment_method_id IS NOT NULL;
 
--- name: GetUnpostedAmounts :one
--- What the ledger has not taken of a customer's balance: pending usage at its
--- provisional prices, and what running charges accrued since their last
--- posting, a stopped one up to its stop. A posting through an instant reads
--- the accrual as of it (accrued_as_of); every other read, as of as_of.
-SELECT
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = sqlc.arg(customer_id)::uuid AND p.currency = sqlc.arg(currency)::text), 0)::bigint AS pending,
-    COALESCE((SELECT SUM(GREATEST(billing.running_charge_total(rc.rate_per_hour, rc.started_at, LEAST(COALESCE(sqlc.narg(accrued_as_of)::timestamptz, sqlc.arg(as_of)::timestamptz), rc.stopped_at)) - rc.posted_amount, 0))
-              FROM billing.running_charges rc
-             WHERE rc.merchant_id = sqlc.arg(merchant_id)::uuid AND rc.customer_id = sqlc.arg(customer_id)::uuid AND rc.currency = sqlc.arg(currency)::text AND rc.stopped_at IS DISTINCT FROM rc.posted_through_at), 0)::bigint AS accrued;
+-- name: GetPendingUsage :one
+-- A customer's usage not yet posted, at its provisional prices.
+SELECT COALESCE(SUM(p.amount), 0)::bigint AS pending FROM billing.usage_totals p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = sqlc.arg(customer_id)::uuid AND p.currency = sqlc.arg(currency)::text;
+
+-- name: ListAccruingRunningCharges :many
+-- Customers' running charges in a currency with accrual not yet posted: what
+-- ledger.Accrued prices.
+SELECT customer_id, rate_per_hour, started_at, stopped_at, posted_amount
+FROM billing.running_charges
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND currency = sqlc.arg(currency)::text AND stopped_at IS DISTINCT FROM posted_through_at
+ORDER BY customer_id, id;

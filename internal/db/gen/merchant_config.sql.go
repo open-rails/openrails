@@ -42,7 +42,8 @@ type ResolveConfigFindingParams struct {
 	SubjectKey  string
 }
 
-// Closes the open configuration finding of a merchant once its cause is gone.
+// Closes the open configuration finding of a merchant once its cause is gone
+// (a configuration finding's subject is its cause).
 func (q *Queries) ResolveConfigFinding(ctx context.Context, arg ResolveConfigFindingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, resolveConfigFinding, arg.MerchantID, arg.FindingType, arg.SubjectKey)
 	if err != nil {

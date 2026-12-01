@@ -450,7 +450,7 @@ func paymentDimExprs() map[string]string {
 		"discount_code": `COALESCE(p.discount_code, '')`,
 		"cash_kind":     fmt.Sprintf(reversalKindOf, "payment"),
 		"payment_kind":  fmt.Sprintf(reversalKindOf, "sale"),
-		"network":       `billing.card_network(p.card_brand)`,
+		"network":       disputerules.NetworkSQL("p.card_brand"),
 		"refund_reason": `COALESCE(p.refund_reason, '')`,
 		// A renewal's payment bought nothing new: no customer type.
 		"customer_type": `COALESCE(CASE WHEN co.id = paid_invoice.id THEN co.customer_type END, '')`,

@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	unit "github.com/open-rails/openrails/internal/currency"
@@ -152,8 +151,8 @@ var ErrUndeclaredUnit = errors.New("ledger: the merchant does not declare the un
 func UnitsLock(merchant uuid.UUID) string { return "merchant-units:" + merchant.String() }
 
 // ErrInsufficientFunds is returned when a posting transfer would push the debit
-// account below its sign-constraint floor.
-var ErrInsufficientFunds = errors.New("ledger: transfer breaches the debit account's sign constraint")
+// account below its sign rule.
+var ErrInsufficientFunds = books.ErrInsufficientFunds
 
 // Ledger applies transfers and derives balances for one merchant. It operates
 // over a gen.Queries bound to a (merchant-scoped) connection or transaction;
@@ -385,9 +384,10 @@ func (l *Ledger) Apply(ctx context.Context, t Transfer) (gen.BillingLedgerTransf
 	return tr, err
 }
 
-// ApplyIdempotent is the durable money write every ledger movement funnels
-// through. The database enforces once-only: ON CONFLICT DO NOTHING on
-// ledger_transfers_operation_once_key, whatever the caller's lock order.
+// ApplyIdempotent is the durable money write every units-book movement
+// funnels through (books.Write). The database enforces once-only: ON CONFLICT
+// DO NOTHING on ledger_transfers_operation_once_key, whatever the caller's
+// lock order.
 //
 // applied is true when this call posted the transfer and moved the counters;
 // false when the coordinate was already committed: nothing moved and the
@@ -399,8 +399,9 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 	if err := t.Coord.Validate(); err != nil {
 		return gen.BillingLedgerTransfer{}, false, err
 	}
-	tr, err = l.q.InsertLedgerTransfer(ctx, gen.InsertLedgerTransferParams{
+	tr, applied, err = books.Write(ctx, l.q, gen.InsertLedgerTransferParams{
 		MerchantID:      l.merchant,
+		Book:            string(books.Units),
 		DebitAccountID:  t.Debit,
 		CreditAccountID: t.Credit,
 		Amount:          t.Amount,
@@ -415,7 +416,10 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 		Resource:        t.Resource,
 		InvoiceID:       t.Invoice,
 	})
-	if err == nil {
+	if err != nil {
+		return gen.BillingLedgerTransfer{}, false, err
+	}
+	if applied {
 		// A transfer that names a customer changes what it may spend: one
 		// that crosses a line of its balance watch queues a look, and a
 		// funding re-arms its notices.
@@ -426,24 +430,15 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 		}
 		return tr, true, nil
 	}
-	// Zero rows = ON CONFLICT DO NOTHING fired. Read the committed receipt;
-	// the database, not the caller's lock order, enforces once-only posting.
-	if errors.Is(err, pgx.ErrNoRows) {
-		existing, found, gerr := l.transferAt(ctx, t)
-		if gerr != nil {
-			return gen.BillingLedgerTransfer{}, false, gerr
-		}
-		if !found {
-			return gen.BillingLedgerTransfer{}, false, fmt.Errorf(
-				"ledger: insert at %s conflicted but no committed row is visible", t.Coord)
-		}
-		return existing, false, nil
+	// The coordinate already holds a transfer: read the committed receipt.
+	existing, found, err := l.transferAt(ctx, t)
+	if err != nil {
+		return gen.BillingLedgerTransfer{}, false, err
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && strings.Contains(pgErr.Message, "ledger_insufficient_funds") {
-		return gen.BillingLedgerTransfer{}, false, fmt.Errorf("%w: %s", ErrInsufficientFunds, pgErr.Message)
+	if !found {
+		return gen.BillingLedgerTransfer{}, false, fmt.Errorf("ledger: insert at %s conflicted but no committed row is visible", t.Coord)
 	}
-	return gen.BillingLedgerTransfer{}, false, err
+	return existing, false, nil
 }
 
 // transferAt resolves the units-book row already committed at a transfer's
