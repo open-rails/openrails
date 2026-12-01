@@ -105,7 +105,7 @@ type BillingChangeLog struct {
 }
 
 // Credit lots: prepaid money or units added to a customer's balance (bought, given or imported), each with its own expiry; spending takes the soonest-expiring first. Retention: permanent, never pruned.
-type BillingCreditGrant struct {
+type BillingCreditLot struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID

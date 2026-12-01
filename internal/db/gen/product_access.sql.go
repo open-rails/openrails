@@ -1270,7 +1270,7 @@ WHERE p.merchant_id = $1::uuid
       SELECT 1 FROM billing.product_access pa
       WHERE pa.merchant_id = p.merchant_id AND (pa.payment_id = p.id OR pa.source_id = p.id::text)
   )
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_grants c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.credit_lots c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
 ORDER BY p.id
 LIMIT $3::int
 `
@@ -1435,7 +1435,7 @@ WHERE p.merchant_id = $1::uuid
       WHERE pa.merchant_id = p.merchant_id
         AND ((pa.source_type = 'purchase' AND pa.source_id = p.id::text) OR pa.payment_id = p.id)
   )
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_grants c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
+  AND NOT EXISTS (SELECT 1 FROM billing.credit_lots c WHERE c.merchant_id = p.merchant_id AND c.payment_id = p.id)
 ORDER BY p.purchased_at, p.id
 LIMIT $4::int
 `
