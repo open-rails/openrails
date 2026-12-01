@@ -75,7 +75,7 @@ func TestProviderTermVersions(t *testing.T) {
 		require.EqualValues(t, weeklyTwelveMRR, mrrOf(t, c.a.alpha, sub.ID).Amount, "its MRR now is its current terms")
 
 		// NMI bills other terms than its price: one finding says so.
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '1'"))
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})

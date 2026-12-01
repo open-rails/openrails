@@ -1003,6 +1003,42 @@
     "OR-J06-S130": [
       "TestFindingAlerts/OR-J06-S130/a-delivery-whose-retries-run-out-raises-a-finding-and-waits-for-the-channel"
     ],
+    "OR-J06-S131": [
+      "TestMerchantConfigRecovery/OR-J06-S131/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision"
+    ],
+    "OR-J06-S132": [
+      "TestMerchantConfigRecovery/OR-J06-S132/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault"
+    ],
+    "OR-J06-S133": [
+      "TestMerchantConfigRecovery/OR-J06-S133/a-new-broken-psp-document-is-reported-until-deleted"
+    ],
+    "OR-J06-S134": [
+      "TestMerchantConfigRecovery/OR-J06-S134/concurrent-configuration-and-webhook-edits-merge-while-explicit-revisions-have-one-winner"
+    ],
+    "OR-J06-S135": [
+      "TestMerchantConfigRecovery/OR-J06-S135/day-settings-above-3650-are-refused-and-3650-is-accepted"
+    ],
+    "OR-J06-S136": [
+      "TestMerchantConfigRecovery/OR-J06-S136/configuration-edits-leave-the-destructive-breaker-and-customer-cancels-admitted"
+    ],
+    "OR-J06-S137": [
+      "TestMerchantConfigRecovery/OR-J06-S137/configuration-edits-have-their-own-rolling-hour-limit"
+    ],
+    "OR-J06-S138": [
+      "TestMerchantConfigRecovery/OR-J06-S138/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept"
+    ],
+    "OR-J06-S139": [
+      "TestMerchantConfigRecovery/OR-J06-S139/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms"
+    ],
+    "OR-J06-S140": [
+      "TestMerchantConfigRecovery/OR-J06-S140/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once"
+    ],
+    "OR-J06-S141": [
+      "TestMerchantConfigRecovery/OR-J06-S141/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover"
+    ],
+    "OR-J06-S142": [
+      "TestMerchantConfigRecovery/OR-J06-S142/a-restart-skips-vault-versions-that-a-reload-would-refuse"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
@@ -2127,6 +2163,11 @@
       "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/afternoon",
       "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/refunded-duplicate",
       "TestDisputes/OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse/two-kept"
+    ],
+    "OR-J46-S25": [
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment",
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/original-card",
+      "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/legacy-fallback"
     ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"

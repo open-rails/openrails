@@ -109,7 +109,8 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 		return zero, err
 	}
 	held := set.Custodians[key]
-	if held.Revision != request.ExpectedRevision {
+	refusedRevision, refused := set.RefusedRevisions[merchantdocs.CustodianDoc(key)]
+	if held.Revision != request.ExpectedRevision && (!refused || refusedRevision != request.ExpectedRevision) {
 		return zero, RevisionMismatch("custodian", request.ExpectedRevision, held.Revision)
 	}
 	if scope, found, err := s.CustodianScopeByKey(ctx, mid, key); err != nil {

@@ -672,7 +672,7 @@ CREATE TABLE billing.destructive_actions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     admission_sequence bigint NOT NULL GENERATED ALWAYS AS IDENTITY,
-    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
+    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'erase_contact')),
     target text NOT NULL CHECK (btrim(target) <> '' AND octet_length(target) <= 2048),
     action_key text NOT NULL CHECK (btrim(action_key) <> '' AND octet_length(action_key) <= 2048),
     request_digest text NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),
@@ -4094,10 +4094,10 @@ CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
     FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable();
 
 -- ---------------------------------------------------------------------------
--- Reconciliation
+-- Operator findings
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.reconciliation_findings (
+CREATE TABLE billing.operator_findings (
     id uuid NOT NULL DEFAULT uuidv7(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     finding_type text NOT NULL CHECK (finding_type ~ '^(pull|derive|life|consistency|notify|catalog|books|mrr|card|import)\.[a-z0-9_]+(\.[a-z0-9_]+)?$'),
@@ -4140,73 +4140,73 @@ CREATE TABLE billing.reconciliation_findings (
     snoozed_by text CHECK (snoozed_by <> ''),
     last_subject_key text CHECK (last_subject_key <> ''),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT reconciliation_findings_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
-    CONSTRAINT reconciliation_findings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT reconciliation_findings_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
-    CONSTRAINT reconciliation_findings_change_check CHECK (change IS NULL OR (
+    CONSTRAINT operator_findings_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT operator_findings_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
+    CONSTRAINT operator_findings_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
+    CONSTRAINT operator_findings_change_check CHECK (change IS NULL OR (
         finding_type LIKE 'pull.%' AND jsonb_typeof(change) = 'object'
         AND (change ->> 'kind') IN ('create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription')
     )),
-    CONSTRAINT reconciliation_findings_proposal_resolution_check CHECK (resolution NOT IN ('approved', 'dismissed', 'superseded', 'foreign') OR finding_type LIKE 'pull.%'),
-    CONSTRAINT reconciliation_findings_source_check CHECK ((finding_type LIKE 'pull.%') = (source IS NOT NULL) AND source IN ('pull', 'verification')),
-    CONSTRAINT reconciliation_findings_resolved_fields_check CHECK (
+    CONSTRAINT operator_findings_proposal_resolution_check CHECK (resolution NOT IN ('approved', 'dismissed', 'superseded', 'foreign') OR finding_type LIKE 'pull.%'),
+    CONSTRAINT operator_findings_source_check CHECK ((finding_type LIKE 'pull.%') = (source IS NOT NULL) AND source IN ('pull', 'verification')),
+    CONSTRAINT operator_findings_resolved_fields_check CHECK (
         (status IN ('auto_fixed', 'fixed', 'ignored') AND resolved_at IS NOT NULL AND resolution IS NOT NULL)
         OR (status IN ('reconcile_required', 'requires_review') AND resolved_at IS NULL AND resolution IS NULL)
     ),
-    CONSTRAINT reconciliation_findings_approval_run_check CHECK ((resolution IS NOT DISTINCT FROM 'approved') = (approval_run_id IS NOT NULL)),
-    CONSTRAINT reconciliation_findings_evidence_digest_check CHECK ((change IS NULL) = (evidence_digest IS NULL) AND evidence_digest ~ '^[0-9a-f]{64}$'),
-    CONSTRAINT reconciliation_findings_import_id_check CHECK (import_id IS NULL OR finding_type LIKE 'import.%'),
-    CONSTRAINT reconciliation_findings_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL)),
-    CONSTRAINT reconciliation_findings_ignored_check CHECK (status <> 'ignored' OR finding_type LIKE 'pull.%'),
-    CONSTRAINT reconciliation_findings_episode_check CHECK (episode >= 1 AND subject_count >= 0),
-    CONSTRAINT reconciliation_findings_acknowledged_check CHECK ((acknowledged_episode IS NULL) = (acknowledged_at IS NULL) AND (acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
-    CONSTRAINT reconciliation_findings_snoozed_check CHECK ((snoozed_episode IS NULL) = (snoozed_by IS NULL) AND (snoozed_severity IS NULL) = (snoozed_episode IS NULL)
+    CONSTRAINT operator_findings_approval_run_check CHECK ((resolution IS NOT DISTINCT FROM 'approved') = (approval_run_id IS NOT NULL)),
+    CONSTRAINT operator_findings_evidence_digest_check CHECK ((change IS NULL) = (evidence_digest IS NULL) AND evidence_digest ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT operator_findings_import_id_check CHECK (import_id IS NULL OR finding_type LIKE 'import.%'),
+    CONSTRAINT operator_findings_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL)),
+    CONSTRAINT operator_findings_ignored_check CHECK (status <> 'ignored' OR finding_type LIKE 'pull.%'),
+    CONSTRAINT operator_findings_episode_check CHECK (episode >= 1 AND subject_count >= 0),
+    CONSTRAINT operator_findings_acknowledged_check CHECK ((acknowledged_episode IS NULL) = (acknowledged_at IS NULL) AND (acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
+    CONSTRAINT operator_findings_snoozed_check CHECK ((snoozed_episode IS NULL) = (snoozed_by IS NULL) AND (snoozed_severity IS NULL) = (snoozed_episode IS NULL)
         AND snoozed_severity IN ('critical', 'high', 'medium', 'low'))
 );
-COMMENT ON TABLE billing.reconciliation_findings IS 'Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.';
-COMMENT ON COLUMN billing.reconciliation_findings.psp_id IS 'Part of the identity; a pull.* finding''s absence is proven only by a complete read of this PSP.';
-COMMENT ON COLUMN billing.reconciliation_findings.cause_key IS 'What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.';
-COMMENT ON COLUMN billing.reconciliation_findings.first_seen_run IS 'The pass that first saw it (names no row); NULL when raised outside a pass.';
-COMMENT ON COLUMN billing.reconciliation_findings.last_seen_run IS 'A pass resolves the findings it did not see again.';
-COMMENT ON COLUMN billing.reconciliation_findings.operator_notes IS 'Notes from a manual resolution, and an approve''s failures.';
-COMMENT ON COLUMN billing.reconciliation_findings.evidence IS 'Optional keys: provider, local, remote, intent, resolution.';
-COMMENT ON COLUMN billing.reconciliation_findings.resolved_by IS 'Who resolved it by hand; NULL for an automatic resolution.';
-COMMENT ON COLUMN billing.reconciliation_findings.notified_severity IS 'The severity notified_episode alerted at; a graver one alerts again.';
-COMMENT ON COLUMN billing.reconciliation_findings.change IS 'A pull.* proposal''s change and what approving it executes; NULL on findings only dismissing resolves.';
-COMMENT ON COLUMN billing.reconciliation_findings.source IS 'What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).';
-COMMENT ON COLUMN billing.reconciliation_findings.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal returns only with another digest.';
-COMMENT ON COLUMN billing.reconciliation_findings.approval_run_id IS 'The approval run that applied the proposal; undo-run reverses it.';
-COMMENT ON COLUMN billing.reconciliation_findings.import_id IS 'The import an import.* finding names; NULL once it is deleted.';
-COMMENT ON COLUMN billing.reconciliation_findings.dismissed_at IS 'The last dismissal, kept on reopening: an import''s Apply never approves a dismissed proposal.';
-COMMENT ON COLUMN billing.reconciliation_findings.episode IS '1 when first opened, one more each time it reopens.';
-COMMENT ON COLUMN billing.reconciliation_findings.opened_at IS 'When the current episode opened.';
-COMMENT ON COLUMN billing.reconciliation_findings.previous_resolved_at IS 'When the previous episode closed; reopening soon after one that alerted is a flap.';
-COMMENT ON COLUMN billing.reconciliation_findings.subject_count IS 'Open records in finding_subjects; the finding closes when the last clears.';
-COMMENT ON COLUMN billing.reconciliation_findings.alert_pending_at IS 'When this episode''s alert became pending; it is sent after the digest window.';
-COMMENT ON COLUMN billing.reconciliation_findings.notified_episode IS 'The episode last alerted, or claimed silently.';
-COMMENT ON COLUMN billing.reconciliation_findings.acknowledged_episode IS 'The episode a person acknowledged.';
-COMMENT ON COLUMN billing.reconciliation_findings.snoozed_until IS 'Hides snoozed_episode until then, unless it grows graver than snoozed_severity.';
-COMMENT ON COLUMN billing.reconciliation_findings.last_subject_key IS 'The record the finding last saw.';
+COMMENT ON TABLE billing.operator_findings IS 'Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one per cause, with its alerts and resolution. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.';
+COMMENT ON COLUMN billing.operator_findings.psp_id IS 'Part of the identity; a pull.* finding''s absence is proven only by a complete read of this PSP.';
+COMMENT ON COLUMN billing.operator_findings.cause_key IS 'What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.';
+COMMENT ON COLUMN billing.operator_findings.first_seen_run IS 'The pass that first saw it (names no row); NULL when raised outside a pass.';
+COMMENT ON COLUMN billing.operator_findings.last_seen_run IS 'A pass resolves the findings it did not see again.';
+COMMENT ON COLUMN billing.operator_findings.operator_notes IS 'Notes from a manual resolution, and an approve''s failures.';
+COMMENT ON COLUMN billing.operator_findings.evidence IS 'Optional keys: provider, local, remote, intent, resolution.';
+COMMENT ON COLUMN billing.operator_findings.resolved_by IS 'Who resolved it by hand; NULL for an automatic resolution.';
+COMMENT ON COLUMN billing.operator_findings.notified_severity IS 'The severity notified_episode alerted at; a graver one alerts again.';
+COMMENT ON COLUMN billing.operator_findings.change IS 'A pull.* proposal''s change and what approving it executes; NULL on findings only dismissing resolves.';
+COMMENT ON COLUMN billing.operator_findings.source IS 'What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).';
+COMMENT ON COLUMN billing.operator_findings.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal returns only with another digest.';
+COMMENT ON COLUMN billing.operator_findings.approval_run_id IS 'The approval run that applied the proposal; undo-run reverses it.';
+COMMENT ON COLUMN billing.operator_findings.import_id IS 'The import an import.* finding names; NULL once it is deleted.';
+COMMENT ON COLUMN billing.operator_findings.dismissed_at IS 'The last dismissal, kept on reopening: an import''s Apply never approves a dismissed proposal.';
+COMMENT ON COLUMN billing.operator_findings.episode IS '1 when first opened, one more each time it reopens.';
+COMMENT ON COLUMN billing.operator_findings.opened_at IS 'When the current episode opened.';
+COMMENT ON COLUMN billing.operator_findings.previous_resolved_at IS 'When the previous episode closed; reopening soon after one that alerted is a flap.';
+COMMENT ON COLUMN billing.operator_findings.subject_count IS 'Open records in operator_finding_records; the finding closes when the last clears.';
+COMMENT ON COLUMN billing.operator_findings.alert_pending_at IS 'When this episode''s alert became pending; it is sent after the digest window.';
+COMMENT ON COLUMN billing.operator_findings.notified_episode IS 'The episode last alerted, or claimed silently.';
+COMMENT ON COLUMN billing.operator_findings.acknowledged_episode IS 'The episode a person acknowledged.';
+COMMENT ON COLUMN billing.operator_findings.snoozed_until IS 'Hides snoozed_episode until then, unless it grows graver than snoozed_severity.';
+COMMENT ON COLUMN billing.operator_findings.last_subject_key IS 'The record the finding last saw.';
 
-CREATE INDEX reconciliation_findings_alert_pending_idx ON billing.reconciliation_findings (alert_pending_at)
+CREATE INDEX operator_findings_alert_pending_idx ON billing.operator_findings (alert_pending_at)
     WHERE alert_pending_at IS NOT NULL;
-CREATE INDEX reconciliation_findings_approval_run_id_idx ON billing.reconciliation_findings (merchant_id, approval_run_id)
+CREATE INDEX operator_findings_approval_run_id_idx ON billing.operator_findings (merchant_id, approval_run_id)
     WHERE approval_run_id IS NOT NULL;
-CREATE INDEX reconciliation_findings_finding_type_idx ON billing.reconciliation_findings (finding_type)
+CREATE INDEX operator_findings_finding_type_idx ON billing.operator_findings (finding_type)
     WHERE status IN ('reconcile_required', 'requires_review');
-CREATE UNIQUE INDEX reconciliation_findings_finding_type_psp_id_cause_key_key ON billing.reconciliation_findings (merchant_id, finding_type, psp_id, cause_key) NULLS NOT DISTINCT;
-CREATE UNIQUE INDEX reconciliation_findings_id_finding_type_key ON billing.reconciliation_findings (merchant_id, id, finding_type);
-CREATE INDEX reconciliation_findings_import_id_idx ON billing.reconciliation_findings (merchant_id, import_id)
+CREATE UNIQUE INDEX operator_findings_finding_type_psp_id_cause_key_key ON billing.operator_findings (merchant_id, finding_type, psp_id, cause_key) NULLS NOT DISTINCT;
+CREATE UNIQUE INDEX operator_findings_id_finding_type_key ON billing.operator_findings (merchant_id, id, finding_type);
+CREATE INDEX operator_findings_import_id_idx ON billing.operator_findings (merchant_id, import_id)
     WHERE import_id IS NOT NULL;
-CREATE INDEX reconciliation_findings_open_idx ON billing.reconciliation_findings (merchant_id, finding_type, psp_id)
+CREATE INDEX operator_findings_open_idx ON billing.operator_findings (merchant_id, finding_type, psp_id)
     WHERE status IN ('reconcile_required', 'requires_review');
-CREATE INDEX reconciliation_findings_proposals_idx ON billing.reconciliation_findings (merchant_id, status, source, psp_id)
+CREATE INDEX operator_findings_proposals_idx ON billing.operator_findings (merchant_id, status, source, psp_id)
     WHERE finding_type ~~ 'pull.%';
-CREATE INDEX reconciliation_findings_resolved_idx ON billing.reconciliation_findings (merchant_id, GREATEST(resolved_at, last_seen_at))
+CREATE INDEX operator_findings_resolved_idx ON billing.operator_findings (merchant_id, GREATEST(resolved_at, last_seen_at))
     WHERE resolved_at IS NOT NULL;
 
 -- The records a finding's cause affects.
-CREATE TABLE billing.finding_subjects (
+CREATE TABLE billing.operator_finding_records (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     finding_id uuid NOT NULL,
     finding_type text NOT NULL,
@@ -4219,19 +4219,19 @@ CREATE TABLE billing.finding_subjects (
     dismissed_at timestamptz,
     dismissed_by text CHECK (dismissed_by <> ''),
     PRIMARY KEY (merchant_id, finding_id, subject_key),
-    CONSTRAINT finding_subjects_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
-    CONSTRAINT finding_subjects_finding_fkey FOREIGN KEY (merchant_id, finding_id, finding_type)
-        REFERENCES billing.reconciliation_findings (merchant_id, id, finding_type) ON DELETE CASCADE,
-    CONSTRAINT finding_subjects_subject_key_check CHECK (subject_key <> '')
+    CONSTRAINT operator_finding_records_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
+    CONSTRAINT operator_finding_records_finding_fkey FOREIGN KEY (merchant_id, finding_id, finding_type)
+        REFERENCES billing.operator_findings (merchant_id, id, finding_type) ON DELETE CASCADE,
+    CONSTRAINT operator_finding_records_subject_key_check CHECK (subject_key <> '')
 );
-COMMENT ON TABLE billing.finding_subjects IS 'The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.';
-COMMENT ON COLUMN billing.finding_subjects.finding_type IS 'The finding''s type, for lookups of a record by type.';
-COMMENT ON COLUMN billing.finding_subjects.subject_key IS 'The affected record: a subscription, payment, intent or provider object, in the raiser''s words.';
-COMMENT ON COLUMN billing.finding_subjects.evidence IS 'The record''s own evidence as last seen.';
-COMMENT ON COLUMN billing.finding_subjects.dismissed_at IS 'When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.';
-CREATE INDEX finding_subjects_open_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
+COMMENT ON TABLE billing.operator_finding_records IS 'The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears. Retention: deleted with their finding.';
+COMMENT ON COLUMN billing.operator_finding_records.finding_type IS 'The finding''s type, for lookups of a record by type.';
+COMMENT ON COLUMN billing.operator_finding_records.subject_key IS 'The affected record: a subscription, payment, intent or provider object, in the raiser''s words.';
+COMMENT ON COLUMN billing.operator_finding_records.evidence IS 'The record''s own evidence as last seen.';
+COMMENT ON COLUMN billing.operator_finding_records.dismissed_at IS 'When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.';
+CREATE INDEX operator_finding_records_open_idx ON billing.operator_finding_records (merchant_id, finding_type, subject_key)
     WHERE cleared_at IS NULL;
-CREATE INDEX finding_subjects_dismissed_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
+CREATE INDEX operator_finding_records_dismissed_idx ON billing.operator_finding_records (merchant_id, finding_type, subject_key)
     WHERE dismissed_at IS NOT NULL;
 
 -- ---------------------------------------------------------------------------

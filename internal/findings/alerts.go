@@ -34,7 +34,7 @@ type AlertDecision struct {
 // subject alert once per group (type and PSP) while one stays open:
 // groupSeverity is the gravest another open one of the group claimed its
 // episode at ("" when none did), and only a graver one alerts again.
-func DecideAlert(f gen.BillingReconciliationFinding, groupSeverity string, now time.Time) AlertDecision {
+func DecideAlert(f gen.BillingOperatorFinding, groupSeverity string, now time.Time) AlertDecision {
 	spec, ok := Lookup(f.FindingType)
 	if !ok || spec.Class == ClassInfo || f.Status != StatusRequiresReview {
 		return AlertDecision{}
@@ -62,12 +62,12 @@ func DecideAlert(f gen.BillingReconciliationFinding, groupSeverity string, now t
 
 // Snoozed reports whether f's episode is snoozed at now: until its snooze
 // ends, unless the episode grew graver than it was when snoozed.
-func Snoozed(f gen.BillingReconciliationFinding, now time.Time) bool {
+func Snoozed(f gen.BillingOperatorFinding, now time.Time) bool {
 	return f.SnoozedUntil != nil && f.SnoozedUntil.After(now) && f.SnoozedEpisode != nil && *f.SnoozedEpisode == f.Episode &&
 		(f.SnoozedSeverity == nil || SeverityRank(f.Severity) >= SeverityRank(*f.SnoozedSeverity))
 }
 
 // Acknowledged reports whether f's current episode is acknowledged.
-func Acknowledged(f gen.BillingReconciliationFinding) bool {
+func Acknowledged(f gen.BillingOperatorFinding) bool {
 	return f.AcknowledgedEpisode != nil && *f.AcknowledgedEpisode == f.Episode
 }

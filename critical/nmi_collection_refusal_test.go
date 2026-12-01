@@ -858,7 +858,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT park_reason FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&parkReason))
 				require.Nil(t, parkReason)
 				var findings int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
 				require.Zero(t, findings)
 			})
 		}

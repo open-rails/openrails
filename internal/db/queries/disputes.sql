@@ -34,7 +34,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- Whether a dispute threshold finding of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
 SELECT EXISTS (
-    SELECT 1 FROM billing.reconciliation_findings
+    SELECT 1 FROM billing.operator_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
       AND status IN ('reconcile_required', 'requires_review') AND cause_key LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
@@ -66,7 +66,7 @@ SELECT EXISTS (
 
 -- name: ListOpenThresholdFindings :many
 -- The PSP's open dispute threshold findings: a past month's is finalized.
-SELECT cause_key FROM billing.reconciliation_findings
+SELECT cause_key FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
   AND status IN ('reconcile_required', 'requires_review')
 ORDER BY cause_key;

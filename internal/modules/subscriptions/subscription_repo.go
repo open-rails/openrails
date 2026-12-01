@@ -154,10 +154,12 @@ func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, new
 }
 
 func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
-	if s.Status == models.StatusCanceled && r.db.Notifications() != nil {
+	// An end commits with the pending import end it takes and the notices it
+	// withdraws.
+	if s.Status == models.StatusCanceled {
 		return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := r.db.NewWithPgxTx(tx)
-			if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
+			if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil || r.db.Notifications() == nil {
 				return err
 			}
 			return WithdrawSubscriptionPaymentNotices(ctx, txdb, s.CustomerID, s.ID)
@@ -175,6 +177,17 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		now = time.Now()
 	}
 	s.UpdatedAt = now
+	scopeMerchantID, scopeErr := merchant.Require(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	// Its provider's end takes what a book left pending of it, in this write.
+	providerEnded := s.Status == models.StatusCanceled && providerEnd(ctx, s)
+	if providerEnded && s.LoadedStatus() != models.StatusCanceled {
+		if err := takePendingImportEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
+			return err
+		}
+	}
 
 	var priceID *uuid.UUID
 	if s.PriceID != uuid.Nil {
@@ -184,10 +197,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	if s.CancelType != nil {
 		ct := string(*s.CancelType)
 		cancelType = &ct
-	}
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
 	}
 	p := gen.UpdateSubscriptionAtParams{
 		MerchantID:                  scopeMerchantID.UUID(),
@@ -221,7 +230,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ResumedAt:             s.ResumedAt,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
-	by.ProviderEnd = s.Status == models.StatusCanceled && providerEnd(ctx, s)
+	by.ProviderEnd = providerEnded
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the revision it was decided on.

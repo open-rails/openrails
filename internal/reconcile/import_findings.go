@@ -124,7 +124,7 @@ func RefreshImportReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 			return err
 		}
 	}
-	_, err = findings.ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+	_, err = findings.ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 		return q.ListSettledImportRecords(ctx, merchantID)
 	})
 	return err

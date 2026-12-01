@@ -63,8 +63,12 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	if err != nil {
 		return nil, err
 	}
+	var refusedRevision *int64
+	if revision, refused := set.RefusedRevisions[merchantdocs.MerchantDoc]; refused {
+		refusedRevision = &revision
+	}
 	return &billing.MerchantConfigurationState{
-		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
+		Revision: set.Merchant.Revision, RefusedRevision: refusedRevision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
 	}, nil
 }
 
@@ -96,6 +100,13 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 	if !cache.Writable() {
 		return nil, merchants.ErrConfigReadOnly
 	}
+	if params.ExpectedRevision == nil {
+		unlock, err := s.rt.DB.LockMerchantConfiguration(ctx, mid)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
 	if params.MerchantSettings != nil && (params.MerchantSettings.UsageBilling != nil || params.MerchantSettings.BillingPolicies != nil || params.MerchantSettings.BillingPolicyBindings != nil || params.MerchantSettings.TrustTiers != nil) {
 		unlock, err := s.rt.DB.LockUsagePolicy(ctx, mid)
 		if err != nil {
@@ -103,13 +114,6 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		}
 		defer unlock()
 	}
-	terms := params
-	terms.ExpectedRevision = nil
-	ctx, finishEdit, err := cache.BeginEdit(ctx, terms)
-	if err != nil {
-		return nil, err
-	}
-	defer finishEdit()
 	for attempt := 0; ; attempt++ {
 		set, err := cache.Reload(ctx, mid)
 		if err != nil {
@@ -123,6 +127,38 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		next := held.Value
 		if params.MerchantSettings != nil {
 			next.MerchantSettings = mergeMerchantSettings(next.MerchantSettings, *params.MerchantSettings)
+		}
+		if len(params.ProfileClears()) > 0 {
+			profile := billing.MerchantProfile{}
+			if next.Profile != nil {
+				profile = *next.Profile
+			}
+			for _, name := range params.ProfileClears() {
+				switch name {
+				case "logo_url":
+					profile.LogoURL = ""
+				case "from_email":
+					profile.FromEmail = ""
+				case "support_url":
+					profile.SupportURL = ""
+				case "subscribe_url":
+					profile.SubscribeURL = ""
+				case "billing_url":
+					profile.BillingURL = ""
+				case "terms_url":
+					profile.TermsURL = ""
+				case "privacy_url":
+					profile.PrivacyURL = ""
+				case "statement_descriptor":
+					profile.StatementDescriptor = ""
+				default:
+					return nil, apperr.Invalidf("unknown profile field %q", name).WithParam("profile")
+				}
+			}
+			next.Profile = nil
+			if profile != (billing.MerchantProfile{}) {
+				next.Profile = &profile
+			}
 		}
 		if params.DisplayName != nil {
 			next.DisplayName = strings.TrimSpace(*params.DisplayName)

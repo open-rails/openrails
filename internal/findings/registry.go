@@ -2,7 +2,7 @@
 // finding is raised, cleared and resolved through.
 //
 // A finding is an incident: one cause, keyed by (type, PSP, cause key), with
-// the records it affects (finding_subjects) and an episode per opening. It
+// the records it affects (operator_finding_records) and an episode per opening. It
 // closes when its last record clears or a person resolves it, alerts once per
 // episode after a digest window, and a person acknowledges an episode or
 // snoozes it until a time.

@@ -76,7 +76,7 @@ const (
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
 	FamRebillCycles   Family = "rebill_cycles"   // cohort over rebill_cycles (due_at: the period that came due)
-	FamFindings       Family = "findings"        // snapshot over reconciliation_findings: open at t
+	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: invoices started for a customer to pay (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
 	FamDisputes       Family = "disputes"        // flow over disputes (a chargeback when it became one, else disputed_at)
@@ -960,7 +960,7 @@ var families = map[Family]familySpec{
 	},
 	FamFindings: {
 		Kind: "snapshot",
-		From: `billing.reconciliation_findings f`,
+		From: `billing.operator_findings f`,
 		// Open at t: seen by t and unresolved then. A finding that reopened
 		// counts from its first sighting.
 		BaseWhere: `f.created_at <= edge.bucket AND ((f.resolved_at IS NULL AND f.status IN ('requires_review','reconcile_required')) OR f.resolved_at > edge.bucket)`,
@@ -990,7 +990,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, 
 	SELECT s.merchant_id, md5('renewal:' || s.id::text || ':' || extract(epoch FROM s.current_period_ends_at)::text)::uuid, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
 		CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-			WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+			WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
 				WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
 				AND fs.cleared_at IS NULL) THEN 'refused'
 			ELSE 'not_attempted' END::text

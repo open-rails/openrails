@@ -34,6 +34,14 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.narg(
 UPDATE billing.subscription_cancellations SET reversed_at = sqlc.arg(reversed_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid AND reversed_at IS NULL;
 
+-- name: TakePendingImportEnd :many
+-- The end a book left pending on a subscription its provider is now ending,
+-- spent as the end's own write takes it.
+UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_id = sqlc.arg(subscription_id)::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL
+RETURNING pending_end;
+
 -- name: DropPendingImportEnd :exec
 -- A cancel that says why supersedes the end a book left pending on the
 -- subscription's import record.
@@ -85,8 +93,8 @@ RETURNING p.subscription_ref;
 
 -- name: ListLandedParkSubjects :many
 -- Select a landed subscription's open records on its PSP's park findings.
-SELECT s.* FROM billing.finding_subjects s
-JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+SELECT s.* FROM billing.operator_finding_records s
+JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY(sqlc.arg(subscription_refs)::text[]) AND s.cleared_at IS NULL
   AND f.psp_id = sqlc.arg(psp_id)::uuid;

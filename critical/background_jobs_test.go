@@ -426,7 +426,7 @@ func TestBackgroundJobs(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		findings := pgx.Identifier{w.schema, "reconciliation_findings"}.Sanitize()
+		findings := pgx.Identifier{w.schema, "operator_findings"}.Sanitize()
 		// More merchants than one job's batch each hold a resolved finding
 		// past its retention.
 		_, err := w.pool.Exec(t.Context(), `WITH m AS (INSERT INTO `+pgx.Identifier{w.schema, "merchants"}.Sanitize()+` (slug, status)

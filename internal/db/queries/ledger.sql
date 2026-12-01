@@ -430,6 +430,6 @@ SELECT unit, scale FROM billing.ledger_units WHERE merchant_id = sqlc.arg(mercha
 SELECT (EXISTS (SELECT 1 FROM billing.ledger_transfers
         WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND credit_grant_id = sqlc.arg(credit_grant_id)::uuid
           AND book = 'general' AND operation = 'credit_issue')
-    OR EXISTS (SELECT 1 FROM billing.finding_subjects
+    OR EXISTS (SELECT 1 FROM billing.operator_finding_records
         WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'books.credit.unapplied'
           AND subject_key = 'credit_grant:' || sqlc.arg(credit_grant_id)::uuid::text))::boolean AS booked;

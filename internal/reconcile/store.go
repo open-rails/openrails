@@ -539,7 +539,7 @@ func (s *PGStore) SnoozeFindings(ctx context.Context, ids []uuid.UUID, until *ti
 	return recordsOf(rows, s.now()), err
 }
 
-func recordsOf(rows []gen.BillingReconciliationFinding, now time.Time) []FindingRecord {
+func recordsOf(rows []gen.BillingOperatorFinding, now time.Time) []FindingRecord {
 	out := make([]FindingRecord, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, FindingRecordFromRow(row, now))
@@ -646,7 +646,7 @@ func (s *PGStore) AppendFindingNotes(ctx context.Context, id uuid.UUID, note str
 }
 
 // FindingRecordFromRow reads row as of now: a snooze shows until it ends.
-func FindingRecordFromRow(row gen.BillingReconciliationFinding, now time.Time) FindingRecord {
+func FindingRecordFromRow(row gen.BillingOperatorFinding, now time.Time) FindingRecord {
 	evidence := unmarshalEvidence(row.Evidence)
 	provider, _ := evidence["provider"].(string)
 	if row.Rail != nil {
