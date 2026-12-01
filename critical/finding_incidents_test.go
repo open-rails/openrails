@@ -281,7 +281,7 @@ func TestFindingIncidents(t *testing.T) {
 
 		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-			n, err := findings.ClearWith(ctx, database.Gen(ctx), mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+			n, err := findings.ClearWith(ctx, database.Gen(ctx), mid, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 				rows, err := q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: mid, FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
 				if err != nil {
 					return nil, err

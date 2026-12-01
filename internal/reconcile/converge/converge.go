@@ -114,7 +114,7 @@ func markTruncated(ctx context.Context, n int, findingTypes ...string) {
 }
 
 // ConvergeEngine runs the internal plane passes and persists their findings to the
-// shared reconciliation_findings ledger, applying AUTO repairs; the
+// shared operator_findings ledger, applying AUTO repairs; the
 // destructive gate holds every retraction.
 type ConvergeEngine struct {
 	DB     *db.DB
@@ -286,7 +286,7 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	for _, f := range reported {
 		keep = append(keep, f.Type+findingKeySep+f.SubjectKey)
 	}
-	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
 		if scope.Customer != nil {
 			return q.ListClearedCustomerFindings(ctx, gen.ListClearedCustomerFindingsParams{
 				MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,

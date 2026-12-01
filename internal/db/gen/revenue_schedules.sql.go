@@ -864,7 +864,7 @@ func (q *Queries) PaymentBookedCash(ctx context.Context, arg PaymentBookedCashPa
 }
 
 const resolvePrunedBooksFindings = `-- name: ResolvePrunedBooksFindings :many
-UPDATE billing.reconciliation_findings
+UPDATE billing.operator_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = $1::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')

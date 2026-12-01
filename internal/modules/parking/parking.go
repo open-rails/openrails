@@ -329,7 +329,7 @@ func ImportOwns(ctx context.Context, q *gen.Queries, pspID uuid.UUID, subscripti
 // park, so nothing parks: the finding names the subscription once the PSP's
 // import no longer owns it (the backlog rule), and resolves while one does.
 // It returns the finding it raised.
-func SyncPlanless(ctx context.Context, d *db.DB, s Subject) (*gen.BillingReconciliationFinding, error) {
+func SyncPlanless(ctx context.Context, d *db.DB, s Subject) (*gen.BillingOperatorFinding, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -345,7 +345,7 @@ func SyncPlanless(ctx context.Context, d *db.DB, s Subject) (*gen.BillingReconci
 	if err != nil {
 		return nil, err
 	}
-	var raised *gen.BillingReconciliationFinding
+	var raised *gen.BillingOperatorFinding
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		raised = nil
 		q := gen.New(tx)
@@ -370,7 +370,7 @@ func SyncPlanless(ctx context.Context, d *db.DB, s Subject) (*gen.BillingReconci
 // resolved once the price is mapped, or retired with no parks. It takes the
 // price's park lock, so q must be a transaction's. It returns the finding it
 // wrote.
-func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID, ref string, raise bool) (*gen.BillingReconciliationFinding, error) {
+func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID, ref string, raise bool) (*gen.BillingOperatorFinding, error) {
 	if ref == "" {
 		return nil, nil
 	}

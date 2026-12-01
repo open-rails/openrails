@@ -159,8 +159,8 @@ func TestBatchedProviderReads(t *testing.T) {
 		// An operator is told once that the price's live subscriptions are
 		// billed otherwise: one finding for the cause, counting both; an ended
 		// one's history and Bea's agreeing terms raise none.
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
+		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
 	})
 	t.Run("OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones", func(t *testing.T) {
@@ -296,9 +296,9 @@ func TestPSPHistoryRead(t *testing.T) {
 		require.True(t, scheduled)
 
 		// One finding of the cause on the PSP; each charge is a record of it.
-		require.Equal(t, 1, c.count(t, "finding_subjects", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
+		require.Equal(t, 1, c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
 		require.Eventually(t, func() bool {
-			return c.count(t, "finding_subjects", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
+			return c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
 		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds is a finding")
 		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")
@@ -356,7 +356,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		}, time.Minute, 100*time.Millisecond, "both its charges are its payments, $10.00 each")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND ended_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
 			"NMI states no end: it ended at its last charge")
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
+		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
 		require.Zero(t, c.count(t, "payments", "subscription_id IS NULL"), "no charge of it is a customer payment")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})

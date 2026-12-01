@@ -5,7 +5,7 @@
 
 -- name: ListPriceMismatchSubjects :many
 -- The subjects of the merchant's open price-mismatch findings.
-SELECT cause_key::text FROM billing.reconciliation_findings
+SELECT cause_key::text FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text AND resolved_at IS NULL
 ORDER BY cause_key;
 

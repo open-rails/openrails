@@ -118,8 +118,8 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 
 // episode reads the finding f names; current while f's episode is open,
 // needs a person and is neither acknowledged nor snoozed.
-func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingReconciliationFinding, bool, error) {
-	var row gen.BillingReconciliationFinding
+func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingOperatorFinding, bool, error) {
+	var row gen.BillingOperatorFinding
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var err error
 		row, err = s.db.Gen(ctx).GetReconciliationFinding(ctx, f.ID)
@@ -142,7 +142,7 @@ const digestSize = 10
 // digest is how many records the finding's cause affects now and the first
 // of them; for findings of one subject, the open findings of its group (type
 // and PSP), the alerting one first, which alert once.
-func (s *Service) digest(ctx context.Context, row gen.BillingReconciliationFinding) (findingDigest, error) {
+func (s *Service) digest(ctx context.Context, row gen.BillingOperatorFinding) (findingDigest, error) {
 	var out findingDigest
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := s.db.Gen(ctx)
