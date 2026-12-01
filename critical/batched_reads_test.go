@@ -314,6 +314,118 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 	})
 }
 
+// The first read of an imported live NMI subscription decides it from NMI's
+// record: active in the period NMI's live schedule is in when its last
+// attempt was approved, resumed on that period when it was declined, ended
+// when NMI deleted its schedule. Each charge is a payment of the cycle it
+// began.
+func TestFirstRead(t *testing.T) {
+	t.Run("OR-J60-S23/a-first-read-dates-a-live-import-from-nmis-schedule-and-its-charges-pay-their-cycles", func(t *testing.T) {
+		c := newClaimWorld(t)
+		// $10.00 every 45 days, on the membership's product.
+		c.p.core.AddPlan(nmimock.Plan{ID: "every45", Name: "Every 45 days", Amount: "10.00", Days: 45})
+		weekly, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		require.NoError(t, err)
+		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: weekly.ProductID, Key: "nmi-every45", PSP: "nmi", PlanID: "every45", Currency: "USD"})
+		require.NoError(t, err)
+		// NMI states dates: every instant is a day's start.
+		const cycle = 45 * claimDay
+		day := c.now.Truncate(claimDay)
+		started, next := day.Add(-130*claimDay), day.Add(5*claimDay)
+		var book billing.DeclaredBilling
+		member := func(name string) claimed {
+			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "every45", Amount: "10.00", Days: 45, Created: started, NextBilling: next, Order: "legacy-" + name})
+			m := claimed{customer: billing.CustomerID(uuid.New()), schedule: id, vault: vault, start: started}
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + name, Customer: m.customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: id})
+			return m
+		}
+		// Ann paid every cycle, the last 40 days ago; Bea's last renewal was
+		// declined; NMI records no attempt of Cal's.
+		ann, bea, cal := member("ann"), member("bea"), member("cal")
+		var paid []nmimock.Sale
+		for n := range 3 {
+			paid = append(paid, c.p.core.AddScheduleSale(ann.schedule, started.Add(time.Duration(n)*cycle)))
+		}
+		c.p.core.AddScheduleSale(bea.schedule, started)
+		c.p.core.AddScheduleSale(bea.schedule, started.Add(cycle))
+		declined := c.p.core.AddScheduleSale(bea.schedule, started.Add(2*cycle))
+		c.p.core.EditSale(declined.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
+		c.readAll(t, ann, bea, cal)
+		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "each read is decided")
+
+		// Ann is active from NMI's start, in the period NMI's schedule is in:
+		// its next charge less one cycle, to that charge.
+		annID := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
+		current := started.Add(2 * cycle)
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
+			annID, started, current, next), "%+v", c.stored(t, ann))
+		for _, at := range []time.Time{current.Add(time.Hour), c.now, next.Add(-time.Hour)} {
+			got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
+			require.NoError(t, err)
+			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)
+		}
+		require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND first_due_at = $3", annID, next), "NMI's terms are accepted from its next charge")
+		// Each of her charges is a payment of the cycle it began, $10.00 exactly.
+		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
+		for n, sale := range paid {
+			from := started.Add(time.Duration(n) * cycle)
+			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND status = 'succeeded' AND amount = 10000000 AND currency = 'USD'"+
+				" AND invoice_id IN (SELECT id FROM "+invoices+" WHERE merchant_id = $1 AND period_starts_at = $4 AND period_ends_at = $5)", sale.TransactionID, annID, from, from.Add(cycle)),
+				"charge %d pays [%s, %s)", n, from, from.Add(cycle))
+		}
+
+		// Bea's declined renewal is collected again on that period, her access
+		// kept through the case; her approved charges are payments.
+		beaID := onlySubscription(t, c.a.alpha, bea.customer).ID.UUID()
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'past_due' AND current_period_ends_at = $3 AND resumed_at IS NOT NULL", beaID, current),
+			"%+v", c.stored(t, bea))
+		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "dunning keeps her access")
+		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND status = 'succeeded'", beaID), "a decline is no payment")
+
+		// Nothing proves a period of Cal's: read, he waits unverified.
+		k := c.stored(t, cal)
+		require.Equal(t, "unverified", k.Status)
+		require.Nil(t, k.PeriodEnd)
+		require.NotNil(t, k.Read)
+		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+	t.Run("OR-J60-S24/a-first-read-ends-an-import-whose-schedule-nmi-deleted-and-records-its-charges", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Truncate(claimDay).Add(-60 * claimDay)
+		m := c.schedule(t, start, start.Add(21*claimDay))
+		var charges []nmimock.Sale
+		for week := range 3 {
+			charges = append(charges, c.p.core.AddScheduleSale(m.schedule, start.Add(time.Duration(week)*7*claimDay)))
+		}
+		c.p.core.DeleteSchedule(m.schedule)
+		// The source never learned NMI ended her schedule: it holds her live.
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
+		armDestructive(t, c.a, true)
+		c.readAll(t, m)
+		require.Eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
+		require.Equal(t, "provider", c.stored(t, m).CancelType, "ended on NMI's word")
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "her access ends with it")
+		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
+		for _, sale := range charges {
+			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND status = 'succeeded' AND amount = 10000000"+
+				" AND invoice_id IN (SELECT id FROM "+invoices+" WHERE merchant_id = $1 AND period_starts_at = $4 AND period_ends_at = $5)", sale.TransactionID, id, sale.At, sale.At.Add(7*claimDay)),
+				"%s pays the week it began", sale.TransactionID)
+		}
+		require.Empty(t, c.p.core.Calls(), "NMI ended it: nothing is written to NMI")
+	})
+}
+
 // Once a day each armed NMI PSP's new transactions are read forward from its
 // mark in date windows and recorded, writing nothing to NMI.
 func TestDailyTransactionsRead(t *testing.T) {
