@@ -947,6 +947,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'pull.bill.un
 ORDER BY cause_key
 LIMIT sqlc.arg(row_limit)::int;
 
+-- derive.grant_effect.mismatch (window direction): a live window that starts
+-- before its grant or ends after it. Every writer copies the grant's dates or
+-- narrows them, so the wider part has no grant behind it. A window outside
+-- its grant altogether has no trustworthy dates and goes to an operator.
+-- Terminated grants are derive.grant_effect.excess's. NULL customer_id =
+-- merchant-wide.
 -- name: ListAccessWindowsWiderThanGrant :many
 SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
        pa.starts_at, pa.ends_at, COALESCE(g.starts_at, g.first_seen_at)::timestamptz AS grant_starts_at, g.ends_at AS grant_ends_at,

@@ -1255,7 +1255,7 @@ SELECT (
     OR EXISTS (SELECT 1 FROM billing.scheduled_changes WHERE merchant_id = $1::uuid AND from_price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_psp_bindings WHERE merchant_id = $1::uuid AND price_id = ANY($2::uuid[]))
-    OR EXISTS (SELECT 1 FROM billing.psp_import_records WHERE merchant_id = $1::uuid AND manual_price_id = ANY($2::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.import_records WHERE merchant_id = $1::uuid AND manual_price_id = ANY($2::uuid[]))
 )::boolean AS referenced
 `
 

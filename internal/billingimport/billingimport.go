@@ -273,7 +273,10 @@ func (l *landing) contacts(ctx context.Context) error {
 		return fmt.Errorf("keep the book's contacts: %w", err)
 	}
 	for _, id := range taken {
-		l.res.Reasons[billing.CustomerID(id).String()] = reason(billing.ImportReasonUsernameTaken, "another of the merchant's customers holds its username")
+		if id == nil {
+			continue
+		}
+		l.res.Reasons[billing.CustomerID(*id).String()] = reason(billing.ImportReasonUsernameTaken, "another of the merchant's customers holds its username")
 	}
 	return nil
 }

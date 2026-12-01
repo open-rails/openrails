@@ -702,52 +702,61 @@ type BillingIdempotencyKey struct {
 	UpdatedAt      time.Time
 }
 
+// A merchant's imports. Its book (kind book, one row) is what its host posts of what its providers cannot state, in batches as often as it likes: as_of and the counts are its latest batch's. A roster (kind roster) is a read-only pull of one PSP's customers, subscriptions and transaction history, linked to customers by its rules and landed through the same book once applied; as_of is when its roster was read, history_through how far its history has been read. imported, updated, skipped and blocked count the outcomes of what it landed. Deleting a roster deletes the records it last wrote.
 type BillingImport struct {
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	Kind             string
-	PspID            *uuid.UUID
-	Rail             *string
-	Status           string
-	AsOf             *time.Time
-	Imported         int32
-	Updated          int32
-	Skipped          int32
-	Blocked          int32
-	Rules            []byte
-	HistorySince     *time.Time
-	HistoryThrough   *time.Time
-	AppliedAt        *time.Time
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	Kind           string
+	PspID          *uuid.UUID
+	Rail           *string
+	Status         string
+	AsOf           *time.Time
+	Imported       int32
+	Updated        int32
+	Skipped        int32
+	Blocked        int32
+	Rules          []byte
+	HistorySince   *time.Time
+	HistoryThrough *time.Time
+	AppliedAt      *time.Time
+	// The person who last asked to apply the roster.
 	ApplyRequestedBy *string
 	Error            *string
-	ErrorCode        *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Why a failed roster stopped when pulling it again would stop the same way: psp_credentials_rejected, psp_not_readable or pull_roster_implausible (the NMI roster listed under a tenth of the PSP's live subscriptions).
+	ErrorCode *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
+// One source id of an import and its outcome, kept across runs: import_id is the run that last wrote it. A book's payment method, subscription, grant or purchase is keyed by the host's source id; a roster's customer, subscription or transaction by its PSP and provider ref, staged with the identity facts the provider holds for linking. State: unmatched, linked or conflict (its rules name different customers) while a roster links it; landed (object_id names what it landed as); a subscription a book named only by one of its charges awaiting_schedule (provider_ref the charge) until a read finds its schedule; a subscription awaiting_read until a read of its provider settles it (read), or unresolved when the read cannot find it; conflict when the book contradicts what a read established (an import.subscription.conflict finding); blocked when it did not land. Deleted with its import.
 type BillingImportRecord struct {
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	ImportID         uuid.UUID
-	Kind             string
-	SourceID         string
-	PspID            *uuid.UUID
-	ProviderRef      *string
-	CustomerID       *uuid.UUID
-	ObjectID         *uuid.UUID
-	State            string
-	Reason           *string
-	CustomerRef      *string
-	SubscriptionRef  *string
-	OccurredAt       *time.Time
-	Facts            []byte
-	Data             []byte
-	LinkedVia        *string
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+	ImportID    uuid.UUID
+	Kind        string
+	SourceID    string
+	PspID       *uuid.UUID
+	ProviderRef *string
+	CustomerID  *uuid.UUID
+	// What the record landed as: the subscription, the payment method, the comp's current grant, the purchase's first grant, or the customer.
+	ObjectID        *uuid.UUID
+	State           string
+	Reason          *string
+	CustomerRef     *string
+	SubscriptionRef *string
+	OccurredAt      *time.Time
+	// A roster record's identity facts (email, username, order id, vault ids), read by its rules.
+	Facts     []byte
+	Data      []byte
+	LinkedVia *string
+	// The customer the merchant linked a roster record to by hand; it wins over every rule.
 	ManualCustomerID *uuid.UUID
-	ManualPriceID    *uuid.UUID
-	PendingEnd       []byte
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// The provider price the merchant picked by hand for a roster subscription whose provider names no plan (CCBill).
+	ManualPriceID *uuid.UUID
+	// Why a subscription ended and the customer's feedback, as a book recorded them while a read of its provider held it live: applied when a read ends it (cancel_type, cancel_feedback, canceled_at).
+	PendingEnd []byte
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // One payable (in_ id): frozen lines and total in one currency, paid by at most one live invoice attempt at a time: a purchase, or a renewal of an engine-owned subscription. A decline leaves it open with last_payment_error; it is numbered from invoice_number_seq when complete. idempotency_key is the scoped Idempotency-Key of the request that created it, kept as long as the invoice. Retention: unpaid canceled and expired invoices that never started a payment attempt are deleted 397 days after they closed; every other invoice is permanent.
@@ -2006,7 +2015,7 @@ type BillingPspFreshness struct {
 	ImportedFrom *string
 }
 
-// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
+// A subscription waiting for a read of its PSP, by reason: import is one an import landed, whose unknown price, start and end and whose history (charges, declines, refunds, its card) its provider gives; resolve_schedule is one a book named only by one of its charges, whose schedule the read finds. One job per PSP reads the due rows in its rail's batches and deletes the rows its read settles; a read that fails is due again later. Derived from subscriptions; deleted when read.
 type BillingPspRead struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -2327,7 +2336,7 @@ type BillingSubscription struct {
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	// When it began; NULL when no source recorded it (first_seen_at then bounds it). Its provider's record or a later book fills it in.
+	// When it began; NULL when no source recorded it yet (an imported row awaiting its provider's read).
 	StartedAt *time.Time
 	// When it ended or ends; NULL on a canceled row whose source recorded that it ended, not when (last_seen_at then bounds it).
 	EndedAt       *time.Time
@@ -2391,7 +2400,7 @@ type BillingSubscription struct {
 	ProviderIntervalHours *int32
 	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
 	ResumedAt *time.Time
-	// When a read of its provider last settled the subscription.
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 }
 

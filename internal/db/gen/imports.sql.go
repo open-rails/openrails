@@ -12,36 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const lockMerchantImports = `-- name: LockMerchantImports :exec
--- One import of a merchant lands at a time, until its transaction ends.
-SELECT pg_advisory_xact_lock(hashtextextended('openrails.import:' || $1::uuid::text, 0))
-`
-
-func (q *Queries) LockMerchantImports(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockMerchantImports, merchantID)
-	return err
-}
-
-const ensureBookImport = `-- name: EnsureBookImport :one
--- The merchant's book, its counts those of the batch landing now.
-INSERT INTO billing.imports AS i (merchant_id, kind, status, as_of, imported, updated, skipped, blocked)
-VALUES ($1::uuid, 'book', 'landed', $2::timestamptz, 0, 0, 0, 0)
-ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = EXCLUDED.as_of, imported = 0, updated = 0, skipped = 0, blocked = 0, updated_at = now()
-RETURNING *
-`
-
-type EnsureBookImportParams struct {
-	MerchantID uuid.UUID
-	AsOf       time.Time
-}
-
-func (q *Queries) EnsureBookImport(ctx context.Context, arg EnsureBookImportParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, ensureBookImport, arg.MerchantID, arg.AsOf)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
 const addImportCounts = `-- name: AddImportCounts :exec
 UPDATE billing.imports
 SET imported = imported + $1::int, updated = updated + $2::int,
@@ -59,385 +29,15 @@ type AddImportCountsParams struct {
 }
 
 func (q *Queries) AddImportCounts(ctx context.Context, arg AddImportCountsParams) error {
-	_, err := q.db.Exec(ctx, addImportCounts, arg.Imported, arg.Updated, arg.Skipped, arg.Blocked, arg.MerchantID, arg.ID)
+	_, err := q.db.Exec(ctx, addImportCounts,
+		arg.Imported,
+		arg.Updated,
+		arg.Skipped,
+		arg.Blocked,
+		arg.MerchantID,
+		arg.ID,
+	)
 	return err
-}
-
-const listImportRecordsBySource = `-- name: ListImportRecordsBySource :many
--- What earlier runs recorded of these source ids of one kind.
-SELECT * FROM billing.import_records
-WHERE merchant_id = $1::uuid AND kind = $2::text AND source_id = ANY($3::text[])
-`
-
-type ListImportRecordsBySourceParams struct {
-	MerchantID uuid.UUID
-	Kind       string
-	SourceIds  []string
-}
-
-func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportRecordsBySourceParams) ([]BillingImportRecord, error) {
-	rows, err := q.db.Query(ctx, listImportRecordsBySource, arg.MerchantID, arg.Kind, arg.SourceIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingImportRecord
-	for rows.Next() {
-		var i BillingImportRecord
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ImportID, &i.Kind, &i.SourceID, &i.PspID, &i.ProviderRef, &i.CustomerID, &i.ObjectID, &i.State, &i.Reason, &i.CustomerRef, &i.SubscriptionRef, &i.OccurredAt, &i.Facts, &i.Data, &i.LinkedVia, &i.ManualCustomerID, &i.ManualPriceID, &i.PendingEnd, &i.CreatedAt, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const upsertImportOutcomes = `-- name: UpsertImportOutcomes :exec
--- Each source id's outcome in this run. A refused row keeps what an earlier
--- run landed, an unresolved one stays so until a read settles it; a roster
--- record keeps what it staged.
-INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
-SELECT $1::uuid, $2::uuid, o.kind, o.source_id, NULLIF(o.psp_id, '00000000-0000-0000-0000-000000000000'::uuid),
-    NULLIF(o.provider_ref, ''), NULLIF(o.customer_id, '00000000-0000-0000-0000-000000000000'::uuid),
-    NULLIF(o.object_id, '00000000-0000-0000-0000-000000000000'::uuid), o.state, NULLIF(o.reason, ''), NULLIF(o.pending_end, '')::jsonb
-FROM unnest($3::text[], $4::text[], $5::uuid[], $6::text[],
-    $7::uuid[], $8::uuid[], $9::text[], $10::text[], $11::text[])
-    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
-    psp_id = COALESCE(EXCLUDED.psp_id, r.psp_id), provider_ref = COALESCE(EXCLUDED.provider_ref, r.provider_ref),
-    customer_id = COALESCE(EXCLUDED.customer_id, r.customer_id),
-    object_id = CASE WHEN EXCLUDED.state = 'blocked' THEN r.object_id ELSE EXCLUDED.object_id END,
-    state = CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
-        WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
-    reason = CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
-    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), updated_at = now()
-`
-
-type UpsertImportOutcomesParams struct {
-	MerchantID   uuid.UUID
-	ImportID     uuid.UUID
-	Kinds        []string
-	SourceIds    []string
-	PspIds       []uuid.UUID
-	ProviderRefs []string
-	CustomerIds  []uuid.UUID
-	ObjectIds    []uuid.UUID
-	States       []string
-	Reasons      []string
-	PendingEnds  []string
-}
-
-func (q *Queries) UpsertImportOutcomes(ctx context.Context, arg UpsertImportOutcomesParams) error {
-	_, err := q.db.Exec(ctx, upsertImportOutcomes, arg.MerchantID, arg.ImportID, arg.Kinds, arg.SourceIds, arg.PspIds, arg.ProviderRefs, arg.CustomerIds, arg.ObjectIds, arg.States, arg.Reasons, arg.PendingEnds)
-	return err
-}
-
-const createPSPImport = `-- name: CreatePSPImport :one
-INSERT INTO billing.imports (merchant_id, kind, psp_id, rail, status, history_since, rules, imported, updated, skipped, blocked)
-VALUES ($1::uuid, 'roster', $2::uuid, $3::text, 'pulling', $4::timestamptz,
-    $5::jsonb, 0, 0, 0, 0)
-RETURNING *
-`
-
-type CreatePSPImportParams struct {
-	MerchantID   uuid.UUID
-	PspID        uuid.UUID
-	Rail         string
-	HistorySince *time.Time
-	Rules        []byte
-}
-
-func (q *Queries) CreatePSPImport(ctx context.Context, arg CreatePSPImportParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, createPSPImport, arg.MerchantID, arg.PspID, arg.Rail, arg.HistorySince, arg.Rules)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const getPSPImport = `-- name: GetPSPImport :one
-SELECT * FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
-`
-
-type GetPSPImportParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) GetPSPImport(ctx context.Context, arg GetPSPImportParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, getPSPImport, arg.MerchantID, arg.ID)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const lockPSPImport = `-- name: LockPSPImport :one
-SELECT * FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster' FOR UPDATE
-`
-
-type LockPSPImportParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) LockPSPImport(ctx context.Context, arg LockPSPImportParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, lockPSPImport, arg.MerchantID, arg.ID)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const listPSPImportsPage = `-- name: ListPSPImportsPage :many
--- The merchant's roster imports, newest first.
-SELECT * FROM billing.imports
-WHERE merchant_id = $1::uuid AND kind = 'roster'
-  AND ($2::uuid IS NULL OR psp_id = $2::uuid)
-  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
-ORDER BY created_at DESC, id DESC
-LIMIT $5::int
-`
-
-type ListPSPImportsPageParams struct {
-	MerchantID uuid.UUID
-	PspID      *uuid.UUID
-	AfterAt    *time.Time
-	AfterID    *uuid.UUID
-	RowLimit   int32
-}
-
-func (q *Queries) ListPSPImportsPage(ctx context.Context, arg ListPSPImportsPageParams) ([]BillingImport, error) {
-	rows, err := q.db.Query(ctx, listPSPImportsPage, arg.MerchantID, arg.PspID, arg.AfterAt, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingImport
-	for rows.Next() {
-		var i BillingImport
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPSPImportsByIDs = `-- name: ListPSPImportsByIDs :many
-SELECT * FROM billing.imports WHERE merchant_id = $1::uuid AND kind = 'roster' AND id = ANY($2::uuid[])
-ORDER BY created_at DESC, id DESC
-`
-
-type ListPSPImportsByIDsParams struct {
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-func (q *Queries) ListPSPImportsByIDs(ctx context.Context, arg ListPSPImportsByIDsParams) ([]BillingImport, error) {
-	rows, err := q.db.Query(ctx, listPSPImportsByIDs, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingImport
-	for rows.Next() {
-		var i BillingImport
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const updatePSPImportRules = `-- name: UpdatePSPImportRules :one
-UPDATE billing.imports SET rules = $1::jsonb, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
-RETURNING *
-`
-
-type UpdatePSPImportRulesParams struct {
-	Rules      []byte
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) UpdatePSPImportRules(ctx context.Context, arg UpdatePSPImportRulesParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, updatePSPImportRules, arg.Rules, arg.MerchantID, arg.ID)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const setPSPImportStatus = `-- name: SetPSPImportStatus :one
--- error is set exactly when the status is failed; error_code only then.
-UPDATE billing.imports SET status = $1::text, error = $2::text, error_code = $3::text, updated_at = now()
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND kind = 'roster'
-RETURNING *
-`
-
-type SetPSPImportStatusParams struct {
-	Status     string
-	Error      *string
-	ErrorCode  *string
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) SetPSPImportStatus(ctx context.Context, arg SetPSPImportStatusParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, setPSPImportStatus, arg.Status, arg.Error, arg.ErrorCode, arg.MerchantID, arg.ID)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const setPSPImportRoster = `-- name: SetPSPImportRoster :exec
--- The roster was read at pulled_at; history then starts at history_since.
-UPDATE billing.imports SET as_of = $1::timestamptz, history_since = $2::timestamptz,
-    history_through = $2::timestamptz, updated_at = now()
-WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster'
-`
-
-type SetPSPImportRosterParams struct {
-	PulledAt     time.Time
-	HistorySince *time.Time
-	MerchantID   uuid.UUID
-	ID           uuid.UUID
-}
-
-func (q *Queries) SetPSPImportRoster(ctx context.Context, arg SetPSPImportRosterParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportRoster, arg.PulledAt, arg.HistorySince, arg.MerchantID, arg.ID)
-	return err
-}
-
-const setPSPImportHistoryThrough = `-- name: SetPSPImportHistoryThrough :exec
-UPDATE billing.imports SET history_through = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
-`
-
-type SetPSPImportHistoryThroughParams struct {
-	HistoryThrough time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
-}
-
-func (q *Queries) SetPSPImportHistoryThrough(ctx context.Context, arg SetPSPImportHistoryThroughParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportHistoryThrough, arg.HistoryThrough, arg.MerchantID, arg.ID)
-	return err
-}
-
-const setPSPImportApplied = `-- name: SetPSPImportApplied :exec
-UPDATE billing.imports SET status = 'applied', error = NULL, error_code = NULL, applied_at = $1::timestamptz, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
-`
-
-type SetPSPImportAppliedParams struct {
-	AppliedAt  time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) SetPSPImportApplied(ctx context.Context, arg SetPSPImportAppliedParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportApplied, arg.AppliedAt, arg.MerchantID, arg.ID)
-	return err
-}
-
-const requestPSPImportApply = `-- name: RequestPSPImportApply :one
-UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
-RETURNING *
-`
-
-type RequestPSPImportApplyParams struct {
-	RequestedBy string
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-}
-
-func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImportApplyParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, requestPSPImportApply, arg.RequestedBy, arg.MerchantID, arg.ID)
-	var i BillingImport
-	err := row.Scan(&i.MerchantID, &i.ID, &i.Kind, &i.PspID, &i.Rail, &i.Status, &i.AsOf, &i.Imported, &i.Updated, &i.Skipped, &i.Blocked, &i.Rules, &i.HistorySince, &i.HistoryThrough, &i.AppliedAt, &i.ApplyRequestedBy, &i.Error, &i.ErrorCode, &i.CreatedAt, &i.UpdatedAt)
-	return i, err
-}
-
-const deletePSPImport = `-- name: DeletePSPImport :execrows
--- Hard delete: the records it last wrote go with it; what it landed stays.
-DELETE FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
-`
-
-type DeletePSPImportParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) DeletePSPImport(ctx context.Context, arg DeletePSPImportParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePSPImport, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const getLatestPSPImportRules = `-- name: GetLatestPSPImportRules :one
--- The rules of the PSP's latest import: a new import starts from them.
-SELECT rules FROM billing.imports
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'roster'
-ORDER BY created_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLatestPSPImportRulesParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-func (q *Queries) GetLatestPSPImportRules(ctx context.Context, arg GetLatestPSPImportRulesParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, getLatestPSPImportRules, arg.MerchantID, arg.PspID)
-	var i []byte
-	err := row.Scan(&i)
-	return i, err
-}
-
-const getPSPImportSuccessor = `-- name: GetPSPImportSuccessor :many
--- A later import of the same PSP that pulled: it supersedes this one.
-SELECT n.id FROM billing.imports n
-WHERE n.merchant_id = $1::uuid AND n.psp_id = $2::uuid AND n.kind = 'roster'
-  AND n.created_at > $3::timestamptz AND n.status IN ('pulled', 'applied')
-ORDER BY n.created_at LIMIT 1
-`
-
-type GetPSPImportSuccessorParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	CreatedAt  time.Time
-}
-
-func (q *Queries) GetPSPImportSuccessor(ctx context.Context, arg GetPSPImportSuccessorParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, getPSPImportSuccessor, arg.MerchantID, arg.PspID, arg.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var i uuid.UUID
-		if err := rows.Scan(&i); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const countPSPImportRecords = `-- name: CountPSPImportRecords :many
@@ -478,91 +78,262 @@ func (q *Queries) CountPSPImportRecords(ctx context.Context, arg CountPSPImportR
 	return items, nil
 }
 
-const upsertPSPImportRecords = `-- name: UpsertPSPImportRecords :exec
--- A pull stages each provider object by its PSP and ref: a re-pull refreshes
--- what the provider says and takes the record into this import; links and
--- outcomes are kept.
-INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
-SELECT $1::uuid, $2::uuid, r.kind, $3::uuid::text || ':' || r.ref, $3::uuid, r.ref,
-    NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
-FROM unnest($4::text[], $5::text[], $6::text[], $7::text[],
-    $8::timestamptz[], $9::jsonb[], $10::jsonb[])
-    AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, customer_ref = EXCLUDED.customer_ref,
-    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at, facts = EXCLUDED.facts, data = EXCLUDED.data, updated_at = now()
+const createPSPImport = `-- name: CreatePSPImport :one
+INSERT INTO billing.imports (merchant_id, kind, psp_id, rail, status, history_since, rules, imported, updated, skipped, blocked)
+VALUES ($1::uuid, 'roster', $2::uuid, $3::text, 'pulling', $4::timestamptz,
+    $5::jsonb, 0, 0, 0, 0)
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
 `
 
-type UpsertPSPImportRecordsParams struct {
-	MerchantID       uuid.UUID
-	ImportID         uuid.UUID
-	PspID            uuid.UUID
-	Kinds            []string
-	Refs             []string
-	CustomerRefs     []string
-	SubscriptionRefs []string
-	OccurredAts      []time.Time
-	Facts            [][]byte
-	Data             [][]byte
+type CreatePSPImportParams struct {
+	MerchantID   uuid.UUID
+	PspID        uuid.UUID
+	Rail         string
+	HistorySince *time.Time
+	Rules        []byte
 }
 
-func (q *Queries) UpsertPSPImportRecords(ctx context.Context, arg UpsertPSPImportRecordsParams) error {
-	_, err := q.db.Exec(ctx, upsertPSPImportRecords, arg.MerchantID, arg.ImportID, arg.PspID, arg.Kinds, arg.Refs, arg.CustomerRefs, arg.SubscriptionRefs, arg.OccurredAts, arg.Facts, arg.Data)
-	return err
+func (q *Queries) CreatePSPImport(ctx context.Context, arg CreatePSPImportParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, createPSPImport,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Rail,
+		arg.HistorySince,
+		arg.Rules,
+	)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const mergePSPImportRecords = `-- name: MergePSPImportRecords :exec
--- Facts a provider states across several reads (a CCBill member's signup,
--- then its end) fill one record: each read's keys replace only their own.
-INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
-SELECT $1::uuid, $2::uuid, r.kind, $3::uuid::text || ':' || r.ref, $3::uuid, r.ref,
-    NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
-FROM unnest($4::text[], $5::text[], $6::text[], $7::text[],
-    $8::timestamptz[], $9::jsonb[], $10::jsonb[])
-    AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
-ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
-    customer_ref = COALESCE(EXCLUDED.customer_ref, prior.customer_ref),
-    subscription_ref = COALESCE(EXCLUDED.subscription_ref, prior.subscription_ref),
-    occurred_at = COALESCE(EXCLUDED.occurred_at, prior.occurred_at),
-    facts = COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts, data = COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data, updated_at = now()
+const deletePSPImport = `-- name: DeletePSPImport :execrows
+DELETE FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
 `
 
-type MergePSPImportRecordsParams struct {
-	MerchantID       uuid.UUID
-	ImportID         uuid.UUID
-	PspID            uuid.UUID
-	Kinds            []string
-	Refs             []string
-	CustomerRefs     []string
-	SubscriptionRefs []string
-	OccurredAts      []time.Time
-	Facts            [][]byte
-	Data             [][]byte
-}
-
-func (q *Queries) MergePSPImportRecords(ctx context.Context, arg MergePSPImportRecordsParams) error {
-	_, err := q.db.Exec(ctx, mergePSPImportRecords, arg.MerchantID, arg.ImportID, arg.PspID, arg.Kinds, arg.Refs, arg.CustomerRefs, arg.SubscriptionRefs, arg.OccurredAts, arg.Facts, arg.Data)
-	return err
-}
-
-const listPSPImportRecordsByKind = `-- name: ListPSPImportRecordsByKind :many
--- One kind's records in id order, for linking and attribution.
-SELECT * FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = $3::text
-  AND id > $4::uuid
-ORDER BY id
-LIMIT $5::int
-`
-
-type ListPSPImportRecordsByKindParams struct {
+type DeletePSPImportParams struct {
 	MerchantID uuid.UUID
-	ImportID   uuid.UUID
-	Kind       string
-	AfterID    uuid.UUID
-	RowLimit   int32
+	ID         uuid.UUID
 }
 
-func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImportRecordsByKindParams) ([]BillingImportRecord, error) {
-	rows, err := q.db.Query(ctx, listPSPImportRecordsByKind, arg.MerchantID, arg.ImportID, arg.Kind, arg.AfterID, arg.RowLimit)
+// Hard delete: the records it last wrote go with it; what it landed stays.
+func (q *Queries) DeletePSPImport(ctx context.Context, arg DeletePSPImportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePSPImport, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const ensureBookImport = `-- name: EnsureBookImport :one
+INSERT INTO billing.imports AS i (merchant_id, kind, status, as_of, imported, updated, skipped, blocked)
+VALUES ($1::uuid, 'book', 'landed', $2::timestamptz, 0, 0, 0, 0)
+ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = EXCLUDED.as_of, imported = 0, updated = 0, skipped = 0, blocked = 0, updated_at = now()
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type EnsureBookImportParams struct {
+	MerchantID uuid.UUID
+	AsOf       time.Time
+}
+
+// The merchant's book, its counts those of the batch landing now.
+func (q *Queries) EnsureBookImport(ctx context.Context, arg EnsureBookImportParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, ensureBookImport, arg.MerchantID, arg.AsOf)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLatestPSPImportRules = `-- name: GetLatestPSPImportRules :one
+SELECT rules FROM billing.imports
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'roster'
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestPSPImportRulesParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// The rules of the PSP's latest import: a new import starts from them.
+func (q *Queries) GetLatestPSPImportRules(ctx context.Context, arg GetLatestPSPImportRulesParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLatestPSPImportRules, arg.MerchantID, arg.PspID)
+	var rules []byte
+	err := row.Scan(&rules)
+	return rules, err
+}
+
+const getPSPImport = `-- name: GetPSPImport :one
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
+`
+
+type GetPSPImportParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) GetPSPImport(ctx context.Context, arg GetPSPImportParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, getPSPImport, arg.MerchantID, arg.ID)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPSPImportSuccessor = `-- name: GetPSPImportSuccessor :many
+SELECT n.id FROM billing.imports n
+WHERE n.merchant_id = $1::uuid AND n.psp_id = $2::uuid AND n.kind = 'roster'
+  AND n.created_at > $3::timestamptz AND n.status IN ('pulled', 'applied')
+ORDER BY n.created_at LIMIT 1
+`
+
+type GetPSPImportSuccessorParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	CreatedAt  time.Time
+}
+
+// A later import of the same PSP that pulled: it supersedes this one.
+func (q *Queries) GetPSPImportSuccessor(ctx context.Context, arg GetPSPImportSuccessorParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, getPSPImportSuccessor, arg.MerchantID, arg.PspID, arg.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomerVaultMethods = `-- name: ListCustomerVaultMethods :many
+SELECT rail_method_ref FROM billing.payment_methods
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
+  AND rail_customer_ref = $3::text AND customer_id = $4::uuid
+  AND status = 'active' AND rail_method_ref IS NOT NULL
+ORDER BY created_at DESC, id DESC
+LIMIT 10
+`
+
+type ListCustomerVaultMethodsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Vault      string
+	CustomerID uuid.UUID
+}
+
+// A customer's live cards in one NMI vault, newest first: what adopting a
+// subscription billing that vault bills.
+func (q *Queries) ListCustomerVaultMethods(ctx context.Context, arg ListCustomerVaultMethodsParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, listCustomerVaultMethods,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Vault,
+		arg.CustomerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*string
+	for rows.Next() {
+		var rail_method_ref *string
+		if err := rows.Scan(&rail_method_ref); err != nil {
+			return nil, err
+		}
+		items = append(items, rail_method_ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImportRecordsBySource = `-- name: ListImportRecordsBySource :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND kind = $2::text AND source_id = ANY($3::text[])
+`
+
+type ListImportRecordsBySourceParams struct {
+	MerchantID uuid.UUID
+	Kind       string
+	SourceIds  []string
+}
+
+// What earlier runs recorded of these source ids of one kind.
+func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportRecordsBySourceParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listImportRecordsBySource, arg.MerchantID, arg.Kind, arg.SourceIds)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +341,30 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 	var items []BillingImportRecord
 	for rows.Next() {
 		var i BillingImportRecord
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ImportID, &i.Kind, &i.SourceID, &i.PspID, &i.ProviderRef, &i.CustomerID, &i.ObjectID, &i.State, &i.Reason, &i.CustomerRef, &i.SubscriptionRef, &i.OccurredAt, &i.Facts, &i.Data, &i.LinkedVia, &i.ManualCustomerID, &i.ManualPriceID, &i.PendingEnd, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -581,27 +375,55 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 	return items, nil
 }
 
-const listPSPImportRecordsPage = `-- name: ListPSPImportRecordsPage :many
-SELECT * FROM billing.import_records
+const listPSPImportCurrencies = `-- name: ListPSPImportCurrencies :many
+SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND ($3::text IS NULL OR state = $3::text)
-  AND ($4::text IS NULL OR kind = $4::text)
-  AND id > $5::uuid
-ORDER BY id
-LIMIT $6::int
+  AND data->>'currency' IS NOT NULL
 `
 
-type ListPSPImportRecordsPageParams struct {
+type ListPSPImportCurrenciesParams struct {
 	MerchantID uuid.UUID
 	ImportID   uuid.UUID
-	State      *string
-	Kind       *string
-	AfterID    uuid.UUID
-	RowLimit   int32
 }
 
-func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImportRecordsPageParams) ([]BillingImportRecord, error) {
-	rows, err := q.db.Query(ctx, listPSPImportRecordsPage, arg.MerchantID, arg.ImportID, arg.State, arg.Kind, arg.AfterID, arg.RowLimit)
+// The currencies a roster import's records name.
+func (q *Queries) ListPSPImportCurrencies(ctx context.Context, arg ListPSPImportCurrenciesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPSPImportCurrencies, arg.MerchantID, arg.ImportID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var currency string
+		if err := rows.Scan(&currency); err != nil {
+			return nil, err
+		}
+		items = append(items, currency)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPImportCustomerRecords = `-- name: ListPSPImportCustomerRecords :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid
+  AND customer_id = ANY($3::uuid[]) AND state NOT IN ('unmatched', 'conflict', 'blocked')
+ORDER BY customer_id, kind, id
+`
+
+type ListPSPImportCustomerRecordsParams struct {
+	MerchantID  uuid.UUID
+	ImportID    uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+// Every linked or landed record of these customers: a book carries a
+// customer whole.
+func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPImportCustomerRecordsParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listPSPImportCustomerRecords, arg.MerchantID, arg.ImportID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
@@ -609,10 +431,107 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 	var items []BillingImportRecord
 	for rows.Next() {
 		var i BillingImportRecord
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ImportID, &i.Kind, &i.SourceID, &i.PspID, &i.ProviderRef, &i.CustomerID, &i.ObjectID, &i.State, &i.Reason, &i.CustomerRef, &i.SubscriptionRef, &i.OccurredAt, &i.Facts, &i.Data, &i.LinkedVia, &i.ManualCustomerID, &i.ManualPriceID, &i.PendingEnd, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPImportLinkedCustomers = `-- name: ListPSPImportLinkedCustomers :many
+SELECT DISTINCT customer_id::uuid AS customer_id FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND state = 'linked'
+  AND kind IN ('customer', 'subscription') AND customer_id > $3::uuid
+ORDER BY 1
+LIMIT $4::int
+`
+
+type ListPSPImportLinkedCustomersParams struct {
+	MerchantID      uuid.UUID
+	ImportID        uuid.UUID
+	AfterCustomerID uuid.UUID
+	RowLimit        int32
+}
+
+// The customers with records waiting to land, in order.
+func (q *Queries) ListPSPImportLinkedCustomers(ctx context.Context, arg ListPSPImportLinkedCustomersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPSPImportLinkedCustomers,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.AfterCustomerID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPImportPlans = `-- name: ListPSPImportPlans :many
+SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription' AND state = 'linked'
+  AND COALESCE(data->>'plan', '') <> ''
+ORDER BY 1
+`
+
+type ListPSPImportPlansParams struct {
+	MerchantID uuid.UUID
+	ImportID   uuid.UUID
+}
+
+// The provider plans the linked subscriptions name.
+func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlansParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, listPSPImportPlans, arg.MerchantID, arg.ImportID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*string
+	for rows.Next() {
+		var plan *string
+		if err := rows.Scan(&plan); err != nil {
+			return nil, err
+		}
+		items = append(items, plan)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -621,7 +540,7 @@ func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImpor
 }
 
 const listPSPImportRecordsByIDs = `-- name: ListPSPImportRecordsByIDs :many
-SELECT * FROM billing.import_records
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND id = ANY($3::uuid[])
 ORDER BY id
 `
@@ -641,7 +560,30 @@ func (q *Queries) ListPSPImportRecordsByIDs(ctx context.Context, arg ListPSPImpo
 	var items []BillingImportRecord
 	for rows.Next() {
 		var i BillingImportRecord
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ImportID, &i.Kind, &i.SourceID, &i.PspID, &i.ProviderRef, &i.CustomerID, &i.ObjectID, &i.State, &i.Reason, &i.CustomerRef, &i.SubscriptionRef, &i.OccurredAt, &i.Facts, &i.Data, &i.LinkedVia, &i.ManualCustomerID, &i.ManualPriceID, &i.PendingEnd, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -652,130 +594,31 @@ func (q *Queries) ListPSPImportRecordsByIDs(ctx context.Context, arg ListPSPImpo
 	return items, nil
 }
 
-const setPSPImportRecordLinks = `-- name: SetPSPImportRecordLinks :exec
--- Rules decided these records; landed ones keep their outcome.
-UPDATE billing.import_records r
-SET state = l.state, customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), linked_via = NULLIF(l.linked_via, ''),
-    reason = NULLIF(l.reason, ''), updated_at = now()
-FROM unnest($1::uuid[], $2::text[], $3::uuid[], $4::text[], $5::text[])
-    AS l(id, state, customer_id, linked_via, reason)
-WHERE r.merchant_id = $6::uuid AND r.import_id = $7::uuid AND r.id = l.id
-  AND r.state IN ('unmatched', 'linked', 'conflict', 'blocked')
+const listPSPImportRecordsByKind = `-- name: ListPSPImportRecordsByKind :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = $3::text
+  AND id > $4::uuid
+ORDER BY id
+LIMIT $5::int
 `
 
-type SetPSPImportRecordLinksParams struct {
-	Ids         []uuid.UUID
-	States      []string
-	CustomerIds []uuid.UUID
-	LinkedVias  []string
-	Reasons     []string
-	MerchantID  uuid.UUID
-	ImportID    uuid.UUID
-}
-
-func (q *Queries) SetPSPImportRecordLinks(ctx context.Context, arg SetPSPImportRecordLinksParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportRecordLinks, arg.Ids, arg.States, arg.CustomerIds, arg.LinkedVias, arg.Reasons, arg.MerchantID, arg.ImportID)
-	return err
-}
-
-const setPSPImportRecordManualLinks = `-- name: SetPSPImportRecordManualLinks :execrows
-UPDATE billing.import_records r
-SET manual_customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
-FROM unnest($1::uuid[], $2::uuid[]) AS l(id, customer_id)
-WHERE r.merchant_id = $3::uuid AND r.import_id = $4::uuid AND r.id = l.id
-`
-
-type SetPSPImportRecordManualLinksParams struct {
-	Ids         []uuid.UUID
-	CustomerIds []uuid.UUID
-	MerchantID  uuid.UUID
-	ImportID    uuid.UUID
-}
-
-func (q *Queries) SetPSPImportRecordManualLinks(ctx context.Context, arg SetPSPImportRecordManualLinksParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPSPImportRecordManualLinks, arg.Ids, arg.CustomerIds, arg.MerchantID, arg.ImportID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const setPSPImportRecordManualPrices = `-- name: SetPSPImportRecordManualPrices :execrows
--- The prices the merchant picked by hand for subscriptions; the nil uuid clears one.
-UPDATE billing.import_records r
-SET manual_price_id = NULLIF(l.price_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
-FROM unnest($1::uuid[], $2::uuid[]) AS l(id, price_id)
-WHERE r.merchant_id = $3::uuid AND r.import_id = $4::uuid AND r.id = l.id AND r.kind = 'subscription'
-`
-
-type SetPSPImportRecordManualPricesParams struct {
-	Ids        []uuid.UUID
-	PriceIds   []uuid.UUID
+type ListPSPImportRecordsByKindParams struct {
 	MerchantID uuid.UUID
 	ImportID   uuid.UUID
+	Kind       string
+	AfterID    uuid.UUID
+	RowLimit   int32
 }
 
-func (q *Queries) SetPSPImportRecordManualPrices(ctx context.Context, arg SetPSPImportRecordManualPricesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setPSPImportRecordManualPrices, arg.Ids, arg.PriceIds, arg.MerchantID, arg.ImportID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const listPSPImportLinkedCustomers = `-- name: ListPSPImportLinkedCustomers :many
--- The customers with records waiting to land, in order.
-SELECT DISTINCT customer_id::uuid AS customer_id FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND state = 'linked'
-  AND kind IN ('customer', 'subscription') AND customer_id > $3::uuid
-ORDER BY 1
-LIMIT $4::int
-`
-
-type ListPSPImportLinkedCustomersParams struct {
-	MerchantID      uuid.UUID
-	ImportID        uuid.UUID
-	AfterCustomerID uuid.UUID
-	RowLimit        int32
-}
-
-func (q *Queries) ListPSPImportLinkedCustomers(ctx context.Context, arg ListPSPImportLinkedCustomersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPSPImportLinkedCustomers, arg.MerchantID, arg.ImportID, arg.AfterCustomerID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var i uuid.UUID
-		if err := rows.Scan(&i); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPSPImportCustomerRecords = `-- name: ListPSPImportCustomerRecords :many
--- Every linked or landed record of these customers: a book carries a
--- customer whole.
-SELECT * FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND customer_id = ANY($3::uuid[]) AND state NOT IN ('unmatched', 'conflict', 'blocked')
-ORDER BY customer_id, kind, id
-`
-
-type ListPSPImportCustomerRecordsParams struct {
-	MerchantID  uuid.UUID
-	ImportID    uuid.UUID
-	CustomerIds []uuid.UUID
-}
-
-func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPImportCustomerRecordsParams) ([]BillingImportRecord, error) {
-	rows, err := q.db.Query(ctx, listPSPImportCustomerRecords, arg.MerchantID, arg.ImportID, arg.CustomerIds)
+// One kind's records in id order, for linking and attribution.
+func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImportRecordsByKindParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listPSPImportRecordsByKind,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.Kind,
+		arg.AfterID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +626,30 @@ func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPI
 	var items []BillingImportRecord
 	for rows.Next() {
 		var i BillingImportRecord
-		if err := rows.Scan(&i.MerchantID, &i.ID, &i.ImportID, &i.Kind, &i.SourceID, &i.PspID, &i.ProviderRef, &i.CustomerID, &i.ObjectID, &i.State, &i.Reason, &i.CustomerRef, &i.SubscriptionRef, &i.OccurredAt, &i.Facts, &i.Data, &i.LinkedVia, &i.ManualCustomerID, &i.ManualPriceID, &i.PendingEnd, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -794,47 +660,116 @@ func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPI
 	return items, nil
 }
 
-const setPSPImportRecordsLanded = `-- name: SetPSPImportRecordsLanded :exec
--- The records a landing book carried, landed as their customer.
-UPDATE billing.import_records r SET state = 'landed', object_id = r.customer_id, reason = NULL, updated_at = now()
-WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = ANY($3::uuid[])
-  AND r.state = 'linked'
+const listPSPImportRecordsPage = `-- name: ListPSPImportRecordsPage :many
+SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
+WHERE merchant_id = $1::uuid AND import_id = $2::uuid
+  AND ($3::text IS NULL OR state = $3::text)
+  AND ($4::text IS NULL OR kind = $4::text)
+  AND id > $5::uuid
+ORDER BY id
+LIMIT $6::int
 `
 
-type SetPSPImportRecordsLandedParams struct {
+type ListPSPImportRecordsPageParams struct {
 	MerchantID uuid.UUID
 	ImportID   uuid.UUID
+	State      *string
+	Kind       *string
+	AfterID    uuid.UUID
+	RowLimit   int32
+}
+
+func (q *Queries) ListPSPImportRecordsPage(ctx context.Context, arg ListPSPImportRecordsPageParams) ([]BillingImportRecord, error) {
+	rows, err := q.db.Query(ctx, listPSPImportRecordsPage,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.State,
+		arg.Kind,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingImportRecord
+	for rows.Next() {
+		var i BillingImportRecord
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.ImportID,
+			&i.Kind,
+			&i.SourceID,
+			&i.PspID,
+			&i.ProviderRef,
+			&i.CustomerID,
+			&i.ObjectID,
+			&i.State,
+			&i.Reason,
+			&i.CustomerRef,
+			&i.SubscriptionRef,
+			&i.OccurredAt,
+			&i.Facts,
+			&i.Data,
+			&i.LinkedVia,
+			&i.ManualCustomerID,
+			&i.ManualPriceID,
+			&i.PendingEnd,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPSPImportsByIDs = `-- name: ListPSPImportsByIDs :many
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND kind = 'roster' AND id = ANY($2::uuid[])
+ORDER BY created_at DESC, id DESC
+`
+
+type ListPSPImportsByIDsParams struct {
+	MerchantID uuid.UUID
 	Ids        []uuid.UUID
 }
 
-func (q *Queries) SetPSPImportRecordsLanded(ctx context.Context, arg SetPSPImportRecordsLandedParams) error {
-	_, err := q.db.Exec(ctx, setPSPImportRecordsLanded, arg.MerchantID, arg.ImportID, arg.Ids)
-	return err
-}
-
-const listPSPImportPlans = `-- name: ListPSPImportPlans :many
--- The provider plans the linked subscriptions name.
-SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription' AND state = 'linked'
-  AND COALESCE(data->>'plan', '') <> ''
-ORDER BY 1
-`
-
-type ListPSPImportPlansParams struct {
-	MerchantID uuid.UUID
-	ImportID   uuid.UUID
-}
-
-func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlansParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportPlans, arg.MerchantID, arg.ImportID)
+func (q *Queries) ListPSPImportsByIDs(ctx context.Context, arg ListPSPImportsByIDsParams) ([]BillingImport, error) {
+	rows, err := q.db.Query(ctx, listPSPImportsByIDs, arg.MerchantID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*string
+	var items []BillingImport
 	for rows.Next() {
-		var i *string
-		if err := rows.Scan(&i); err != nil {
+		var i BillingImport
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.Kind,
+			&i.PspID,
+			&i.Rail,
+			&i.Status,
+			&i.AsOf,
+			&i.Imported,
+			&i.Updated,
+			&i.Skipped,
+			&i.Blocked,
+			&i.Rules,
+			&i.HistorySince,
+			&i.HistoryThrough,
+			&i.AppliedAt,
+			&i.ApplyRequestedBy,
+			&i.Error,
+			&i.ErrorCode,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -845,28 +780,61 @@ func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlans
 	return items, nil
 }
 
-const listPSPImportCurrencies = `-- name: ListPSPImportCurrencies :many
--- The currencies a roster import's records name.
-SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND data->>'currency' IS NOT NULL
+const listPSPImportsPage = `-- name: ListPSPImportsPage :many
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports
+WHERE merchant_id = $1::uuid AND kind = 'roster'
+  AND ($2::uuid IS NULL OR psp_id = $2::uuid)
+  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT $5::int
 `
 
-type ListPSPImportCurrenciesParams struct {
+type ListPSPImportsPageParams struct {
 	MerchantID uuid.UUID
-	ImportID   uuid.UUID
+	PspID      *uuid.UUID
+	AfterAt    *time.Time
+	AfterID    *uuid.UUID
+	RowLimit   int32
 }
 
-func (q *Queries) ListPSPImportCurrencies(ctx context.Context, arg ListPSPImportCurrenciesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listPSPImportCurrencies, arg.MerchantID, arg.ImportID)
+// The merchant's roster imports, newest first.
+func (q *Queries) ListPSPImportsPage(ctx context.Context, arg ListPSPImportsPageParams) ([]BillingImport, error) {
+	rows, err := q.db.Query(ctx, listPSPImportsPage,
+		arg.MerchantID,
+		arg.PspID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []BillingImport
 	for rows.Next() {
-		var i string
-		if err := rows.Scan(&i); err != nil {
+		var i BillingImport
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.Kind,
+			&i.PspID,
+			&i.Rail,
+			&i.Status,
+			&i.AsOf,
+			&i.Imported,
+			&i.Updated,
+			&i.Skipped,
+			&i.Blocked,
+			&i.Rules,
+			&i.HistorySince,
+			&i.HistoryThrough,
+			&i.AppliedAt,
+			&i.ApplyRequestedBy,
+			&i.Error,
+			&i.ErrorCode,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -878,7 +846,6 @@ func (q *Queries) ListPSPImportCurrencies(ctx context.Context, arg ListPSPImport
 }
 
 const listPSPProviderPrices = `-- name: ListPSPProviderPrices :many
--- The live provider prices mirroring these provider objects of one PSP.
 SELECT COALESCE(b.plan_id, b.price_ref, b.recurring_billing_option_id)::text AS ref, price.public_id, price.amount, price.currency,
     price.billing_interval_hours, price.billing_interval_months
 FROM billing.price_psp_bindings b
@@ -902,6 +869,7 @@ type ListPSPProviderPricesRow struct {
 	BillingIntervalMonths *int32
 }
 
+// The live provider prices mirroring these provider objects of one PSP.
 func (q *Queries) ListPSPProviderPrices(ctx context.Context, arg ListPSPProviderPricesParams) ([]ListPSPProviderPricesRow, error) {
 	rows, err := q.db.Query(ctx, listPSPProviderPrices, arg.MerchantID, arg.PspID, arg.Refs)
 	if err != nil {
@@ -911,7 +879,14 @@ func (q *Queries) ListPSPProviderPrices(ctx context.Context, arg ListPSPProvider
 	var items []ListPSPProviderPricesRow
 	for rows.Next() {
 		var i ListPSPProviderPricesRow
-		if err := rows.Scan(&i.Ref, &i.PublicID, &i.Amount, &i.Currency, &i.BillingIntervalHours, &i.BillingIntervalMonths); err != nil {
+		if err := rows.Scan(
+			&i.Ref,
+			&i.PublicID,
+			&i.Amount,
+			&i.Currency,
+			&i.BillingIntervalHours,
+			&i.BillingIntervalMonths,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -923,8 +898,6 @@ func (q *Queries) ListPSPProviderPrices(ctx context.Context, arg ListPSPProvider
 }
 
 const listPSPProviderPricesOfPSP = `-- name: ListPSPProviderPricesOfPSP :many
--- Every live provider price bound to one PSP, archived ones included, for
--- rails whose subscriptions name no provider object (CCBill).
 SELECT price.id, price.public_id, price.amount, price.currency, price.billing_interval_hours, price.billing_interval_months
 FROM billing.price_psp_bindings b
 JOIN billing.prices price ON price.merchant_id = b.merchant_id AND price.id = b.price_id
@@ -946,6 +919,8 @@ type ListPSPProviderPricesOfPSPRow struct {
 	BillingIntervalMonths *int32
 }
 
+// Every live provider price bound to one PSP, archived ones included, for
+// rails whose subscriptions name no provider object (CCBill).
 func (q *Queries) ListPSPProviderPricesOfPSP(ctx context.Context, arg ListPSPProviderPricesOfPSPParams) ([]ListPSPProviderPricesOfPSPRow, error) {
 	rows, err := q.db.Query(ctx, listPSPProviderPricesOfPSP, arg.MerchantID, arg.PspID)
 	if err != nil {
@@ -955,7 +930,14 @@ func (q *Queries) ListPSPProviderPricesOfPSP(ctx context.Context, arg ListPSPPro
 	var items []ListPSPProviderPricesOfPSPRow
 	for rows.Next() {
 		var i ListPSPProviderPricesOfPSPRow
-		if err := rows.Scan(&i.ID, &i.PublicID, &i.Amount, &i.Currency, &i.BillingIntervalHours, &i.BillingIntervalMonths); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Amount,
+			&i.Currency,
+			&i.BillingIntervalHours,
+			&i.BillingIntervalMonths,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -966,67 +948,51 @@ func (q *Queries) ListPSPProviderPricesOfPSP(ctx context.Context, arg ListPSPPro
 	return items, nil
 }
 
-const listCustomerVaultMethods = `-- name: ListCustomerVaultMethods :many
--- A customer's live cards in one NMI vault, newest first: what adopting a
--- subscription billing that vault bills.
-SELECT rail_method_ref FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
-  AND rail_customer_ref = $3::text AND customer_id = $4::uuid
-  AND status = 'active' AND rail_method_ref IS NOT NULL
-ORDER BY created_at DESC, id DESC
-LIMIT 10
+const lockMerchantImports = `-- name: LockMerchantImports :exec
+SELECT pg_advisory_xact_lock(hashtextextended('openrails.import:' || $1::uuid::text, 0))
 `
 
-type ListCustomerVaultMethodsParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	Vault      string
-	CustomerID uuid.UUID
+// One import of a merchant lands at a time, until its transaction ends.
+func (q *Queries) LockMerchantImports(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMerchantImports, merchantID)
+	return err
 }
 
-func (q *Queries) ListCustomerVaultMethods(ctx context.Context, arg ListCustomerVaultMethodsParams) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listCustomerVaultMethods, arg.MerchantID, arg.PspID, arg.Vault, arg.CustomerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*string
-	for rows.Next() {
-		var i *string
-		if err := rows.Scan(&i); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const respellPSPSubscriptions = `-- name: RespellPSPSubscriptions :execrows
--- The provider's spelling of a provider id wins: a provider read naming the
--- PSP's subscriptions by identity rewrites those spelled otherwise.
-UPDATE billing.subscriptions s SET rail_subscription_id = r.ref
-FROM billing.psps p CROSS JOIN unnest($1::text[]) AS r(ref)
-WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid
-  AND s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
-  AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
-  AND s.rail_subscription_id <> r.ref
+const lockPSPImport = `-- name: LockPSPImport :one
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster' FOR UPDATE
 `
 
-type RespellPSPSubscriptionsParams struct {
-	Refs       []string
+type LockPSPImportParams struct {
 	MerchantID uuid.UUID
-	PspID      uuid.UUID
+	ID         uuid.UUID
 }
 
-func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSubscriptionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, respellPSPSubscriptions, arg.Refs, arg.MerchantID, arg.PspID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) LockPSPImport(ctx context.Context, arg LockPSPImportParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, lockPSPImport, arg.MerchantID, arg.ID)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const markImportUnresolved = `-- name: MarkImportUnresolved :one
@@ -1056,4 +1022,461 @@ func (q *Queries) MarkImportUnresolved(ctx context.Context, arg MarkImportUnreso
 	var i MarkImportUnresolvedRow
 	err := row.Scan(&i.ImportID, &i.PspID)
 	return i, err
+}
+
+const mergePSPImportRecords = `-- name: MergePSPImportRecords :exec
+INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
+SELECT $1::uuid, $2::uuid, r.kind, $3::uuid::text || ':' || r.ref, $3::uuid, r.ref,
+    NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
+FROM unnest($4::text[], $5::text[], $6::text[], $7::text[],
+    $8::timestamptz[], $9::jsonb[], $10::jsonb[])
+    AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
+    customer_ref = COALESCE(EXCLUDED.customer_ref, prior.customer_ref),
+    subscription_ref = COALESCE(EXCLUDED.subscription_ref, prior.subscription_ref),
+    occurred_at = COALESCE(EXCLUDED.occurred_at, prior.occurred_at),
+    facts = COALESCE(prior.facts, '{}'::jsonb) || EXCLUDED.facts, data = COALESCE(prior.data, '{}'::jsonb) || EXCLUDED.data, updated_at = now()
+`
+
+type MergePSPImportRecordsParams struct {
+	MerchantID       uuid.UUID
+	ImportID         uuid.UUID
+	PspID            uuid.UUID
+	Kinds            []string
+	Refs             []string
+	CustomerRefs     []string
+	SubscriptionRefs []string
+	OccurredAts      []time.Time
+	Facts            [][]byte
+	Data             [][]byte
+}
+
+// Facts a provider states across several reads (a CCBill member's signup,
+// then its end) fill one record: each read's keys replace only their own.
+func (q *Queries) MergePSPImportRecords(ctx context.Context, arg MergePSPImportRecordsParams) error {
+	_, err := q.db.Exec(ctx, mergePSPImportRecords,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.PspID,
+		arg.Kinds,
+		arg.Refs,
+		arg.CustomerRefs,
+		arg.SubscriptionRefs,
+		arg.OccurredAts,
+		arg.Facts,
+		arg.Data,
+	)
+	return err
+}
+
+const requestPSPImportApply = `-- name: RequestPSPImportApply :one
+UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = $1::text, updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type RequestPSPImportApplyParams struct {
+	RequestedBy string
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
+}
+
+func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImportApplyParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, requestPSPImportApply, arg.RequestedBy, arg.MerchantID, arg.ID)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const respellPSPSubscriptions = `-- name: RespellPSPSubscriptions :execrows
+UPDATE billing.subscriptions s SET rail_subscription_id = r.ref
+FROM billing.psps p CROSS JOIN unnest($3::text[]) AS r(ref)
+WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
+  AND s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+  AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
+  AND s.rail_subscription_id <> r.ref
+`
+
+type RespellPSPSubscriptionsParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Refs       []string
+}
+
+// The provider's spelling of a provider id wins: a provider read naming the
+// PSP's subscriptions by identity rewrites those spelled otherwise.
+func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSubscriptionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, respellPSPSubscriptions, arg.MerchantID, arg.PspID, arg.Refs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setPSPImportApplied = `-- name: SetPSPImportApplied :exec
+UPDATE billing.imports SET status = 'applied', error = NULL, error_code = NULL, applied_at = $1::timestamptz, updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+`
+
+type SetPSPImportAppliedParams struct {
+	AppliedAt  time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) SetPSPImportApplied(ctx context.Context, arg SetPSPImportAppliedParams) error {
+	_, err := q.db.Exec(ctx, setPSPImportApplied, arg.AppliedAt, arg.MerchantID, arg.ID)
+	return err
+}
+
+const setPSPImportHistoryThrough = `-- name: SetPSPImportHistoryThrough :exec
+UPDATE billing.imports SET history_through = $1::timestamptz, updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+`
+
+type SetPSPImportHistoryThroughParams struct {
+	HistoryThrough time.Time
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+}
+
+func (q *Queries) SetPSPImportHistoryThrough(ctx context.Context, arg SetPSPImportHistoryThroughParams) error {
+	_, err := q.db.Exec(ctx, setPSPImportHistoryThrough, arg.HistoryThrough, arg.MerchantID, arg.ID)
+	return err
+}
+
+const setPSPImportRecordLinks = `-- name: SetPSPImportRecordLinks :exec
+UPDATE billing.import_records r
+SET state = l.state, customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), linked_via = NULLIF(l.linked_via, ''),
+    reason = NULLIF(l.reason, ''), updated_at = now()
+FROM unnest($3::uuid[], $4::text[], $5::uuid[], $6::text[], $7::text[])
+    AS l(id, state, customer_id, linked_via, reason)
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = l.id
+  AND r.state IN ('unmatched', 'linked', 'conflict', 'blocked')
+`
+
+type SetPSPImportRecordLinksParams struct {
+	MerchantID  uuid.UUID
+	ImportID    uuid.UUID
+	Ids         []uuid.UUID
+	States      []string
+	CustomerIds []uuid.UUID
+	LinkedVias  []string
+	Reasons     []string
+}
+
+// Rules decided these records; landed ones keep their outcome.
+func (q *Queries) SetPSPImportRecordLinks(ctx context.Context, arg SetPSPImportRecordLinksParams) error {
+	_, err := q.db.Exec(ctx, setPSPImportRecordLinks,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.Ids,
+		arg.States,
+		arg.CustomerIds,
+		arg.LinkedVias,
+		arg.Reasons,
+	)
+	return err
+}
+
+const setPSPImportRecordManualLinks = `-- name: SetPSPImportRecordManualLinks :execrows
+UPDATE billing.import_records r
+SET manual_customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
+FROM unnest($3::uuid[], $4::uuid[]) AS l(id, customer_id)
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = l.id
+`
+
+type SetPSPImportRecordManualLinksParams struct {
+	MerchantID  uuid.UUID
+	ImportID    uuid.UUID
+	Ids         []uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+func (q *Queries) SetPSPImportRecordManualLinks(ctx context.Context, arg SetPSPImportRecordManualLinksParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPImportRecordManualLinks,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.Ids,
+		arg.CustomerIds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setPSPImportRecordManualPrices = `-- name: SetPSPImportRecordManualPrices :execrows
+UPDATE billing.import_records r
+SET manual_price_id = NULLIF(l.price_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
+FROM unnest($3::uuid[], $4::uuid[]) AS l(id, price_id)
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = l.id AND r.kind = 'subscription'
+`
+
+type SetPSPImportRecordManualPricesParams struct {
+	MerchantID uuid.UUID
+	ImportID   uuid.UUID
+	Ids        []uuid.UUID
+	PriceIds   []uuid.UUID
+}
+
+// The prices the merchant picked by hand for subscriptions; the nil uuid clears one.
+func (q *Queries) SetPSPImportRecordManualPrices(ctx context.Context, arg SetPSPImportRecordManualPricesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPSPImportRecordManualPrices,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.Ids,
+		arg.PriceIds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setPSPImportRecordsLanded = `-- name: SetPSPImportRecordsLanded :exec
+UPDATE billing.import_records r SET state = 'landed', object_id = r.customer_id, reason = NULL, updated_at = now()
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = ANY($3::uuid[])
+  AND r.state = 'linked'
+`
+
+type SetPSPImportRecordsLandedParams struct {
+	MerchantID uuid.UUID
+	ImportID   uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The records a landing book carried, landed as their customer.
+func (q *Queries) SetPSPImportRecordsLanded(ctx context.Context, arg SetPSPImportRecordsLandedParams) error {
+	_, err := q.db.Exec(ctx, setPSPImportRecordsLanded, arg.MerchantID, arg.ImportID, arg.Ids)
+	return err
+}
+
+const setPSPImportRoster = `-- name: SetPSPImportRoster :exec
+UPDATE billing.imports SET as_of = $1::timestamptz, history_since = $2::timestamptz,
+    history_through = $2::timestamptz, updated_at = now()
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster'
+`
+
+type SetPSPImportRosterParams struct {
+	PulledAt     time.Time
+	HistorySince *time.Time
+	MerchantID   uuid.UUID
+	ID           uuid.UUID
+}
+
+// The roster was read at pulled_at; history then starts at history_since.
+func (q *Queries) SetPSPImportRoster(ctx context.Context, arg SetPSPImportRosterParams) error {
+	_, err := q.db.Exec(ctx, setPSPImportRoster,
+		arg.PulledAt,
+		arg.HistorySince,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
+}
+
+const setPSPImportStatus = `-- name: SetPSPImportStatus :one
+UPDATE billing.imports SET status = $1::text, error = $2::text, error_code = $3::text, updated_at = now()
+WHERE merchant_id = $4::uuid AND id = $5::uuid AND kind = 'roster'
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type SetPSPImportStatusParams struct {
+	Status     string
+	Error      *string
+	ErrorCode  *string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// error is set exactly when the status is failed; error_code only then.
+func (q *Queries) SetPSPImportStatus(ctx context.Context, arg SetPSPImportStatusParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, setPSPImportStatus,
+		arg.Status,
+		arg.Error,
+		arg.ErrorCode,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updatePSPImportRules = `-- name: UpdatePSPImportRules :one
+UPDATE billing.imports SET rules = $1::jsonb, updated_at = now()
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+`
+
+type UpdatePSPImportRulesParams struct {
+	Rules      []byte
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) UpdatePSPImportRules(ctx context.Context, arg UpdatePSPImportRulesParams) (BillingImport, error) {
+	row := q.db.QueryRow(ctx, updatePSPImportRules, arg.Rules, arg.MerchantID, arg.ID)
+	var i BillingImport
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.Kind,
+		&i.PspID,
+		&i.Rail,
+		&i.Status,
+		&i.AsOf,
+		&i.Imported,
+		&i.Updated,
+		&i.Skipped,
+		&i.Blocked,
+		&i.Rules,
+		&i.HistorySince,
+		&i.HistoryThrough,
+		&i.AppliedAt,
+		&i.ApplyRequestedBy,
+		&i.Error,
+		&i.ErrorCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertImportOutcomes = `-- name: UpsertImportOutcomes :exec
+INSERT INTO billing.import_records AS r (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
+SELECT $1::uuid, $2::uuid, o.kind, o.source_id, NULLIF(o.psp_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    NULLIF(o.provider_ref, ''), NULLIF(o.customer_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    NULLIF(o.object_id, '00000000-0000-0000-0000-000000000000'::uuid), o.state, NULLIF(o.reason, ''), NULLIF(o.pending_end, '')::jsonb
+FROM unnest($3::text[], $4::text[], $5::uuid[], $6::text[],
+    $7::uuid[], $8::uuid[], $9::text[], $10::text[], $11::text[])
+    AS o(kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, pending_end)
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id,
+    psp_id = COALESCE(EXCLUDED.psp_id, r.psp_id), provider_ref = COALESCE(EXCLUDED.provider_ref, r.provider_ref),
+    customer_id = COALESCE(EXCLUDED.customer_id, r.customer_id),
+    object_id = CASE WHEN EXCLUDED.state = 'blocked' THEN r.object_id ELSE EXCLUDED.object_id END,
+    state = CASE WHEN EXCLUDED.state = 'blocked' AND r.object_id IS NOT NULL THEN r.state
+        WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN r.state ELSE EXCLUDED.state END,
+    reason = CASE WHEN r.state = 'unresolved' AND EXCLUDED.state IN ('awaiting_schedule', 'awaiting_read') THEN COALESCE(EXCLUDED.reason, r.reason) ELSE EXCLUDED.reason END,
+    pending_end = COALESCE(EXCLUDED.pending_end, r.pending_end), updated_at = now()
+`
+
+type UpsertImportOutcomesParams struct {
+	MerchantID   uuid.UUID
+	ImportID     uuid.UUID
+	Kinds        []string
+	SourceIds    []string
+	PspIds       []uuid.UUID
+	ProviderRefs []string
+	CustomerIds  []uuid.UUID
+	ObjectIds    []uuid.UUID
+	States       []string
+	Reasons      []string
+	PendingEnds  []string
+}
+
+// Each source id's outcome in this run. A refused row keeps what an earlier
+// run landed, an unresolved one stays so until a read settles it; a roster
+// record keeps what it staged.
+func (q *Queries) UpsertImportOutcomes(ctx context.Context, arg UpsertImportOutcomesParams) error {
+	_, err := q.db.Exec(ctx, upsertImportOutcomes,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.Kinds,
+		arg.SourceIds,
+		arg.PspIds,
+		arg.ProviderRefs,
+		arg.CustomerIds,
+		arg.ObjectIds,
+		arg.States,
+		arg.Reasons,
+		arg.PendingEnds,
+	)
+	return err
+}
+
+const upsertPSPImportRecords = `-- name: UpsertPSPImportRecords :exec
+INSERT INTO billing.import_records AS prior (merchant_id, import_id, kind, source_id, psp_id, provider_ref, customer_ref, subscription_ref, occurred_at, facts, data, state)
+SELECT $1::uuid, $2::uuid, r.kind, $3::uuid::text || ':' || r.ref, $3::uuid, r.ref,
+    NULLIF(r.customer_ref, ''), NULLIF(r.subscription_ref, ''), NULLIF(r.occurred_at, '0001-01-01 00:00:00+00'::timestamptz), r.facts, r.data, 'unmatched'
+FROM unnest($4::text[], $5::text[], $6::text[], $7::text[],
+    $8::timestamptz[], $9::jsonb[], $10::jsonb[])
+    AS r(kind, ref, customer_ref, subscription_ref, occurred_at, facts, data)
+ON CONFLICT (merchant_id, kind, source_id) DO UPDATE SET import_id = EXCLUDED.import_id, customer_ref = EXCLUDED.customer_ref,
+    subscription_ref = EXCLUDED.subscription_ref, occurred_at = EXCLUDED.occurred_at, facts = EXCLUDED.facts, data = EXCLUDED.data, updated_at = now()
+`
+
+type UpsertPSPImportRecordsParams struct {
+	MerchantID       uuid.UUID
+	ImportID         uuid.UUID
+	PspID            uuid.UUID
+	Kinds            []string
+	Refs             []string
+	CustomerRefs     []string
+	SubscriptionRefs []string
+	OccurredAts      []time.Time
+	Facts            [][]byte
+	Data             [][]byte
+}
+
+// A pull stages each provider object by its PSP and ref: a re-pull refreshes
+// what the provider says and takes the record into this import; links and
+// outcomes are kept.
+func (q *Queries) UpsertPSPImportRecords(ctx context.Context, arg UpsertPSPImportRecordsParams) error {
+	_, err := q.db.Exec(ctx, upsertPSPImportRecords,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.PspID,
+		arg.Kinds,
+		arg.Refs,
+		arg.CustomerRefs,
+		arg.SubscriptionRefs,
+		arg.OccurredAts,
+		arg.Facts,
+		arg.Data,
+	)
+	return err
 }
