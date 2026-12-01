@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -28,6 +29,9 @@ func writeRefusal(r *httprequest.Request, err error, internalMessage string) {
 
 // setRetryAfter names when a refused write may be tried again.
 func setRetryAfter(r *httprequest.Request, err error) {
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		r.SetHeader("Retry-After", "5")
+	}
 	var limited *merchants.ConfigEditLimitedError
 	if errors.As(err, &limited) {
 		seconds := int64((limited.RetryAfter + time.Second - 1) / time.Second)
@@ -41,6 +45,9 @@ func setRetryAfter(r *httprequest.Request, err error) {
 // refusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func refusalOf(err error) *api.APIError {
+	if errors.Is(err, merchantdocs.ErrUnavailable) {
+		return api.Coded(billing.CodeServiceUnavailable, "merchant configuration unavailable")
+	}
 	var limited *merchants.ConfigEditLimitedError
 	if errors.As(err, &limited) {
 		return api.Coded(billing.CodeRateLimitExceeded, limited.Error())

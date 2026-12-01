@@ -21,6 +21,9 @@ const Recheck = 30 * time.Second
 // loadTimeout bounds a load.
 const loadTimeout = 30 * time.Second
 
+// writeTimeout bounds a write's source work and its wait for a reload.
+const writeTimeout = 10 * time.Second
+
 // SyncFunc reconciles a freshly loaded set with the identities Postgres
 // records and returns the set to serve; it may move documents into
 // Set.Rejected. previous is the set served before, zero on a first load.
@@ -193,7 +196,18 @@ func (c *Cache) Get(ctx context.Context, id billing.MerchantID) (Set, error) {
 
 // Reload reads the merchant's configuration from its source now.
 func (c *Cache) Reload(ctx context.Context, id billing.MerchantID) (Set, error) {
-	return c.load(ctx, id, c.entry(id), true)
+	wait, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	set, err := c.load(wait, id, c.entry(id), true)
+	if err != nil {
+		if ctx.Err() != nil {
+			return set, ctx.Err()
+		}
+		if wait.Err() != nil {
+			return set, ErrUnavailable
+		}
+	}
+	return set, err
 }
 
 // Invalidate reloads the merchant in the background: another replica
@@ -425,11 +439,19 @@ func (c *Cache) refresh(id billing.MerchantID, e *entry) {
 }
 
 // write runs one document write, then reloads the merchant and announces it.
-func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() error) (Set, error) {
+func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func(context.Context) error) (Set, error) {
 	if err := c.held(); err != nil {
 		return Set{}, err
 	}
-	if err := put(); err != nil {
+	write, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if err := put(write); err != nil {
+		if ctx.Err() != nil {
+			return Set{}, ctx.Err()
+		}
+		if write.Err() != nil {
+			return Set{}, ErrUnavailable
+		}
 		return Set{}, err
 	}
 	set, err := c.Reload(ctx, id)
@@ -460,7 +482,7 @@ func (c *Cache) writeRevision(id billing.MerchantID, name string, cas int64) int
 
 // PutMerchant writes the merchant document at revision cas.
 func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
-	return c.put(ctx, id, MerchantDoc, doc, cas, func(cas int64) (int64, error) {
+	return c.put(ctx, id, MerchantDoc, doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
 	})
@@ -468,7 +490,7 @@ func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merc
 
 // PutPSP writes one PSP document at revision cas.
 func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
-	return c.put(ctx, id, PSPDoc(key), doc, cas, func(cas int64) (int64, error) {
+	return c.put(ctx, id, PSPDoc(key), doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})
@@ -476,7 +498,7 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
-	return c.put(ctx, id, CustodianDoc(key), doc, cas, func(cas int64) (int64, error) {
+	return c.put(ctx, id, CustodianDoc(key), doc, cas, func(ctx context.Context, cas int64) (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err
 	})
@@ -484,20 +506,20 @@ func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key str
 
 // put writes document name, next, at revision cas through the history
 // recorder, then reloads the merchant and announces it.
-func (c *Cache) put(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(cas int64) (int64, error)) (Set, error) {
+func (c *Cache) put(ctx context.Context, id billing.MerchantID, name string, next any, cas int64, write func(context.Context, int64) (int64, error)) (Set, error) {
 	if !c.Writable() {
 		return Set{}, ErrReadOnly
 	}
 	if err := c.held(); err != nil {
 		return Set{}, err
 	}
-	before, err := c.source.Load(ctx, id)
-	if err != nil {
-		return Set{}, err
-	}
-	cas = c.writeRevision(id, name, cas)
-	return c.write(ctx, id, func() error {
-		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return write(cas) })
+	return c.write(ctx, id, func(ctx context.Context) error {
+		before, err := c.source.Load(ctx, id)
+		if err != nil {
+			return err
+		}
+		cas = c.writeRevision(id, name, cas)
+		return c.recorded(ctx, id, name, before, next, func() (int64, error) { return write(ctx, cas) })
 	})
 }
 
@@ -523,7 +545,6 @@ func (c *Cache) MerchantMessages(ctx context.Context, id billing.MerchantID) (bi
 	return set.Messages.Value, nil
 }
 
-// MerchantSettings is the merchant document's display name and settings.
 // StoredCurrencies are the units the merchant's document declares in the
 // source now, read past the cache (db.MerchantConfig).
 func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error) {
@@ -534,6 +555,7 @@ func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]
 	return set.Merchant.Value.Currencies, nil
 }
 
+// MerchantSettings is the merchant document's display name and settings.
 func (c *Cache) MerchantSettings(ctx context.Context, id billing.MerchantID) (string, billing.MerchantSettings, error) {
 	set, err := c.Get(ctx, id)
 	if err != nil {

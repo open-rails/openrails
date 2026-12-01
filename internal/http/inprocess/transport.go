@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/requestauth"
 )
@@ -57,8 +58,7 @@ func (t *inprocessTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if invoker, ok := req.Context().Value(invokerKey{}).(billingauth.Invoker); ok {
 		principal.Invoker = &invoker
 	}
-	// Only the caller's cancellation and deadline reach the engine; every other
-	// host context value is dropped (engineContext).
+	// Only cancellation, deadline and an explicit history source reach the engine.
 	ctx := requestauth.WithHostPrincipal(engineContext(req.Context()), principal)
 	if stream {
 		return streamInprocessResponse(t.handler, req.Clone(ctx))
@@ -121,12 +121,15 @@ func (w *bufferedResponse) response(req *http.Request) *http.Response {
 	}
 }
 
-// engineContext keeps only the host's cancellation and deadline: every host
-// context value (session user, auth caches, a pinned connection, rate-limit
-// subjects) is dropped, so the engine attributes the call to the Client's
-// bound merchant, never to the host's own caller.
+// engineContext keeps the host's cancellation, deadline and explicit history
+// source. Other values (session user, auth caches, a pinned connection,
+// rate-limit subjects) are dropped, so the Client's merchant owns the call.
 func engineContext(host context.Context) context.Context {
-	return detachedValues{Context: host}
+	var ctx context.Context = detachedValues{Context: host}
+	if source, ok := history.SourceFromContext(host); ok {
+		ctx = history.WithSource(ctx, source)
+	}
+	return ctx
 }
 
 type detachedValues struct{ context.Context }

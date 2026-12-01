@@ -3,11 +3,19 @@
 package critical_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,6 +68,101 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S138/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		recoveryConfiguration(t, a)
+		patch := filepath.Join(t.TempDir(), "patch.yaml")
+		require.NoError(t, os.WriteFile(patch, []byte("display_name: CLI shop\n"), 0600))
+		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
+		started := time.Now()
+		output, err := hostCLICommand(t, a.world, vault, "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Eventually(t, func() bool {
+			return recoveryConfiguration(t, a)["display_name"] == "CLI shop"
+		}, 5*time.Second, 20*time.Millisecond)
+		require.Less(t, time.Since(started), 15*time.Second)
+		entries := historyOf(t, a.alphaRemote, billing.LogListParams{ObjectType: billing.LogObjectMerchant, ObjectID: a.alpha.MerchantID().String()})
+		require.NotEmpty(t, entries)
+		require.Equal(t, billing.LogSourceCLI, entries[0].Source)
+		require.Equal(t, billing.LogActor("staff:host"), entries[0].Actor)
+		_, next := fieldSides(t, changeOf(t, entries[0]), "display_name")
+		require.Equal(t, "CLI shop", next)
+	})
+
+	t.Run("OR-J06-S139/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover", func(t *testing.T) {
+		var stalled atomic.Bool
+		resume := make(chan struct{})
+		a, _ := newPSPWorld(t, func(w *world) {
+			target, err := url.Parse(w.deps.Vault.Address())
+			require.NoError(t, err)
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, request *http.Request) {
+				if stalled.Load() {
+					body, err := io.ReadAll(request.Body)
+					if err != nil {
+						return
+					}
+					request.Body = io.NopCloser(bytes.NewReader(body))
+					select {
+					case <-resume:
+					case <-request.Context().Done():
+						return
+					}
+				}
+				proxy.ServeHTTP(out, request)
+			}))
+			t.Cleanup(server.Close)
+			client, err := w.deps.Vault.Clone()
+			require.NoError(t, err)
+			client.SetToken(w.deps.Vault.Token())
+			require.NoError(t, client.SetAddress(server.URL))
+			w.deps.Vault = client
+		})
+		defer func() {
+			if stalled.Swap(false) {
+				close(resume)
+			}
+		}()
+		before := recoveryConfiguration(t, a)
+		stalled.Store(true)
+		started := time.Now()
+		require.Equal(t, before, recoveryConfiguration(t, a))
+		require.Less(t, time.Since(started), time.Second)
+		for _, edit := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodPatch, "/v1/merchant/configuration", map[string]any{"display_name": "Recovered shop"}},
+			{http.MethodPost, "/v1/merchant/alert-webhooks", map[string]any{"name": "operations", "url": "https://alerts.example/hook"}},
+		} {
+			data, err := json.Marshal(edit.body)
+			require.NoError(t, err)
+			request, err := http.NewRequestWithContext(t.Context(), edit.method, a.server.URL+edit.path, bytes.NewReader(data))
+			require.NoError(t, err)
+			present(a.tb, a.auth, request, a.alphaKey.Secret)
+			request.Header.Set("Content-Type", "application/json")
+			started = time.Now()
+			response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			require.NoError(t, err)
+			status, retry := response.StatusCode, response.Header.Get("Retry-After")
+			require.Less(t, time.Since(started), 15*time.Second)
+			require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+			require.Contains(t, string(raw), `"code":"service_unavailable"`)
+			require.Equal(t, "5", retry)
+			started = time.Now()
+			require.Equal(t, before, recoveryConfiguration(t, a))
+			require.Less(t, time.Since(started), time.Second)
+		}
+		stalled.Store(false)
+		close(resume)
+		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Recovered shop"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, "Recovered shop", recoveryConfiguration(t, a)["display_name"])
+	})
+
 	t.Run("OR-J06-S136/an-explicit-null-clears-a-profile-field-and-an-omitted-one-is-kept", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{

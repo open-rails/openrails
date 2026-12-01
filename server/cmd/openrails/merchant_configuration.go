@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
@@ -89,6 +90,9 @@ func newMerchantConfigurationCmd(apply bool) *cobra.Command {
 					defer release()
 				}
 			} else {
+				if apply {
+					cmd.SetContext(history.WithSource(cmd.Context(), billing.LogSourceCLI))
+				}
 				var cleanup func()
 				client, cleanup, err = localMerchantConfigurationClient(cmd.Context(), slug)
 				if cleanup != nil {

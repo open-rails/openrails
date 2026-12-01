@@ -1818,6 +1818,16 @@
       "name": "Retrying an alert-webhook create with the same Idempotency-Key returns the first webhook and creates no second; the same key with other terms is refused idempotency_key_reused"
     },
     {
+      "id": "OR-J06-S138",
+      "journey": "J06",
+      "name": "A local CLI configuration write against Vault is recorded as the CLI's and the running engine serves it at once"
+    },
+    {
+      "id": "OR-J06-S139",
+      "journey": "J06",
+      "name": "With Vault unreachable, a configuration edit and an alert-webhook create answer 503 service_unavailable with Retry-After within the write bound, reads keep answering from memory, and edits work again once Vault answers"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

@@ -1019,6 +1019,12 @@
     "OR-J06-S137": [
       "TestMerchantConfigRecovery/OR-J06-S137/retrying-an-alert-webhook-create-returns-the-first-and-refuses-other-terms"
     ],
+    "OR-J06-S138": [
+      "TestMerchantConfigRecovery/OR-J06-S138/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once"
+    ],
+    "OR-J06-S139": [
+      "TestMerchantConfigRecovery/OR-J06-S139/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],
