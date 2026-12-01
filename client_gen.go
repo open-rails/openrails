@@ -535,6 +535,18 @@ func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.Customer
 	return &out, nil
 }
 
+// ListSharedCards lists the cards two or more customers hold, each with a
+// live subscription, newest shared subscription first: one card by its
+// fingerprint, else by its brand, last four and expiry. It is a view of
+// accounts that may be one person's, not a finding: nothing is raised.
+func (c *Client) ListSharedCards(ctx context.Context, params billing.SharedCardListParams) (*billing.ListPage[billing.SharedCard], error) {
+	var out billing.ListPage[billing.SharedCard]
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/shared-cards", query: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any
 // customers, all or none; the answer is in request order. Each item's
 // SourceID makes it idempotent per customer: an identical retry answers the

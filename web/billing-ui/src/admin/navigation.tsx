@@ -47,6 +47,10 @@ const billing: Entry[] = [
     path: "/customers",
     icon: UserGroupIcon,
     grant: support,
+    items: [
+      { title: "All customers", path: "/customers" },
+      { title: "Shared cards", path: "/customers/shared-cards" },
+    ],
   },
   {
     title: "Subscriptions",

@@ -565,6 +565,63 @@ products:
 		require.Empty(t, writes(counts), "reading pages writes nothing")
 	})
 
+	t.Run("OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss", func(t *testing.T) {
+		w := newDupWorld(t)
+		// A third schedule on the member's card: a second record beside the
+		// one the first two raise.
+		third := w.p.core.AddSchedule(nmimock.Schedule{Vault: w.kept.vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: w.now.Add(-5 * claimDay),
+			NextBilling: w.now.Add(2 * claimDay), Order: "third-" + w.kept.vault})
+		w.p.core.AddScheduleSale(third, w.now.Add(-5*claimDay))
+		res := w.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: w.kept.customer}},
+			Subscriptions: []billing.DeclaredSubscription{w.subscription(claimed{customer: w.kept.customer, schedule: third, vault: w.kept.vault}, "legacy-third", nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		w.read(t, third)
+		thirdSub := w.subscriptionOf(t, third)
+		found, records := w.duplicates(t, "")
+		require.Len(t, found, 1)
+		require.Len(t, records, 2, "the second and the third each duplicate the first")
+		armDestructive(t, w.a, true)
+		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
+		dismissed := "duplicate:" + thirdSub.UUID().String() + ":" + w.keptSub.UUID().String()
+
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a)},
+			"finding": found[0].ID.String(), "approve": w.subject(), "dismiss": dismissed, "customer": w.kept.customer.String(), "kept": w.keptSub.String()},
+			nil, "console-duplicate-records-cancel-and-refund-or-dismiss")
+		require.Equal(t, 2, counts["POST /v1/merchant/findings/"+found[0].ID.String()+"/resolve"], "the X and the approval, one each")
+
+		dup := w.stored(t, claimed{schedule: w.second})
+		require.Equal(t, string(billing.SubscriptionCanceled), dup.Status, "canceled in OpenRails")
+		require.Contains(t, *dup.Feedback, "duplicate of "+w.keptSub.String())
+		require.True(t, w.p.core.ScheduleLive(w.second), "read-only: the delete is held")
+		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "read-only: the refunds are held")
+		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: third}).Status, "a dismissal changes no subscription")
+		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
+		closed, records := w.duplicates(t, "fixed")
+		require.Len(t, closed, 1)
+		require.Len(t, records, 2)
+		for _, record := range records {
+			require.NotNil(t, record.ClearedAt, record.SubjectKey)
+			if record.SubjectKey == dismissed {
+				require.NotNil(t, record.DismissedAt, "the X dismisses its record")
+			} else {
+				require.Nil(t, record.DismissedAt, "approved, not dismissed")
+			}
+		}
+	})
+
+	t.Run("OR-J38-S122/console-shared-cards-name-each-account-on-a-card", func(t *testing.T) {
+		w := newSharedCardWorld(t)
+		staff := consoleStaff(t, w.a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
+		person := func(name string) map[string]string {
+			return map[string]string{"id": w.members()[name].customer.String(), "email": w.email(name)}
+		}
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": staff},
+			"ann": person("ann"), "ben": person("ben"), "cat": person("cat"), "eve": person("eve")}, nil,
+			"console-shared-cards-name-each-account-on-a-card")
+		require.NotZero(t, counts["GET /v1/admin/shared-cards"])
+		require.Empty(t, writes(counts), "reading pages writes nothing")
+	})
+
 	t.Run("OR-J38-S55/console-subscriptions-name-product-amount-and-state", func(t *testing.T) {
 		c := newClaimWorld(t)
 		price, err := c.a.alpha.GetPrice(t.Context(), c.price)

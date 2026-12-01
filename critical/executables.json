@@ -3489,6 +3489,15 @@
     ],
     "OR-J15-S34": [
       "TestEmailDuplicates/OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once"
+    ],
+    "OR-J15-S121": [
+      "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"
+    ],
+    "OR-J38-S121": [
+      "TestMerchantConsole/OR-J38-S121/console-duplicate-records-cancel-and-refund-or-dismiss"
+    ],
+    "OR-J38-S122": [
+      "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ]
   }
 }

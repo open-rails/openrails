@@ -2707,6 +2707,29 @@ export type SetSubscriptionPaymentMethodParams = {
   payment_method_id?: string | null
 }
 
+export type SharedCard = {
+  card: CardDetails
+  match: "card_details" | "fingerprint"
+  customer_count: number
+  customers: SharedCardCustomer[]
+}
+
+export type SharedCardCustomer = {
+  id: string
+  contact: CustomerContact | null
+  subscriptions: SharedCardSubscription[]
+}
+
+export type SharedCardSubscription = {
+  id: string
+  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  product_id: string
+  product_name: string
+  amount: string | null
+  currency: string | null
+  started_at: string | null
+}
+
 export type SnoozeFindingsParams = {
   ids?: string[]
   until?: string | null

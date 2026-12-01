@@ -1560,4 +1560,49 @@ export const billingAdminMessages = {
   Select: "Select",
   "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.":
     "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.",
+  "Duplicate subscriptions": "Duplicate subscriptions",
+  "Cancel the duplicate and refund it?": "Cancel the duplicate and refund it?",
+  "Cancels ": "Cancels ",
+  " now, at its provider and in OpenRails, and refunds ":
+    " now, at its provider and in OpenRails, and refunds ",
+  " charges since the kept subscription began":
+    " charges since the kept subscription began",
+  "Access continues through the kept subscription.":
+    "Access continues through the kept subscription.",
+  "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.":
+    "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.",
+  "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.":
+    "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.",
+  "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.":
+    "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.",
+  "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.":
+    "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.",
+  "Cancel duplicate and refund": "Cancel duplicate and refund",
+  "Keep both": "Keep both",
+  "Record dismissed": "Record dismissed",
+  "Same email": "Same email",
+  "Same customer": "Same customer",
+  "Dismiss: not a duplicate": "Dismiss: not a duplicate",
+  "Last charge": "Last charge",
+  "Duplicate": "Duplicate",
+  "Kept": "Kept",
+  "To refund: ": "To refund: ",
+  "charge": "charge",
+  "charges": "charges",
+  "not refundable here": "not refundable here",
+  "Shared cards": "Shared cards",
+  "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.":
+    "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.",
+  "No card is shared by two subscribed customers.":
+    "No card is shared by two subscribed customers.",
+  "expires ": "expires ",
+  "same card fingerprint": "same card fingerprint",
+  "same brand, last four and expiry": "same brand, last four and expiry",
+  "Live subscriptions": "Live subscriptions",
+  "and": "and",
+  "more customers": "more customers",
+  "since ": "since ",
+  "This customer's card": "This customer's card",
+  "is also on another account:": "is also on another account:",
+  "and others": "and others",
 } as const

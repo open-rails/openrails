@@ -123,6 +123,7 @@ pkg openrails, method (*Client) ListProviderReads(context.Context) (*billing.Lis
 pkg openrails, method (*Client) ListProvisioningTokens(context.Context, billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)
 pkg openrails, method (*Client) ListRenewals(context.Context, billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)
 pkg openrails, method (*Client) ListRunningCharges(context.Context, billing.RunningChargeListParams) (*billing.ListPage[billing.RunningCharge], error)
+pkg openrails, method (*Client) ListSharedCards(context.Context, billing.SharedCardListParams) (*billing.ListPage[billing.SharedCard], error)
 pkg openrails, method (*Client) ListSubscriptionChangeOptions(context.Context, billing.SubscriptionID) (*billing.ListPage[billing.SubscriptionChangeOption], error)
 pkg openrails, method (*Client) ListSubscriptions(context.Context, billing.SubscriptionListParams) (*billing.ListPage[billing.Subscription], error)
 pkg openrails, method (*Client) MarkInvoiceUncollectible(context.Context, billing.InvoiceID) (*billing.Invoice, error)
@@ -897,6 +898,7 @@ pkg openrails/billing, const MaxInvoiceLines untyped int = 100
 pkg openrails/billing, const MaxMerchantConfigurationBytes untyped int = 1048576
 pkg openrails/billing, const MaxPageLimit untyped int = 500
 pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 1000000000000
+pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
 pkg openrails/billing, const MaxSyncInFlight untyped int = 10000
 pkg openrails/billing, const MaxSyncUsageItems untyped int = 1000
 pkg openrails/billing, const MaxSyncViews untyped int = 1000
@@ -1111,6 +1113,8 @@ pkg openrails/billing, const ScheduledMRRContraction ScheduledMRRKind = "contrac
 pkg openrails/billing, const ScheduledMRRExpansion ScheduledMRRKind = "expansion"
 pkg openrails/billing, const ScopeMerchant untyped string = "openrails:merchant"
 pkg openrails/billing, const ScopeSelf untyped string = "openrails:self"
+pkg openrails/billing, const SharedCardMatchCardDetails SharedCardMatch = "card_details"
+pkg openrails/billing, const SharedCardMatchFingerprint SharedCardMatch = "fingerprint"
 pkg openrails/billing, const SubscriptionActive SubscriptionStatus = "active"
 pkg openrails/billing, const SubscriptionAwaitingMethod SubscriptionStatus = "awaiting_method"
 pkg openrails/billing, const SubscriptionCanceled SubscriptionStatus = "canceled"
@@ -4157,6 +4161,27 @@ pkg openrails/billing, type SetMeterParams struct, Unit string `json:"unit,omite
 pkg openrails/billing, type SetMeterParams struct, ValueProperty string `json:"value_property,omitempty"`
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct, PaymentMethodID *PaymentMethodID `json:"payment_method_id"`
+pkg openrails/billing, type SharedCard struct
+pkg openrails/billing, type SharedCard struct, Card CardDetails `json:"card"`
+pkg openrails/billing, type SharedCard struct, CustomerCount int `json:"customer_count"`
+pkg openrails/billing, type SharedCard struct, Customers []SharedCardCustomer `json:"customers"`
+pkg openrails/billing, type SharedCard struct, Match SharedCardMatch `json:"match"`
+pkg openrails/billing, type SharedCardCustomer struct
+pkg openrails/billing, type SharedCardCustomer struct, Contact *CustomerContact `json:"contact"`
+pkg openrails/billing, type SharedCardCustomer struct, ID CustomerID `json:"id"`
+pkg openrails/billing, type SharedCardCustomer struct, Subscriptions []SharedCardSubscription `json:"subscriptions"`
+pkg openrails/billing, type SharedCardListParams struct
+pkg openrails/billing, type SharedCardListParams struct, CustomerID CustomerID `form:"customer_id"`
+pkg openrails/billing, type SharedCardListParams struct, embedded PageRequest
+pkg openrails/billing, type SharedCardMatch string
+pkg openrails/billing, type SharedCardSubscription struct
+pkg openrails/billing, type SharedCardSubscription struct, Amount *int64 `json:"amount,string"`
+pkg openrails/billing, type SharedCardSubscription struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type SharedCardSubscription struct, ID SubscriptionID `json:"id"`
+pkg openrails/billing, type SharedCardSubscription struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type SharedCardSubscription struct, ProductName string `json:"product_name"`
+pkg openrails/billing, type SharedCardSubscription struct, StartedAt *time.Time `json:"started_at"`
+pkg openrails/billing, type SharedCardSubscription struct, Status SubscriptionStatus `json:"status"`
 pkg openrails/billing, type SnoozeFindingsParams struct
 pkg openrails/billing, type SnoozeFindingsParams struct, IDs []FindingID `json:"ids"`
 pkg openrails/billing, type SnoozeFindingsParams struct, Until *time.Time `json:"until"`

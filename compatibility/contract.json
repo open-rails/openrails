@@ -116,6 +116,7 @@
       "func (c *Client) ListProvisioningTokens(ctx context.Context, params billing.ProvisioningTokenListParams) (*billing.ListPage[billing.ProvisioningToken], error)",
       "func (c *Client) ListRenewals(ctx context.Context, params billing.RenewalListParams) (*billing.ListPage[billing.Renewal], error)",
       "func (c *Client) ListRunningCharges(ctx context.Context, params billing.RunningChargeListParams) (*billing.ListPage[billing.RunningCharge], error)",
+      "func (c *Client) ListSharedCards(ctx context.Context, params billing.SharedCardListParams) (*billing.ListPage[billing.SharedCard], error)",
       "func (c *Client) ListSubscriptionChangeOptions(ctx context.Context, id billing.SubscriptionID) (*billing.ListPage[billing.SubscriptionChangeOption], error)",
       "func (c *Client) ListSubscriptions(ctx context.Context, params billing.SubscriptionListParams) (*billing.ListPage[billing.Subscription], error)",
       "func (c *Client) MarkInvoiceUncollectible(ctx context.Context, id billing.InvoiceID) (*billing.Invoice, error)",
@@ -383,6 +384,7 @@
       "const (\n\tScheduledChangeChange ScheduledChangeSource = \"change\"\n\n\tScheduledChangeMigration ScheduledChangeSource = \"migration\"\n)",
       "const (\n\tScheduledMRRChurn ScheduledMRRKind = \"churn\"\n\n\tScheduledMRRContraction ScheduledMRRKind = \"contraction\"\n\n\tScheduledMRRExpansion ScheduledMRRKind = \"expansion\"\n)",
       "const (\n\tScopeMerchant = \"openrails:merchant\"\n\tScopeSelf     = \"openrails:self\"\n)",
+      "const (\n\tSharedCardMatchFingerprint SharedCardMatch = \"fingerprint\"\n\n\tSharedCardMatchCardDetails SharedCardMatch = \"card_details\"\n)",
       "const (\n\tSubscriptionPending        SubscriptionStatus = \"pending\"\n\tSubscriptionActive         SubscriptionStatus = \"active\"\n\tSubscriptionPastDue        SubscriptionStatus = \"past_due\"\n\tSubscriptionAwaitingMethod SubscriptionStatus = \"awaiting_method\"\n\tSubscriptionCanceled       SubscriptionStatus = \"canceled\"\n\n\tSubscriptionUnverified SubscriptionStatus = \"unverified\"\n)",
       "const (\n\tSubscriptionSortCreatedAt SubscriptionSort = \"created_at\"\n\n\tSubscriptionSortCurrentPeriodEndsAt SubscriptionSort = \"current_period_ends_at\"\n\n\tSubscriptionSortCanceledAt SubscriptionSort = \"canceled_at\"\n\n\tSubscriptionSortStartedAt SubscriptionSort = \"started_at\"\n)",
       "const (\n\tSubscriptionStateActive SubscriptionState = \"active\"\n\n\tSubscriptionStateOverdue SubscriptionState = \"overdue\"\n\n\tSubscriptionStateNeedsPaymentMethod SubscriptionState = \"needs_payment_method\"\n\n\tSubscriptionStateEnding SubscriptionState = \"ending\"\n\n\tSubscriptionStateEnded SubscriptionState = \"ended\"\n\n\tSubscriptionStateUnconfirmed SubscriptionState = \"unconfirmed\"\n\n\tSubscriptionStatePending SubscriptionState = \"pending\"\n)",
@@ -410,6 +412,7 @@
       "const MaxInvoiceLines = 100",
       "const MaxMerchantConfigurationBytes = 1 \u003c\u003c 20",
       "const MaxRunningChargeRatePerHour = 1_000_000_000_000",
+      "const MaxSharedCardCustomers = 25",
       "const MaxUsageBuckets = 1000",
       "const MaxUsageMetadataBytes = 1024",
       "const MessageDataVersion = 2",
@@ -1220,6 +1223,11 @@
       "type SetLowBalanceLineParams struct {\n\tAmount *int64 `json:\"amount,string\"`\n}",
       "type SetMeterParams struct {\n\tEventType     string                             `json:\"event_type,omitempty\"`\n\tValueProperty string                             `json:\"value_property,omitempty\"`\n\tAggregation   catalog.Aggregation                `json:\"aggregation\"`\n\tUnit          string                             `json:\"unit,omitempty\"`\n\tGroupBy       map[string]string                  `json:\"group_by,omitempty\"`\n\tRateCard      catalog.Field[MeterRateCardParams] `json:\"rate_card,omitzero\"`\n\n\tExpectedRevision *int64 `json:\"expected_revision,omitempty\"`\n}",
       "type SetSubscriptionPaymentMethodParams struct {\n\tPaymentMethodID *PaymentMethodID `json:\"payment_method_id\"`\n}",
+      "type SharedCard struct {\n\tCard  CardDetails     `json:\"card\"`\n\tMatch SharedCardMatch `json:\"match\"`\n\n\tCustomerCount int                  `json:\"customer_count\"`\n\tCustomers     []SharedCardCustomer `json:\"customers\"`\n}",
+      "type SharedCardCustomer struct {\n\tID CustomerID `json:\"id\"`\n\n\tContact       *CustomerContact         `json:\"contact\"`\n\tSubscriptions []SharedCardSubscription `json:\"subscriptions\"`\n}",
+      "type SharedCardListParams struct {\n\tPageRequest\n\tCustomerID CustomerID `form:\"customer_id\"`\n}",
+      "type SharedCardMatch string",
+      "type SharedCardSubscription struct {\n\tID          SubscriptionID     `json:\"id\"`\n\tStatus      SubscriptionStatus `json:\"status\"`\n\tProductID   ProductID          `json:\"product_id\"`\n\tProductName string             `json:\"product_name\"`\n\n\tAmount   *int64            `json:\"amount,string\"`\n\tCurrency *catalog.Currency `json:\"currency\"`\n\n\tStartedAt *time.Time `json:\"started_at\"`\n}",
       "type SnoozeFindingsParams struct {\n\tIDs   []FindingID `json:\"ids\"`\n\tUntil *time.Time  `json:\"until\"`\n}",
       "type SolanaConfig struct {\n\tCrankers []SolanaCrankerConfig `yaml:\"crankers\"`\n}",
       "type SolanaCrankerConfig struct {\n\tMode string `yaml:\"mode\"`\n\n\tKey string `yaml:\"key\"`\n\n\tPrivateKey string `yaml:\"private_key\"`\n}",
@@ -1742,6 +1750,7 @@
       "type approvalReplay struct {\n\tDigest  string                  `json:\"digest\"`\n\tResults billing.ProposalResults `json:\"results\"`\n}",
       "type entitlementCursor struct {\n\tCustomer uuid.UUID `json:\"c\"`\n\tKey      string    `json:\"k\"`\n}",
       "type savedCardReplay struct {\n\tDigest string          `json:\"digest\"`\n\tStatus int             `json:\"status\"`\n\tBody   json.RawMessage `json:\"body\"`\n}",
+      "type sharedCardPosition struct {\n\tAt  time.Time `json:\"a\"`\n\tKey string    `json:\"k\"`\n}",
       "type stripeThinEnvelope struct {\n\tID            string          `json:\"id\"`\n\tObject        string          `json:\"object\"`\n\tType          string          `json:\"type\"`\n\tAccount       string          `json:\"account\"`\n\tContext       string          `json:\"context\"`\n\tCreated       json.RawMessage `json:\"created\"`\n\tSnapshotEvent string          `json:\"snapshot_event\"`\n\tRelatedObject *struct {\n\t\tID   string `json:\"id\"`\n\t\tType string `json:\"type\"`\n\t\tURL  string `json:\"url\"`\n\t} `json:\"related_object\"`\n\tData struct {\n\t\tObject             json.RawMessage `json:\"object\"`\n\t\tPreviousAttributes json.RawMessage `json:\"previous_attributes\"`\n\t} `json:\"data\"`\n}",
       "type subscriptionHistoryCursor struct {\n\tVersion      int       `json:\"v\"`\n\tMerchant     uuid.UUID `json:\"m\"`\n\tSubscription uuid.UUID `json:\"s\"`\n\tAt           time.Time `json:\"t\"`\n\tSource       int32     `json:\"k\"`\n\tID           uuid.UUID `json:\"i\"`\n}"
     ],
@@ -2526,6 +2535,10 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "billing/shared_cards.go": {
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "time": "time"
+    },
     "billing/subscription_change.go": {
       "catalog": "github.com/open-rails/openrails/catalog",
       "time": "time"
@@ -3103,6 +3116,17 @@
       "proposals": "github.com/open-rails/openrails/internal/proposals",
       "sha256": "crypto/sha256",
       "strings": "strings"
+    },
+    "internal/http/handlers/shared_cards.go": {
+      "billing": "github.com/open-rails/openrails/billing",
+      "catalog": "github.com/open-rails/openrails/catalog",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "httprequest": "github.com/open-rails/openrails/internal/http/request",
+      "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "models": "github.com/open-rails/openrails/internal/db/models",
+      "pagination": "github.com/open-rails/openrails/internal/pagination",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
     },
     "internal/http/handlers/solana_pay.go": {
       "api": "github.com/open-rails/openrails/internal/api",
