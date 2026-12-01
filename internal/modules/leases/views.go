@@ -302,7 +302,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
-		claims, err := reader.Windows(ctx, eligible)
+		claims, err := reader.CurrentWindows(ctx, eligible)
 		if err != nil {
 			return nil, err
 		}

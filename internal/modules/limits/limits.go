@@ -337,10 +337,20 @@ func Applies(def Definition, meters map[string]Meter, currency, eventType string
 	return eventType != "" && Counts(def, meters, eventType)
 }
 
+// CurrentWindows returns the claims a customer sees now, including any
+// calendar reset that has taken effect.
+func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
+	return c.windows(ctx, defs, true)
+}
+
 // Windows places usage in its limit window. Calendar allowances count while
 // ungranted, so a later product upgrade sees the usage already incurred.
 // The intake caller applies its batched reset receipts at each admitted instant.
 func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Claim, error) {
+	return c.windows(ctx, defs, false)
+}
+
+func (c Customer) windows(ctx context.Context, defs []Definition, applyCalendarResets bool) (map[string]Claim, error) {
 	c.Now = c.Now.UTC()
 	capacities, err := c.capacities(ctx)
 	if err != nil {
@@ -357,7 +367,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 		if s, ok := latest[def.Key]; ok {
 			newest = &s
 		}
-		if def.Reset.Kind.Calendar() {
+		if def.Reset.Kind.Calendar() && !applyCalendarResets {
 			window, err := Locate(def.Reset, nil, Anchors{}, c.Now)
 			if err != nil {
 				return nil, err
