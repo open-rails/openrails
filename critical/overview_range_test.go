@@ -113,8 +113,9 @@ func voluntaryCancelsByDay(t *testing.T) {
 
 // Of a host's book, Dee's membership ended twelve days ago on a failed
 // payment, Cal's twenty days ago on his own cancel and Eve's six days ago
-// for no recorded reason; NMI's reads state when each began. The
-// involuntary churn tile draws Dee alone, on the day her MRR went to none.
+// for no recorded reason; NMI's reads state when each began and the weeks
+// each paid. The involuntary churn tile draws Dee alone, on the day her MRR
+// went to none.
 func failedPaymentEndsByDay(t *testing.T) {
 	day := 24 * time.Hour
 	c := newClaimWorld(t)
@@ -125,6 +126,9 @@ func failedPaymentEndsByDay(t *testing.T) {
 	}{{c.now.Add(-12 * day), billing.CancelTypeExpired}, {c.now.Add(-20 * day), billing.CancelTypeUser}, {c.now.Add(-6 * day), ""}}
 	for _, m := range ends {
 		member := c.schedule(t, c.now.Add(-40*day), m.end)
+		for at := member.start; at.Before(m.end); at = at.Add(7 * day) {
+			c.p.core.AddScheduleSale(member.schedule, at)
+		}
 		c.p.core.DeleteSchedule(member.schedule)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: member.customer})
 		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, CancelType: m.reason}))
