@@ -126,8 +126,7 @@ func (p patchOp) apply(c *contact, id uuid.UUID) *Error {
 		}
 		return nil
 	case path == "name.givenname" || path == "name.familyname":
-		// Kept only through displayName or name.formatted.
-		return nil
+		return errorf(http.StatusBadRequest, "invalidPath", "%s is not an attribute this service keeps", path)
 	case path == "emails":
 		if remove {
 			c.email = ""
@@ -176,7 +175,5 @@ func (p patchOp) apply(c *contact, id uuid.UUID) *Error {
 	case path == "schemas" || path == "id" || strings.HasPrefix(path, "meta"):
 		return nil
 	}
-	// An attribute this service does not keep (another schema's, a phone
-	// number) changes nothing here.
-	return nil
+	return errorf(http.StatusBadRequest, "invalidPath", "%s is not an attribute this service keeps", p.path)
 }

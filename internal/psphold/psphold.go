@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -127,6 +128,23 @@ func Merchants() []uuid.UUID {
 func Park(ctx context.Context, log *slog.Logger, holds ...*Held) error {
 	for _, h := range holds {
 		Note(ctx, log, h)
+	}
+	return river.JobSnooze(Recheck)
+}
+
+// Sleep is a held job's park: it sleeps Recheck, unless Wake queued a copy of
+// it after it began (it may have read the configuration before the change):
+// the newest copy carries the work and this one ends, so one job of its
+// kind and args waits, not two.
+func Sleep(ctx context.Context, job *rivertype.JobRow) error {
+	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+	if err == nil && job != nil {
+		params := river.NewJobListParams().Kinds(job.Kind).
+			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled).
+			Where("args = @args::jsonb AND id > @id", river.NamedArgs{"args": string(job.EncodedArgs), "id": job.ID}).First(1)
+		if newer, err := client.JobList(ctx, params); err == nil && len(newer.Jobs) > 0 {
+			return nil
+		}
 	}
 	return river.JobSnooze(Recheck)
 }

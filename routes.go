@@ -70,8 +70,9 @@ type RouteGroups struct {
 	// application Auth says a request is (its Identity's SubjectKind) and
 	// refuse a person. Each route needs its own permission (entitlements,
 	// usage, costs, events, invoices, customers), so a program's role
-	// grants only what its task needs. SCIM takes any application at the
-	// merchant or the merchant's provisioning token, and is not mounted with
+	// grants only what its task needs. SCIM takes the merchant's provisioning
+	// token or an application holding merchant:provisioning:read /
+	// merchant:provisioning:manage, and is not mounted with
 	// Deps.UserInfo, which reads the directory instead. Embedded, the Client
 	// calls the same operations in process without it.
 	Programmatic bool `yaml:"programmatic"`

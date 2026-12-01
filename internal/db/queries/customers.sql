@@ -42,6 +42,11 @@ ON CONFLICT (merchant_id, id) DO NOTHING;
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 
+-- name: GetCustomerForUpdate :one
+SELECT * FROM billing.customers
+WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id)
+FOR UPDATE;
+
 -- name: ListCustomersByIDs :many
 SELECT * FROM billing.customers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])

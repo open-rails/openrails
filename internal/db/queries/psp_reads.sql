@@ -1,14 +1,13 @@
 -- name: QueuePSPReads :many
 -- Queues a read of each named subscription for reason, due at due_at; one
--- already waiting is brought forward to it. Answers the PSPs of the rows it
--- queued or brought forward.
+-- already waiting is brought forward to it. Answers the PSPs of the rows,
+-- already queued ones too: their job runs now whatever it was doing.
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reason, due_at)
 SELECT s.merchant_id, s.id, s.psp_id, sqlc.arg(reason)::text, sqlc.arg(due_at)::timestamptz
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.deleted_at IS NULL
 ON CONFLICT (merchant_id, subscription_id, reason) DO UPDATE
-SET due_at = EXCLUDED.due_at, updated_at = now()
-WHERE billing.psp_reads.due_at > EXCLUDED.due_at
+SET due_at = LEAST(billing.psp_reads.due_at, EXCLUDED.due_at), updated_at = now()
 RETURNING psp_id;
 
 -- name: ListDuePSPReads :many

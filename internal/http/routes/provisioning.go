@@ -54,7 +54,7 @@ var provisioningRoutes = []Route{
 			"never read back.",
 		Query: billing.ProvisioningTokenListParams{}, Responses: []Reply{{200, billing.ListPage[billing.ProvisioningToken]{}}}, Handler: h(handlers.ListProvisioningTokens)},
 	{Method: POST, Path: "/v1/merchant/provisioning-tokens", Group: MerchantConfig, Permission: needProvisioning, When: FeatureCustomerProvisioning, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreateProvisioningToken",
-		Doc: "CreateProvisioningToken mints a token the merchant's directory presents at /scim/v2 as its bearer. " +
+		Doc: "CreateProvisioningToken mints a token the merchant's directory presents at /v1/app/scim/v2 as its bearer. " +
 			"The answer holds the token, which is never shown again.",
 		Request: billing.CreateProvisioningTokenParams{}, Responses: []Reply{{201, billing.CreatedProvisioningToken{}}}, Errors: codes("invalid_param"), Handler: h(handlers.CreateProvisioningToken)},
 	{Method: DELETE, Path: "/v1/merchant/provisioning-tokens/{id}", Group: MerchantConfig, Permission: needProvisioning, When: FeatureCustomerProvisioning, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeleteProvisioningToken",

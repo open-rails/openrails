@@ -89,7 +89,7 @@ var excludedColumns = map[string]string{
 	"idempotency_keys":              "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                         "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":             "merchant_id layout updated_at updated_by",
-	"customer_contacts":             "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
+	"customer_contacts":             "merchant_id customer_id email display_name user_name active provisioned_at last_provisioned_at directory_updated_at created_at updated_at",
 	"customer_messages":             "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
 	"provisioning_tokens":           "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_issue_revisions":  "merchant_id customer_id issue_key revision withdrawn source_event",

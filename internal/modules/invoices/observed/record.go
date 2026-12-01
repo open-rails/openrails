@@ -164,9 +164,12 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			return result, err
 		}
 		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
-		// A charge made before the cancellation is not after it, whichever
-		// bill holds it (imported history included).
-		before := sub.CanceledAt != nil && !result.Payment.PurchasedAt.After(*sub.CanceledAt)
+		// An undated cancel uses its end.
+		canceled := sub.CanceledAt
+		if canceled == nil {
+			canceled = sub.EndedAt
+		}
+		before := canceled != nil && !result.Payment.PurchasedAt.After(*canceled)
 		// An engine charge after cancellation is refunded as
 		// its collection records it; this names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {

@@ -72,8 +72,9 @@ GROUP BY customer_id, currency;
 
 -- name: SumWindowHeld :one
 -- What live gates other than except_lease report in flight of a limit; only
--- a read of its current window counts it (in_flight).
-SELECT (CASE WHEN sqlc.arg(in_flight)::boolean THEN COALESCE((SELECT SUM(f.amount)
+-- a read of its current window counts it (in_flight). The total saturates:
+-- reports of several leases may add up past bigint.
+SELECT (CASE WHEN sqlc.arg(in_flight)::boolean THEN COALESCE((SELECT LEAST(COALESCE(SUM(f.amount), 0), 9223372036854775807)
     FROM billing.lease_in_flight f
     JOIN billing.leases l ON l.merchant_id = f.merchant_id AND l.id = f.lease_id
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.customer_id = sqlc.arg(customer_id)::uuid

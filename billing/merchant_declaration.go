@@ -69,7 +69,9 @@ type AlertWebhookConfig struct {
 // control like a PSP's.
 type MerchantSecrets struct {
 	// SCIMToken is a provisioning token (at least 32 characters) the
-	// merchant's directory presents at /scim/v2. OpenRails keeps its hash as
+	// merchant's directory presents at /v1/app/scim/v2, served only to an
+	// embedded host without Deps.UserInfo. A deployment that reads its host's
+	// directory refuses the declaration. OpenRails keeps its hash as
 	// the merchant's declared token, replaced when this changes and removed
 	// when it is removed. A token another merchant holds refuses this
 	// merchant's document.

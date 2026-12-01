@@ -2228,7 +2228,7 @@
       "TestRoutePermissions/OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit"
     ],
     "OR-J07-S09": [
-      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-a-stale-report-cannot-restore-it"
+      "TestDirectoryAuthority/OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once-and-the-directory-can-provision-the-user-again"
     ],
     "OR-J34-S33": [
       "TestDestructiveReservations/OR-J34-S33/a-reservation-started-past-its-life-is-admitted-again"
@@ -3499,6 +3499,24 @@
     "OR-J61-S14": [
       "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
+    "OR-J61-S15": [
+      "TestImportBook/OR-J61-S15/a-held-reads-row-ends-where-the-book-says"
+    ],
+    "OR-J61-S16": [
+      "TestImportBook/OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported"
+    ],
+    "OR-J61-S17": [
+      "TestImportBook/OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through"
+    ],
+    "OR-J61-S18": [
+      "TestImportBook/OR-J61-S18/a-books-future-end-keeps-access-until-then"
+    ],
+    "OR-J61-S19": [
+      "TestImportBook/OR-J61-S19/an-unknown-start-stays-unknown"
+    ],
+    "OR-J61-S20": [
+      "TestImportBook/OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end"
+    ],
     "OR-J53-S42": [
       "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
     ],
@@ -3585,6 +3603,9 @@
     "OR-J23-S51": [
       "TestCalendarProductLimits/OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary"
     ],
+    "OR-J23-S52": [
+      "TestLimitDecisions/OR-J23-S52/totals-past-int64-saturate-and-never-free-a-limit-or-fail-a-view"
+    ],
     "OR-J34-S45": [
       "TestDestructiveBreaker/OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker"
     ],
@@ -3625,6 +3646,15 @@
     ],
     "OR-J12-S80": [
       "TestNMIRecovery/OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning"
+    ],
+    "OR-J07-S18": [
+      "TestDirectoryAuthority/OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log"
+    ],
+    "OR-J07-S19": [
+      "TestDirectoryAuthority/OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again"
+    ],
+    "OR-J07-S20": [
+      "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
     ]
   }
 }
