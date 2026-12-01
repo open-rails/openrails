@@ -298,7 +298,8 @@ var CCBillHistoryTypes = []ccbill.DataLinkTxnType{ccbill.DataLinkTxnNew, ccbill.
 // the PSP's subscriptions whose source left a fact unknown: a signup its start
 // and, by its terms, its price; a rebill, by its amount, its price; a
 // chargeback dated within its last paid period, or a cancel dated before its
-// expiry, its end's reason.
+// expiry, its end's reason. The paid-through its rows date settles the access
+// a book supplied (settleCCBillBookAccess).
 func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
 	byKey := map[string][]ccbill.DataLinkExportRow{}
 	var keys, signed []string
@@ -332,7 +333,73 @@ func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uu
 			errs = errors.Join(errs, fmt.Errorf("recover %s from DataLink: %w", billing.SubscriptionID(s.ID), err))
 		}
 	}
-	return errs
+	return errors.Join(errs, settleCCBillBookAccess(ctx, database, merchantID, psp, rows, now))
+}
+
+// settleCCBillBookAccess settles the access books supplied the PSP's
+// subscriptions DataLink's rows date: a rebill is a charge, and a
+// cancellation or an expiry states when the time paid for ends.
+func settleCCBillBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
+	evidence := map[string]paidEvidence{}
+	for _, row := range rows {
+		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
+		var at *time.Time
+		switch row.TransactionType {
+		case ccbill.DataLinkTxnRebill:
+			at = ccbillDayThrough(row.Timestamp())
+		case ccbill.DataLinkTxnCancellation, ccbill.DataLinkTxnExpire:
+			at = ccbillDayThrough(row.ExpireDate())
+		}
+		if key == "" || at == nil {
+			continue
+		}
+		ev := evidence[key]
+		if row.TransactionType == ccbill.DataLinkTxnRebill {
+			ev.charged = laterTime(ev.charged, at)
+		} else {
+			ev.stated = laterTime(ev.stated, at)
+		}
+		evidence[key] = ev
+	}
+	if len(evidence) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(evidence))
+	for key := range evidence {
+		keys = append(keys, key)
+	}
+	held, err := d.Gen(ctx).ListCCBillBookAccessHolders(ctx, gen.ListCCBillBookAccessHoldersParams{MerchantID: merchantID, PspID: psp, Keys: keys})
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(held))
+	byID := make(map[uuid.UUID]paidEvidence, len(held))
+	for _, h := range held {
+		ids = append(ids, h.ID)
+		byID[h.ID] = evidence[models.DerefStr(h.RailSubscriptionKey)]
+	}
+	_, err = settleBookAccess(ctx, d, merchantID, psp, ids, byID, now)
+	return err
+}
+
+// ccbillDayThrough is the last instant a CCBill date names (its day's end,
+// so no paid time is cut short), or the instant it states; nil unparsed.
+func ccbillDayThrough(s string) *time.Time {
+	if day, err := ccbill.ParseDate(s); err == nil {
+		end := ccbill.DayEnd(day)
+		return &end
+	}
+	if at, err := ccbill.ParseInstant(s); err == nil {
+		return &at
+	}
+	return nil
+}
+
+func laterTime(a, b *time.Time) *time.Time {
+	if a == nil || b != nil && b.After(*a) {
+		return b
+	}
+	return a
 }
 
 // applyCCBillRows applies one subscription's rows, each to what it still

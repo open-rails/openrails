@@ -1715,7 +1715,7 @@
     {
       "id": "OR-J06-S08",
       "journey": "J06",
-      "name": "A PSP's environment proof is checked again after an hour; a live proof is kept through an unanswered check and an account that changed environment is refused"
+      "name": "A PSP's environment proof stands until its credentials or declaration change or it is armed again; an account that changed environment since is refused then"
     },
     {
       "id": "OR-J06-S09",
@@ -1738,9 +1738,59 @@
       "name": "An ended subscription raises nothing and leaves its cause's finding"
     },
     {
+      "id": "OR-J06-S121",
+      "journey": "J06",
+      "name": "Clearing a record while it is raised again, and moving records between two causes in opposite directions, never deadlock: every path locks the finding first"
+    },
+    {
+      "id": "OR-J06-S122",
+      "journey": "J06",
+      "name": "Records that are each their own finding alert once per type and PSP while one stays open; with none open, the next alerts"
+    },
+    {
+      "id": "OR-J06-S123",
+      "journey": "J06",
+      "name": "An alert states its finding's own severity: a high finding is emailed as high, not critical"
+    },
+    {
+      "id": "OR-J06-S124",
+      "journey": "J06",
+      "name": "A dismissed record needs no addressing: the same subject seen again raises nothing while another subject raises as usual; a dismissed proposal returns only on other evidence"
+    },
+    {
+      "id": "OR-J06-S125",
+      "journey": "J06",
+      "name": "An alert its channel cannot deliver (no email sender) raises life.alerts.undeliverable and waits for the channel; once a sender is wired it is delivered once and the finding clears"
+    },
+    {
+      "id": "OR-J06-S126",
+      "journey": "J06",
+      "name": "A charge after cancellation is one finding keyed by its payment: a provider's is a refund proposal with its change; the engine's own is a life.charge_after_cancel issue the bell counts, closed when its refund completes"
+    },
+    {
+      "id": "OR-J06-S127",
+      "journey": "J06",
+      "name": "A provider charge after cancellation that is not recorded yet alerts through its critical record-charge proposal; approving it records the charge and raises its refund proposal keyed by the payment"
+    },
+    {
+      "id": "OR-J06-S128",
+      "journey": "J06",
+      "name": "A PSP disarmed as a duplicate gateway account and re-armed once it no longer duplicates another clears its duplicate finding"
+    },
+    {
+      "id": "OR-J06-S129",
+      "journey": "J06",
+      "name": "A record graver than its group's (type and PSP) alert alerts again, one as grave does not, and records first seen together alert once at the gravest"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"
+    },
+    {
+      "id": "OR-J06-S130",
+      "journey": "J06",
+      "name": "A delivery whose retries run out raises life.alerts.undeliverable and waits for its channel; its next try once the channel recovers sends it and clears the finding"
     },
     {
       "id": "OR-J06-S14",
@@ -2421,6 +2471,11 @@
       "id": "OR-J26-S61",
       "journey": "J26",
       "name": "A billing policy's outstanding cap and collection threshold bind only money in its policy_currency: a yen policy neither refuses dollar admission nor withholds dollar collection, which follows the dollar collection_threshold"
+    },
+    {
+      "id": "OR-J26-S62",
+      "journey": "J26",
+      "name": "A usage invoice whose total is not a whole cent is paid by card, and its change is a credit lot bought at face"
     },
     {
       "id": "OR-J26-S63",
@@ -4450,17 +4505,12 @@
     {
       "id": "OR-J40-S28",
       "journey": "J40",
-      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once; the reopened owed is billed and collected again, and the dispute won after that is the customer's credit at face, with nothing left unapplied"
+      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest, with nothing left unapplied"
     },
     {
       "id": "OR-J40-S29",
       "journey": "J40",
-      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it"
-    },
-    {
-      "id": "OR-J40-S67",
-      "journey": "J40",
-      "name": "Usage invoices bill whole minor units without a surplus deposit or credit lot; the sub-minor remainder stays pending and owed in both books until the next invoice bills it as usage_remainder"
+      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
     },
     {
       "id": "OR-J40-S50",
@@ -4575,7 +4625,7 @@
     {
       "id": "OR-J09-S74",
       "journey": "J09",
-      "name": "An empty NMI order waits through a failed search past one hour and invoice expiry, then releases when the search returns and permits cancellation or expiry"
+      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or the customer's purchase expires"
     },
     {
       "id": "OR-J09-S75",
@@ -4606,16 +4656,6 @@
       "id": "OR-J09-S80",
       "journey": "J09",
       "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
-    },
-    {
-      "id": "OR-J09-S81",
-      "journey": "J09",
-      "name": "An unclear NMI answer releases after one hour with an empty order search and the customer pays the same invoice again with one charge"
-    },
-    {
-      "id": "OR-J09-S82",
-      "journey": "J09",
-      "name": "An approved NMI answer pays and grants access during a Query outage; its later check confirms or raises a disagreement while payment stands"
     },
     {
       "id": "OR-J28-S17",
@@ -5425,12 +5465,12 @@
     {
       "id": "OR-J61-S15",
       "journey": "J61",
-      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+      "name": "A book's end of a row a read settled, left unverified by a held cancel, is a live_at_provider conflict: nothing ends, paid access stands even for a chargeback, the newer end replaces the pending one, and once armed the read that ends it applies the book's newest reason"
     },
     {
       "id": "OR-J61-S16",
       "journey": "J61",
-      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+      "name": "A book's end of a schedule a read found live without a paid period is a conflict, and NMI's next charge renews it: the charge is recorded with no charge-after-cancel finding and nothing is refunded or stopped at NMI"
     },
     {
       "id": "OR-J61-S17",
@@ -5445,12 +5485,22 @@
     {
       "id": "OR-J61-S19",
       "journey": "J61",
-      "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
+      "name": "A read dates a live import NMI never held by its record: after queued reads and verification its start is when it landed, never empty, while an ended one starts at its book's end"
     },
     {
       "id": "OR-J61-S20",
       "journey": "J61",
       "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
+      "id": "OR-J61-S21",
+      "journey": "J61",
+      "name": "A chargeback drops a book's pending end on a row a read holds live, and a later read keeps the chargeback's reason and feedback: no cancel but the provider's own end takes a pending end"
+    },
+    {
+      "id": "OR-J61-S22",
+      "journey": "J61",
+      "name": "A CCBill end the refresh reads keeps the member's reason and feedback from the book: a rebill that simply stopped (unknown) takes the book's user reason and feedback, and CCBill's dated member cancel (user) keeps its reason and takes the book's feedback"
     },
     {
       "id": "OR-J04-S99",
@@ -5520,7 +5570,7 @@
     {
       "id": "OR-J15-S25",
       "journey": "J15",
-      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+      "name": "Dismissing a duplicate record closes it as the person's: the pair seen again raises nothing, also once a read finds the other began first, while another pair raises"
     },
     {
       "id": "OR-J15-S26",
@@ -5643,9 +5693,34 @@
       "name": "A directory's dates pin nothing and a deleted User is provisioned again"
     },
     {
-      "id": "OR-J07-S20",
+      "id": "OR-J07-S21",
       "journey": "J07",
-      "name": "A provisioning token cannot adopt a customer that signed in"
+      "name": "A directory's PATCH of name parts and attributes not kept succeeds and applies the rest"
+    },
+    {
+      "id": "OR-J61-S30",
+      "journey": "J61",
+      "name": "An imported cancel whose book ends far past NMI's paid-through ends there at its first read: its access and its own end move to the paid-through and its churn is dated there, the window keeps the book's end beside the read's, the subscription's change log records it, and one informational finding of the read batch lists it, with no alert and no destructive action spent; a later read changes nothing"
+    },
+    {
+      "id": "OR-J61-S31",
+      "journey": "J61",
+      "name": "An imported cancel a read cannot date (NMI holds no charge of it) keeps the end its book gave, still provisional, and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S32",
+      "journey": "J61",
+      "name": "A comp running past an imported cancel's paid-through is untouched: the read ends only the book's window, the member keeps access through the comp, and only the book's window is listed"
+    },
+    {
+      "id": "OR-J61-S33",
+      "journey": "J61",
+      "name": "A live import a read dates keeps its access through its paid period and its renewal grace: nothing of it is cut at the paid-through and nothing is recorded"
+    },
+    {
+      "id": "OR-J61-S34",
+      "journey": "J61",
+      "name": "An imported CCBill cancel whose book ends far past CCBill's expiry ends at that expiry once DataLink's history lists its cancellation: its access and its own end move there and its churn is dated there once its signup dates its start, the book's end is kept, the change log records it and the read's finding lists it; the same book again moves nothing back, and nothing is written to CCBill"
     }
   ]
 }

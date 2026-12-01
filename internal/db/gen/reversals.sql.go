@@ -260,6 +260,52 @@ func (q *Queries) ListUnpostedPayments(ctx context.Context, merchantID uuid.UUID
 	return items, nil
 }
 
+const listVanishedBooksFindings = `-- name: ListVanishedBooksFindings :many
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
+WHERE merchant_id = $1::uuid AND finding_type = $2::text
+  AND cleared_at IS NULL
+  AND NOT (subject_key = ANY($3::text[]))
+`
+
+type ListVanishedBooksFindingsParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	Reported    []string
+}
+
+// Select open posting records the audit no longer reports.
+func (q *Queries) ListVanishedBooksFindings(ctx context.Context, arg ListVanishedBooksFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockRevenueSchedule = `-- name: LockRevenueSchedule :one
 SELECT merchant_id, id, customer_id, currency, invoice_id, invoice_line_id, subscription_id, product_access_id, product_id, price_id, method, revenue_account, funded, recognized_net, service_starts_at, service_ends_at, service_months, ended_at, recognized_through_at, next_recognition_at, reinstatements, created_at, updated_at, forfeited FROM billing.revenue_schedules
 WHERE merchant_id = $1::uuid AND id = $2::uuid
@@ -322,53 +368,4 @@ func (q *Queries) PaymentPosted(ctx context.Context, arg PaymentPostedParams) (b
 	var posted bool
 	err := row.Scan(&posted)
 	return posted, err
-}
-
-const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :many
-UPDATE billing.finding_subjects
-SET cleared_at = now(), updated_at = now()
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND cleared_at IS NULL
-  AND NOT (subject_key = ANY($3::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
-`
-
-type ResolveVanishedBooksFindingsParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	Reported    []string
-}
-
-// A posting finding's record the audit no longer reports clears; the finding
-// closes with its last.
-func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveVanishedBooksFindingsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, resolveVanishedBooksFindings, arg.MerchantID, arg.FindingType, arg.Reported)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

@@ -49,13 +49,11 @@ WHERE ctid IN (
 )
 RETURNING id;
 
--- A life.provider_intent.stuck record whose intent no longer meets the stuck
--- criteria (executed, superseded, or re-scheduled) clears on the next LIFE
--- pass. Cutoffs mirror the detection (ListStuckProviderIntents) exactly: edit
--- together.
--- name: AutoResolveRecoveredStuckIntentFindings :many
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
+-- Select life.provider_intent.stuck records whose intent no longer meets the
+-- stuck criteria (executed, superseded, or re-scheduled). Cutoffs mirror the
+-- detection (ListStuckProviderIntents) exactly: edit together.
+-- name: ListRecoveredStuckIntentFindings :many
+SELECT s.* FROM billing.finding_subjects s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.finding_type = 'life.provider_intent.stuck'
   AND s.cleared_at IS NULL
@@ -66,8 +64,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
-  )
-RETURNING s.*;
+  );
 
 -- name: MarkReconciliationFindingVanished :many
 UPDATE billing.reconciliation_findings
@@ -485,11 +482,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
--- A life.provider_intent.abandoned record clears once its operation is no
+-- Select life.provider_intent.abandoned records whose operation is no
 -- longer abandoned (it ran after all, or is gone).
--- name: AutoResolveRecoveredAbandonedIntentFindings :many
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
+-- name: ListRecoveredAbandonedIntentFindings :many
+SELECT s.* FROM billing.finding_subjects s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.finding_type = 'life.provider_intent.abandoned'
   AND s.cleared_at IS NULL
@@ -500,8 +496,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
               AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
              OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
-  )
-RETURNING s.*;
+  );
 
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
 -- running period with subscription access but no window (live or revoked) of
@@ -612,34 +607,29 @@ ORDER BY e.customer_id,
 -- findings' last_seen_at.
 SELECT clock_timestamp()::timestamptz AS observed_from;
 
--- name: ResolveClearedFindings :many
--- Open records of the given standing types that a merchant-wide converge no
--- longer reports (keep = type || chr(31) || subject) have cleared, unless
+-- name: ListClearedFindings :many
+-- Select open records of the given standing types a merchant-wide converge no
+-- longer reports (keep = type || chr(31) || subject), unless
 -- another pass saw them after this one began to look: an overlapping pass
--- that scanned earlier never clears what a later one found. A finding closes
--- with its last record.
-UPDATE billing.finding_subjects
-   SET cleared_at = now(), updated_at = now()
+-- that scanned earlier never clears what a later one found.
+SELECT * FROM billing.finding_subjects
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid
    AND finding_type = ANY(sqlc.arg(finding_types)::text[])
    AND cleared_at IS NULL
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
-RETURNING *;
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
 
--- name: ResolveClearedCustomerFindings :many
--- Open records of the given standing types about one customer that its
--- converge no longer reports (keep, as ResolveClearedFindings) have cleared,
+-- name: ListClearedCustomerFindings :many
+-- Select open records of the given standing types about one customer its
+-- converge no longer reports (keep, as ListClearedFindings),
 -- unless another pass saw them after this one began to look.
-UPDATE billing.finding_subjects
-   SET cleared_at = now(), updated_at = now()
+SELECT * FROM billing.finding_subjects
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid
    AND finding_type = ANY(sqlc.arg(finding_types)::text[])
    AND cleared_at IS NULL
    AND evidence->'local'->>'customer_id' = sqlc.arg(customer_id)::text
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
-RETURNING *;
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
 
 -- CROSS-MERCHANT: the merchants whose health findings may have changed since
 -- the last hourly pass: payment attempts in the spike window, health findings

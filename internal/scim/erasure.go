@@ -83,7 +83,7 @@ func (s *Server) deleteUser(ctx context.Context, mid billing.MerchantID, id stri
 }
 
 // EraseCustomer erases the customer's personal data and keeps its billing.
-// A customer the merchant never billed has nothing to erase.
+// A customer the merchant has no record of has nothing to erase.
 func EraseCustomer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID, customer uuid.UUID) error {
 	ctx = merchant.WithID(ctx, mid)
 	q := d.Gen(ctx)

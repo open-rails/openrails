@@ -93,121 +93,6 @@ func (q *Queries) AppendReconciliationFindingNotes(ctx context.Context, arg Appe
 	return result.RowsAffected(), nil
 }
 
-const autoResolveRecoveredAbandonedIntentFindings = `-- name: AutoResolveRecoveredAbandonedIntentFindings :many
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
-WHERE s.merchant_id = $1::uuid
-  AND s.finding_type = 'life.provider_intent.abandoned'
-  AND s.cleared_at IS NULL
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_intents pi
-      WHERE pi.merchant_id = s.merchant_id AND 'provider_intent:' || pi.id::text = s.subject_key
-        AND ((pi.status IN ('failed_terminal', 'expired')
-              AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
-             OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-                 AND pi.expires_at IS NOT NULL AND pi.expires_at < $2::timestamptz))
-  )
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
-`
-
-type AutoResolveRecoveredAbandonedIntentFindingsParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-}
-
-// A life.provider_intent.abandoned record clears once its operation is no
-// longer abandoned (it ran after all, or is gone).
-func (q *Queries) AutoResolveRecoveredAbandonedIntentFindings(ctx context.Context, arg AutoResolveRecoveredAbandonedIntentFindingsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, autoResolveRecoveredAbandonedIntentFindings, arg.MerchantID, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const autoResolveRecoveredStuckIntentFindings = `-- name: AutoResolveRecoveredStuckIntentFindings :many
-UPDATE billing.finding_subjects s
-SET cleared_at = now(), updated_at = now()
-WHERE s.merchant_id = $1::uuid
-  AND s.finding_type = 'life.provider_intent.stuck'
-  AND s.cleared_at IS NULL
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_intents pi
-      WHERE pi.merchant_id = s.merchant_id
-        AND pi.id::text = s.subject_key
-        AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= $2::timestamptz)
-          OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= $2::timestamptz)
-          OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= $3::timestamptz))
-  )
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
-`
-
-type AutoResolveRecoveredStuckIntentFindingsParams struct {
-	MerchantID   uuid.UUID
-	ActionCutoff time.Time
-	VerifyCutoff time.Time
-}
-
-// A life.provider_intent.stuck record whose intent no longer meets the stuck
-// criteria (executed, superseded, or re-scheduled) clears on the next LIFE
-// pass. Cutoffs mirror the detection (ListStuckProviderIntents) exactly: edit
-// together.
-func (q *Queries) AutoResolveRecoveredStuckIntentFindings(ctx context.Context, arg AutoResolveRecoveredStuckIntentFindingsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, autoResolveRecoveredStuckIntentFindings, arg.MerchantID, arg.ActionCutoff, arg.VerifyCutoff)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const autoResolveVanishedReconciliationFindings = `-- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
@@ -826,6 +711,122 @@ func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg
 			&i.EndedAt,
 			&i.AccessDurationHoursSnapshot,
 			&i.ProviderAccessDefaultSnapshot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClearedCustomerFindings = `-- name: ListClearedCustomerFindings :many
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
+ WHERE merchant_id = $1::uuid
+   AND finding_type = ANY($2::text[])
+   AND cleared_at IS NULL
+   AND evidence->'local'->>'customer_id' = $3::text
+   AND last_seen_at < $4::timestamptz
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY($5::text[]))
+`
+
+type ListClearedCustomerFindingsParams struct {
+	MerchantID   uuid.UUID
+	FindingTypes []string
+	CustomerID   string
+	ObservedFrom time.Time
+	Keep         []string
+}
+
+// Select open records of the given standing types about one customer its
+// converge no longer reports (keep, as ListClearedFindings),
+// unless another pass saw them after this one began to look.
+func (q *Queries) ListClearedCustomerFindings(ctx context.Context, arg ListClearedCustomerFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listClearedCustomerFindings,
+		arg.MerchantID,
+		arg.FindingTypes,
+		arg.CustomerID,
+		arg.ObservedFrom,
+		arg.Keep,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClearedFindings = `-- name: ListClearedFindings :many
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
+ WHERE merchant_id = $1::uuid
+   AND finding_type = ANY($2::text[])
+   AND cleared_at IS NULL
+   AND last_seen_at < $3::timestamptz
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY($4::text[]))
+`
+
+type ListClearedFindingsParams struct {
+	MerchantID   uuid.UUID
+	FindingTypes []string
+	ObservedFrom time.Time
+	Keep         []string
+}
+
+// Select open records of the given standing types a merchant-wide converge no
+// longer reports (keep = type || chr(31) || subject), unless
+// another pass saw them after this one began to look: an overlapping pass
+// that scanned earlier never clears what a later one found.
+func (q *Queries) ListClearedFindings(ctx context.Context, arg ListClearedFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listClearedFindings,
+		arg.MerchantID,
+		arg.FindingTypes,
+		arg.ObservedFrom,
+		arg.Keep,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1564,6 +1565,116 @@ func (q *Queries) ListRecordedSubscriptionCharges(ctx context.Context, arg ListR
 			&i.Amount,
 			&i.Currency,
 			&i.ResponseCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecoveredAbandonedIntentFindings = `-- name: ListRecoveredAbandonedIntentFindings :many
+SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.finding_subjects s
+WHERE s.merchant_id = $1::uuid
+  AND s.finding_type = 'life.provider_intent.abandoned'
+  AND s.cleared_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.provider_intents pi
+      WHERE pi.merchant_id = s.merchant_id AND 'provider_intent:' || pi.id::text = s.subject_key
+        AND ((pi.status IN ('failed_terminal', 'expired')
+              AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
+             OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
+                 AND pi.expires_at IS NOT NULL AND pi.expires_at < $2::timestamptz))
+  )
+`
+
+type ListRecoveredAbandonedIntentFindingsParams struct {
+	MerchantID uuid.UUID
+	Now        time.Time
+}
+
+// Select life.provider_intent.abandoned records whose operation is no
+// longer abandoned (it ran after all, or is gone).
+func (q *Queries) ListRecoveredAbandonedIntentFindings(ctx context.Context, arg ListRecoveredAbandonedIntentFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listRecoveredAbandonedIntentFindings, arg.MerchantID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecoveredStuckIntentFindings = `-- name: ListRecoveredStuckIntentFindings :many
+SELECT s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by FROM billing.finding_subjects s
+WHERE s.merchant_id = $1::uuid
+  AND s.finding_type = 'life.provider_intent.stuck'
+  AND s.cleared_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.provider_intents pi
+      WHERE pi.merchant_id = s.merchant_id
+        AND pi.id::text = s.subject_key
+        AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= $2::timestamptz)
+          OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= $2::timestamptz)
+          OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= $3::timestamptz))
+  )
+`
+
+type ListRecoveredStuckIntentFindingsParams struct {
+	MerchantID   uuid.UUID
+	ActionCutoff time.Time
+	VerifyCutoff time.Time
+}
+
+// Select life.provider_intent.stuck records whose intent no longer meets the
+// stuck criteria (executed, superseded, or re-scheduled). Cutoffs mirror the
+// detection (ListStuckProviderIntents) exactly: edit together.
+func (q *Queries) ListRecoveredStuckIntentFindings(ctx context.Context, arg ListRecoveredStuckIntentFindingsParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, listRecoveredStuckIntentFindings, arg.MerchantID, arg.ActionCutoff, arg.VerifyCutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -2910,127 +3021,6 @@ func (q *Queries) RecordSubscriptionVerificationReads(ctx context.Context, arg R
 		arg.SubscriptionIds,
 	)
 	return err
-}
-
-const resolveClearedCustomerFindings = `-- name: ResolveClearedCustomerFindings :many
-UPDATE billing.finding_subjects
-   SET cleared_at = now(), updated_at = now()
- WHERE merchant_id = $1::uuid
-   AND finding_type = ANY($2::text[])
-   AND cleared_at IS NULL
-   AND evidence->'local'->>'customer_id' = $3::text
-   AND last_seen_at < $4::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY($5::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
-`
-
-type ResolveClearedCustomerFindingsParams struct {
-	MerchantID   uuid.UUID
-	FindingTypes []string
-	CustomerID   string
-	ObservedFrom time.Time
-	Keep         []string
-}
-
-// Open records of the given standing types about one customer that its
-// converge no longer reports (keep, as ResolveClearedFindings) have cleared,
-// unless another pass saw them after this one began to look.
-func (q *Queries) ResolveClearedCustomerFindings(ctx context.Context, arg ResolveClearedCustomerFindingsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, resolveClearedCustomerFindings,
-		arg.MerchantID,
-		arg.FindingTypes,
-		arg.CustomerID,
-		arg.ObservedFrom,
-		arg.Keep,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const resolveClearedFindings = `-- name: ResolveClearedFindings :many
-UPDATE billing.finding_subjects
-   SET cleared_at = now(), updated_at = now()
- WHERE merchant_id = $1::uuid
-   AND finding_type = ANY($2::text[])
-   AND cleared_at IS NULL
-   AND last_seen_at < $3::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY($4::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
-`
-
-type ResolveClearedFindingsParams struct {
-	MerchantID   uuid.UUID
-	FindingTypes []string
-	ObservedFrom time.Time
-	Keep         []string
-}
-
-// Open records of the given standing types that a merchant-wide converge no
-// longer reports (keep = type || chr(31) || subject) have cleared, unless
-// another pass saw them after this one began to look: an overlapping pass
-// that scanned earlier never clears what a later one found. A finding closes
-// with its last record.
-func (q *Queries) ResolveClearedFindings(ctx context.Context, arg ResolveClearedFindingsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, resolveClearedFindings,
-		arg.MerchantID,
-		arg.FindingTypes,
-		arg.ObservedFrom,
-		arg.Keep,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingFindingSubject
-	for rows.Next() {
-		var i BillingFindingSubject
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
-			&i.LastSeenAt,
-			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.DismissedAt,
-			&i.DismissedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const resolveProposal = `-- name: ResolveProposal :many

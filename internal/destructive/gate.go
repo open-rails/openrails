@@ -64,7 +64,7 @@ func verdict(merchantID uuid.UUID, armed bool, firstPull *time.Time) Verdict {
 	if !armed {
 		return Verdict{
 			Reason: fmt.Sprintf(NotArmedPrefix+"%s: its pulls run ADVISORY (findings are persisted, nothing is mutated) and no cancellation, revocation or provider delete executes. "+
-				"Review its findings, then `openrails merchant destructive arm`", merchantID),
+				"Review its findings, then `openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`", merchantID),
 			FirstPullCompletedAt: firstPull,
 		}
 	}

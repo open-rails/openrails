@@ -141,22 +141,6 @@ func NativeToRailMinor(currency string, amount int64) (Cents, error) {
 	return Cents(quotient), nil
 }
 
-// NativeWholeMinor rounds a native amount down to a whole rail minor unit.
-// Amounts <= 0 give 0. Errors on an unregistered currency.
-func NativeWholeMinor(currency string, amount int64) (int64, error) {
-	div, err := nativeDivisor(currency)
-	if err != nil {
-		return 0, err
-	}
-	if amount <= 0 {
-		return 0, nil
-	}
-	if div < 0 {
-		return amount, nil
-	}
-	return amount - amount%div, nil
-}
-
 // NativeToRailMinorExact is NativeToRailMinor without rounding, for prices: a
 // sub-minor remainder or an unregistered currency is an error.
 func NativeToRailMinorExact(currency string, amount int64) (Cents, error) {

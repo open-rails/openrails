@@ -1,10 +1,11 @@
 // Package subscriptionlog writes what a subscription write changed, in the
 // writer's transaction: its change log (status, card and retry changes), its
-// cancellations, its verification, the ownership claims it releases, the
-// stored-card check it needs, the park it closes, its MRR (mrrhistory), its
-// revenue schedules' end (books) and its ended renewals (renewals). Every
-// writer of billing.subscriptions goes through Write; a merchant archive
-// restore writes rows as archived and calls none of it.
+// cancellations and the pending import end a decided cancel supersedes, its
+// verification, the ownership claims it releases, the stored-card check it
+// needs, the park it closes, its MRR (mrrhistory), its revenue schedules' end
+// (books) and its ended renewals (renewals). Every writer of
+// billing.subscriptions goes through Write; a merchant archive restore writes
+// rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/invoices/renewals"
@@ -32,6 +34,9 @@ type Attribution struct {
 	Decision string
 	// Undo is a destructive run's restore of its before-images.
 	Undo bool
+	// ProviderEnd is a cancel its provider decided: a read's or notice's end
+	// (subscriptions.WithProviderRead), not OpenRails' dunning or a person's.
+	ProviderEnd bool
 }
 
 // By is the context's attribution with decision.
@@ -99,6 +104,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 		return err
 	}
 	if err := cancellation(ctx, q, old, s); err != nil {
+		return err
+	}
+	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
 	if old == nil || old.Status != s.Status || !sameTime(old.DeletedAt, s.DeletedAt) {
@@ -220,6 +228,24 @@ func cancellation(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscr
 	return nil
 }
 
+// dropPendingImportEnd drops the end a book left pending on a subscription
+// once a cancel that says why decides it by any path but its provider's
+// (a chargeback, a refund, a staff or member cancel, dunning): the book's end
+// is the weakest evidence. Its provider's own end keeps it, for the read's
+// stamp to fill what that end does not say (subscriptions.StampProviderRead).
+func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	if old == nil || by.ProviderEnd || s.Status != "canceled" || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+		return nil
+	}
+	if old.Status == s.Status && sameText(old.CancelType, s.CancelType) {
+		return nil
+	}
+	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {
+		return fmt.Errorf("drop the pending import end of %s: %w", s.ID, err)
+	}
+	return nil
+}
+
 // verification keeps an unverified subscription waiting for its read, and
 // announces one that starts waiting.
 func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
@@ -277,7 +303,7 @@ func closeLandedPark(ctx context.Context, q *gen.Queries, s *gen.BillingSubscrip
 		return err
 	}
 	_, err = findings.ClearWith(ctx, q, s.MerchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
-		return q.ClearLandedParkSubjects(ctx, gen.ClearLandedParkSubjectsParams{MerchantID: s.MerchantID, PspID: s.PspID, SubscriptionRefs: refs})
+		return q.ListLandedParkSubjects(ctx, gen.ListLandedParkSubjectsParams{MerchantID: s.MerchantID, PspID: s.PspID, SubscriptionRefs: refs})
 	})
 	return err
 }
@@ -321,6 +347,18 @@ func sortedUnique(ids []uuid.UUID) []uuid.UUID {
 	out := slices.Clone(ids)
 	slices.SortFunc(out, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	return slices.Compact(out)
+}
+
+// AccessShortened records that a read of its provider ended access a book
+// supplied the subscription earlier: from the book's end (nil: open-ended)
+// to the read's, at at.
+func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, from *time.Time, to, at time.Time, by Attribution) error {
+	if err := q.InsertSubscriptionChange(ctx, gen.InsertSubscriptionChangeParams{MerchantID: merchantID, SubscriptionID: subscriptionID, Kind: "access",
+		OccurredAt: at, Decision: text(by.Decision), FromGraceEndsAt: from, ToGraceEndsAt: &to,
+		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}); err != nil {
+		return fmt.Errorf("record access shortened of %s: %w", subscriptionID, err)
+	}
+	return nil
 }
 
 // CardVersion records a new version of a card as a change of every live

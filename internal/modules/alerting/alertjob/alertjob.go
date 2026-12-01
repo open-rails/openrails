@@ -87,10 +87,12 @@ type FindingAlert struct {
 
 func (DeliveryArgs) Kind() string { return DeliveryKind }
 
-// InsertOpts retries each delivery on its own. Arguments deduplicate, completed
-// jobs included, so a delivered alert is never sent again.
+// InsertOpts retries each delivery on its own for about two days (54
+// retries: 1⁴+…+7⁴ seconds, then hourly); then its channel is a finding and
+// the delivery waits for it. Arguments deduplicate, completed jobs included,
+// so a delivered alert is never sent again.
 func (DeliveryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 100, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 55, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
 }
@@ -116,9 +118,9 @@ func (a DeliveryArgs) Valid() bool {
 }
 
 // SettleDue decides one finding's alert pending for window at now
-// (findings.DecideAlert) in one transaction: it claims the episode and queues its alert, settles it
-// silently, or reschedules it. A finding settled meanwhile, or held by
-// another sweep, is left.
+// (findings.DecideAlert) in one transaction: it claims the episode and queues
+// its alert, settles it silently, or reschedules it. A finding settled
+// meanwhile, or held by another sweep, is left.
 func SettleDue(ctx context.Context, database *db.DB, merchantID, findingID uuid.UUID, window time.Duration, now time.Time) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -130,13 +132,13 @@ func SettleDue(ctx context.Context, database *db.DB, merchantID, findingID uuid.
 		if err != nil {
 			return err
 		}
-		grouped := false
+		group := ""
 		if spec, ok := findings.Lookup(f.FindingType); ok && spec.Cause == findings.CauseSubject {
-			if grouped, err = q.FindingGroupAlerted(ctx, gen.FindingGroupAlertedParams{MerchantID: merchantID, FindingType: f.FindingType, PspID: f.PspID, ID: f.ID}); err != nil {
+			if group, err = q.GetFindingGroupAlertSeverity(ctx, gen.GetFindingGroupAlertSeverityParams{MerchantID: merchantID, FindingType: f.FindingType, PspID: f.PspID, ID: f.ID}); err != nil {
 				return err
 			}
 		}
-		d := findings.DecideAlert(f, grouped, now)
+		d := findings.DecideAlert(f, group, now)
 		if err := q.SettleFindingAlert(ctx, gen.SettleFindingAlertParams{PendingAt: d.PendingAt, Claim: d.Claim, Sent: d.Send, Now: now,
 			CarryAck: d.CarryAck, MerchantID: merchantID, ID: findingID}); err != nil {
 			return err

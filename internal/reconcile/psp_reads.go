@@ -547,6 +547,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		failed.Add("history", err)
 	}
+	// The access books supplied the settled rows ends where their reads date
+	// them paid through: a row that fails is read again.
+	if unsettled, err := settleReadBookAccess(ctx, v.DB, mid.UUID(), psp, subs, reads, settled, now); err != nil {
+		for _, id := range unsettled {
+			delete(settled, id)
+		}
+		failed.Add("book access", err)
+	}
 	// What the batch settled counts down its imports' waiting reads.
 	read := resolved
 	for id := range settled {
