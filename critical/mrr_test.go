@@ -89,12 +89,18 @@ func mrrKind(currency, kind string, delta int64) string {
 }
 
 // settledBy is an instant every write so far is dated by: the world's clock,
-// or the database's for an import, an undo or a raw write that dates itself.
-func settledBy(w *world) time.Time {
-	if now := time.Now(); now.After(w.clock.Now()) {
-		return now
+// or the database's (read here) for an import, an undo or a raw write that dates itself.
+func settledBy(t *testing.T, w *world) time.Time {
+	t.Helper()
+	var at time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), `SELECT clock_timestamp()`).Scan(&at))
+	if now := time.Now(); now.After(at) {
+		at = now
 	}
-	return w.clock.Now()
+	if now := w.clock.Now(); now.After(at) {
+		at = now
+	}
+	return at
 }
 
 // mrrKindCounts counts the merchant's movements in currency dated by at, by
@@ -619,7 +625,7 @@ func TestMRR(t *testing.T) {
 		}
 		churnAtEnd := []string{mrrKind("USD", "churn", -ccbillMemberMRR) + " " + paid.UTC().Format(time.RFC3339)}
 		require.Equal(t, churnAtEnd, scheduledChurn(), "its churn is written, dated at its end")
-		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(t, w)))
 
 		// CCBill's roster lists only the kept member: a prune removes the other.
 		database, err := producerDB(w.pool, w.schema)
@@ -643,7 +649,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, -1, moves[1].Logo)
 		require.Nil(t, moves[1].Voluntary)
 		require.Empty(t, scheduledChurn(), "the churn it scheduled never happens")
-		require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, w, w.alpha, "USD", settledBy(t, w)))
 
 		// Undoing the prune restores the row: a correction back, and its
 		// churn written again.
@@ -653,14 +659,14 @@ func TestMRR(t *testing.T) {
 		rows := regexp.MustCompile(`--expect-rows (\d+)`).FindStringSubmatch(undo())
 		require.Len(t, rows, 2)
 		undo("--apply", "--expect-rows", rows[1])
-		moves = mrrMovesBy(t, w, w.alpha, gone, settledBy(w))
+		moves = mrrMovesBy(t, w, w.alpha, gone, settledBy(t, w))
 		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR), mrrKind("USD", "correction", -ccbillMemberMRR), mrrKind("USD", "correction", ccbillMemberMRR)},
 			mrrKinds(moves))
 		require.Equal(t, "undo", moves[2].Cause)
 		require.Equal(t, 1, moves[2].Logo)
 		require.Equal(t, churnAtEnd, scheduledChurn())
-		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
-		require.Equal(t, map[string]int64{"new": 1, "correction": 2}, mrrKindCounts(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(t, w)))
+		require.Equal(t, map[string]int64{"new": 1, "correction": 2}, mrrKindCounts(t, w, w.alpha, "USD", settledBy(t, w)))
 	})
 
 }
