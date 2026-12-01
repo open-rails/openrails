@@ -390,17 +390,20 @@ func TestRevenueReversals(t *testing.T) {
 		payment := m.buy(t, "mixed-books")
 		lot := paymentLot(t, a.alpha, m.customer, payment)
 
-		// 40.00 refunded: the lot's 10.00 first, by its poster, then 30.00 of
-		// the delivered toolkit, all contra.
+		// The shared ledger refunds the credit line's 10.00 and 30.00
+		// of the delivered toolkit.
 		refund, err := a.alpha.RefundPayment(t.Context(), "mixed-books-refund", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
 		r := refund.ID.UUID().String()
 		require.EqualValues(t, 40_000_000, cashMoved(t, a.world, r), "each dollar once")
 		require.Equal(t, []int64{10_000_000}, lotLegs(t, a.world, lot, "refund_deferred"))
 		legs := glFor(t, a.world, "payment", r)
-		require.Len(t, legs, 1)
-		require.Equal(t, "refund_recognized", legs[0].Type)
-		require.EqualValues(t, 30_000_000, legs[0].Amount)
+		require.Len(t, legs, 2)
+		amounts := make(map[string]int64)
+		for _, leg := range legs {
+			amounts[leg.Type] += leg.Amount
+		}
+		require.Equal(t, map[string]int64{"refund_deferred": 10_000_000, "refund_recognized": 30_000_000}, amounts)
 
 		// The other 60.00 is charged back and won: neither the lot nor the
 		// toolkit gives or gets back more than it took.
@@ -467,14 +470,13 @@ func TestRevenueReversals(t *testing.T) {
 		a, provider := m.a, m.p
 		payment := m.buy(t, "settled-later")
 
-		// The rail's answer is lost: the refund waits. The lot's units left the
-		// balance when it was asked for; neither the lot's money nor the
-		// payment's posts anything in the general ledger.
+		// The rail's answer is lost. Credit and cash remain in place until
+		// the refund settles.
 		provider.mu.Lock()
 		provider.lostRefundResponse = true
 		provider.mu.Unlock()
 		_, _ = a.alpha.RefundPayment(t.Context(), "later", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
-		balance(t, a.alpha, m.customer, 0, 0, 0)
+		balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		read, err := a.alpha.GetPayment(t.Context(), payment)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1)
@@ -501,6 +503,7 @@ func TestRevenueReversals(t *testing.T) {
 			read, err := a.alpha.GetPayment(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 40_000_000
 		}, 20*time.Second, 20*time.Millisecond)
+		balance(t, a.alpha, m.customer, 0, 0, 0)
 		legs := glFor(t, a.world, "payment", refund)
 		require.Len(t, legs, 2)
 		require.ElementsMatch(t, []int64{10_000_000, 30_000_000}, []int64{legs[0].Amount, legs[1].Amount})

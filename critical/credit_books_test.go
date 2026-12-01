@@ -320,7 +320,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	require.EqualValues(t, -25_000_000, glBalance(t, w, "cash_clearing"), "the half refunded is gone; the disputed half came back")
 	require.Zero(t, glBalance(t, w, "deferred_revenue_credit"))
 	require.EqualValues(t, 25_000_000, glBalance(t, w, "usage_revenue"))
-	require.EqualValues(t, [2]int64{55_000_000, 27_500_000}, booksTotal(t, w, "units", "units_removed"))
+	require.EqualValues(t, [2]int64{27_500_000, 0}, booksTotal(t, w, "units", "units_removed"))
 	balance(t, a.alpha, s.customer, 0, 0, 0)
 	booksAudited(t, w)
 }
