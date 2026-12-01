@@ -976,7 +976,7 @@
       "TestFindingAlerts/OR-J06-S123/an-alert-states-its-findings-severity"
     ],
     "OR-J06-S124": [
-      "TestFindingIncidents/OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed"
+      "TestFindingIncidents/OR-J06-S124/a-dismissed-record-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence"
     ],
     "OR-J06-S125": [
       "TestFindingAlerts/OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry"
@@ -3559,7 +3559,7 @@
       "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
     ],
     "OR-J15-S25": [
-      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-issue-record-closes-as-the-persons-and-raises-again"
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
     ],
     "OR-J15-S26": [
       "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"

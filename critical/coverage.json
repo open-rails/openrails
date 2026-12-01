@@ -1750,7 +1750,7 @@
     {
       "id": "OR-J06-S124",
       "journey": "J06",
-      "name": "Dismissing an issue's record closes only that occurrence: the record seen again raises again; a dismissed proposal stays dismissed while its evidence is unchanged"
+      "name": "A dismissed record needs no addressing: the same subject seen again raises nothing while another subject raises as usual; a dismissed proposal returns only on other evidence"
     },
     {
       "id": "OR-J06-S125",
@@ -5555,7 +5555,7 @@
     {
       "id": "OR-J15-S25",
       "journey": "J15",
-      "name": "Dismissing a duplicate issue record closes it as the person's, and the pair seen again raises a new episode"
+      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
     },
     {
       "id": "OR-J15-S26",

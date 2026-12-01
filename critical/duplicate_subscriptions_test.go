@@ -266,7 +266,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			"each refund and the delete wait on the ledger")
 	})
 
-	t.Run("OR-J15-S25/a-dismissed-issue-record-closes-as-the-persons-and-raises-again", func(t *testing.T) {
+	t.Run("OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again", func(t *testing.T) {
 		w := newDupWorld(t)
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
@@ -278,20 +278,14 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, billing.FindingStatus("fixed"), res.Finding.Status)
 		require.NotNil(t, res.Finding.ResolvedBy, "closed as the person's")
 
+		w.converge(t)
+		open, _ := w.duplicates(t, "")
+		require.Empty(t, open, "seen again, it raises nothing")
 		closed, records := w.duplicates(t, "fixed")
 		require.Len(t, closed, 1)
 		require.Len(t, records, 1)
 		require.NotNil(t, records[0].DismissedAt)
 		require.NotNil(t, records[0].DismissedBy)
-		w.converge(t)
-		open, records := w.duplicates(t, "")
-		require.Len(t, open, 1, "an issue record seen again raises again")
-		require.Equal(t, found[0].ID, open[0].ID)
-		require.Equal(t, found[0].Episode+1, open[0].Episode)
-		require.Len(t, records, 1)
-		require.Nil(t, records[0].ClearedAt)
-		require.Nil(t, records[0].DismissedAt)
-		require.Nil(t, records[0].DismissedBy)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: w.second}).Status, "a dismissal changes no subscription")
 		require.True(t, w.p.core.ScheduleLive(w.second))
 	})
