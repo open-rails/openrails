@@ -79,7 +79,7 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 // end while it was live, now that its provider ended it: the reason where the
 // end states none (models.CancelType.Reasoned), else only the feedback and
 // decision date it lacks. A chargeback keeps its own. The end's own write
-// takes it first (takePendingImportEnd); this settles one written another way.
+// applies it first (applyBookPendingEnd); this spends it, and settles an end written another way.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
 	ended, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID, Note: models.ProviderConfirmedNote})
