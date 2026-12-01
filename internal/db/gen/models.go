@@ -23,6 +23,9 @@ type BillingBookIdentity struct {
 	BookID uuid.UUID
 	// When tagging began; an untagged object created earlier predates it.
 	TaggingStartedAt time.Time
+	// The identity of the ClickHouse event store (Deps.ClickHouse) this database's usage lives in, recorded when one first attaches, so New refuses an empty or different ClickHouse under a database that has used one.
+	EventStoreID         *uuid.UUID
+	EventStoreAttachedAt *time.Time
 }
 
 // A customer's cart, priced live as an invoice preview. Retention: carts are deleted 30 days after last_changed_at.
@@ -403,13 +406,6 @@ type BillingDispute struct {
 	RespondedAt *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
-}
-
-// The identity of the ClickHouse event store this database's usage lives in.
-type BillingEventStore struct {
-	Singleton  bool
-	StoreID    uuid.UUID
-	AttachedAt time.Time
 }
 
 // Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.

@@ -8,7 +8,6 @@ var ownedTables = []string{
 	"eventlog_migrations",
 	"customer_destructive_reservations",
 	"book_identity",
-	"event_store",
 	"carts",
 	"catalog_applications",
 	"catalog_meters",

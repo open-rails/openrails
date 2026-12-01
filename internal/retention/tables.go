@@ -101,7 +101,6 @@ var Tables = map[string]Table{
 	"merchant_slug_aliases":      {Class: State},
 	"merchant_controls":          {Class: State},
 	"book_identity":              {Class: State},
-	"event_store":                {Class: State},
 	"usage_pending":              {Class: State},
 	"run_leases":                 {Class: State},
 	"solana_crankers":            {Class: State},

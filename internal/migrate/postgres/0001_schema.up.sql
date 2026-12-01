@@ -297,11 +297,15 @@ CREATE TABLE billing.book_identity (
     armed_at timestamptz NOT NULL DEFAULT now(),
     book_id uuid NOT NULL DEFAULT uuidv7(),
     tagging_started_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (singleton)
+    event_store_id uuid,
+    event_store_attached_at timestamptz,
+    PRIMARY KEY (singleton),
+    CHECK ((event_store_id IS NULL) = (event_store_attached_at IS NULL))
 );
 COMMENT ON TABLE billing.book_identity IS 'The one cluster, database and schema this billing book was armed in; anywhere else the book is a readonly copy.';
 COMMENT ON COLUMN billing.book_identity.book_id IS 'The book''s identity, tagged on every provider object OpenRails creates; survives a dump and restore.';
 COMMENT ON COLUMN billing.book_identity.tagging_started_at IS 'When tagging began; an untagged object created earlier predates it.';
+COMMENT ON COLUMN billing.book_identity.event_store_id IS 'The identity of the ClickHouse event store (Deps.ClickHouse) this database''s usage lives in, recorded when one first attaches, so New refuses an empty or different ClickHouse under a database that has used one.';
 
 -- The database it is created in holds the book.
 INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)
@@ -332,17 +336,6 @@ CREATE TABLE billing.solana_crankers (
 COMMENT ON TABLE billing.solana_crankers IS 'The deployment''s Solana crankers, each pinned to the public key it first had.';
 COMMENT ON COLUMN billing.solana_crankers.name IS 'vault_transit:<key> or local_keypair:<public key>.';
 COMMENT ON COLUMN billing.solana_crankers.public_key IS 'The cranker''s public key at its first use.';
-
--- The event store attached to this database (Deps.ClickHouse): its identity,
--- recorded when one first attaches, so New refuses an empty or different
--- ClickHouse under a database that has used one.
-CREATE TABLE billing.event_store (
-    singleton boolean NOT NULL CHECK (singleton),
-    store_id uuid NOT NULL,
-    attached_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (singleton)
-);
-COMMENT ON TABLE billing.event_store IS 'The identity of the ClickHouse event store this database''s usage lives in.';
 
 -- ---------------------------------------------------------------------------
 -- PSPs and custodians

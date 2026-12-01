@@ -183,7 +183,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 4 | `eventlog_events`, `eventlog_streams` |
-| [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `catalog_meters`, `catalog_product_limits`, `event_store`, `prices` |
+| [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `book_identity`, `catalog_meters`, `catalog_product_limits`, `prices` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `finding_subjects`, `reconciliation_findings` |
 | [grants.sql](../internal/db/queries/grants.sql) | 2 | `grants` |
 | [host_lifecycle_events.sql](../internal/db/queries/host_lifecycle_events.sql) | 2 | `host_outbox` |
@@ -270,7 +270,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
-- `destructive_run_before_images`, `disputes`, `event_store`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`
+- `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `grants`, `host_outbox`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`
 - `ledger_type_totals`, `ledger_units`, `limit_adjustments`, `limit_windows`, `maintenance_runs`, `mandates`, `merchant_controls`
