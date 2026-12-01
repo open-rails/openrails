@@ -252,8 +252,8 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 	for batch := 0; batch < cleanupIndexedMaxBatches; batch++ {
 		n, err := eventlog.Prune(ctx, w.DB, now, cleanupDeleteBatch)
 		if err != nil {
+			logger.ErrorContext(ctx, "Cleanup: prune event log failed", logx.Err(err))
 			*cleanupErr = errors.Join(*cleanupErr, err)
-			break
 		}
 		result.EventLog += int64(n)
 		if n < cleanupDeleteBatch {

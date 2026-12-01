@@ -25,8 +25,11 @@ import (
 	"github.com/open-rails/openrails/adapters/smtpmail"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -39,6 +42,78 @@ import (
 const receiptEvent = "one_off_purchase_completed"
 
 func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		alpha, beta := w.alpha.MerchantID(), w.beta.MerchantID()
+		for _, mid := range []billing.MerchantID{alpha, beta} {
+			require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+				return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+					MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+					SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "expired",
+				})
+			}))
+		}
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" DISABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		expired := make(map[billing.MerchantID]int)
+		for i, mid := range []billing.MerchantID{alpha, beta} {
+			aged, err := w.pool.Exec(ctx, "UPDATE "+events+" SET recorded_at = recorded_at - $2::int * interval '1 day', occurred_at = occurred_at - $2::int * interval '1 day' WHERE merchant_id = $1", mid.UUID(), 92-i)
+			require.NoError(t, err)
+			expired[mid] = int(aged.RowsAffected())
+			require.Positive(t, expired[mid])
+		}
+		_, err = w.pool.Exec(ctx, "ALTER TABLE "+events+" ENABLE TRIGGER eventlog_immutable")
+		require.NoError(t, err)
+		alphaStream, err := database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		betaStream, err := database.GenDirectory().GetEventLogStream(ctx, beta.UUID())
+		require.NoError(t, err)
+
+		hostCtx := merchant.WithID(ctx, alpha)
+		raw, err := w.pool.Begin(hostCtx)
+		require.NoError(t, err)
+		defer func() { _ = raw.Rollback(context.Background()) }()
+		host := database.NewWithPgxTx(raw)
+		require.NoError(t, hostevents.Record(hostCtx, host.Gen(hostCtx), hostevents.Fact{
+			MerchantID: alpha.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+			SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "held",
+		}))
+
+		pruneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		started := time.Now()
+		n, err := eventlog.Prune(pruneCtx, database, time.Now(), 1000)
+		require.Less(t, time.Since(started), 8*time.Second, "a held stream must not stall the pass")
+		require.ErrorContains(t, err, alpha.UUID().String())
+		require.ErrorContains(t, err, "lock timeout")
+		require.Equal(t, expired[beta], n)
+		count := func(mid billing.MerchantID) int {
+			var n int
+			require.NoError(t, w.pool.QueryRow(ctx, "SELECT count(*) FROM "+events+" WHERE merchant_id = $1", mid.UUID()).Scan(&n))
+			return n
+		}
+		require.Zero(t, count(beta))
+		require.Equal(t, expired[alpha], count(alpha))
+		stream, err := database.GenDirectory().GetEventLogStream(ctx, beta.UUID())
+		require.NoError(t, err)
+		require.Equal(t, betaStream.Position, stream.PrunedThrough)
+		stream, err = database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		require.Equal(t, alphaStream.PrunedThrough, stream.PrunedThrough)
+
+		require.NoError(t, raw.Rollback(ctx))
+		n, err = eventlog.Prune(pruneCtx, database, time.Now(), 1000)
+		require.NoError(t, err)
+		require.Equal(t, expired[alpha], n)
+		require.Zero(t, count(alpha))
+		stream, err = database.GenDirectory().GetEventLogStream(ctx, alpha.UUID())
+		require.NoError(t, err)
+		require.Equal(t, alphaStream.Position, stream.PrunedThrough)
+	})
 	t.Run("OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		types := make([]string, eventloghelpers.MaxTypes+1)

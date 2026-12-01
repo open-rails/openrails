@@ -5796,6 +5796,11 @@
       "id": "OR-J39-S33",
       "journey": "J39",
       "name": "Invalid event queries answer 400 invalid_query naming limit or types without the helpers package prefix, remotely and in process"
+    },
+    {
+      "id": "OR-J39-S34",
+      "journey": "J39",
+      "name": "Pruning skips a merchant whose stream is held, reports its lock timeout and prunes the rest; the held merchant drains once its transaction ends"
     }
   ]
 }

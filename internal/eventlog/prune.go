@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -25,6 +26,7 @@ func Prune(ctx context.Context, database *db.DB, now time.Time, limit int) (int,
 		return 0, err
 	}
 	removed := 0
+	var pruneErr error
 	for _, mid := range merchants {
 		if removed >= limit {
 			break
@@ -32,6 +34,9 @@ func Prune(ctx context.Context, database *db.DB, now time.Time, limit int) (int,
 		count := 0
 		err := database.DataPool().MerchantTx(ctx, billing.MerchantID(mid), func(ctx context.Context, tx pgx.Tx) error {
 			q := gen.New(tx)
+			if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "lock_timeout", Value: "2s", IsLocal: true}); err != nil {
+				return err
+			}
 			if err := q.LockEventLogStream(ctx, mid); err != nil {
 				return err
 			}
@@ -52,9 +57,10 @@ func Prune(ctx context.Context, database *db.DB, now time.Time, limit int) (int,
 			return nil
 		})
 		if err != nil {
-			return removed, err
+			pruneErr = errors.Join(pruneErr, fmt.Errorf("prune event log for merchant %s: %w", mid, err))
+			continue
 		}
 		removed += count
 	}
-	return removed, nil
+	return removed, pruneErr
 }

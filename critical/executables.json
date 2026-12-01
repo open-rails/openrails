@@ -3726,6 +3726,9 @@
     ],
     "OR-J39-S33": [
       "TestEventLog/OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter"
+    ],
+    "OR-J39-S34": [
+      "TestEventLog/OR-J39-S34/prune-skips-a-merchant-whose-stream-is-held-and-prunes-the-rest"
     ]
   }
 }
