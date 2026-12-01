@@ -689,6 +689,7 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 				ev["customer_id"] = customer
 			}
 			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
+			f.Severity = "low" // stays in review, sends no email per held card
 			return f
 		}
 		f.Class = ClassAuto // no Repair → reconcile_required (informational)
