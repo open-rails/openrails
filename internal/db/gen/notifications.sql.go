@@ -237,11 +237,13 @@ func (q *Queries) RecordNotification(ctx context.Context, arg RecordNotification
 }
 
 const requireInboxRestore = `-- name: RequireInboxRestore :execrows
-UPDATE billing.merchant_controls SET inbox_restore_required = true WHERE merchant_id = $1::uuid
+INSERT INTO billing.merchant_controls (merchant_id, writes, rebills_held, destructive_armed, inbox_restore_required)
+VALUES ($1::uuid, 'readonly', true, false, true)
+ON CONFLICT (merchant_id) DO UPDATE SET inbox_restore_required = true
 `
 
-// A billing restore blocks the inbox until its ordering is restored; it lands
-// the merchant's controls first.
+// A billing restore blocks the inbox until its ordering is restored. A
+// merchant without explicit controls keeps its readonly, held defaults.
 func (q *Queries) RequireInboxRestore(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, requireInboxRestore, merchantID)
 	if err != nil {
