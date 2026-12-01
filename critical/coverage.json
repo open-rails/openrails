@@ -2705,7 +2705,12 @@
     {
       "id": "OR-J27-S19",
       "journey": "J27",
-      "name": "A pass bought during a comp starts at once beside it, so revoking the comp leaves the paid access running and sends no access-ended notice"
+      "name": "A pass bought during a comp starts at once and the comp's rest moves after it, so revoking the comp's rest leaves the paid access running and sends no access-ended notice"
+    },
+    {
+      "id": "OR-J27-S21",
+      "journey": "J27",
+      "name": "A paid pass never uses up a comp: a started comp's unused time resumes after the pass, and a comp queued behind a pass moves whole after the next one"
     },
     {
       "id": "OR-J27-S20",

@@ -179,6 +179,49 @@ func (q *Queries) EndActiveProductAccessBySubscription(ctx context.Context, arg 
 	return items, nil
 }
 
+const endGrantWindowAt = `-- name: EndGrantWindowAt :many
+UPDATE billing.product_access pa SET
+    ends_at = $1::timestamptz,
+    updated_at = $2::timestamptz
+WHERE pa.merchant_id = $3::uuid AND pa.id = $4::uuid
+  AND pa.source_type = 'grant' AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.starts_at < $1::timestamptz AND pa.ends_at > $1::timestamptz
+RETURNING pa.id
+`
+
+type EndGrantWindowAtParams struct {
+	At         time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Ends a live free grant that starts before at there.
+func (q *Queries) EndGrantWindowAt(ctx context.Context, arg EndGrantWindowAtParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, endGrantWindowAt,
+		arg.At,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAccessTimelineTailEnd = `-- name: GetAccessTimelineTailEnd :one
 SELECT pa.ends_at FROM billing.product_access pa
 WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
@@ -706,6 +749,72 @@ func (q *Queries) ListBookAccessHolders(ctx context.Context, arg ListBookAccessH
 			return nil, err
 		}
 		items = append(items, subscription_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGrantWindowsEndingAfter = `-- name: ListGrantWindowsEndingAfter :many
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, revoked_at, revoke_reason, deleted_at, destructive_run_id, destructive_run_class, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+  AND pa.product_id = $3::uuid AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at > $4::timestamptz
+ORDER BY pa.starts_at, pa.id
+`
+
+type ListGrantWindowsEndingAfterParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	At         time.Time
+}
+
+// A customer's live, finite free grants of a product still running after at,
+// in start order: the free time a paid window starting at at would overlap.
+func (q *Queries) ListGrantWindowsEndingAfter(ctx context.Context, arg ListGrantWindowsEndingAfterParams) ([]BillingProductAccess, error) {
+	rows, err := q.db.Query(ctx, listGrantWindowsEndingAfter,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.At,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProductAccess
+	for rows.Next() {
+		var i BillingProductAccess
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.SourceType,
+			&i.SourceID,
+			&i.PaymentID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.GrantedEndsAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Quantity,
+			&i.Actor,
+			&i.GrantReason,
+			&i.Note,
+			&i.Provisional,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1503,6 +1612,50 @@ type LockAccessGrantKeyParams struct {
 func (q *Queries) LockAccessGrantKey(ctx context.Context, arg LockAccessGrantKeyParams) error {
 	_, err := q.db.Exec(ctx, lockAccessGrantKey, arg.MerchantID, arg.IdempotencyKey)
 	return err
+}
+
+const moveGrantWindow = `-- name: MoveGrantWindow :many
+UPDATE billing.product_access pa SET
+    starts_at = $1::timestamptz,
+    ends_at = pa.ends_at + ($1::timestamptz - pa.starts_at),
+    granted_ends_at = pa.granted_ends_at + ($1::timestamptz - pa.starts_at),
+    updated_at = $2::timestamptz
+WHERE pa.merchant_id = $3::uuid AND pa.id = $4::uuid
+  AND pa.source_type = 'grant' AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.ends_at IS NOT NULL
+RETURNING pa.id
+`
+
+type MoveGrantWindowParams struct {
+	StartsAt   time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Moves a live free grant to start at starts_at, its length kept.
+func (q *Queries) MoveGrantWindow(ctx context.Context, arg MoveGrantWindowParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, moveGrantWindow,
+		arg.StartsAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const productAccessExistsBySource = `-- name: ProductAccessExistsBySource :one
