@@ -29,6 +29,7 @@ func TestCreditLotCounters(t *testing.T) {
 	t.Run("OR-J40-S04/unposted-deposit-is-not-spendable", unpostedDepositNotSpendable)
 	t.Run("OR-J22-S13/lapsed-lots-expire-only-what-they-hold", lapsedLotsExpireWhatTheyHold)
 	t.Run("OR-J22-S63/expired-credit-follows-its-original-payment-through-dispute-recovery", expiredLotReversalView)
+	t.Run("OR-J26-S62/fractional-cent-invoice-paid-by-card-books-its-change-as-a-bought-lot", usageInvoiceChangeIsBought)
 }
 
 // lotMatchesLedger reads a lot and checks its counters against its legs on
@@ -281,6 +282,62 @@ func lapsedLotsExpireWhatTheyHold(t *testing.T) {
 	require.EqualValues(t, 5000, rest.RemainingAmount)
 	balance(t, w.alpha, customer, 5000, 0, 5000)
 	require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
+}
+
+// A usage invoice whose total is not a whole cent is charged the next cent up.
+// The invoice is paid, and the change is a lot bought at face.
+func usageInvoiceChangeIsBought(t *testing.T) {
+	a, p, customer := usageBillingWorld(t, false)
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
+	require.NoError(t, err)
+	_, err = setMeterAndPrice(t.Context(), a.alpha, "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
+		PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}}}, Currency: "USD"},
+	)
+	require.NoError(t, err)
+	input := usageInput(customer, "fractional-work", 3)
+	input.EventType = "fraction"
+	oneUsage(t, a.alpha, input)
+	fleet := startFleet(t, a.world)
+	runUsageDue(t, fleet)
+	a.clock.Advance(12 * time.Hour)
+	runUsageDue(t, fleet)
+	require.Eventually(t, func() bool {
+		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoiceComplete
+	}, 15*time.Second, 20*time.Millisecond)
+	invoice := oneUsageInvoice(t, a, customer)
+	require.EqualValues(t, 3_703_701, invoice.Total)
+	require.Zero(t, invoice.Usage.AmountDue)
+	p.money(t, 1, 371)
+	lots, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	require.NoError(t, err)
+	require.Len(t, lots.Items, 1)
+	change := lots.Items[0]
+	require.Equal(t, billing.CreditFundingPurchase, change.FundingSource)
+	require.EqualValues(t, 6_299, change.Amount, "$3.71 less the invoice's $3.703701")
+	require.NotNil(t, change.PaidAmount)
+	require.EqualValues(t, 6_299, *change.PaidAmount, "bought at face")
+	lotMatchesLedger(t, a.world, change.ID)
+	balance(t, a.alpha, customer, 6_299, 0, 6_299)
+	// Recorded before its payment, the change's price is deferred from that
+	// payment once it is: the commit's check passed.
+	require.Equal(t, []int64{6_299}, lotLegs(t, a.world, change.ID, "cash_applied"))
+	deferred, released := lotMoney(t, a.world, change.ID)
+	require.EqualValues(t, 6_299, deferred)
+	require.Zero(t, released)
+	// The invoice's share of the $3.71 settles its usage receivable.
+	require.Equal(t, []int64{3_703_701}, collected(t, a.world, "usage_collection"))
+	require.Zero(t, glBalance(t, a.world, "usage_receivable"))
+	require.Zero(t, glBalance(t, a.world, "unapplied_cash"))
+	require.EqualValues(t, 3_703_701, glBalance(t, a.world, "usage_revenue"))
+	// The change applies its payment's cash, as a bill's line would: the
+	// per-payment audit counts it.
+	var payment, issued string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT p.id::text, t.source || ':' || t.source_id FROM "+booksTable(a.world, "payments")+" p, "+booksTable(a.world, "ledger_transfers")+" t"+
+		" WHERE p.merchant_id = $1 AND p.invoice_id = $2 AND t.merchant_id = $1 AND t.credit_grant_id = $3 AND t.operation = 'credit_issue'",
+		a.alpha.MerchantID().UUID(), invoice.ID.UUID(), change.ID.UUID()).Scan(&payment, &issued))
+	require.Equal(t, "payment:"+payment, issued)
+	booksAudited(t, a.world)
 }
 
 func expiredLotReversalView(t *testing.T) {
