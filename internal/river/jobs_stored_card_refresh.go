@@ -458,7 +458,58 @@ func (w StoredCardRefreshDueWorker) Pass(ctx context.Context) error {
 	if queued > 0 {
 		logger.InfoContext(ctx, "stored card refresh pass: refreshes queued", "checks", looked, "queued", queued)
 	}
-	return passErr
+	return errors.Join(passErr, w.expiringCards(ctx, now))
+}
+
+// expiringCards asks the member of each active subscription renewing within
+// subscriptions.CardExpiringNotice whose card expires before the renewal for
+// another card, once per paid period: the updaters (the vault's ahead of the
+// renewal, the provider's own) have had their turn by then. Work is the
+// week's renewals on expiring cards.
+func (w StoredCardRefreshDueWorker) expiringCards(ctx context.Context, now time.Time) error {
+	lc := subscriptions.NewSubscriptionLifecycleService(w.DB, nil, nil, nil, nil, nil, nil, w.Clock)
+	horizon := now.Add(subscriptions.CardExpiringNotice)
+	var errs error
+	after := uuid.Nil
+	for {
+		page, err := w.DB.GenDirectory().ListExpiringCardMerchants(ctx, gen.ListExpiringCardMerchantsParams{Now: now, Horizon: horizon, AfterMerchantID: after, MerchantLimit: storedCardBatch})
+		if err != nil {
+			return errors.Join(errs, fmt.Errorf("expiring cards: list merchants: %w", err))
+		}
+		for _, mid := range page {
+			errs = errors.Join(errs, w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "expiring cards", func(ctx context.Context) error {
+				return w.askExpiring(ctx, lc, mid, now, horizon)
+			}))
+		}
+		if len(page) < storedCardBatch {
+			return errs
+		}
+		after = page[len(page)-1]
+	}
+}
+
+// askExpiring asks for a card on each of one merchant's renewals the
+// expiring-card scan finds.
+func (w StoredCardRefreshDueWorker) askExpiring(ctx context.Context, lc *subscriptions.SubscriptionLifecycleService, mid uuid.UUID, now, horizon time.Time) error {
+	after := uuid.Nil
+	for {
+		ids, err := w.DB.Gen(ctx).ListExpiringCardRenewals(ctx, gen.ListExpiringCardRenewalsParams{MerchantID: mid, Now: now, Horizon: horizon, AfterID: after, RowLimit: storedCardBatch})
+		if err != nil {
+			return fmt.Errorf("expiring cards: list renewals: %w", err)
+		}
+		for _, id := range ids {
+			if err := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := lc.AskForExpiringCard(ctx, w.DB.NewWithPgxTx(tx), id, now)
+				return err
+			}); err != nil {
+				return fmt.Errorf("expiring cards: %s: %w", id, err)
+			}
+		}
+		if len(ids) < storedCardBatch {
+			return nil
+		}
+		after = ids[len(ids)-1]
+	}
 }
 
 // dueCheck is one card due for a look.

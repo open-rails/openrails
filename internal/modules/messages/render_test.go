@@ -220,3 +220,11 @@ func TestTidy(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestExpiringCardNotice(t *testing.T) {
+	renewal := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	expiring := alpha(t, models.NotificationPaymentMethodUpdateRequired, billing.NotificationData{Reason: "card_expiring", PeriodEndsAt: &renewal, ProductName: "Pro"})
+	requireText(t, expiring, "Update your payment method for Alpha", "The card on file for Pro expires before your next renewal on December 15, 2026.")
+	declined := alpha(t, models.NotificationPaymentMethodUpdateRequired, billing.NotificationData{ProductName: "Pro"})
+	requireText(t, declined, "Update your payment method for Alpha", "Your bank declined the card on file for Pro")
+}
