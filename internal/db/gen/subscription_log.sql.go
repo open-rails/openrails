@@ -195,6 +195,39 @@ func (q *Queries) ListLandedParkSubjects(ctx context.Context, arg ListLandedPark
 	return items, nil
 }
 
+const listPendingImportEnds = `-- name: ListPendingImportEnds :many
+SELECT pending_end FROM billing.import_records
+WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL
+`
+
+type ListPendingImportEndsParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The end a book left pending on a subscription its provider is now ending.
+// The end's write applies it; ApplyPendingImportEnd spends it after.
+func (q *Queries) ListPendingImportEnds(ctx context.Context, arg ListPendingImportEndsParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listPendingImportEnds, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var pending_end []byte
+		if err := rows.Scan(&pending_end); err != nil {
+			return nil, err
+		}
+		items = append(items, pending_end)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
 SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
@@ -531,40 +564,6 @@ type ReverseSubscriptionCancellationParams struct {
 func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg ReverseSubscriptionCancellationParams) error {
 	_, err := q.db.Exec(ctx, reverseSubscriptionCancellation, arg.ReversedAt, arg.MerchantID, arg.SubscriptionID)
 	return err
-}
-
-const takePendingImportEnd = `-- name: TakePendingImportEnd :many
-UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
-WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
-  AND pending_end IS NOT NULL
-RETURNING pending_end
-`
-
-type TakePendingImportEndParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-// The end a book left pending on a subscription its provider is now ending,
-// spent as the end's own write takes it.
-func (q *Queries) TakePendingImportEnd(ctx context.Context, arg TakePendingImportEndParams) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, takePendingImportEnd, arg.MerchantID, arg.SubscriptionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items [][]byte
-	for rows.Next() {
-		var pending_end []byte
-		if err := rows.Scan(&pending_end); err != nil {
-			return nil, err
-		}
-		items = append(items, pending_end)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows

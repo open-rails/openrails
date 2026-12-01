@@ -154,12 +154,10 @@ func (r *SubscriptionRepo) ReplaceForTierChange(ctx context.Context, oldSub, new
 }
 
 func (r *SubscriptionRepo) UpdateAt(ctx context.Context, s *models.Subscription, now time.Time) error {
-	// An end commits with the pending import end it takes and the notices it
-	// withdraws.
-	if s.Status == models.StatusCanceled {
+	if s.Status == models.StatusCanceled && r.db.Notifications() != nil {
 		return r.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := r.db.NewWithPgxTx(tx)
-			if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil || r.db.Notifications() == nil {
+			if err := NewSubscriptionRepo(txdb).updateAt(ctx, s, now); err != nil {
 				return err
 			}
 			return WithdrawSubscriptionPaymentNotices(ctx, txdb, s.CustomerID, s.ID)
@@ -181,10 +179,10 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	if scopeErr != nil {
 		return scopeErr
 	}
-	// Its provider's end takes what a book left pending of it, in this write.
+	// Its provider's end carries what a book left pending of it.
 	providerEnded := s.Status == models.StatusCanceled && providerEnd(ctx, s)
 	if providerEnded && s.LoadedStatus() != models.StatusCanceled {
-		if err := takePendingImportEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
+		if err := applyBookPendingEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
 			return err
 		}
 	}
