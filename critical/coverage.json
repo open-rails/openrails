@@ -83,6 +83,11 @@
       "name": "A merchant's return URLs name only its own sites: another merchant's embed origin is refused, its issuer's origin and its own embed origins are accepted"
     },
     {
+      "id": "OR-J03-S07",
+      "journey": "J03",
+      "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -2445,7 +2450,7 @@
     {
       "id": "OR-J16-S75",
       "journey": "J16",
-      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing is verified with both renewals' charges recorded: the verifier reads the account once over the row's window, not only the latest invoice its record names, and the row is active with access"
+      "name": "A Stripe subscription Stripe renewed twice while OpenRails heard nothing, imported paid through its first month (a claim), is verified with every invoice Stripe collected recorded: its record names only the latest, so the verifier reads its history since its period ended; the row is active with access"
     },
     {
       "id": "OR-J16-S56",
@@ -5051,6 +5056,21 @@
       "id": "OR-J61-S09",
       "journey": "J61",
       "name": "A book keeps its customers' contacts dated by its as_of: a later book updates what it states and keeps the rest, an older book never overwrites a newer contact, and a username another customer holds is left out and reported"
+    },
+    {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
+    },
+    {
+      "id": "OR-J53-S42",
+      "journey": "J53",
+      "name": "Metrics rest on provider records: the schema names no undated-renewal, unpriced, reported-evidence, opening or reported-decline measure, dimension or value, and a query naming one is refused"
+    },
+    {
+      "id": "OR-J04-S98",
+      "journey": "J04",
+      "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
     }
   ]
 }

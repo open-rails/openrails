@@ -208,3 +208,7 @@ SELECT EXISTS (
 )
 $$;
 COMMENT ON FUNCTION billing.paid_before(uuid, uuid, timestamptz, uuid[]) IS 'Whether the customer paid for a subscription begun before p_at other than p_moving (a receipt or an approved charge): a movement from none is then a reactivation, not new.';
+
+-- A book reports no attempts and no amount-less sales: nothing reads what the
+-- old ones held.
+DROP TABLE billing.reported_attempts, billing.unpriced_purchases;

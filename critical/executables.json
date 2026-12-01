@@ -49,6 +49,9 @@
     "OR-J03-S06": [
       "TestHostedCheckout/OR-J03-S06/return-urls-name-only-the-merchants-own-sites"
     ],
+    "OR-J03-S07": [
+      "TestHostedBrowser/OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it"
+    ],
     "OR-J04-S01": [
       "TestPublicSDK/OR-J04-S01/built-client-and-real-HTTP-preserve-domain-outcomes"
     ],
@@ -1259,7 +1262,7 @@
       "TestDueWork/OR-J16-S72/ccbill"
     ],
     "OR-J16-S75": [
-      "TestDueWork/OR-J16-S75/a-verified-stripe-row-records-every-charge-stripe-made-while-unanswered"
+      "TestDueWork/OR-J16-S75/a-verified-stripe-row-records-every-invoice-stripe-collected-while-unanswered"
     ],
     "OR-J16-S56": [
       "TestDunningSchedule/OR-J16-S56/a-held-engine-case-ends-once-the-merchant-is-armed",
@@ -3266,6 +3269,15 @@
     ],
     "OR-J61-S09": [
       "TestImportBook/OR-J61-S09/a-book-keeps-who-its-customers-are-newest-first"
+    ],
+    "OR-J53-S42": [
+      "TestReporting/OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown"
+    ],
+    "OR-J04-S98": [
+      "TestInvoicePaymentBrowser/OR-J04-S98/an-invoice-the-page-already-read-shows-its-payment-without-reading-it-again"
+    ],
+    "OR-J04-S99": [
+      "TestInvoicePaymentBrowser/OR-J04-S99/a-buy-button-pays-the-invoice-it-made-without-reading-it-or-the-merchant-config-again"
     ]
   }
 }

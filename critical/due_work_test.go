@@ -230,34 +230,54 @@ func TestDueWork(t *testing.T) {
 			require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
 		})
 	})
-	t.Run("OR-J16-S75/a-verified-stripe-row-records-every-charge-stripe-made-while-unanswered", func(t *testing.T) {
-		a, accounts, sub := stripeMembership(t)
+	t.Run("OR-J16-S75/a-verified-stripe-row-records-every-invoice-stripe-collected-while-unanswered", func(t *testing.T) {
+		var accounts *stripeAccounts
+		a := newAuthorityWorld(t, func(w *world) {
+			accounts = newStripeAccounts(t, w, "sk_test_old")
+			w.posture = "full"
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
 		stripe := accounts.accounts["sk_test_old"].core
-		remote := *sub.RailSubscriptionID
+		stripe.AddProduct("prod_member", "Membership")
+		stripe.AddPrice(stripemock.Price{ID: "price_member_monthly", Product: "prod_member", Amount: 1000, Interval: "month"})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-member", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_member_monthly"})
+		require.NoError(t, err)
+		// Its first month began 70 days ago; Stripe has renewed it twice
+		// since, and OpenRails heard neither.
+		now := a.clock.Now().Truncate(time.Second)
+		start := now.Add(-70 * 24 * time.Hour)
+		end := start.Add(30 * 24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		stripeCustomer := stripe.AddCustomer(a.alice.Email, "Member", nil)
+		remote := stripe.AddSubscription(stripeCustomer, "pm_member", "price_member_monthly", 1000, start, end)
+		stripe.RenewSubscription(remote, true)
+		stripe.RenewSubscription(remote, true)
+		// The book names it and its card; its provider's read states the rest.
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-member", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_member"}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%+v", res.Reasons)
+		sub := onlySubscription(t, a.alpha, customer)
 		paid := func() int {
 			var n int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
 				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
 			return n
 		}
-		before := paid()
-		// Stripe renews it twice and OpenRails hears neither.
-		end := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(end.Add(time.Hour).Sub(a.clock.Now()))
-		stripe.RenewSubscription(remote, true)
-		a.clock.Advance(720 * time.Hour)
-		stripe.RenewSubscription(remote, true)
-		a.clock.Advance(time.Hour)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		// The verifier reads Stripe once over the row's window: both charges,
-		// not only the latest invoice its record names.
-		require.Eventually(t, func() bool { return paid() == before+2 }, 30*time.Second, 50*time.Millisecond,
-			"each renewal Stripe charged is recorded, the older one too")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionActive, current.Status)
-		require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"))
+		// Stripe's record names only its latest invoice; the verifier reads
+		// the subscription's history with it.
+		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
+			"each invoice Stripe collected is recorded, the older ones too")
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, customer).Status)
+		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
 	t.Run("OR-J15-S72/a-complete-provider-refresh-queues-no-due-work", func(t *testing.T) {
 		a, _ := newNMIWorld(t)

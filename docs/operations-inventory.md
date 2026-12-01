@@ -259,7 +259,7 @@ The source scan found 515 named SQL statements in 94 files with an explicit qual
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
 | [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `webhook_health`, `webhook_health_daily` |
 
-The migrations declare these 126 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
+The migrations declare these 123 billing tables; usage events live in the event store (ClickHouse), not here. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `balance_watches`, `bank_accounts`, `book_identity`, `books_starts`, `carts`, `catalog_applications`, `catalog_field_owners`
 - `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `change_log`, `credit_grant_events`, `credit_grants`
@@ -275,9 +275,9 @@ The migrations declare these 126 billing tables; usage events live in the event 
 - `payments`, `periodic_leases`, `price_keys`, `price_migrations`, `price_psp_bindings`, `prices`, `product_access`
 - `product_entitlements`, `products`, `provider_bills`, `provider_catalog_objects`, `provider_cycle_receipts`, `provider_intents`, `provider_listed_rebills`
 - `provider_schedules`, `provisioning_tokens`, `psp_customers`, `psp_freshness`, `psp_reads`, `psp_refresh_watermarks`, `psps`
-- `rebill_cycles`, `reconciliation_findings`, `renewal_declines`, `reported_attempts`, `revenue_schedules`, `running_charges`, `scheduled_changes`
-- `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`, `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`
-- `subscription_billing_changes`, `subscription_cancellations`, `subscription_mrr`, `subscription_status_transitions`, `subscription_verifications`, `subscriptions`, `unpriced_purchases`
-- `usage_card_prints`, `usage_pending`, `usage_receipts`, `usage_totals`, `webhook_events`, `webhook_health`, `webhook_health_daily`
+- `rebill_cycles`, `reconciliation_findings`, `revenue_schedules`, `running_charges`, `scheduled_changes`, `solana_crankers`, `solana_pay_receipts`
+- `solana_pay_references`, `solana_subscriptions`, `stored_card_checks`, `stripe_fee_reads`, `stripe_payout_reads`, `subscription_billing_changes`, `subscription_cancellations`
+- `subscription_mrr`, `subscription_status_transitions`, `subscription_verifications`, `subscriptions`, `usage_card_prints`, `usage_pending`, `usage_receipts`
+- `usage_totals`, `webhook_events`, `webhook_health`, `webhook_health_daily`
 
 </details>

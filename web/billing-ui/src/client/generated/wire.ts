@@ -1455,8 +1455,8 @@ export type LowBalanceLine = {
 }
 
 export type MRRRisk = {
-  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified")[]
-  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "renewal_declined" | "unverified"
+  reasons: ("card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified")[]
+  entry_reason: "card_expiring" | "delinquent" | "needs_payment_method" | "past_due" | "unverified"
   since: string
 }
 
@@ -1616,7 +1616,6 @@ export type MetricsColumn = {
   kind: string
   unit?: string
   period?: MetricsResultRange
-  reported?: MetricsReported
 }
 
 export type MetricsDimension = {
@@ -1686,11 +1685,6 @@ export type MetricsRange = {
   to?: string
   last?: string
   next?: string
-}
-
-export type MetricsReported = {
-  renewals: number
-  all: number
 }
 
 export type MetricsResult = {

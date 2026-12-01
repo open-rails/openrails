@@ -32,7 +32,9 @@ func TestProductPicker(t *testing.T) {
 // comics alone: she keeps MRR) and upgrades basic to premium: within plans no
 // churn, between the two products churn on basic and new on premium.
 func twoProducts(t *testing.T) {
-	a, p := newPaymentWorld(t)
+	// A week back: the scenario's hours ahead stay before the database's now,
+	// which a payment may not pass.
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
 	monthly := func(amount int64) billing.CreatePriceParams {
 		return billing.CreatePriceParams{UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}
 	}
@@ -116,9 +118,17 @@ func twoProducts(t *testing.T) {
 	_, err = a.alpha.CancelSubscription(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
-	// Her own upgrade applies now; a staff change waits for the renewal.
-	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceBasic.ID.String()+"/change", a.aliceToken,
-		map[string]any{"price_id": premiumPrice}, map[string]string{"Idempotency-Key": "s30-alice-upgrade"})
+	// Her own upgrade applies now; a staff change waits for the renewal. While
+	// its provider confirms it (202), the same key reads the result.
+	upgrade := func() (int, []byte) {
+		return a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceBasic.ID.String()+"/change", a.aliceToken,
+			map[string]any{"price_id": premiumPrice}, map[string]string{"Idempotency-Key": "s30-alice-upgrade"})
+	}
+	status, raw := upgrade()
+	for tries := 0; status == http.StatusAccepted && tries < 10; tries++ {
+		a.clock.Advance(time.Second)
+		status, raw = upgrade()
+	}
 	require.Equal(t, http.StatusOK, status, string(raw))
 	var changed billing.SubscriptionChange
 	require.NoError(t, json.Unmarshal(raw, &changed))

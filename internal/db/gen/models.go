@@ -2007,7 +2007,7 @@ type BillingPspRead struct {
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read for what imported subscriptions did not record (CCBill DataLink), history_rows the start of the earliest window of it the provider answered any row in. None is provider finality or a cross-database clone fence.
+	// events is observed provider-window progress; applied_events is complete provider-window coverage with required financial receipts recovered; completed_events is a fully caught-up captured target; history is how far back the provider's history has been read, history_rows the start of the earliest window of it the provider answered any row in; transactions is the instant through which the daily read has read the provider's new transactions. None is provider finality or a cross-database clone fence.
 	EventDomain string
 	WatermarkAt time.Time
 	CreatedAt   time.Time
@@ -2079,34 +2079,6 @@ type BillingReconciliationFinding struct {
 	ImportID *uuid.UUID
 	// When a person last dismissed this proposal, kept when it reopens: an import's Apply never approves a proposal once dismissed.
 	DismissedAt *time.Time
-}
-
-// A subscription whose latest attempt a host reported at its renewal due at period_ends_at was declined at declined_at, nothing approving it since: its MRR is at risk for renewal_declined (evidence host_reported) until settled_at, when a provider read of that renewal, a reported approval, the renewal moving on or a status other than active or unverified settled it. One row per subscription, its latest. Display only: it decides no dunning, message or access.
-type BillingRenewalDecline struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	PeriodEndsAt   time.Time
-	DeclinedAt     time.Time
-	SettledAt      *time.Time
-}
-
-// A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.
-type BillingReportedAttempt struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	Rail       string
-	// The source's own record of the attempt (a declared transaction's is transaction:<id>).
-	SourceID       string
-	Kind           string
-	TransactionID  *string
-	CustomerID     uuid.UUID
-	SubscriptionID *uuid.UUID
-	CycleID        *uuid.UUID
-	Outcome        string
-	// When the source recorded the attempt.
-	ReportedAt time.Time
-	CreatedAt  time.Time
 }
 
 // One row per paid invoice line, and per currency its money was paid in, whose revenue the general ledger defers: what was funded (credited to deferred_revenue), what has been recognised, and over what service. A line priced in a merchant's own unit is funded by its lots' money, in each lot's paid currency. A ratable schedule recognises by elapsed service at every midnight on the 1st in the merchant's accounting timezone and at its end; a point-in-time one at once. Retention: permanent, never pruned.
@@ -2480,29 +2452,6 @@ type BillingSubscriptionVerification struct {
 	Reads          int32
 	LastReadAt     *time.Time
 	LastError      *string
-}
-
-// A one-off sale an import declared without its amount: what was bought, when, from whom and by which rail transaction, and the access it granted (an import grant per product). No invoice, payment or ledger entry records it, so revenue and cash leave it out; the unpriced_purchases measure counts it. A later book stating the amount records the sale and its payment once (payment_id, priced_at). Retention: permanent, never pruned.
-type BillingUnpricedPurchase struct {
-	MerchantID    uuid.UUID
-	ID            uuid.UUID
-	SourceID      string
-	CustomerID    uuid.UUID
-	PspID         uuid.UUID
-	Rail          string
-	TransactionID string
-	Currency      string
-	PaidAt        time.Time
-	// The lines as sold, without amounts: [{price_id, product_id, quantity, description, access_ends_at}]; price_id is absent on a line its source recorded no price for.
-	Lines []byte
-	// How the rail settled the sale as its record shows (a Solana transfer's asset, base-unit quantity and wallets), when the source stated it. A token quantity is no fiat amount.
-	Settlement []byte
-	Evidence   []byte
-	// The payment that records the sale once a later book stated its amount.
-	PaymentID *uuid.UUID
-	PricedAt  *time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 // A rate card's terms as usage was priced under them, by print (a hash of the terms), written when usage first names it: the event store's charges name the print, and a period's price is taken card by card in the order the prints were first written. Retention: permanent, never pruned.

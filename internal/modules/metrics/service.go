@@ -156,9 +156,6 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		Columns:  columns(plan),
 		Rows:     rows,
 	}
-	if err := s.markReported(ctx, plan, res.Columns); err != nil {
-		return nil, err
-	}
 	if plan.HasTime {
 		res.Grain = plan.Grain
 	}
@@ -191,8 +188,8 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 // levelChanges compares a figure's levels by their change: each level's
 // comparison is the level less its change since the comparison window's
 // end, read from the measure its registry entry names (Change), so the
-// difference is the business's and what opened in the record (an import's
-// unknown starts) is no growth. A level whose change cannot be read under
+// difference is the business's: a correction is no growth. A level whose
+// change cannot be read under
 // the query's dimensions and filters has no comparison: never the level
 // then.
 func (s *Service) levelChanges(ctx context.Context, plan *Plan, since time.Time, res *Result) error {

@@ -70,7 +70,7 @@ func GetAdminSubscriptions(r *httprequest.Request) {
 		return
 	}
 	if params.RiskReason != "" && !slices.Contains(billing.MRRRiskReasons(), params.RiskReason) {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "risk_reason is one of past_due, needs_payment_method, unverified, renewal_declined, card_expiring or delinquent").WithParam("risk_reason"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, "risk_reason is one of past_due, needs_payment_method, unverified, card_expiring or delinquent").WithParam("risk_reason"))
 		return
 	}
 	page := params.PageRequest
