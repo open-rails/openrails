@@ -5443,6 +5443,11 @@
       "name": "An unknown start stays unknown after queued reads and verification when NMI never held the live schedule, while an ended row starts at its book's end rather than its landing"
     },
     {
+      "id": "OR-J61-S20",
+      "journey": "J61",
+      "name": "A cancel with no date checks charges against its end: a deleted schedule's earlier payments are recorded without reporting a charge after cancellation"
+    },
+    {
       "id": "OR-J04-S99",
       "journey": "J04",
       "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"

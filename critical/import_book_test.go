@@ -948,6 +948,25 @@ func TestImportBook(t *testing.T) {
 		require.NotNil(t, s.Started, "Gus's end is evidence of his start")
 		require.True(t, end.Equal(*s.Started), "Gus starts at his end, never at landing: got %s, want %s", *s.Started, end)
 	})
+
+	t.Run("OR-J61-S20/a-cancel-with-no-date-checks-charges-against-its-end", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(-6*claimDay))
+		first := c.p.core.AddScheduleSale(m.schedule, m.start)
+		second := c.p.core.AddScheduleSale(m.schedule, m.start.Add(7*claimDay))
+		c.p.core.DeleteSchedule(m.schedule)
+		end := m.start.Add(10 * claimDay)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-ended", &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser})}})
+		require.Equal(t, []string{"sub-ended"}, res.Imported, "%v", res.Reasons)
+		c.readAll(t, m)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		require.Equal(t, billing.SubscriptionCanceled, sub.Status, "reading history leaves the book's cancel")
+		require.Positive(t, c.count(t, "payments", "subscription_id = $2", sub.ID.UUID()), "the read records the payments")
+		for _, sale := range []nmimock.Sale{first, second} {
+			require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND transaction_id = $3", sub.ID.UUID(), sale.TransactionID), "the past sale %s is recorded", sale.TransactionID)
+		}
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'pull.charge.after_cancellation'"), "both charges precede the book's end even when canceled_at is absent")
+	})
 }
 
 // heldCancel imports paid members and reads their deleted schedules while disarmed.
