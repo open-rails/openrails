@@ -986,7 +986,11 @@ earlier uncommitted fact. The event log keeps 90 days; reading does not extend
 it. `410 event_cursor_expired` means the cursor predates
 retention: rebuild your state, then start a new cursor. `400 invalid_cursor` is
 malformed or another merchant's or filter's cursor; filters are fixed for a
-cursor. `EventReader()` adapts the client to the helpers module's
+cursor. Cursors are not signed: one edited by hand may answer `410` rather than
+`400`. An event id is unique within retention: a transition recorded again
+after its first fact was pruned returns under the same id, so keep the ids
+you dedupe by for as long as their effects last, not only 90 days.
+`EventReader()` adapts the client to the helpers module's
 `eventlog.Reader`, so one consumer runs in process and remote.
 
 A process on OpenRails' database can wait instead of polling: each commit that
@@ -1004,6 +1008,9 @@ the `billing.HostEventType` constants: `invoice.completed`, `invoice.expired`,
 `balance.depleted`, `product.entitlements_changed`, `destructive.hold_opened`
 and `destructive.hold_cleared`, among others. Customer notices
 (`ntf_` ids) carry the recipient: match its `account_issuer` as well as the UUID.
+In `data`, `customer_id` and `account_id` are bare UUIDs while object ids carry
+their prefix (`in_`, `pay_`, `sub_`, `prod_`, `mdt_`); an invoice event names
+the invoice's number `number`, a customer notice `invoice_number`.
 
 - `subscription_canceled` is renewal stopped with access remaining;
   `premium_ended` with `data.access_ended: true` is access closed.
