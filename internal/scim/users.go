@@ -369,17 +369,7 @@ func (s *Server) createUser(ctx context.Context, mid billing.MerchantID, in user
 		if err := db.EnsureCustomerRowQ(ctx, q, mid.UUID(), id); err != nil {
 			return err
 		}
-		customer, err := q.GetCustomerForUpdate(ctx, gen.GetCustomerForUpdateParams{MerchantID: mid.UUID(), ID: id})
-		if err != nil {
-			return err
-		}
 		row, err := q.GetCustomerContactForUpdate(ctx, gen.GetCustomerContactForUpdateParams{MerchantID: mid.UUID(), CustomerID: id})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if customer.SignedInAt != nil && row.LastProvisionedAt == nil {
-			return errorf(http.StatusConflict, "uniqueness", "the customer %s signed in and is not the directory's to provision", id)
-		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			active := in.contact.active
@@ -387,6 +377,8 @@ func (s *Server) createUser(ctx context.Context, mid billing.MerchantID, in user
 				MerchantID: mid.UUID(), CustomerID: id, Email: nonEmpty(in.contact.email), DisplayName: nonEmpty(in.contact.display),
 				UserName: nonEmpty(in.contact.userName), Active: &active, ProvisionedAt: &now, DirectoryUpdatedAt: &now,
 			})
+			return err
+		case err != nil:
 			return err
 		case row.ProvisionedAt != nil:
 			return errorf(http.StatusConflict, "uniqueness", "the User %s exists", id)

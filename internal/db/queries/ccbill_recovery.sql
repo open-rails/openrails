@@ -30,6 +30,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND rail = 'ccbill' AND deleted_at IS NULL
   AND (price_id IS NULL OR started_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'canceled' AND cancel_type = 'unknown');
 
+-- name: ListCCBillBookAccessHolders :many
+-- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
+-- holding live access a book supplied that no read has settled.
+SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.rail = 'ccbill'
+  AND s.rail_subscription_key = ANY(sqlc.arg(keys)::text[]) AND s.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.product_access pa
+      WHERE pa.merchant_id = s.merchant_id AND pa.source_type = 'grace' AND pa.source_id = s.id::text
+        AND pa.provisional AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL);
+
 -- name: CCBillHistoryFloor :one
 -- The earliest known start among the PSP's subscriptions still waiting for
 -- their price; no row when none waits with a known start.

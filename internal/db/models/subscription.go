@@ -102,6 +102,17 @@ func (c CancelType) TerminalUnder(CollectionPolicy) bool {
 	return c.Terminal()
 }
 
+// Reasoned reports a cancel that says why: every kind but an end its
+// provider confirmed without a reason (provider) or whose source did not
+// record one (unknown).
+func (c CancelType) Reasoned() bool {
+	switch c {
+	case "", CancelTypeProvider, CancelTypeUnknown:
+		return false
+	}
+	return true
+}
+
 type Subscription struct {
 	CollectionPolicy CollectionPolicy `json:"collection_policy"`
 	ID               uuid.UUID        `json:"id"`

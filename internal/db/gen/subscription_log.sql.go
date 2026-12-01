@@ -12,6 +12,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const dropPendingImportEnd = `-- name: DropPendingImportEnd :exec
+UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL
+`
+
+type DropPendingImportEndParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A cancel that says why supersedes the end a book left pending on the
+// subscription's import record.
+func (q *Queries) DropPendingImportEnd(ctx context.Context, arg DropPendingImportEndParams) error {
+	_, err := q.db.Exec(ctx, dropPendingImportEnd, arg.MerchantID, arg.SubscriptionID)
+	return err
+}
+
 const forgetSubscriptionUnverified = `-- name: ForgetSubscriptionUnverified :exec
 DELETE FROM billing.subscription_verifications
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid

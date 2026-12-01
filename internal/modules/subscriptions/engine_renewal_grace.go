@@ -46,6 +46,15 @@ func EngineRenewalGrace(period time.Duration) (time.Duration, error) {
 	return min(engineGraceCap, max(engineGraceFloor, period/engineGraceFraction)), nil
 }
 
+// renewalAllowance is grace(period), the widest for an unknown period: as
+// unknown keeps access.
+func renewalAllowance(period time.Duration) time.Duration {
+	if grace, err := EngineRenewalGrace(period); err == nil {
+		return grace
+	}
+	return engineGraceCap
+}
+
 // EngineAuthenticationWindow bounds how long a first payment may wait on an
 // issuer authentication challenge the customer started. After it the engine
 // closes the payment and the enrollment fails, releasing the product for a
@@ -65,15 +74,8 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 	if !sub.ProviderAccessDefaultSnapshot {
 		duration = time.Duration(*sub.AccessDurationHoursSnapshot) * time.Hour
 	}
-	// No cycle known (no period start, no price): the widest grace, as
-	// unknown keeps access.
-	grace := engineGraceCap
-	if duration > 0 {
-		var err error
-		if grace, err = EngineRenewalGrace(duration); err != nil {
-			return fmt.Errorf("renewal grace for %s: %w", sub.ID, err)
-		}
-	}
+	// No cycle known (no period start, no price): the widest grace.
+	grace := renewalAllowance(duration)
 	policy, err := CasePolicy(ctx, d, sub)
 	if err != nil {
 		return err

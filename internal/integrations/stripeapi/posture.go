@@ -22,10 +22,9 @@ const APIBase = "https://api.stripe.com"
 
 // PostureKey binds a verdict to the merchant's PSP, the account it declares
 // (acct_...) and its secret key: a change of any is a new key, checked anew.
-// A live key arms on Live, a test key on Simulated, and the verdict lasts: a
-// key's account and mode never change.
+// A live key arms on Live, a test key on Simulated.
 func PostureKey(merchantID, pspID uuid.UUID, declared, secretKey string) providerposture.Key {
-	key := providerposture.Key{Rail: "stripe", MerchantID: merchantID, PSPID: pspID, AccountID: declared, Endpoint: APIBase, Credential: providerposture.Fingerprint(secretKey), Lasting: true}
+	key := providerposture.Key{Rail: "stripe", MerchantID: merchantID, PSPID: pspID, AccountID: declared, Endpoint: APIBase, Credential: providerposture.Fingerprint(secretKey)}
 	if liveSecretKey(secretKey) {
 		key.Expect = providerposture.Live
 	}

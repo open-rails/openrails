@@ -114,6 +114,16 @@ type receipt struct {
 	Refused  []refusedEntry `json:"refused"`
 }
 
+// digest is the digest the receipt keeps for item n; false when it keeps
+// none, as a receipt written before per-item digests.
+func (rc receipt) digest(n int64) (string, bool) {
+	i := n - rc.FromN
+	if int64(len(rc.Digests)) != rc.ThroughN-rc.FromN+1 || i < 0 || i >= int64(len(rc.Digests)) {
+		return "", false
+	}
+	return rc.Digests[i], true
+}
+
 type refusedEntry struct {
 	N    int64             `json:"n"`
 	Code billing.ErrorCode `json:"code"`
@@ -573,7 +583,13 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 			if n < rc.FromN || n > rc.ThroughN {
 				continue
 			}
-			if digests[i] != rc.Digests[n-rc.FromN] {
+			want, ok := rc.digest(n)
+			if !ok {
+				refuse(n, apperr.New(http.StatusConflict, billing.CodeResourceConflict,
+					fmt.Sprintf("usage item %d was settled under a receipt that cannot check it", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
+				continue
+			}
+			if digests[i] != want {
 				refuse(n, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
 					fmt.Sprintf("usage item %d was settled with other terms", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
 				continue

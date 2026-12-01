@@ -207,9 +207,7 @@ type BillingCustomerContact struct {
 	Active *bool
 	// The User's SCIM meta.created; NULL when no SCIM client holds it.
 	ProvisionedAt *time.Time
-	// When a SCIM client last provisioned the User; never cleared by a DELETE or an erasure, so the directory may provision again a User it provisioned before.
-	LastProvisionedAt *time.Time
-	// When the directory last changed these values, as it reported (SCIM meta.lastModified, a token's updated_at); older reports are ignored.
+	// When the directory last changed these values: a SCIM write or erasure by OpenRails' clock, an import by its as_of; NULL from a sign-in's undated claims. An older write is ignored.
 	DirectoryUpdatedAt *time.Time
 	CreatedAt          time.Time
 	// Last write here, served as SCIM meta.lastModified.
@@ -520,7 +518,7 @@ type BillingImportRecord struct {
 	ManualCustomerID *uuid.UUID
 	// The provider price the merchant picked for a roster subscription whose provider names no plan (CCBill).
 	ManualPriceID *uuid.UUID
-	// A book's end reason and feedback, held while a provider read keeps the subscription live; applied when a read ends it.
+	// A book's end reason and feedback, held while a provider read keeps the subscription live. When its provider ends it, the reason applies where the end states none (provider, unknown) and the feedback where it has none, never to a chargeback; any other cancel that says why drops it.
 	PendingEnd []byte
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -1476,6 +1474,8 @@ type BillingProductAccess struct {
 	GrantReason *string
 	// A free grant's free-text note.
 	Note *string
+	// Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription's paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book's end.
+	Provisional bool
 }
 
 // History of the entitlement keys each product grants, one row per key and the period it was granted [added_at, removed_at). Retention: permanent, never pruned.
@@ -2012,7 +2012,7 @@ type BillingSubscription struct {
 	// When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle's start). Its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
-	// When it began: as its provider states it, else the earliest evidence (its period, a charge, its cancel decision, its end). NULL while nothing dates it.
+	// When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).
 	StartedAt *time.Time
 	// When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.
 	EndedAt       *time.Time
@@ -2062,7 +2062,7 @@ type BillingSubscription struct {
 	ProviderEndedAt *time.Time
 	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
 	ResumedAt *time.Time
-	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. A book's end of one a read holds live (active, past_due, awaiting_method) is a conflict, not an end; NULL, none has (an imported row awaiting its first read).
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 }
 
@@ -2077,7 +2077,7 @@ type BillingSubscriptionCancellation struct {
 	ReversedAt *time.Time
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, and retry-schedule changes. Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, retry-schedule changes, and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID

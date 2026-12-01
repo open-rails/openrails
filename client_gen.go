@@ -492,7 +492,9 @@ func (c *Client) CreateProductAccess(ctx context.Context, idempotencyKey string,
 
 // RevokeProductAccess takes back a product a customer holds, with
 // params.Reason; a window not yet started is removed. Revoking again changes
-// nothing.
+// nothing. A window of a subscription that still bills is refused
+// (resource_conflict): cancel the subscription with its access revoked
+// instead.
 func (c *Client) RevokeProductAccess(ctx context.Context, id billing.ProductAccessID, params billing.RevokeProductAccessParams) error {
 	return c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/product-access/{id}/revoke", args: []string{id.String()}, body: params}, nil)
 }
@@ -532,8 +534,8 @@ func (c *Client) UpdateCustomer(ctx context.Context, customerID billing.Customer
 // EraseCustomer erases a customer's personal data the merchant's directory
 // no longer names: its contact, its message log, its notification facts, its
 // checkouts' attribution and what its usage carried. Its billing stays. The
-// host calls it when the account is deleted; a customer the merchant never
-// billed is a no-op.
+// host calls it when the account is deleted; a customer the merchant has no
+// record of is a no-op.
 func (c *Client) EraseCustomer(ctx context.Context, customerID billing.CustomerID) error {
 	return c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/erase", args: []string{customerID.String()}}, nil)
 }
