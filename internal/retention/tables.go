@@ -39,7 +39,6 @@ var Tables = map[string]Table{
 	"bank_accounts":                 {Permanent, permanent},
 	"ledger_transfers":              {Permanent, permanent},
 	"revenue_schedules":             {Permanent, permanent},
-	"books_starts":                  {Permanent, permanent},
 	"ledger_daily":                  {Permanent, permanent},
 	"ledger_type_totals":            {Class: State},
 	"grants":                        {Permanent, permanent},

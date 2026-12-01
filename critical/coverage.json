@@ -3860,7 +3860,7 @@
     {
       "id": "OR-J41-S15",
       "journey": "J41",
-      "name": "ledger-audit warns of revenue lines completed before the books started and of a provider's tax line, skips a merchant's own unit, and fails a line completed since"
+      "name": "ledger-audit fails unscheduled revenue at any date, warns of a provider's tax and skips a merchant's own unit"
     },
     {
       "id": "OR-J41-S16",
@@ -3895,7 +3895,7 @@
     {
       "id": "OR-J41-S23",
       "journey": "J41",
-      "name": "A refund of a payment from before the books is never refused; its sign breach is a finding"
+      "name": "The first unposted receipt fails ledger-audit and a refund of it still posts with a sign finding"
     },
     {
       "id": "OR-J41-S24",
@@ -3945,7 +3945,7 @@
     {
       "id": "OR-J41-S33",
       "journey": "J41",
-      "name": "A usage invoice's payment, the merchant's first receipt, starts the books, so a reversal of it stored past the poster is named"
+      "name": "A usage invoice payment posts correctly and a reversal of it stored without posting fails the audit"
     },
     {
       "id": "OR-J41-S34",

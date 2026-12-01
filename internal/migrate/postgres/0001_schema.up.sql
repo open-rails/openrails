@@ -2237,24 +2237,6 @@ COMMENT ON TABLE billing.ledger_units IS 'A merchant''s own unit and the scale t
 CREATE TRIGGER immutable_ledger_units BEFORE DELETE OR UPDATE ON billing.ledger_units FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER immutable_ledger_units_truncate BEFORE TRUNCATE ON billing.ledger_units FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- When a merchant's general ledger booked its first receipt, by the clock
--- that stamps payments and invoices: the books' start. Recorded once, by the
--- payment writer that first books money; a later booking of an older payment
--- never moves it. ledger-audit checks only what was stored since.
-CREATE TABLE billing.books_starts (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    started_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT books_starts_pkey PRIMARY KEY (merchant_id)
-);
-COMMENT ON TABLE billing.books_starts IS 'When each merchant''s general ledger booked its first receipt. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.books_starts.started_at IS 'When the first receipt was booked, by the payment writer''s clock.';
-
-CREATE TRIGGER immutable_books_starts BEFORE DELETE OR UPDATE ON billing.books_starts
-    FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_books_starts_truncate BEFORE TRUNCATE ON billing.books_starts
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
 CREATE FUNCTION billing.check_billing_restore_ledger(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
