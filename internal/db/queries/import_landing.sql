@@ -160,3 +160,40 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.kind = 'subscription' AN
 -- Whether any of the import's subscriptions still waits for a read.
 SELECT EXISTS (SELECT 1 FROM billing.import_records r WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
     AND r.import_id = sqlc.arg(import_id)::uuid AND r.state IN ('awaiting_read', 'awaiting_schedule') AND r.kind = 'subscription')::boolean AS awaits;
+
+-- name: LandBookContacts :many
+-- What a host's book says of its customers' contacts, dated its as_of: a new
+-- contact at once; a kept one only when the book is no older than it and
+-- something changed, never one an erasure cleared (no values, dated). An
+-- empty field keeps the kept value. A username another of the merchant's
+-- contacts holds is left out, and its customer returned.
+WITH b AS (
+    SELECT customer_id, email, display_name, user_name
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS b(customer_id uuid, email text, display_name text, user_name text)
+), taken AS (
+    SELECT DISTINCT b.customer_id FROM b
+    JOIN billing.customer_contacts o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND lower(o.user_name) = lower(b.user_name)
+     AND o.customer_id <> b.customer_id
+    WHERE b.user_name IS NOT NULL
+), w AS (
+    SELECT b.customer_id, b.email, b.display_name, CASE WHEN t.customer_id IS NULL THEN b.user_name END AS user_name
+    FROM b LEFT JOIN taken t ON t.customer_id = b.customer_id
+), kept AS (
+    UPDATE billing.customer_contacts c
+    SET email = COALESCE(w.email, c.email), display_name = COALESCE(w.display_name, c.display_name),
+        user_name = COALESCE(w.user_name, c.user_name), directory_updated_at = sqlc.arg(as_of)::timestamptz, updated_at = now()
+    FROM w
+    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.customer_id = w.customer_id
+      AND (c.directory_updated_at IS NULL OR c.directory_updated_at <= sqlc.arg(as_of)::timestamptz)
+      AND NOT (c.email IS NULL AND c.display_name IS NULL AND c.user_name IS NULL AND c.directory_updated_at IS NOT NULL)
+      AND ROW(c.email, c.display_name, c.user_name) IS DISTINCT FROM
+          ROW(COALESCE(w.email, c.email), COALESCE(w.display_name, c.display_name), COALESCE(w.user_name, c.user_name))
+    RETURNING c.customer_id
+), added AS (
+    INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, display_name, user_name, directory_updated_at)
+    SELECT sqlc.arg(merchant_id)::uuid, w.customer_id, w.email, w.display_name, w.user_name, sqlc.arg(as_of)::timestamptz
+    FROM w
+    WHERE NOT EXISTS (SELECT 1 FROM billing.customer_contacts c WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.customer_id = w.customer_id)
+    RETURNING customer_id
+)
+SELECT customer_id FROM taken;

@@ -490,6 +490,35 @@ func TestImportBook(t *testing.T) {
 		require.Eventually(t, func() bool { return len(open()) == 0 }, time.Minute, 100*time.Millisecond, "it closes once every read has landed")
 		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'import.reads.awaiting' AND status = 'fixed'"))
 	})
+
+	t.Run("OR-J61-S09/a-book-keeps-who-its-customers-are-newest-first", func(t *testing.T) {
+		c := newClaimWorld(t)
+		ann, bob := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		post := func(asOf time.Time, customers ...billing.DeclaredCustomer) *billing.BillingImportResult {
+			res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: customers})
+			require.NoError(t, err)
+			return res
+		}
+		type contact struct{ Email, UserName, Name *string }
+		kept := func(customer billing.CustomerID) contact {
+			var k contact
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT email, user_name, display_name FROM "+pgx.Identifier{c.a.schema, "customer_contacts"}.Sanitize()+
+				" WHERE merchant_id = $1 AND customer_id = $2", c.a.alpha.MerchantID().UUID(), customer.UUID()).Scan(&k.Email, &k.UserName, &k.Name))
+			return k
+		}
+		post(c.now, billing.DeclaredCustomer{Customer: ann, Contact: &billing.DeclaredContact{Email: "ann@example.com", Username: "ann", Name: "Ann Lee"}})
+		require.Equal(t, contact{ptr("ann@example.com"), ptr("ann"), ptr("Ann Lee")}, kept(ann), "the source's contact is kept")
+
+		post(c.now.Add(time.Hour), billing.DeclaredCustomer{Customer: ann, Contact: &billing.DeclaredContact{Email: "ann@new.example"}})
+		require.Equal(t, contact{ptr("ann@new.example"), ptr("ann"), ptr("Ann Lee")}, kept(ann), "a later book updates it; what it leaves out stays")
+
+		post(c.now.Add(-24*time.Hour), billing.DeclaredCustomer{Customer: ann, Contact: &billing.DeclaredContact{Email: "ann@old.example"}})
+		require.Equal(t, "ann@new.example", *kept(ann).Email, "an older book never overwrites a newer contact")
+
+		res := post(c.now.Add(2*time.Hour), billing.DeclaredCustomer{Customer: bob, Contact: &billing.DeclaredContact{Email: "bob@example.com", Username: "ANN"}})
+		require.Equal(t, billing.ImportReasonUsernameTaken, billing.ImportReasonOf(res.Reasons[bob.String()]), "%v", res.Reasons)
+		require.Equal(t, contact{Email: ptr("bob@example.com")}, kept(bob), "the rest of the contact lands without the username")
+	})
 }
 
 // movementKinds is the customer's MRR movements as kind@instant.

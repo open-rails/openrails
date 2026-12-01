@@ -805,9 +805,16 @@ export type DeclaredBilling = {
   purchases?: DeclaredPurchase[]
 }
 
+export type DeclaredContact = {
+  email?: string
+  username?: string
+  name?: string
+}
+
 export type DeclaredCustomer = {
   customer?: string
   created_at?: string
+  contact?: DeclaredContact
 }
 
 export type DeclaredEnd = {

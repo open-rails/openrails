@@ -18268,6 +18268,20 @@
           }
         }
       },
+      "DeclaredContact": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "DeclaredCustomer": {
         "type": "object",
         "properties": {
@@ -18277,6 +18291,9 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "contact": {
+            "$ref": "#/components/schemas/DeclaredContact"
           }
         }
       },

@@ -93,6 +93,9 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		if c.CreatedAt != nil && c.CreatedAt.After(opts.Book.AsOf) {
 			return res, apperr.Invalidf("import billing: customers[%d].created_at is after as_of", i)
 		}
+		if k := c.Contact; k != nil && (len(strings.TrimSpace(k.Email)) > 320 || len(strings.TrimSpace(k.Username)) > 256 || len(strings.TrimSpace(k.Name)) > 256) {
+			return res, apperr.Invalidf("import billing: customers[%d].contact is too long (email 320 bytes, username and name 256)", i)
+		}
 	}
 	if err := rejectDeclaredPANs(opts.Book); err != nil {
 		return res, err
@@ -190,6 +193,9 @@ func (l *landing) land(ctx context.Context) error {
 	if err := l.customers(ctx); err != nil {
 		return err
 	}
+	if err := l.contacts(ctx); err != nil {
+		return err
+	}
 	if err := l.paymentMethods(ctx); err != nil {
 		return err
 	}
@@ -209,6 +215,56 @@ func (l *landing) land(ctx context.Context) error {
 		return err
 	}
 	return l.writeRecords(ctx)
+}
+
+// contacts keeps who each customer is as the book says, dated its as_of. A
+// username another customer holds, here or earlier in the book, is left out
+// and reported under the customer's id.
+func (l *landing) contacts(ctx context.Context) error {
+	type contact struct {
+		CustomerID  uuid.UUID `json:"customer_id"`
+		Email       *string   `json:"email"`
+		DisplayName *string   `json:"display_name"`
+		UserName    *string   `json:"user_name"`
+	}
+	var rows []contact
+	names := map[string]uuid.UUID{}
+	for _, c := range l.book.Customers {
+		k := c.Contact
+		if k == nil || c.Customer.IsZero() {
+			continue
+		}
+		row := contact{CustomerID: c.Customer.UUID(), Email: nilIfEmpty(strings.TrimSpace(k.Email)),
+			DisplayName: nilIfEmpty(strings.TrimSpace(k.Name)), UserName: nilIfEmpty(strings.TrimSpace(k.Username))}
+		if row.UserName != nil {
+			key := strings.ToLower(*row.UserName)
+			if holder, ok := names[key]; ok && holder != row.CustomerID {
+				l.res.Reasons[c.Customer.String()] = reason(billing.ImportReasonUsernameTaken, "another customer in the book has its username")
+				row.UserName = nil
+			} else {
+				names[key] = row.CustomerID
+			}
+		}
+		if row.Email == nil && row.DisplayName == nil && row.UserName == nil {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	taken, err := l.q.LandBookContacts(ctx, gen.LandBookContactsParams{Rows: body, MerchantID: l.merchant, AsOf: l.book.AsOf.UTC()})
+	if err != nil {
+		return fmt.Errorf("keep the book's contacts: %w", err)
+	}
+	for _, id := range taken {
+		l.res.Reasons[billing.CustomerID(id).String()] = reason(billing.ImportReasonUsernameTaken, "another of the merchant's customers holds its username")
+	}
+	return nil
 }
 
 // dateCustomers dates each customer the book dates, once what the book

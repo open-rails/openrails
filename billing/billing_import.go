@@ -46,6 +46,19 @@ type DeclaredCustomer struct {
 	// later, and it is never after the customer's first record in OpenRails
 	// (a subscription's start, a payment, a grant or access).
 	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// Contact is who the customer is in the source, kept as its contact
+	// (dated AsOf: a newer directory report wins, and an erased contact stays
+	// erased). A field it leaves empty keeps the kept value; a username
+	// another of the merchant's customers holds is left out
+	// (ImportReasonUsernameTaken, keyed by the customer's id).
+	Contact *DeclaredContact `json:"contact,omitempty"`
+}
+
+// DeclaredContact is a customer's contact as its source records it.
+type DeclaredContact struct {
+	Email    string `json:"email,omitempty"`
+	Username string `json:"username,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 // PSPRef names the PSP a declared row belongs to: the psps row id, or the
@@ -269,6 +282,9 @@ const (
 	// ImportReasonPSPCustomerKept: the customer already maps another customer
 	// object on this PSP, which is kept.
 	ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"
+	// ImportReasonUsernameTaken: another of the merchant's customers holds the
+	// contact's username; the rest of the contact landed.
+	ImportReasonUsernameTaken ImportReason = "username_taken"
 	// ImportReasonUnresolved: a read of its provider could not settle the row
 	// (for one named by a charge, find the schedule it billed); the detail says
 	// why. It waits, unchanged, and an operator finding names it.

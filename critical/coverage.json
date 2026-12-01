@@ -5046,6 +5046,11 @@
       "id": "OR-J61-S08",
       "journey": "J61",
       "name": "An import's subscriptions waiting for their provider's read are one open finding counting them, none per subscription, closed once every read has landed"
+    },
+    {
+      "id": "OR-J61-S09",
+      "journey": "J61",
+      "name": "A book keeps its customers' contacts dated by its as_of: a later book updates what it states and keeps the rest, an older book never overwrites a newer contact, and a username another customer holds is left out and reported"
     }
   ]
 }

@@ -798,6 +798,7 @@ pkg openrails/billing, const ImportReasonSourceMoved ImportReason = "source_move
 pkg openrails/billing, const ImportReasonUnknownPrice ImportReason = "unknown_price"
 pkg openrails/billing, const ImportReasonUnknownProduct ImportReason = "unknown_product"
 pkg openrails/billing, const ImportReasonUnresolved ImportReason = "unresolved"
+pkg openrails/billing, const ImportReasonUsernameTaken ImportReason = "username_taken"
 pkg openrails/billing, const InvoiceCanceled InvoiceStatus = "canceled"
 pkg openrails/billing, const InvoiceCollectionEngine InvoiceCollectionOwner = "engine"
 pkg openrails/billing, const InvoiceCollectionNMISchedule InvoiceCollectionOwner = "nmi_schedule"
@@ -2023,7 +2024,12 @@ pkg openrails/billing, type DeclaredBilling struct, PSPCustomers []DeclaredPSPCu
 pkg openrails/billing, type DeclaredBilling struct, PaymentMethods []DeclaredPaymentMethod `json:"payment_methods,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, Purchases []DeclaredPurchase `json:"purchases,omitempty"`
 pkg openrails/billing, type DeclaredBilling struct, Subscriptions []DeclaredSubscription `json:"subscriptions,omitempty"`
+pkg openrails/billing, type DeclaredContact struct
+pkg openrails/billing, type DeclaredContact struct, Email string `json:"email,omitempty"`
+pkg openrails/billing, type DeclaredContact struct, Name string `json:"name,omitempty"`
+pkg openrails/billing, type DeclaredContact struct, Username string `json:"username,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct
+pkg openrails/billing, type DeclaredCustomer struct, Contact *DeclaredContact `json:"contact,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct, CreatedAt *time.Time `json:"created_at,omitempty"`
 pkg openrails/billing, type DeclaredCustomer struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredEnd struct
