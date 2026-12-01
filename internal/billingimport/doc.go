@@ -16,5 +16,8 @@
 // It never changes a fact a read established: an end of a subscription a
 // read holds live is kept for when a read ends it, the subscription is read
 // again, and an import.subscription.conflict finding names it. Every result
-// reason starts with a stable billing.ImportReason.
+// reason starts with a stable billing.ImportReason. Once the rows a process
+// landed since its last analyze reach a thousand, and as many as it landed
+// before, the book's commit is followed by an ANALYZE of the tables books
+// fill, so the planner sees them filled.
 package billingimport
