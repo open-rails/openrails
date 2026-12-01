@@ -58,7 +58,7 @@ func (p pooledDBTX) scoped(ctx context.Context) (string, bool) {
 	if p.directory {
 		return "", false
 	}
-	scope, ok := ctx.Value(merchantScopeKey{}).(*merchantScope)
+	scope, ok := scopeOf(ctx)
 	if !ok || scope.pool != p.pool || scope.schema != p.schema {
 		return "", false
 	}
