@@ -13,13 +13,22 @@ import (
 type UpdateMerchantConfigurationParams struct {
 	ExpectedRevision *int64  `json:"expected_revision"`
 	DisplayName      *string `json:"display_name,omitempty"`
-	// ClearProfile names the profile fields to clear by their JSON names;
-	// on the wire, an explicit null under profile clears a field.
-	ClearProfile []string `json:"-"`
+	// clearProfile names the profile fields to clear, by their JSON names: on
+	// the wire, an explicit null under profile.
+	clearProfile []string
 	// MerchantSettings are the settings to merge, beside display_name; nil
 	// keeps them all.
 	*MerchantSettings
 }
+
+// ClearProfile clears the named profile fields (logo_url, support_url, ...),
+// which an omitted field never does.
+func (p *UpdateMerchantConfigurationParams) ClearProfile(fields ...string) {
+	p.clearProfile = append(p.clearProfile, fields...)
+}
+
+// ProfileClears are the profile fields the update clears.
+func (p UpdateMerchantConfigurationParams) ProfileClears() []string { return p.clearProfile }
 
 // UnmarshalJSON records explicit null profile fields and refuses unknown fields.
 func (p *UpdateMerchantConfigurationParams) UnmarshalJSON(raw []byte) error {
@@ -29,14 +38,14 @@ func (p *UpdateMerchantConfigurationParams) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return err
 	}
-	p.ClearProfile = nil
+	p.clearProfile = nil
 	for name, value := range document.Profile {
 		if !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			continue
 		}
 		switch name {
 		case "logo_url", "from_email", "support_url", "subscribe_url", "billing_url", "terms_url", "privacy_url", "statement_descriptor":
-			p.ClearProfile = append(p.ClearProfile, name)
+			p.clearProfile = append(p.clearProfile, name)
 		default:
 			return &json.UnmarshalTypeError{Value: "unknown profile field", Type: reflect.TypeFor[MerchantProfile](), Field: "profile"}
 		}
@@ -53,7 +62,7 @@ func (p *UpdateMerchantConfigurationParams) UnmarshalJSON(raw []byte) error {
 func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 	type plain UpdateMerchantConfigurationParams
 	body, err := json.Marshal(plain(p))
-	if err != nil || (p.MerchantSettings == nil && len(p.ClearProfile) == 0) {
+	if err != nil || (p.MerchantSettings == nil && len(p.clearProfile) == 0) {
 		return body, err
 	}
 	var document map[string]json.RawMessage
@@ -73,14 +82,14 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 			}
 		}
 	}
-	if len(p.ClearProfile) > 0 {
+	if len(p.clearProfile) > 0 {
 		profile := map[string]json.RawMessage{}
 		if raw, ok := document["profile"]; ok {
 			if err := json.Unmarshal(raw, &profile); err != nil {
 				return nil, err
 			}
 		}
-		for _, name := range p.ClearProfile {
+		for _, name := range p.clearProfile {
 			profile[name] = json.RawMessage("null")
 		}
 		document["profile"], err = json.Marshal(profile)

@@ -128,12 +128,12 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if params.MerchantSettings != nil {
 			next.MerchantSettings = mergeMerchantSettings(next.MerchantSettings, *params.MerchantSettings)
 		}
-		if len(params.ClearProfile) > 0 {
+		if len(params.ProfileClears()) > 0 {
 			profile := billing.MerchantProfile{}
 			if next.Profile != nil {
 				profile = *next.Profile
 			}
-			for _, name := range params.ClearProfile {
+			for _, name := range params.ProfileClears() {
 				switch name {
 				case "logo_url":
 					profile.LogoURL = ""
