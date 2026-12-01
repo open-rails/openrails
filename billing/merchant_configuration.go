@@ -46,8 +46,10 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 // MerchantConfigurationState is the merchant's configuration, never its
 // credentials. Revision advances with every change; an update may name it.
 type MerchantConfigurationState struct {
-	Revision    int64  `json:"revision"`
-	DisplayName string `json:"display_name"`
+	Revision int64 `json:"revision"`
+	// RefusedRevision is a newer revision not served because it failed its checks (the open consistency.merchant_config.not_served finding says why); Revision keeps serving, and an update naming Revision, or none, replaces it.
+	RefusedRevision *int64 `json:"refused_revision,omitempty"`
+	DisplayName     string `json:"display_name"`
 	MerchantSettings
 }
 

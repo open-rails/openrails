@@ -1561,6 +1561,7 @@ export type MerchantCheckoutSettings = {
 
 export type MerchantConfigurationState = {
   revision: number
+  refused_revision?: number
   display_name: string
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
@@ -135,6 +136,22 @@ func sameDocuments(a, b map[string]merchantdocs.Document) bool {
 		}
 	}
 	return true
+}
+
+// RecordedConfigRevisions returns each document's revision as history last recorded it.
+func (s *Service) RecordedConfigRevisions(ctx context.Context, id billing.MerchantID) (map[string]int64, error) {
+	revisions := map[string]int64{}
+	err := s.database.RunInMerchantConn(merchant.WithID(ctx, id), func(ctx context.Context) error {
+		recorded, err := recordedConfig(ctx, s.database.Gen(ctx), id)
+		if err != nil {
+			return err
+		}
+		for name, doc := range recorded {
+			revisions[name] = doc.revision
+		}
+		return nil
+	})
+	return revisions, err
 }
 
 // recordedDocument is a document as history last recorded it.

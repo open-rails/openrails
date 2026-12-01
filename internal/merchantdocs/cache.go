@@ -350,11 +350,19 @@ func (c *Cache) loadNow(ctx context.Context, id billing.MerchantID, e *entry) (S
 		return previous, err
 	}
 	set, err := c.source.Load(ctx, id)
+	revisions := set.Revisions()
+	maps.Copy(revisions, set.RefusedRevisions)
 	c.mu.Lock()
 	reconcile := c.reconcile
 	c.mu.Unlock()
 	if err == nil && reconcile != nil {
 		set, err = reconcile(ctx, id, previous, set)
+	}
+	set.RefusedRevisions = map[string]int64{}
+	for name := range set.Rejected {
+		if revision, ok := revisions[name]; ok {
+			set.RefusedRevisions[name] = revision
+		}
 	}
 	now := c.now()
 	e.mu.Lock()
@@ -443,8 +451,20 @@ func (c *Cache) write(ctx context.Context, id billing.MerchantID, put func() err
 	return set, nil
 }
 
+// writeRevision replaces the served revision of a refused document with its source revision.
+func (c *Cache) writeRevision(id billing.MerchantID, name string, cas int64) int64 {
+	e := c.entry(id)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if revision, refused := e.set.RefusedRevisions[name]; refused && cas == e.set.Revisions()[name] {
+		return revision
+	}
+	return cas
+}
+
 // PutMerchant writes the merchant document at revision cas.
 func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Set, error) {
+	cas = c.writeRevision(id, MerchantDoc, cas)
 	return c.admittedWrite(ctx, id, MerchantDoc, doc, cas, func() (int64, error) {
 		written, err := c.source.PutMerchant(ctx, id, doc, cas)
 		return written.Revision, err
@@ -453,6 +473,7 @@ func (c *Cache) PutMerchant(ctx context.Context, id billing.MerchantID, doc Merc
 
 // PutPSP writes one PSP document at revision cas.
 func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Set, error) {
+	cas = c.writeRevision(id, PSPDoc(key), cas)
 	return c.admittedWrite(ctx, id, PSPDoc(key), doc, cas, func() (int64, error) {
 		written, err := c.source.PutPSP(ctx, id, key, doc, cas)
 		return written.Revision, err
@@ -461,6 +482,7 @@ func (c *Cache) PutPSP(ctx context.Context, id billing.MerchantID, key string, d
 
 // PutCustodian writes one custodian document at revision cas.
 func (c *Cache) PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Set, error) {
+	cas = c.writeRevision(id, CustodianDoc(key), cas)
 	return c.admittedWrite(ctx, id, CustodianDoc(key), doc, cas, func() (int64, error) {
 		written, err := c.source.PutCustodian(ctx, id, key, doc, cas)
 		return written.Revision, err

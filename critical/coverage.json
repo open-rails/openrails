@@ -1773,6 +1773,16 @@
       "name": "A PSP disarmed as a duplicate gateway account and re-armed once it no longer duplicates another clears its duplicate finding"
     },
     {
+      "id": "OR-J06-S129",
+      "journey": "J06",
+      "name": "A merchant document refused in Vault keeps serving its last good version, names the refused revision, and an edit with or without the served revision replaces it"
+    },
+    {
+      "id": "OR-J06-S130",
+      "journey": "J06",
+      "name": "A process starting while Vault holds refused merchant and PSP documents serves its last good alert email, alert webhooks and PSP from Vault history"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

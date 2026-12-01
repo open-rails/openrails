@@ -63,8 +63,12 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	if err != nil {
 		return nil, err
 	}
+	var refusedRevision *int64
+	if revision, refused := set.RefusedRevisions[merchantdocs.MerchantDoc]; refused {
+		refusedRevision = &revision
+	}
 	return &billing.MerchantConfigurationState{
-		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
+		Revision: set.Merchant.Revision, RefusedRevision: refusedRevision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
 	}, nil
 }
 

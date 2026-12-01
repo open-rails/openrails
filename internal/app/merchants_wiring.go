@@ -69,6 +69,9 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		set, err := r.syncMerchantConfig(ctx, id, previous, loaded)
 		if err == nil {
 			set = checkMessages(previous, set)
+			if vault, ok := source.(*merchantdocs.VaultSource); ok && len(set.Rejected) > 0 && len(previous.Revisions()) == 0 {
+				r.serveRecordedVersions(ctx, vault, svc, id, loaded, &set)
+			}
 			r.followPSPPosture(id, previous, set)
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
@@ -185,6 +188,33 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 		})
 	}
 	return nil
+}
+
+// serveRecordedVersions serves, on a first load, the version of each refused
+// document that the configuration history last recorded as served, read
+// from Vault's history; without one the document stays unserved.
+func (r *Runtime) serveRecordedVersions(ctx context.Context, vault *merchantdocs.VaultSource, svc *merchants.Service, id billing.MerchantID, loaded merchantdocs.Set, set *merchantdocs.Set) {
+	recorded, err := svc.RecordedConfigRevisions(ctx, id)
+	if err != nil {
+		r.Log.WarnContext(ctx, "merchant config: reading the last served revisions failed", logx.Err(err), "merchant_id", id.String())
+		return
+	}
+	refused := loaded.Revisions()
+	maps.Copy(refused, loaded.RefusedRevisions)
+	for name := range set.Rejected {
+		revision, ok := refused[name]
+		if !ok {
+			continue
+		}
+		served := recorded[name]
+		if served <= 0 || served >= revision {
+			r.Log.WarnContext(ctx, "merchant config: no older served revision is recorded", "merchant_id", id.String(), "document", name)
+			continue
+		}
+		if err := vault.LoadVersion(ctx, id, name, served, set); err != nil {
+			r.Log.WarnContext(ctx, "merchant config: loading the last served revision failed", logx.Err(err), "merchant_id", id.String(), "document", name, "revision", served)
+		}
+	}
 }
 
 // announceMerchantConfig tells every replica to reload a merchant.

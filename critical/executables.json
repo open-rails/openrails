@@ -992,6 +992,12 @@
     "OR-J06-S128": [
       "TestPSPControls/OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding"
     ],
+    "OR-J06-S129": [
+      "TestMerchantConfigRecovery/OR-J06-S129/a-refused-merchant-document-can-be-replaced-with-or-without-the-served-revision"
+    ],
+    "OR-J06-S130": [
+      "TestMerchantConfigRecovery/OR-J06-S130/a-restart-serves-the-recorded-merchant-and-psp-versions-from-vault"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

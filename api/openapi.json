@@ -23342,6 +23342,9 @@
           "revision": {
             "type": "integer"
           },
+          "refused_revision": {
+            "type": "integer"
+          },
           "display_name": {
             "type": "string"
           },
