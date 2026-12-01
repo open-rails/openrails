@@ -84,7 +84,8 @@ A retry with the same key reuses the reservation and intent
 
 System refunds use the same reservation and intents with `OriginSystem`
 (`queueFullRefund`): a renewal charged after cancellation
-(`queueChargeAfterCancelRefund`) and an invoice paid after it closed
+(`queueChargeAfterCancelRefund`; its `life.charge_after_cancel` record clears
+when the refund completes) and an invoice paid after it closed
 (`RefundLateInvoicePayment`).
 
 ### Provider-side reversals

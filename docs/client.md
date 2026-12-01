@@ -1144,7 +1144,7 @@ An unknown measure or a bad combination is a `400` naming what is wrong and what
 
 ## Alerts
 
-A finding that needs review goes, at medium severity and higher, to the merchant's alert webhooks, at high and critical also to `alert_email`, once per episode unless the severity rises; a low one stays in the console. A destructive hold goes to both. Each destination retries on its own; a webhook retry carries the same `Idempotency-Key`.
+A finding that needs review goes, at medium severity and higher, to the merchant's alert webhooks, at high and critical also to `alert_email`, once per episode unless the severity rises; a low one stays in the console. Findings that are one record each (proposals) alert once per type and PSP while one stays open, and again for a graver one. A destructive hold goes to both. Each destination retries on its own; a webhook retry carries the same `Idempotency-Key`. A destination that cannot take alerts (no email sender, a refused webhook URL), or that fails for two days, raises `life.alerts.undeliverable`; its alerts wait and are sent once it is fixed.
 
 | Method | Use it to |
 |---|---|
