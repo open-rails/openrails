@@ -2558,6 +2558,11 @@
       "name": "A provider operation that ended without an explicit decline stays an abandoned-operation finding; only a decline raises none and closes an open one"
     },
     {
+      "id": "OR-J29-S74",
+      "journey": "J29",
+      "name": "A card deletion held by write posture stays with a person"
+    },
+    {
       "id": "OR-J04-S70",
       "journey": "J04",
       "name": "The hourly health pass raises held engine renewals and closes them once attempted"

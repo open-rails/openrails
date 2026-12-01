@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/grants"
@@ -573,7 +574,8 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	// the stuck thresholds; a pending one counts from its next attempt until it
 	// is parked, so one scheduled ahead or deferred is not stuck, and from its
 	// creation once parked. Mode/kill-switch parks are informational (the
-	// intent's job runs it once the blocker lifts); anything else means
+	// intent's job runs it once the blocker lifts), except a customer's card
+	// deletion, which no job runs; anything else means
 	// provider failures, bad credentials or a lost job. Never repaired here:
 	// the intent's job owns it.
 	actionCutoff, verifyCutoff := now.Add(-stuckActionableAge), now.Add(-stuckVerifyAge)
@@ -610,8 +612,30 @@ const (
 // deliberate park by the merchant's write posture (intents.GateExecution and
 // the wire chokes name it). Parked is not broken — each intent's job runs it
 // when the posture lifts — so the finding is informational, not the admin
-// queue.
+// queue; a card removal has no job and stays in it.
 func isPostureParkedReason(reason string) bool { return strings.Contains(reason, "write posture") }
+
+// heldCardDeletionTarget names the card and customer a card removal acts on,
+// from its payload: customer_id, or user_id on a native vault removal.
+func heldCardDeletionTarget(si *gen.BillingProviderIntent) (card, customer string) {
+	var target struct {
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+		CustomerID      uuid.UUID `json:"customer_id"`
+		UserID          string    `json:"user_id"`
+	}
+	if json.Unmarshal(si.Payload, &target) != nil {
+		return "", ""
+	}
+	if target.PaymentMethodID != uuid.Nil {
+		card = billing.PaymentMethodID(target.PaymentMethodID).String()
+	}
+	if target.CustomerID != uuid.Nil {
+		customer = billing.CustomerID(target.CustomerID).String()
+	} else if id, err := billing.ParseCustomerID(target.UserID); err == nil {
+		customer = id.String()
+	}
+	return card, customer
+}
 
 // stuckIntentFinding diagnoses one stuck rail intent. SubjectKey is the bare
 // intent id; Provider is the intent's own rail.
@@ -654,6 +678,20 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 		// surface-only: check and converge never touch the intent itself.
 	}
 	if si.LastFailureReason != nil && isPostureParkedReason(*si.LastFailureReason) {
+		// A card removal runs only when a customer or staff asks for it: no
+		// job runs it when the posture lifts, so it stays with a person.
+		if intents.ManualPaymentMethodDelete(*si) {
+			card, customer := heldCardDeletionTarget(si)
+			if card != "" {
+				ev["payment_method_id"] = card
+			}
+			if customer != "" {
+				ev["customer_id"] = customer
+			}
+			f.RecommendedAction = fmt.Sprintf("Card removal %s (payment method %s, customer %s) was held while provider writes were off, and nothing retries it: it runs only when a removal is asked for again. Once writes are on, ask the customer to remove the card again, or remove it with DELETE /v1/admin/customers/%s/payment-methods/%s.", si.ID, card, customer, customer, card)
+			f.Severity = "low" // stays in review, sends no email per held card
+			return f
+		}
 		f.Class = ClassAuto // no Repair → reconcile_required (informational)
 		f.Severity = "low"
 	}
