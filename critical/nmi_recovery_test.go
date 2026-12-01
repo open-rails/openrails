@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -365,6 +366,167 @@ func verificationRead(t *testing.T, a *authorityWorld, id billing.SubscriptionID
 }
 
 func TestNMIRecovery(t *testing.T) {
+	t.Run("OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
+		require.NotNil(t, sub.PaymentMethodID)
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		save := func(last4 string) billing.PaymentMethod {
+			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
+				Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var method billing.PaymentMethod
+			require.NoError(t, json.Unmarshal(raw, &method))
+			return method
+		}
+		cardB := save("1881")
+		setDefaultCard(t, a, a.aliceToken, cardB.ID)
+		// The imported schedule owns its card; selecting the default moves it to B.
+		status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		vaults := p.core.Vaults()
+		bVault := slices.IndexFunc(vaults, func(v nmimock.Vault) bool { return v.Card.Last4 == "1881" })
+		require.GreaterOrEqual(t, bVault, 0)
+		vaultB := vaults[bVault].ID
+		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+
+		cardC := save("1111")
+		p.core.FailScheduleUpdates(1)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		require.Equal(t, http.StatusBadGateway, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
+		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it."`)
+		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, &cardB.ID, current.PaymentMethodID)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var methods billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &methods))
+		b := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == cardB.ID })
+		c := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID == cardC.ID })
+		require.GreaterOrEqual(t, b, 0)
+		require.GreaterOrEqual(t, c, 0)
+		require.Len(t, methods.Items[b].Subscriptions, 1)
+		require.Equal(t, sub.ID, methods.Items[b].Subscriptions[0].ID)
+		require.Empty(t, methods.Items[b].DefaultCurrencies)
+		require.Equal(t, []catalog.Currency{"USD"}, methods.Items[c].DefaultCurrencies)
+		require.Empty(t, methods.Items[c].Subscriptions)
+		recurring := slices.IndexFunc(methods.Items[b].Mandates, func(m billing.Mandate) bool { return m.Kind == billing.MandateRecurring })
+		require.GreaterOrEqual(t, recurring, 0)
+		require.Equal(t, &sub.ID, methods.Items[b].Mandates[recurring].SubscriptionID)
+		require.Equal(t, billing.MandateActive, methods.Items[b].Mandates[recurring].Status)
+
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+cardB.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		status, raw = a.request(t, http.MethodDelete, "/v1/admin/customers/"+sub.CustomerID.String()+"/payment-methods/"+cardB.ID.String(), a.alphaKey.Secret, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.NotNil(t, p.core.Vault(vaultB))
+		updates := func() int {
+			return len(p.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") == "update_subscription" }))
+		}
+		before := updates()
+		setDefaultCard(t, a, a.aliceToken, cardC.ID)
+		require.Equal(t, before, updates(), "the subscription keeps its own card on a repeated default change")
+	})
+	t.Run("OR-J12-S79/a-default-change-nmi-never-received-is-retried-not-pinned", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
+		require.NotNil(t, sub.PaymentMethodID)
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		save := func(last4 string) billing.PaymentMethod {
+			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
+				Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var method billing.PaymentMethod
+			require.NoError(t, json.Unmarshal(raw, &method))
+			return method
+		}
+		cardB := save("1881")
+		setDefaultCard(t, a, a.aliceToken, cardB.ID)
+		// The imported schedule owns its card; selecting the default moves it to B.
+		status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		vaults := p.core.Vaults()
+		bVault := slices.IndexFunc(vaults, func(v nmimock.Vault) bool { return v.Card.Last4 == "1881" })
+		require.GreaterOrEqual(t, bVault, 0)
+		vaultB := vaults[bVault].ID
+		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+
+		cardC := save("1111")
+		p.core.TooManyRequests(func(r *http.Request) bool {
+			return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "transact.php") && r.FormValue("recurring") == "update_subscription"
+		}, 1, 0)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NotContains(t, string(raw), `"code":"payment_method_update_failed"`)
+		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+		var intentStatus, reason string
+		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason)
+		require.NoError(t, err)
+		require.Equal(t, "failed_retryable", intentStatus)
+		require.Contains(t, reason, "payment-source update not dispatched:")
+	})
+	t.Run("OR-J12-S80/a-default-change-whose-schedule-is-gone-reports-the-failure-without-pinning", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
+		require.NotNil(t, sub.PaymentMethodID)
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		save := func(last4 string) billing.PaymentMethod {
+			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
+				Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var method billing.PaymentMethod
+			require.NoError(t, json.Unmarshal(raw, &method))
+			return method
+		}
+		cardB := save("1881")
+		setDefaultCard(t, a, a.aliceToken, cardB.ID)
+		// The imported schedule owns its card; selecting the default moves it to B.
+		status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		vaults := p.core.Vaults()
+		bVault := slices.IndexFunc(vaults, func(v nmimock.Vault) bool { return v.Card.Last4 == "1881" })
+		require.GreaterOrEqual(t, bVault, 0)
+		vaultB := vaults[bVault].ID
+		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+
+		cardC := save("1111")
+		p.core.DeleteSchedule(*sub.RailSubscriptionID)
+		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-methods/USD", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: cardC.ID})
+		require.Equal(t, http.StatusBadGateway, status, string(raw))
+		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
+		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription could not be moved to it."`)
+		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Nil(t, current.PaymentMethodID)
+		var intentStatus, reason string
+		var evidence map[string]any
+		err = a.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason, result_evidence FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id = $1 AND intent_type = 'nmi_payment_source_update' AND payload->>'new_payment_method_id' = $2", sub.ID.UUID(), cardC.ID.UUID().String()).Scan(&intentStatus, &reason, &evidence)
+		require.NoError(t, err)
+		require.Equal(t, "failed_terminal", intentStatus)
+		require.Contains(t, reason, "gone at provider")
+		require.NotEqual(t, "provider_refused", evidence["code"])
+	})
 	t.Run("OR-J15-S01/missing-callback-is-repaired-from-provider-query", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt

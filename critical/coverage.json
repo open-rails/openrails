@@ -2240,7 +2240,7 @@
     {
       "id": "OR-J12-S14",
       "journey": "J12",
-      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before a provider sees it"
+      "name": "A card number in any field of a card save or invoice payment but the typed card is refused before storage or a provider call; a leading plus exempts only a phone field"
     },
     {
       "id": "OR-J12-S15",
@@ -5481,6 +5481,36 @@
       "id": "OR-J23-S51",
       "journey": "J23",
       "name": "Calendar product quotas share a meter, retain usage on upgrade, and keep holds and delayed captures on a retryable reset"
+    },
+    {
+      "id": "OR-J12-S75",
+      "journey": "J12",
+      "name": "A default change NMI refuses keeps the schedule on its own protected card and tells the customer"
+    },
+    {
+      "id": "OR-J12-S76",
+      "journey": "J12",
+      "name": "A removal OpenRails cannot carry out is refused up front and the card stays usable"
+    },
+    {
+      "id": "OR-J12-S77",
+      "journey": "J12",
+      "name": "A saved-card payment is not refused for another customer's declines; new cards and customers with declines still consult the address"
+    },
+    {
+      "id": "OR-J12-S78",
+      "journey": "J12",
+      "name": "Default eligibility matches default agreement acceptance for imported, recurring-only and normally saved NMI cards"
+    },
+    {
+      "id": "OR-J12-S79",
+      "journey": "J12",
+      "name": "A default change NMI never received is retried without pinning the subscription to its old card"
+    },
+    {
+      "id": "OR-J12-S80",
+      "journey": "J12",
+      "name": "A default change whose schedule is gone reports the failure without pinning"
     }
   ]
 }

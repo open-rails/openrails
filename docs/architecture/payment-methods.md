@@ -77,6 +77,8 @@ an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 
 A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
 
+When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
+
 ### Removal
 
 `DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
@@ -91,9 +93,11 @@ retries a removal the write posture held: it runs only on a request, so its
 `life.provider_intent.stuck` finding stays with a person (`requires_review`), names the card and
 the customer, and says to ask the customer again or remove it with the admin `DeletePaymentMethod`.
 
+An NMI vault OpenRails will not delete whole is refused before removal is admitted, answering 400 `payment_method_delete_unsupported`, and the card stays usable.
+
 ### Card-number firewall
 
-`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range, except one unseparated run of at most 15 digits right after a `+` (an E.164 phone number). Unknown request fields are refused, and every field of a card save, edit or confirmation and of an invoice create or payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
+`cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number). Unknown request fields are refused, and every field of a card save, edit or confirmation and of an invoice create or payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only on a `card_entry: server` PSP (`ErrCardEntryNotEnabled`), over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it, and only brand, last four and expiry are kept.
 
 Tables owned: `payment_methods`, `payment_method_versions`, `mandates`,
 `custodians`, `psp_customers`, `stored_card_checks`.
@@ -189,7 +193,7 @@ Checks:
 
 ### 8. Abuse protection
 
-`/v1/me/payment-methods*` is in the `payment` rate-limit bucket (40 a minute) with captcha escalation. Every card save, whatever its PSP or custodian, and every invoice payment checks the card-testing ledger (`refuseBlockedCardAttempt`, `card_attempts_blocked`) before any provider call ([limits](../standalone.md#abuse-limits)). The firewall above refuses card numbers.
+`/v1/me/payment-methods*` is in the `payment` rate-limit bucket (40 a minute) with captcha escalation. Every card save, whatever its PSP or custodian, and every invoice payment checks the card-testing ledger (`refuseBlockedCardAttempt`, `card_attempts_blocked`) before any provider call ([limits](../standalone.md#abuse-limits)). A saved-card payment by a customer with no declines in either ledger window is not refused for its address, including in attack mode; card saves and new-card payments still consult both subjects. The firewall above refuses card numbers.
 
 Checks:
 - OR-J12-S12 and OR-J38-S36: the detector's ranges, and numeric references that are not cards.
