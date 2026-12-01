@@ -84,6 +84,18 @@ func TestFindingAlerts(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, findingRecords(t, a.alpha, undeliverable.ID), "a successful delivery clears its channel")
 		require.False(t, findings.IsOpen(string(undeliverable.Status)))
+
+		alerts = alerting.NewService(alerting.Deps{DB: configuredDB(t, a.world)})
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		require.ErrorIs(t, alerts.Deliver(ctx, delivery), alerting.ErrUndeliverable)
+		m := cfgMerchant(a.cfg, "alpha")
+		m.AlertEmail = nil
+		setCfgMerchant(&a.cfg, "alpha", m)
+		require.NoError(t, alerts.Deliver(ctx, delivery))
+		undeliverable, err = a.alpha.GetFinding(t.Context(), findingID)
+		require.NoError(t, err)
+		require.Empty(t, findingRecords(t, a.alpha, undeliverable.ID), "removing the alert address clears its channel")
+		require.False(t, findings.IsOpen(string(undeliverable.Status)))
 	})
 
 	t.Run("OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once", func(t *testing.T) {

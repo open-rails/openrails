@@ -90,6 +90,14 @@ func TestCancellationCustody(t *testing.T) {
 			for _, payment := range payments.Items {
 				if payment.TransactionID == intents.EvidenceString(row, "transaction_id") {
 					check(t, a, payment, "high", false)
+					require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+						current, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, sub.ID.UUID())
+						if err != nil {
+							return err
+						}
+						return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
+					}))
+					check(t, a, payment, "high", false)
 					return
 				}
 			}

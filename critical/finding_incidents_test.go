@@ -18,6 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -264,6 +265,24 @@ func TestFindingIncidents(t *testing.T) {
 		database := incidentDB(t, a.world)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		mid := a.alpha.MerchantID().UUID()
+
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			n, err := findings.ClearWith(ctx, database.Gen(ctx), mid, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+				rows, err := q.ListFindingSubjectToClear(ctx, gen.ListFindingSubjectToClearParams{MerchantID: mid, FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+				if err != nil {
+					return nil, err
+				}
+				require.Len(t, rows, 1)
+				// Another pass sees the record after this pass selected it.
+				raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "seen-again"})
+				return rows, nil
+			})
+			require.Zero(t, n, "a record seen again after selection must stay open")
+			return err
+		}))
+		require.Contains(t, findingRecords(t, a.alpha, onlyFinding(t, a.world, "life.due_pass.refused").ID), "seen-again")
+		clearRecord(t, a.world, database, "life.due_pass.refused", "seen-again")
 
 		t.Run("clear-and-raise", func(t *testing.T) {
 			for i := range 5 {

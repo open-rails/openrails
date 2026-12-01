@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -60,6 +61,11 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	if db.IsNotFound(err) {
 		return nil
 	} else if err != nil {
+		return err
+	}
+	// Pending refunds already reserve what remains of the charge.
+	refunded, err := payments.NewPaymentService(database).GetRefundTotalByPaymentID(ctx, payment.ID)
+	if err != nil || refunded >= payment.Amount {
 		return err
 	}
 	cancelType := ""

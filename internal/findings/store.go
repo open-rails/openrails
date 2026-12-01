@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -359,13 +360,14 @@ func clearSubjects(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ro
 	}
 	ids := make([]uuid.UUID, len(rows))
 	keys := make([]string, len(rows))
+	seen := make([]time.Time, len(rows))
 	for i, row := range rows {
-		ids[i], keys[i] = row.FindingID, row.SubjectKey
+		ids[i], keys[i], seen[i] = row.FindingID, row.SubjectKey, row.LastSeenAt
 	}
 	if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: sortedUnique(ids)}); err != nil {
 		return nil, fmt.Errorf("lock cleared findings: %w", err)
 	}
-	cleared, err := q.ClearSelectedFindingSubjects(ctx, gen.ClearSelectedFindingSubjectsParams{MerchantID: merchantID, FindingIds: ids, SubjectKeys: keys})
+	cleared, err := q.ClearSelectedFindingSubjects(ctx, gen.ClearSelectedFindingSubjectsParams{MerchantID: merchantID, FindingIds: ids, SubjectKeys: keys, LastSeenAts: seen})
 	if err != nil {
 		return nil, fmt.Errorf("clear selected finding subjects: %w", err)
 	}

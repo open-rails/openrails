@@ -113,8 +113,12 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 // whose current episode was claimed, still needs a person and is neither
 // acknowledged nor snoozed.
 func (s *Service) episode(ctx context.Context, f FindingAlert) ([]gen.BillingReconciliationFinding, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var current []gen.BillingReconciliationFinding
-	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := s.db.Gen(ctx)
 		row, err := q.GetReconciliationFinding(ctx, f.ID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -125,7 +129,7 @@ func (s *Service) episode(ctx context.Context, f FindingAlert) ([]gen.BillingRec
 			current = append(current, row)
 		}
 		if len(f.Batch) > 0 {
-			batch, err := q.ListCurrentFindingAlertBatch(ctx, gen.ListCurrentFindingAlertBatchParams{Ids: f.Batch, Now: s.now()})
+			batch, err := q.ListCurrentFindingAlertBatch(ctx, gen.ListCurrentFindingAlertBatchParams{MerchantID: mid.UUID(), Ids: f.Batch, Now: s.now()})
 			if err != nil {
 				return err
 			}
@@ -195,7 +199,7 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 			return err
 		}
 		if recipient == "" {
-			return nil // The operator removed the destination.
+			break // The operator removed the destination.
 		}
 		if s.deliverer.email == nil || !s.deliverer.email.IsEnabled() {
 			deliveryErr = fmt.Errorf("%w: email sender is not configured", ErrUndeliverable)
@@ -210,13 +214,13 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 		action = "Fix or remove the alert webhook."
 		hook, err := s.store.getWebhook(ctx, *channel.WebhookID)
 		if errors.Is(err, ErrWebhookNotFound) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
 		}
 		if !hook.Enabled {
-			return nil
+			break
 		}
 		body, err := shapeWebhookBody(hook.Format, alert)
 		if err != nil {

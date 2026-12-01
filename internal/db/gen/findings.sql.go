@@ -269,9 +269,9 @@ func (q *Queries) ClearFindingSubjectOf(ctx context.Context, arg ClearFindingSub
 const clearSelectedFindingSubjects = `-- name: ClearSelectedFindingSubjects :many
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
-FROM unnest($2::uuid[], $3::text[]) AS selected (finding_id, subject_key)
+FROM unnest($2::uuid[], $3::text[], $4::timestamptz[]) AS selected (finding_id, subject_key, last_seen_at)
 WHERE s.merchant_id = $1::uuid AND s.finding_id = selected.finding_id
-  AND s.subject_key = selected.subject_key AND s.cleared_at IS NULL
+  AND s.subject_key = selected.subject_key AND s.last_seen_at = selected.last_seen_at AND s.cleared_at IS NULL
 RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
 `
 
@@ -279,11 +279,17 @@ type ClearSelectedFindingSubjectsParams struct {
 	MerchantID  uuid.UUID
 	FindingIds  []uuid.UUID
 	SubjectKeys []string
+	LastSeenAts []time.Time
 }
 
-// Clear only the selected pairs still open after their findings were locked.
+// Clear only records still open and unchanged after their findings were locked.
 func (q *Queries) ClearSelectedFindingSubjects(ctx context.Context, arg ClearSelectedFindingSubjectsParams) ([]BillingFindingSubject, error) {
-	rows, err := q.db.Query(ctx, clearSelectedFindingSubjects, arg.MerchantID, arg.FindingIds, arg.SubjectKeys)
+	rows, err := q.db.Query(ctx, clearSelectedFindingSubjects,
+		arg.MerchantID,
+		arg.FindingIds,
+		arg.SubjectKeys,
+		arg.LastSeenAts,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -549,22 +555,23 @@ func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingS
 
 const listCurrentFindingAlertBatch = `-- name: ListCurrentFindingAlertBatch :many
 SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
-WHERE merchant_id = billing.current_merchant_id() AND id = ANY($1::uuid[])
+WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND status = 'requires_review' AND notified_episode = episode
   AND acknowledged_episode IS DISTINCT FROM episode
-  AND NOT COALESCE(snoozed_until > $2::timestamptz AND snoozed_episode = episode
+  AND NOT COALESCE(snoozed_until > $3::timestamptz AND snoozed_episode = episode
            AND (snoozed_severity IS NULL
                 OR array_position(ARRAY['critical', 'high', 'medium', 'low'], severity) >= array_position(ARRAY['critical', 'high', 'medium', 'low'], snoozed_severity)), false)
 ORDER BY id
 `
 
 type ListCurrentFindingAlertBatchParams struct {
-	Ids []uuid.UUID
-	Now time.Time
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+	Now        time.Time
 }
 
 func (q *Queries) ListCurrentFindingAlertBatch(ctx context.Context, arg ListCurrentFindingAlertBatchParams) ([]BillingReconciliationFinding, error) {
-	rows, err := q.db.Query(ctx, listCurrentFindingAlertBatch, arg.Ids, arg.Now)
+	rows, err := q.db.Query(ctx, listCurrentFindingAlertBatch, arg.MerchantID, arg.Ids, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -1124,11 +1131,14 @@ func (q *Queries) LockFindings(ctx context.Context, arg LockFindingsParams) erro
 
 const lockObservationFindings = `-- name: LockObservationFindings :exec
 SELECT f.id FROM billing.reconciliation_findings f
-WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
-  AND ((f.psp_id IS NOT DISTINCT FROM $3::uuid AND f.cause_key = $4::text)
-       OR EXISTS (SELECT 1 FROM billing.finding_subjects s
-                  WHERE s.merchant_id = f.merchant_id AND s.finding_id = f.id
-                    AND s.subject_key = $5::text AND s.cleared_at IS NULL))
+WHERE f.merchant_id = $1::uuid AND f.id IN (
+    SELECT id FROM billing.reconciliation_findings
+    WHERE merchant_id = $1::uuid AND finding_type = $2::text
+      AND psp_id IS NOT DISTINCT FROM $3::uuid AND cause_key = $4::text
+    UNION
+    SELECT finding_id FROM billing.finding_subjects
+    WHERE merchant_id = $1::uuid AND finding_type = $2::text
+      AND subject_key = $5::text AND cleared_at IS NULL)
 ORDER BY f.id
 FOR UPDATE
 `

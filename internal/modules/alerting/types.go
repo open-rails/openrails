@@ -17,9 +17,6 @@ type Severity string
 const (
 	SeverityWarning  Severity = "warning"
 	SeverityCritical Severity = "critical"
-	SeverityHigh     Severity = "high"
-	SeverityMedium   Severity = "medium"
-	SeverityLow      Severity = "low"
 )
 
 // ChannelType is a delivery sink kind; ChannelRef names one destination.

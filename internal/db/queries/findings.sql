@@ -14,21 +14,24 @@ FOR UPDATE;
 -- Locks, in id order, the finding of an observation's cause and every finding
 -- of its type holding its record open, before Raise touches any record.
 SELECT f.id FROM billing.reconciliation_findings f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
-  AND ((f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text)
-       OR EXISTS (SELECT 1 FROM billing.finding_subjects s
-                  WHERE s.merchant_id = f.merchant_id AND s.finding_id = f.id
-                    AND s.subject_key = sqlc.arg(subject_key)::text AND s.cleared_at IS NULL))
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id IN (
+    SELECT id FROM billing.reconciliation_findings
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
+      AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
+    UNION
+    SELECT finding_id FROM billing.finding_subjects
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
+      AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL)
 ORDER BY f.id
 FOR UPDATE;
 
 -- name: ClearSelectedFindingSubjects :many
--- Clear only the selected pairs still open after their findings were locked.
+-- Clear only records still open and unchanged after their findings were locked.
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
-FROM unnest(sqlc.arg(finding_ids)::uuid[], sqlc.arg(subject_keys)::text[]) AS selected (finding_id, subject_key)
+FROM unnest(sqlc.arg(finding_ids)::uuid[], sqlc.arg(subject_keys)::text[], sqlc.arg(last_seen_ats)::timestamptz[]) AS selected (finding_id, subject_key, last_seen_at)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = selected.finding_id
-  AND s.subject_key = selected.subject_key AND s.cleared_at IS NULL
+  AND s.subject_key = selected.subject_key AND s.last_seen_at = selected.last_seen_at AND s.cleared_at IS NULL
 RETURNING s.*;
 
 -- name: UpsertReconciliationFinding :one
@@ -292,7 +295,7 @@ FOR UPDATE SKIP LOCKED;
 
 -- name: ListCurrentFindingAlertBatch :many
 SELECT * FROM billing.reconciliation_findings
-WHERE merchant_id = billing.current_merchant_id() AND id = ANY(sqlc.arg(ids)::uuid[])
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status = 'requires_review' AND notified_episode = episode
   AND acknowledged_episode IS DISTINCT FROM episode
   AND NOT COALESCE(snoozed_until > sqlc.arg(now)::timestamptz AND snoozed_episode = episode

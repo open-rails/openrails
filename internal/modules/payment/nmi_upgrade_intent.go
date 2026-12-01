@@ -284,7 +284,7 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 			}
 			if progress.Update.Attempts >= nmiUpdateStuckAttempts {
 				if err := h.raiseUpdateStuck(ctx, in, p, err); err != nil {
-					return intents.AmbiguousWithEvidence("raise schedule update finding: "+err.Error(), evidence())
+					return intents.Retryable("raise schedule update finding: " + err.Error())
 				}
 			}
 			return intents.Retryable("NMI schedule amount update pending: " + err.Error())
