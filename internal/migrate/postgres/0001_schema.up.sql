@@ -672,7 +672,7 @@ CREATE TABLE billing.destructive_actions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     admission_sequence bigint NOT NULL GENERATED ALWAYS AS IDENTITY,
-    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'configuration_change', 'erase_contact')),
+    kind text NOT NULL CHECK (kind IN ('refund', 'cancel_subscription', 'delete_payment_method', 'block_payment_method', 'revoke_access', 'waive_order', 'mark_uncollectible', 'catalog_change', 'erase_contact')),
     target text NOT NULL CHECK (btrim(target) <> '' AND octet_length(target) <= 2048),
     action_key text NOT NULL CHECK (btrim(action_key) <> '' AND octet_length(action_key) <= 2048),
     request_digest text NOT NULL CHECK (request_digest ~ '^[0-9a-f]{64}$'),

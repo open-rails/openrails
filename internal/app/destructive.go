@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
 
@@ -24,27 +23,14 @@ func (r *Runtime) NewDestructiveAdmissions(clock clockwork.Clock) *destructive.A
 	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold, intents.BreakerOperations())
 }
 
-// WireOneOffDestructiveAdmissions arms a one-off operator runtime (CLI tools
-// that write catalog or configuration without starting the server): the
-// admission owner, the River producer its incident alerts need, and a
-// writable Vault configuration's fingerprint key.
+// WireOneOffDestructiveAdmissions arms a one-off operator runtime for catalog
+// writes: the admission owner and the River producer its incident alerts need.
 func (r *Runtime) WireOneOffDestructiveAdmissions(ctx context.Context) error {
 	r.DestructiveAdmissions = r.NewDestructiveAdmissions(nil)
 	if err := r.BindRiverProducer(ctx); err != nil {
 		return fmt.Errorf("destructive admission: %w", err)
 	}
-	if r.MerchantConfig == nil {
-		return nil
-	}
-	vault, ok := r.MerchantConfig.Source().(*merchantdocs.VaultSource)
-	if !ok {
-		return nil
-	}
-	key, err := vault.FingerprintKey(ctx)
-	if err != nil {
-		return fmt.Errorf("configuration admission: %w", err)
-	}
-	return r.MerchantConfig.SetDestructiveAdmissions(r.DestructiveAdmissions, key)
+	return nil
 }
 
 // projectDestructiveHold is transactional: durable authority, the merchant's

@@ -69,6 +69,9 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		set, err := r.syncMerchantConfig(ctx, id, previous, loaded)
 		if err == nil {
 			set = checkMessages(previous, set)
+			if vault, ok := source.(*merchantdocs.VaultSource); ok && len(set.Rejected) > 0 && len(previous.Revisions()) == 0 {
+				set = r.serveLastPassing(ctx, vault, id, previous, loaded, set)
+			}
 			r.followPSPPosture(id, previous, set)
 			r.followPaymentDomain(id, previous, set)
 			r.followStripeWebhooks(id, previous, set)
@@ -152,7 +155,7 @@ func (r *Runtime) ServeMerchantsService(ctx context.Context) error {
 }
 
 // readyMerchantConfig arms the Vault-held configuration: the fingerprint key
-// for the admission gate and duplicate detection, and the edit listener.
+// for duplicate detection, and the edit listener.
 // Nothing to do for a file.
 func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 	vault, ok := r.MerchantConfig.Source().(*merchantdocs.VaultSource)
@@ -171,9 +174,6 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("initialize merchant services: Vault holds merchant configuration and is unreachable: %w", err)
 	}
-	if err := r.MerchantConfig.SetDestructiveAdmissions(r.DestructiveAdmissions, key); err != nil {
-		return fmt.Errorf("initialize configuration admission: %w", err)
-	}
 	fingerprints, err := merchants.NewCredentialFingerprinter(key)
 	if err != nil {
 		return err
@@ -185,6 +185,42 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 		})
 	}
 	return nil
+}
+
+// serveLastPassing serves, on a first load, each refused document's newest
+// older Vault version that passes every check a reload applies; a document
+// none passes stays unserved. Each recovered document is still reported
+// refused, with its newer version's reason.
+func (r *Runtime) serveLastPassing(ctx context.Context, vault *merchantdocs.VaultSource, id billing.MerchantID, previous, loaded, set merchantdocs.Set) merchantdocs.Set {
+	plain, reasons := set, set.Rejected
+	refused := loaded.Revisions()
+	maps.Copy(refused, loaded.RefusedRevisions)
+	for _, name := range slices.Sorted(maps.Keys(reasons)) {
+		// KV v2 keeps 10 versions by default: try at most the 10 below the refused one.
+		for revision := refused[name] - 1; revision > 0 && revision >= refused[name]-10; revision-- {
+			candidate := loaded.Clone()
+			if err := vault.LoadVersion(ctx, id, name, revision, &candidate); err != nil {
+				continue
+			}
+			delete(candidate.Rejected, name)
+			next, err := r.syncMerchantConfig(ctx, id, previous, candidate)
+			if err != nil {
+				r.Log.WarnContext(ctx, "merchant config: checking an older revision failed", logx.Err(err), "merchant_id", id.String(), "document", name, "revision", revision)
+				return plain
+			}
+			next = checkMessages(previous, next)
+			if _, rejected := next.Rejected[name]; !rejected {
+				set, loaded = next, next
+				break
+			}
+		}
+	}
+	set.Rejected = maps.Clone(set.Rejected)
+	if set.Rejected == nil {
+		set.Rejected = map[string]string{}
+	}
+	maps.Copy(set.Rejected, reasons)
+	return set
 }
 
 // announceMerchantConfig tells every replica to reload a merchant.

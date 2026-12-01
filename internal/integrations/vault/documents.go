@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,13 +35,22 @@ func (a *KVv2Adapter) documentPath(segment, rel string) string {
 // ReadDocument reads the current version of the document at rel, a path
 // under the mount.
 func (a *KVv2Adapter) ReadDocument(ctx context.Context, rel string) (Document, error) {
+	return a.readDocument(ctx, rel, nil)
+}
+
+// ReadDocumentVersion reads a given version of the document under the mount.
+func (a *KVv2Adapter) ReadDocumentVersion(ctx context.Context, rel string, version int64) (Document, error) {
+	return a.readDocument(ctx, rel, map[string][]string{"version": {strconv.FormatInt(version, 10)}})
+}
+
+func (a *KVv2Adapter) readDocument(ctx context.Context, rel string, query map[string][]string) (Document, error) {
 	if a.refused != nil {
 		return Document{}, fmt.Errorf("vault kv read: %w", a.refused)
 	}
 	if err := a.login.Wait(ctx); err != nil {
 		return Document{}, fmt.Errorf("vault kv read %s: %w", rel, err)
 	}
-	sec, err := a.client.Logical().ReadWithDataWithContext(ctx, a.documentPath("data", rel), nil)
+	sec, err := a.client.Logical().ReadWithDataWithContext(ctx, a.documentPath("data", rel), query)
 	if err != nil {
 		return Document{}, fmt.Errorf("vault kv read %s: %w", rel, credentialBackendError(err))
 	}
