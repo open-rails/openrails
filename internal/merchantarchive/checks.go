@@ -92,7 +92,7 @@ var excludedColumns = map[string]string{
 	"webhook_health_daily":              "merchant_id psp_id custodian_id day_at rejected drift",
 	"leases":                            "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
 	"lease_in_flight":                   "merchant_id lease_id customer_id limit_key unit amount updated_at",
-	"payment_attempts":                  "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code",
+	"payment_attempts":                  "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at cycle_id card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network",
 	"rebill_cycles":                     "id merchant_id subscription_id customer_id psp_id rail owner due_at amount currency created_at missed_at miss_reason",
 	"idempotency_keys":                  "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                             "merchant_id customer_id lines last_changed_at created_at",
@@ -135,8 +135,6 @@ var omittedColumns = map[string]string{
 	// the destination's first daily read counts its own. page is an
 	// interrupted bulk verification's cursor: its rows stay at the source.
 	"psp_refresh_watermarks": "rows_read page",
-	// Canonical price IDs are reconstructed from immutable keys and revision.
-	"prices": "public_id",
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	// live is generated from environment.
