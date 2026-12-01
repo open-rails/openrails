@@ -21,7 +21,7 @@ var NeverRollbackableTables = map[string]string{
 	"webhook_events": "dedup truth (IDEM-11). Roll it back and every webhook after T becomes re-processable: duplicate grants, " +
 		"duplicate charges, duplicate cancels",
 	"reconciliation_findings":    "forensics: a rollback that erases the evidence of what went wrong defeats itself",
-	"change_log":                 "configuration history, price-key moves included: forensics an undo reads, never rewinds",
+	"merchant_config_changes":    "configuration history, price-key moves included: forensics an undo reads, never rewinds",
 	"merchant_controls":          "operator state: a rollback never re-arms or releases a control",
 	"disputes":                   "provider facts: the network counted the dispute whatever a rollback restores",
 	"fraud_reports":              "provider facts: the network counted the report whatever a rollback restores",

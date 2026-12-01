@@ -20,7 +20,7 @@ var freshTables = map[string]string{
 	"provisioning_tokens":          "the destination mints its own credentials",
 	"eventlog_streams":             "created when the merchant is registered",
 	"merchant_controls":            "checked apart: armed or surveyed is not empty",
-	"change_log":                   "the destination's own control changes",
+	"merchant_config_changes":      "the destination's own control changes",
 	"notification_issue_revisions": "account-notification ordering, transferred explicitly",
 }
 
