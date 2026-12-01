@@ -175,6 +175,17 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		now = time.Now()
 	}
 	s.UpdatedAt = now
+	scopeMerchantID, scopeErr := merchant.Require(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	// Its provider's end takes what a book left pending of it, in this write.
+	providerEnded := s.Status == models.StatusCanceled && providerEnd(ctx, s)
+	if providerEnded && s.LoadedStatus() != models.StatusCanceled {
+		if err := takePendingImportEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
+			return err
+		}
+	}
 
 	var priceID *uuid.UUID
 	if s.PriceID != uuid.Nil {
@@ -184,10 +195,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	if s.CancelType != nil {
 		ct := string(*s.CancelType)
 		cancelType = &ct
-	}
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
 	}
 	p := gen.UpdateSubscriptionAtParams{
 		MerchantID:                  scopeMerchantID.UUID(),
@@ -221,7 +228,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ResumedAt:             s.ResumedAt,
 	}
 	by := subscriptionlog.By(ctx, s.HistoryDecision())
-	by.ProviderEnd = s.Status == models.StatusCanceled && providerEnd(ctx, s)
+	by.ProviderEnd = providerEnded
 	if s.LifecycleChanged() {
 		// Status, paid period and cancellation change only in a named
 		// lifecycle decision, against the revision it was decided on.
