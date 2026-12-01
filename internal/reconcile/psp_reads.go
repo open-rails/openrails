@@ -572,6 +572,15 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			d.Log.WarnContext(ctx, "psp reads: the card its provider bills was not linked", "subscription_id", sub.ID, logx.Err(err))
 		}
 	}
+	// A live schedule's recurring agreement, which OpenRails' own recovery
+	// charges cite, from its history.
+	if liveStatus(sub.Status) {
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return readRecurringAgreement(ctx, d.NewWithPgxTx(tx), sub.ID, txns, now)
+		}); err != nil {
+			d.Log.WarnContext(ctx, "psp reads: the schedule's recurring agreement was not recorded", "subscription_id", sub.ID, logx.Err(err))
+		}
+	}
 	if !liveStatus(sub.Status) && len(txns) > 0 {
 		// Its charges are its paid cycles; its declines, its attempts. They
 		// wait for its price; a receipt no bill can hold is kept as a finding.

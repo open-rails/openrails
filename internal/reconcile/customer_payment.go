@@ -64,6 +64,3 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 		return err
 	})
 }
-
-// settleMandateAnchor lets a mandate cite the charge the source says stored
-// its card once NMI's record shows it did: an approved sale on the card's
