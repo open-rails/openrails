@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
@@ -216,6 +218,7 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		var previousRows *int64
 		var receipt uuid.UUID
 		var restoredCatalogRevision int64
+		productKeys := map[string]string{}
 		info, err := contract.Read(in, func(h archivewire.Header) error {
 			if h.MerchantID != id.String() {
 				return &Error{Code: "merchant_mismatch"}
@@ -249,7 +252,20 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 					args[i] = *v
 				}
 			}
-			_, err := tx.Exec(ctx, insertQuery(p), args...)
+			query := insertQuery(p)
+			switch p.Name {
+			case "products":
+				productKeys[deref(p.Value(values, "id"))] = deref(p.Value(values, "key"))
+			case "prices":
+				// A price's public id is derived from its keys and revision.
+				productKey, ok := productKeys[deref(p.Value(values, "product_id"))]
+				revision, err := strconv.ParseInt(deref(p.Value(values, "revision")), 10, 64)
+				if !ok || err != nil {
+					return &Error{Code: "integrity", Table: p.Name, Count: 1, Err: errors.New("restored price has no restored product or revision")}
+				}
+				query, args = insertQuery(p, "public_id"), append(args, catalogrev.PriceID(productKey, deref(p.Value(values, "key")), revision))
+			}
+			_, err := tx.Exec(ctx, query, args...)
 			return err
 		})
 		if err != nil {
@@ -383,14 +399,25 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	return nil
 }
 
-// insertQuery inserts one archived row.
-func insertQuery(p contract.Profile) string {
-	cols, params := make([]string, len(p.Columns)), make([]string, len(p.Columns))
+// insertQuery inserts one archived row, then the derived text columns named.
+func insertQuery(p contract.Profile, derived ...string) string {
+	cols, params := make([]string, 0, len(p.Columns)+len(derived)), make([]string, 0, len(p.Columns)+len(derived))
 	for i, c := range p.Columns {
-		cols[i] = pgx.Identifier{c.Name}.Sanitize()
-		params[i] = fmt.Sprintf("$%d::text::%s", i+1, c.Type)
+		cols = append(cols, pgx.Identifier{c.Name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text::%s", i+1, c.Type))
+	}
+	for i, name := range derived {
+		cols = append(cols, pgx.Identifier{name}.Sanitize())
+		params = append(params, fmt.Sprintf("$%d::text", len(p.Columns)+i+1))
 	}
 	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func countQuery(p contract.Profile) string {
