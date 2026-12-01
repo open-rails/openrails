@@ -672,6 +672,11 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   // Settled on the armed list, the overview shows no step.
   await page.waitForLoadState("networkidle")
   await expect(setup).toHaveCount(0)
+  // A PSP starts off for new payments: the next step says to turn one on.
+  const newPayments = page.locator('[data-setup="new-payments"]')
+  await expect(newPayments).toContainText(
+    "Turn on a payment provider for new payments"
+  )
   await open(page, "/settings?tab=psps")
   // The row in the provider's words: its account, environment, which
   // credentials are set, and what its configuration lets it do.
@@ -686,6 +691,14 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(row.getByTestId("psp-card-storage")).toHaveText(
     "Card storage: Stripe"
   )
+  const takes = row.getByRole("switch", { name: "stripe takes new payments" })
+  await expect(takes).not.toBeChecked()
+  await expect(row.getByTestId("psp-new-payments")).toContainText(
+    "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
+  )
+  await takes.click()
+  await expect(takes).toBeChecked()
+  await expect(row.getByTestId("psp-new-payments")).toContainText("On")
   await expect(page.locator("#provider-access")).toContainText(
     "Provider access"
   )
@@ -713,6 +726,13 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(
     page.getByRole("button", { name: "Rotate", exact: true })
   ).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await open(page, "/")
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", level: 1 })
+  ).toBeVisible()
+  await page.waitForLoadState("networkidle")
+  await expect(newPayments).toHaveCount(0)
 })
 
 test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {

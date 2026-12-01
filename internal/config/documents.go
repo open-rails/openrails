@@ -28,6 +28,9 @@ type PSPDocument struct {
 	AccountID string
 	Custodian string
 	Archived  bool
+	// TakesNewPayments routes new checkouts to the PSP; off, it still renews,
+	// refunds and takes webhooks. Absent from a document it is on.
+	TakesNewPayments bool
 	// Settings are the rail's other fields.
 	Settings map[string]any
 	Secrets  map[string]string
@@ -36,7 +39,7 @@ type PSPDocument struct {
 // PSPDocumentFields are the fields a PSP document on rail takes.
 func PSPDocumentFields(rail models.Rail) []string {
 	d, _ := rails.Lookup(rail)
-	out := append([]string{"rail", "environment", "archived"}, d.Fields...)
+	out := append([]string{"rail", "environment", "archived", "takes_new_payments"}, d.Fields...)
 	return append(append(out, d.SettingKeys...), "secrets")
 }
 
@@ -61,6 +64,7 @@ func DecodePSPDocument(fields map[string]any) (PSPDocument, error) {
 		return d, fmt.Errorf("unknown rail %q (%s)", rail, strings.Join(names, ", "))
 	}
 	d.Rail = string(desc.Rail)
+	d.TakesNewPayments = true
 	var unknown []string
 	account := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
@@ -71,6 +75,8 @@ func DecodePSPDocument(fields map[string]any) (PSPDocument, error) {
 			d.Environment, err = documentString(fields, key)
 		case key == "archived":
 			d.Archived, err = documentBool(key, value)
+		case key == "takes_new_payments":
+			d.TakesNewPayments, err = documentBool(key, value)
 		case key == "secrets":
 			d.Secrets, err = documentSecrets(value)
 		case slices.Contains(desc.AccountFields, key):
@@ -113,6 +119,9 @@ func (d PSPDocument) Fields() map[string]any {
 	}
 	if d.Archived {
 		out["archived"] = true
+	}
+	if !d.TakesNewPayments {
+		out["takes_new_payments"] = false
 	}
 	if len(d.Secrets) > 0 {
 		out["secrets"] = d.Secrets
@@ -174,7 +183,11 @@ func pspFromDocument(fields map[string]any) (billing.PSPConfig, error) {
 	if err != nil {
 		return billing.PSPConfig{}, err
 	}
-	return billing.PSPConfig{Rail: billing.Rail(d.Rail), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Custodian: d.Custodian, Archived: d.Archived, Settings: d.Settings, Secrets: d.Secrets}, nil
+	var takes *bool
+	if !d.TakesNewPayments {
+		takes = &d.TakesNewPayments
+	}
+	return billing.PSPConfig{Rail: billing.Rail(d.Rail), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, Custodian: d.Custodian, Archived: d.Archived, TakesNewPayments: takes, Settings: d.Settings, Secrets: d.Secrets}, nil
 }
 
 // decodePSPConfig reads a PSP's flat document.
@@ -194,7 +207,7 @@ func decodePSPConfig(p *billing.PSPConfig, raw []byte) error {
 // encodePSPConfig writes a PSP's flat document.
 func encodePSPConfig(p billing.PSPConfig) ([]byte, error) {
 	first := append([]string{"rail", "environment"}, rails.AccountFields(models.Rail(p.Rail))...)
-	return yaml.Marshal(orderedFields(PSPDocument{Rail: string(p.Rail), Environment: string(p.Environment), AccountID: p.AccountID, Custodian: p.Custodian, Archived: p.Archived, Settings: p.Settings, Secrets: p.Secrets}.Fields(), first...))
+	return yaml.Marshal(orderedFields(PSPDocument{Rail: string(p.Rail), Environment: string(p.Environment), AccountID: p.AccountID, Custodian: p.Custodian, Archived: p.Archived, TakesNewPayments: p.NewPayments(), Settings: p.Settings, Secrets: p.Secrets}.Fields(), first...))
 }
 
 // CustodianDocument is a custodian as its document spells it.

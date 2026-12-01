@@ -59,6 +59,9 @@ type PSP struct {
 	// means the PSP holds its own.
 	Custodian string
 	Archived  bool
+	// TakesNewPayments routes new checkouts to the PSP; off, it still renews,
+	// refunds and takes webhooks.
+	TakesNewPayments bool
 	// Settings are the rail's other fields.
 	Settings map[string]any
 	Secrets  map[string]string

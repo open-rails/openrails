@@ -73,6 +73,8 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	v.psp = psps.Items[0].ID
+	_, err = a.alphaRemote.UpdatePSP(t.Context(), v.psp, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+	require.NoError(t, err)
 	return v
 }
 

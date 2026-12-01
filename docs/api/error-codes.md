@@ -31,7 +31,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `card_requires_https` | 400 | `invalid_request_error` | Card data is accepted only over HTTPS. |
 | `catalog_benefit_overlap` | 409 | `invalid_request_error` | Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
-| `charge_psp_unknown` | 409 | `invalid_request_error` | settings.charge_psps names a PSP that is not a live card PSP of the merchant. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
 | `credit_grant_held` | 409 | `invalid_request_error` | A refund of the grant's payment is in flight: retry once it settles. |

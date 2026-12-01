@@ -352,7 +352,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil) {
+	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -423,6 +423,9 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
 					return billing.PSP{}, err
 				}
+			}
+			if req.TakesNewPayments != nil {
+				next.TakesNewPayments = *req.TakesNewPayments
 			}
 			if len(credentials) > 0 {
 				if err := s.verifyNMIEnvironment(ctx, id, next); err != nil {
@@ -774,17 +777,18 @@ func pspView(scope PSPScope, openObligations int64) billing.PSP {
 		credentials[key] = credential
 	}
 	return billing.PSP{
-		ID:              billing.PSPID(scope.ID),
-		Key:             scope.Key,
-		Rail:            billing.Rail(scope.Rail),
-		Environment:     billing.Environment(scope.Environment),
-		Archived:        scope.Archived,
-		OpenObligations: openObligations,
-		PSPFields:       pspFields(scope),
-		Credentials:     credentials,
-		Revision:        scope.Revision,
-		CreatedAt:       scope.CreatedAt,
-		UpdatedAt:       scope.UpdatedAt,
+		ID:               billing.PSPID(scope.ID),
+		Key:              scope.Key,
+		Rail:             billing.Rail(scope.Rail),
+		Environment:      billing.Environment(scope.Environment),
+		Archived:         scope.Archived,
+		TakesNewPayments: scope.TakesNewPayments,
+		OpenObligations:  openObligations,
+		PSPFields:        pspFields(scope),
+		Credentials:      credentials,
+		Revision:         scope.Revision,
+		CreatedAt:        scope.CreatedAt,
+		UpdatedAt:        scope.UpdatedAt,
 	}
 }
 

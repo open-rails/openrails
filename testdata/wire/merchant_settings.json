@@ -1,7 +1,4 @@
 {
-  "charge_psps": [
-    "mobius"
-  ],
   "billing_policies": [
     {
       "name": "credit_line",

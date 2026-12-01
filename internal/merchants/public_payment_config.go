@@ -304,8 +304,12 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 	if err != nil {
 		return nil, err
 	}
+	taking := make(map[billing.PSPID]bool, len(scopes))
+	for _, scope := range scopes {
+		taking[billing.PSPID(scope.ID)] = scope.TakesNewPayments
+	}
 	for i := range out {
-		out[i].Routed = selectors == nil || selectors[out[i].Key] || selectors[string(out[i].Rail)]
+		out[i].Routed = taking[out[i].PSPID] && (selectors == nil || selectors[out[i].Key] || selectors[string(out[i].Rail)])
 	}
 	return out, nil
 }
@@ -337,7 +341,8 @@ func (s *Service) ArmedPSPs(ctx context.Context, id billing.MerchantID, pspIDs [
 }
 
 // pspSelectors is every PSP key or rail the merchant's PSP routing
-// can pick; nil means no policy, so every armed PSP takes new purchases.
+// can pick; nil means no policy, so routing may pick any armed PSP that
+// takes new payments.
 func (s *Service) pspSelectors(ctx context.Context, id billing.MerchantID) (map[string]bool, error) {
 	if s.config == nil {
 		return nil, nil

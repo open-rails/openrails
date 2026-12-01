@@ -43,34 +43,16 @@ function vaultStatus(vault: Custodian): { label: string; tone: Tone } {
 }
 
 // The merchant's own card vaults. Each card PSP names where it stores new
-// cards in its Edit dialog; charging is a separate choice.
+// cards in its Edit dialog.
 export function CustodySettings() {
   const services = useAdminServices()
   const client = useQueryClient()
   const edits = useMerchantConfigEdits()
-  const configuration = useQuery(services.adminQueries.merchantConfiguration())
-  const psps = useQuery(services.adminQueries.psps())
   const custodians = useQuery(services.adminQueries.custodians())
   const [editing, setEditing] = React.useState<Custodian | "new" | null>(null)
-  const [merchant] = React.useState(() => services.selectedMerchant())
   const refresh = () =>
     client.invalidateQueries({ queryKey: services.queryKeys.settings() })
-  const routing = useMutation({
-    mutationFn: async (form: FormData) => {
-      if (!configuration.data || merchant !== services.selectedMerchant())
-        throw new Error("Merchant changed; reopen settings")
-      return services.updateMerchantConfiguration({
-        expected_revision: configuration.data.revision,
-        charge_psps: form.getAll("charge_psps").map(String),
-      })
-    },
-    onSuccess: refresh,
-    onError: (error) => services.toastApiError(error, "Save card routing"),
-  })
-  if (!configuration.data || !psps.data || !custodians.data) return null
-  const active = psps.data.data.filter(
-    (p) => !p.archived && (p.rail === "nmi" || p.rail === "stripe")
-  )
+  if (!custodians.data) return null
   return (
     <section className="grid gap-5" aria-label="Card vaults">
       <div>
@@ -165,44 +147,6 @@ export function CustodySettings() {
           saved={refresh}
         />
       )}
-      <form
-        key={`routing:${configuration.data.revision}`}
-        className="grid gap-3"
-        onSubmit={(e) => {
-          e.preventDefault()
-          routing.mutate(new FormData(e.currentTarget))
-        }}
-      >
-        <fieldset className="grid gap-2" disabled={!edits}>
-          <legend className="mb-2 font-medium">Charge PSPs</legend>
-          <p className="text-sm text-muted-foreground">
-            Select the accounts allowed for new charges. With none selected,
-            routing considers all eligible accounts.
-          </p>
-          {active.map((p) => (
-            <Label key={p.id} className="flex gap-2">
-              <input
-                type="checkbox"
-                name="charge_psps"
-                value={p.key}
-                defaultChecked={
-                  configuration.data?.charge_psps?.includes(p.key) ?? false
-                }
-              />
-              {p.key}
-            </Label>
-          ))}
-        </fieldset>
-        {edits && (
-          <Button
-            className="justify-self-start"
-            disabled={routing.isPending}
-            type="submit"
-          >
-            Save card routing
-          </Button>
-        )}
-      </form>
     </section>
   )
 }

@@ -38,25 +38,10 @@ var (
 	// the hosted vault: one identity in it holds one money class.
 	ErrPlatformVaultMixedClass = apperr.New(http.StatusConflict, billing.CodePlatformVaultMixedClass,
 		"PSPs storing cards in the hosted vault mix live and test").WithParam("custodian")
-	// ErrChargePSPUnknown refuses charge_psps naming no live card PSP.
-	ErrChargePSPUnknown = apperr.New(http.StatusConflict, billing.CodeChargePSPUnknown,
-		"charge_psps names a PSP that is not a live card PSP of the merchant").WithParam("settings.charge_psps")
 )
 
 // PlatformVaultAvailable reports whether the deployment has a hosted vault.
 func (s *Service) PlatformVaultAvailable() bool { return s != nil && s.platformVault != nil }
-
-// ChargePSPRefusal is why settings' charge PSPs cannot be served beside psps:
-// one is not a live card PSP; nil when they can.
-func ChargePSPRefusal(settings billing.MerchantSettings, psps map[string]merchantdocs.Doc[merchantdocs.PSP]) error {
-	cards := liveCardPSPs(psps)
-	for _, key := range settings.ChargePSPs {
-		if _, ok := cards[key]; !ok {
-			return fmt.Errorf("psp %s: %w", key, ErrChargePSPUnknown)
-		}
-	}
-	return nil
-}
 
 // liveCardPSPs are the merchant's live PSPs whose rail charges saved cards.
 func liveCardPSPs(psps map[string]merchantdocs.Doc[merchantdocs.PSP]) map[string]merchantdocs.PSP {

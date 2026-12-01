@@ -440,10 +440,6 @@ type MerchantSettings struct {
 	// Accounting is how the merchant's books are dated; a patch replaces it
 	// whole.
 	Accounting *AccountingSettings `json:"accounting,omitempty"`
-	// ChargePSPs are the card PSPs, in order, that new card charges go to.
-	// Absent: every armed card PSP. OpenRails-run renewals stay on the PSP
-	// their subscription was sold through.
-	ChargePSPs []string `json:"charge_psps,omitempty"`
 	// BillingPolicies are named spend limits: a cap on what is owed, spend windows, or both.
 	BillingPolicies []BillingPolicy `json:"billing_policies,omitempty"`
 	// BillingPolicyBindings choose the merchant default policy and each trust tier's.

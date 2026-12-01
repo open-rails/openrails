@@ -51,6 +51,10 @@ type PSP struct {
 	// Archived PSPs take no new work and keep serving what they already
 	// carry until it drains.
 	Archived bool `json:"archived"`
+	// TakesNewPayments: routing sends new checkouts to it. Off, its
+	// subscriptions still renew, and refunds and webhooks still work; a PSP
+	// added with CreatePSP starts off.
+	TakesNewPayments bool `json:"takes_new_payments"`
 	// OpenObligations counts the subscriptions and operations still bound to
 	// the PSP; an archived PSP with none is drained.
 	OpenObligations int64 `json:"open_obligations"`
@@ -169,7 +173,8 @@ type PSPListParams struct {
 // (tokenization_key) and stripe (publishable_key) take. Environment is the
 // rail's own; omitted, its real-money one. Credentials are write-only
 // and are checked with the provider, against the environment, before
-// anything is stored. Repeating a create that took effect returns the PSP it
+// anything is stored. The new PSP takes no new payments until UpdatePSP turns
+// TakesNewPayments on. Repeating a create that took effect returns the PSP it
 // made.
 type CreatePSPParams struct {
 	Key         string      `json:"key"`
@@ -197,6 +202,9 @@ type UpdatePSPParams struct {
 	// its CardStorageOptions; empty selects its own vault. It moves no saved
 	// card: existing cards and subscriptions keep where they are.
 	Custodian *string `json:"custodian,omitempty"`
+	// TakesNewPayments turns new checkouts through the PSP on or off. Off,
+	// its subscriptions still renew, and refunds and webhooks still work.
+	TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
 	// RetireWebhookOverlap refuses the rotated-out webhook signing secret at
 	// once instead of at the end of its overlap.
 	RetireWebhookOverlap bool `json:"retire_webhook_overlap"`

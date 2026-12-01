@@ -7,8 +7,20 @@ export const billingAdminMessages = {
   "Light theme": "Light theme",
   "Sign out": "Sign out",
   "Sold by OpenRails": "Sold by OpenRails",
-  "OpenRails bills this price through your charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
-    "OpenRails bills this price through your charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
+  "OpenRails bills this price through the PSPs that take new payments, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.":
+    "OpenRails bills this price through the PSPs that take new payments, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects.",
+  "Takes new payments": "Takes new payments",
+  "takes new payments": "takes new payments",
+  "Stop new payments": "Stop new payments",
+  "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it.":
+    "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it.",
+  "Turn on a payment provider for new payments":
+    "Turn on a payment provider for new payments",
+  "Every PSP is off for new payments, so no new checkout can pay yet. ":
+    "Every PSP is off for new payments, so no new checkout can pay yet. ",
+  "Turn on Takes new payments for one in Settings › PSPs.":
+    "Turn on Takes new payments for one in Settings › PSPs.",
+  "Open PSPs": "Open PSPs",
   "Card storage": "Card storage",
   "Card storage: ": "Card storage: ",
   "Changing this moves no saved card; existing cards and subscriptions keep where they are.":

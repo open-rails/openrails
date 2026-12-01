@@ -240,7 +240,7 @@ func ScopeDeclaration(cfg *billing.Config, mt billing.MerchantDocument) (billing
 			mt.Messages = nil
 		}
 	}
-	if err := validateMerchantDocument(cfg, mt); err != nil {
+	if err := validateMerchantDocument(mt); err != nil {
 		refused[merchantdocs.MerchantDoc] = err.Error()
 		for key := range mt.PSPs {
 			refused[merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))] = "the merchant document is not served"
@@ -302,12 +302,11 @@ func ValidateMerchantDeclaration(cfg *billing.Config, mt billing.MerchantDocumen
 
 // validateMerchantDocument checks the merchant document a declaration names
 // before it is served.
-func validateMerchantDocument(cfg *billing.Config, mt billing.MerchantDocument) error {
+func validateMerchantDocument(mt billing.MerchantDocument) error {
 	if _, err := merchantconfig.Normalize(mt.DisplayName, mt.MerchantSettings); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	declared := merchantdocs.Declared(billing.MerchantID{}, mt, time.Time{})
-	return merchants.ChargePSPRefusal(mt.MerchantSettings, declared.PSPs)
+	return nil
 }
 
 // validatePSPCustody refuses a declared PSP storing its cards in a hosted

@@ -23,6 +23,7 @@ import {
 } from "#orck/admin/components/ui/dialog"
 import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
+import { Switch } from "#orck/admin/components/ui/switch"
 import {
   Select,
   SelectContent,
@@ -583,6 +584,9 @@ export function PSPsTab() {
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Status"} />
                 </TableHead>
+                <TableHead className="text-muted-foreground">
+                  <AdminMessage id={"Takes new payments"} />
+                </TableHead>
                 {edits && (
                   <TableHead className="text-right text-muted-foreground">
                     <AdminMessage id={"Action"} />
@@ -650,6 +654,36 @@ function PSPRow({
     new Date(psp.webhook_overlap_expires_at).getTime() > Date.now()
   const status = pspStatus(psp)
   const account = pspAccount(psp)
+  // New payments on or off: off, its subscriptions still renew, and refunds
+  // and webhooks still work. Turning one off asks first.
+  const setNewPayments = async (on: boolean) => {
+    if (
+      !on &&
+      !(await confirm({
+        title: `Stop new payments through ${psp.key}?`,
+        description: adminText(NEW_PAYMENTS_OFF),
+        confirmLabel: adminText("Stop new payments"),
+      }))
+    )
+      return
+    try {
+      await updatePSP.mutateAsync({
+        id: psp.id,
+        psp: { takes_new_payments: on, expected_revision: psp.revision },
+      })
+      toast.success(
+        on
+          ? `${psp.key} takes new payments`
+          : `${psp.key} takes no new payments`
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${psp.key}`)
+        return
+      }
+      toastApiError(err, "Change new payments")
+    }
+  }
   // Archive exactly this PSP (#655). It never contacts the provider, so a
   // terminated account archives too. The rail's last active PSP needs an
   // explicit confirmation.
@@ -763,6 +797,30 @@ function PSPRow({
           </p>
         )}
       </TableCell>
+      <TableCell className="py-3" data-testid="psp-new-payments">
+        {psp.archived ? (
+          <span className="text-sm text-muted-foreground">
+            <AdminMessage id={"Off"} />
+          </span>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Switch
+              aria-label={`${psp.key} ${adminText("takes new payments")}`}
+              checked={psp.takes_new_payments}
+              disabled={!edits || updatePSP.isPending}
+              onCheckedChange={(on) => void setNewPayments(on)}
+            />
+            <span className="text-sm">
+              {adminText(psp.takes_new_payments ? "On" : "Off")}
+            </span>
+          </div>
+        )}
+        {!psp.archived && !psp.takes_new_payments && (
+          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+            {adminText(NEW_PAYMENTS_OFF)}
+          </p>
+        )}
+      </TableCell>
       {edits && (
         <TableCell className="py-3 text-right">
           {!psp.archived && (
@@ -801,6 +859,9 @@ function PSPRow({
     </TableRow>
   )
 }
+
+const NEW_PAYMENTS_OFF =
+  "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
 
 // Public settings a PSP's rail takes, readable and editable.
 const PUBLIC_SETTINGS: Record<

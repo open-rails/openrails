@@ -1753,6 +1753,11 @@
       "name": "Acknowledging or snoozing holds an episode; a new episode needs its own"
     },
     {
+      "id": "OR-J06-S21",
+      "journey": "J06",
+      "name": "New checkouts route only to PSPs that take new payments: a new PSP starts off, a rail resolves to its one account that is on, none on refuses, and the payment page lists the others unrouted"
+    },
+    {
       "id": "OR-J12-S08",
       "journey": "J12",
       "name": "Expired vault card is updated at its Account Updater, as a new token or a new expiry, and its renewal retries on it"

@@ -148,7 +148,7 @@ export function PriceOwnerCard({
           <CardDescription>
             <AdminMessage
               id={
-                "OpenRails bills this price through your charge PSPs, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects."
+                "OpenRails bills this price through the PSPs that take new payments, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects."
               }
             />
           </CardDescription>

@@ -10889,7 +10889,6 @@
         },
         "x-openrails-mounted-when": "merchant_config_edits",
         "x-openrails-errors": [
-          "charge_psp_unknown",
           "event_store_required",
           "invalid_param",
           "merchant_unit_unsupported",
@@ -19567,7 +19566,6 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
-              "charge_psp_unknown",
               "credential_expired",
               "credential_revoked",
               "credit_grant_held",
@@ -22668,12 +22666,6 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "charge_psps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "billing_policies": {
             "type": "array",
             "items": {
@@ -23670,6 +23662,9 @@
           "archived": {
             "type": "boolean"
           },
+          "takes_new_payments": {
+            "type": "boolean"
+          },
           "open_obligations": {
             "type": "integer"
           },
@@ -23770,6 +23765,7 @@
           "rail",
           "environment",
           "archived",
+          "takes_new_payments",
           "open_obligations",
           "armed",
           "status",
@@ -27006,7 +27002,6 @@
               "card_requires_https",
               "catalog_benefit_overlap",
               "catalog_revision_conflict",
-              "charge_psp_unknown",
               "credential_expired",
               "credential_revoked",
               "credit_grant_held",
@@ -30267,12 +30262,6 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "charge_psps": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "billing_policies": {
             "type": "array",
             "items": {
@@ -30393,6 +30382,9 @@
           },
           "custodian": {
             "type": "string"
+          },
+          "takes_new_payments": {
+            "type": "boolean"
           },
           "retire_webhook_overlap": {
             "type": "boolean"
@@ -31740,11 +31732,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The catalog changed during the application; retry."
-    },
-    "charge_psp_unknown": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "settings.charge_psps names a PSP that is not a live card PSP of the merchant."
     },
     "credential_expired": {
       "status": 401,

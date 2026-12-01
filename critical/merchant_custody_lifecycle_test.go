@@ -335,6 +335,8 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, psps.Items, 1)
+			_, err = a.alphaRemote.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+			require.NoError(t, err)
 			collected := vendor.collect(merchantBTTenant)
 			input := billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: collected, BillingDetails: billedTo("US", "10001")}
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, input)
