@@ -342,7 +342,8 @@ products:
 		}
 		require.True(t, iw.entitled(t, billing.CustomerID(uuid.MustParse(carol.ID)), "member:gold"))
 		records := iw.records(t, imp.ID)
-		require.Equal(t, "manual", *records[vault].LinkedVia)
+		require.Equal(t, billing.PSPImportCustomer, records[vault].Kind, "the vault's record is its staged customer")
+		require.Equal(t, "manual", deref(records[vault].LinkedVia))
 		require.Eventually(t, func() bool {
 			return iw.records(t, imp.ID)[legacy].State == billing.PSPImportRead
 		}, time.Minute, 100*time.Millisecond, "the landed schedule is read")

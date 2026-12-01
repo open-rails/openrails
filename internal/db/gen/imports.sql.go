@@ -43,6 +43,7 @@ func (q *Queries) AddImportCounts(ctx context.Context, arg AddImportCountsParams
 const countPSPImportRecords = `-- name: CountPSPImportRecords :many
 SELECT kind, state, count(*)::int AS records FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
+  AND kind IN ('customer', 'subscription', 'transaction')
 GROUP BY kind, state
 ORDER BY kind, state
 `
@@ -58,6 +59,8 @@ type CountPSPImportRecordsRow struct {
 	Records int32
 }
 
+// A roster's staged records: what its landing recorded of other kinds (the
+// payment methods a customer record carried) is not one.
 func (q *Queries) CountPSPImportRecords(ctx context.Context, arg CountPSPImportRecordsParams) ([]CountPSPImportRecordsRow, error) {
 	rows, err := q.db.Query(ctx, countPSPImportRecords, arg.MerchantID, arg.ImportID)
 	if err != nil {
@@ -467,6 +470,7 @@ func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlans
 const listPSPImportRecordsByIDs = `-- name: ListPSPImportRecordsByIDs :many
 SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND id = ANY($3::uuid[])
+  AND kind IN ('customer', 'subscription', 'transaction')
 ORDER BY id
 `
 
@@ -588,6 +592,7 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 const listPSPImportRecordsPage = `-- name: ListPSPImportRecordsPage :many
 SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
+  AND kind IN ('customer', 'subscription', 'transaction')
   AND ($3::text IS NULL OR state = $3::text)
   AND ($4::text IS NULL OR kind = $4::text)
   AND id > $5::uuid
@@ -1235,6 +1240,7 @@ UPDATE billing.import_records r
 SET manual_customer_id = NULLIF(l.customer_id, '00000000-0000-0000-0000-000000000000'::uuid), updated_at = now()
 FROM unnest($3::uuid[], $4::uuid[]) AS l(id, customer_id)
 WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid AND r.id = l.id
+  AND r.kind IN ('customer', 'subscription', 'transaction')
 `
 
 type SetPSPImportRecordManualLinksParams struct {
