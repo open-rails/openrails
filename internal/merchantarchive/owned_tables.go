@@ -120,8 +120,7 @@ var ownedTables = []string{
 	"usage_totals",
 	"webhook_events",
 	"webhook_health_daily",
-	"periodic_leases",
-	"merchant_leases",
+	"run_leases",
 }
 
 // OwnedTables is the inventory, for the contracts check that keeps it equal

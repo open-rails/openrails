@@ -323,14 +323,14 @@ WHERE ctid IN (
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- The lease of a periodic kind no fleet has scheduled for the period: a kind
--- since removed. A lease that expired is free either way, so deleting one
+-- A lease nothing has claimed for the period: a periodic kind since removed,
+-- a merchant gone. A lease that expired is free either way, so deleting one
 -- never races a claim.
--- name: DeleteOrphanPeriodicLeases :execrows
-DELETE FROM billing.periodic_leases
-WHERE kind IN (
-    SELECT l.kind FROM billing.periodic_leases l
+-- name: DeleteOrphanRunLeases :execrows
+DELETE FROM billing.run_leases
+WHERE key IN (
+    SELECT l.key FROM billing.run_leases l
     WHERE l.expires_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
-    ORDER BY l.kind
+    ORDER BY l.key
     LIMIT sqlc.arg(row_limit)::int
 );

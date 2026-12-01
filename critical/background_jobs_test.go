@@ -291,9 +291,9 @@ func TestBackgroundJobs(t *testing.T) {
 
 		// The lease lapses at four fifths of the hour; A's next claim is at the
 		// top of the next one.
-		leases := pgx.Identifier{w.schema, "periodic_leases"}.Sanitize()
+		leases := pgx.Identifier{w.schema, "run_leases"}.Sanitize()
 		aJobs := pgx.Identifier{aSchema, "river_job"}.Sanitize()
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - interval '50 minutes', expires_at = now() - interval '2 minutes' WHERE kind = $1", riverjobs.KindBillingPass)
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+leases+" SET claimed_at = now() - interval '50 minutes', expires_at = now() - interval '2 minutes' WHERE key = $1", riverjobs.KindBillingPass)
 		require.NoError(t, err)
 		_, err = w.pool.Exec(t.Context(), "UPDATE "+aJobs+" SET created_at = created_at - interval '50 minutes', attempted_at = attempted_at - interval '50 minutes', finalized_at = finalized_at - interval '50 minutes' WHERE kind = $1", riverjobs.KindBillingPass)
 		require.NoError(t, err)
@@ -392,10 +392,10 @@ func TestBackgroundJobs(t *testing.T) {
 		// The lease of a periodic kind no fleet runs any more.
 		orphans := func() int {
 			var n int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "periodic_leases"}.Sanitize()+" WHERE kind = 'openrails.retired'").Scan(&n))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "run_leases"}.Sanitize()+" WHERE key = 'openrails.retired'").Scan(&n))
 			return n
 		}
-		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "periodic_leases"}.Sanitize()+" (kind, holder, expires_at) VALUES ('openrails.retired', 'gone', now() - interval '31 days')")
+		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "run_leases"}.Sanitize()+" (key, holder, expires_at) VALUES ('openrails.retired', 'gone', now() - interval '31 days')")
 		require.NoError(t, err)
 		require.Equal(t, 1, orphans())
 

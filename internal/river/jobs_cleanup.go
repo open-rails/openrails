@@ -128,7 +128,7 @@ type CleanupResult struct {
 	Carts                      int64
 	IdempotencyKeys            int64
 	SolanaPayReferences        int64
-	PeriodicLeases             int64
+	RunLeases                  int64
 	WebhookEvents              int64
 	HostOutbox                 int64
 	PaymentAttempts            int64
@@ -243,7 +243,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "periodic_leases", result.PeriodicLeases, "notification_events", result.NotificationEvents, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "host_outbox", result.HostOutbox, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_changes", result.SubscriptionChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
+	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "solana_pay_references", result.SolanaPayReferences, "run_leases", result.RunLeases, "notification_events", result.NotificationEvents, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "host_outbox", result.HostOutbox, "payment_attempts", result.PaymentAttempts, "rebill_cycles", result.RebillCycles, "subscription_changes", result.SubscriptionChanges, "invoice_attempts", result.InvoiceAttempts, "unpaid_invoices", result.UnpaidInvoices, "limit_windows", result.LimitWindows, "leases", result.Leases, "limit_adjustments", result.LimitAdjustments, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "provider_listed_rebills", result.ListedRebills, "reconciliation_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "operation_log", result.OperationLog, "released_parks", result.ReleasedParks, "customer_messages", result.CustomerMessages})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -320,8 +320,8 @@ func (w CleanupExpiredDataWorker) sweepDeployment(ctx context.Context, now time.
 	global("delete settled Solana Pay references", &result.SolanaPayReferences, func(limit int32) (int64, error) {
 		return solanamodule.DeleteSettled(ctx, w.DB, now, limit)
 	})
-	global("delete orphan periodic leases", &result.PeriodicLeases, func(limit int32) (int64, error) {
-		return directory.DeleteOrphanPeriodicLeases(ctx, gen.DeleteOrphanPeriodicLeasesParams{RetentionDays: retention.Days(retention.OrphanState), RowLimit: limit})
+	global("delete orphan run leases", &result.RunLeases, func(limit int32) (int64, error) {
+		return directory.DeleteOrphanRunLeases(ctx, gen.DeleteOrphanRunLeasesParams{RetentionDays: retention.Days(retention.OrphanState), RowLimit: limit})
 	})
 }
 

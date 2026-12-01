@@ -299,26 +299,26 @@ func (q *Queries) DeleteOperationLogPastRetention(ctx context.Context, arg Delet
 	return result.RowsAffected(), nil
 }
 
-const deleteOrphanPeriodicLeases = `-- name: DeleteOrphanPeriodicLeases :execrows
-DELETE FROM billing.periodic_leases
-WHERE kind IN (
-    SELECT l.kind FROM billing.periodic_leases l
+const deleteOrphanRunLeases = `-- name: DeleteOrphanRunLeases :execrows
+DELETE FROM billing.run_leases
+WHERE key IN (
+    SELECT l.key FROM billing.run_leases l
     WHERE l.expires_at < now() - make_interval(days => $1::int)
-    ORDER BY l.kind
+    ORDER BY l.key
     LIMIT $2::int
 )
 `
 
-type DeleteOrphanPeriodicLeasesParams struct {
+type DeleteOrphanRunLeasesParams struct {
 	RetentionDays int32
 	RowLimit      int32
 }
 
-// The lease of a periodic kind no fleet has scheduled for the period: a kind
-// since removed. A lease that expired is free either way, so deleting one
+// A lease nothing has claimed for the period: a periodic kind since removed,
+// a merchant gone. A lease that expired is free either way, so deleting one
 // never races a claim.
-func (q *Queries) DeleteOrphanPeriodicLeases(ctx context.Context, arg DeleteOrphanPeriodicLeasesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOrphanPeriodicLeases, arg.RetentionDays, arg.RowLimit)
+func (q *Queries) DeleteOrphanRunLeases(ctx context.Context, arg DeleteOrphanRunLeasesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOrphanRunLeases, arg.RetentionDays, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}

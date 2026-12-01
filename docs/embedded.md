@@ -95,7 +95,7 @@ for _, p := range bill.Probes() { // optional parts: report them, never fail on 
 }
 ```
 
-`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, balance watches, delinquency, invoice expiry, usage billing) due since before yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
+`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, balance watches, delinquency, invoice expiry, usage billing) due since before yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `run_leases` queues it), and every fleet fails when none has queued one within a day.
 
 ## Config
 
@@ -258,7 +258,7 @@ and no sticky session.
 - **Several hosts, one database.** Hosts embedding OpenRails on one schema
   declare the same merchants, each with its own `RiverSchema`, share one Redis
   and clocks within five minutes, and share periodic passes through leases in
-  `periodic_leases`.
+  `run_leases`.
 
 Size PostgreSQL `max_connections` for every pool, plus the 4 connections of each instance's lease pool (idempotency claims, the billing pass, merchant pulls), plus each instance's direct sessions:
 

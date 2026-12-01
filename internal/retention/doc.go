@@ -26,7 +26,7 @@
 // their in-flight reports, and limit_adjustments, 61 days after the last
 // sync; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
-// periodic_leases after 30 days unscheduled.
+// run_leases 30 days after they expire.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events 90 days after occurred_at (the owner's choice), limit_usage a

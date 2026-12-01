@@ -204,19 +204,6 @@ COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'While set, merchant
 COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
 COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
 
--- Exclusive work holds a lease row its holder renews while it runs, not a
--- session's advisory lock: no connection is held for it, and a holder that
--- dies stops renewing, so its lease lapses.
-CREATE TABLE billing.merchant_leases (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    kind text NOT NULL CHECK (kind IN ('pull')),
-    holder uuid NOT NULL,
-    expires_at timestamptz NOT NULL,
-    claimed_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, kind)
-);
-COMMENT ON TABLE billing.merchant_leases IS 'A merchant''s exclusive running work, one row per kind, renewed by its holder until expires_at.';
-
 CREATE TABLE billing.change_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -322,16 +309,19 @@ SELECT true, s.system_identifier::text, d.oid, c.relnamespace, 'migration', now(
 FROM pg_control_system() s, pg_database d, pg_class c
 WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass;
 
-CREATE TABLE billing.periodic_leases (
-    kind text NOT NULL CHECK (kind <> ''),
+-- Exclusive work holds a lease row its holder renews while it runs, not a
+-- session's advisory lock: no connection is held for it, and a holder that
+-- dies stops renewing, so its lease lapses.
+CREATE TABLE billing.run_leases (
+    key text NOT NULL CHECK (key <> ''),
     holder text NOT NULL CHECK (holder <> ''),
     expires_at timestamptz NOT NULL,
     claimed_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (kind)
+    PRIMARY KEY (key)
 );
-COMMENT ON TABLE billing.periodic_leases IS 'Which fleet runs each periodic kind, and which run of it is running.';
-COMMENT ON COLUMN billing.periodic_leases.kind IS 'The job kind or schedule name; a running pass''s adds .run.';
-COMMENT ON COLUMN billing.periodic_leases.holder IS 'The holding fleet''s River schema, or a running pass''s token.';
+COMMENT ON TABLE billing.run_leases IS 'Exclusive running work across the deployment: which fleet runs each periodic kind, which run of a pass is running, and each merchant''s running pull.';
+COMMENT ON COLUMN billing.run_leases.key IS 'The job kind or schedule name; a running pass''s adds .run; a merchant''s pull is pull:<merchant_id>.';
+COMMENT ON COLUMN billing.run_leases.holder IS 'The holding fleet''s River schema, or a running pass''s or pull''s token.';
 
 CREATE TABLE billing.solana_crankers (
     name text NOT NULL CHECK (btrim(name) <> ''),

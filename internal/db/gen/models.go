@@ -1124,15 +1124,6 @@ type BillingMerchantControl struct {
 	ChangedAt            *time.Time
 }
 
-// A merchant's exclusive running work, one row per kind, renewed by its holder until expires_at.
-type BillingMerchantLease struct {
-	MerchantID uuid.UUID
-	Kind       string
-	Holder     uuid.UUID
-	ExpiresAt  time.Time
-	ClaimedAt  time.Time
-}
-
 // Former merchant names: an unexpired alias forwards to its merchant and blocks other claims of the name.
 type BillingMerchantSlugAlias struct {
 	Slug       string
@@ -1556,16 +1547,6 @@ type BillingPaymentMethodVersion struct {
 	// When the change was learned.
 	EffectiveAt time.Time
 	CreatedAt   time.Time
-}
-
-// Which fleet runs each periodic kind, and which run of it is running.
-type BillingPeriodicLease struct {
-	// The job kind or schedule name; a running pass's adds .run.
-	Kind string
-	// The holding fleet's River schema, or a running pass's token.
-	Holder    string
-	ExpiresAt time.Time
-	ClaimedAt time.Time
 }
 
 // Immutable financial price versions; retire with archived, never delete. Retention: permanent, never pruned.
@@ -2065,6 +2046,16 @@ type BillingRevenueSchedule struct {
 	UpdatedAt      time.Time
 	// What of recognized_net an early end forfeited and no undone end took back: the most an undone end reinstates.
 	Forfeited int64
+}
+
+// Exclusive running work across the deployment: which fleet runs each periodic kind, which run of a pass is running, and each merchant's running pull.
+type BillingRunLease struct {
+	// The job kind or schedule name; a running pass's adds .run; a merchant's pull is pull:<merchant_id>.
+	Key string
+	// The holding fleet's River schema, or a running pass's or pull's token.
+	Holder    string
+	ExpiresAt time.Time
+	ClaimedAt time.Time
 }
 
 // A running charge: rate_per_hour from started_at until stopped_at. Retention: permanent, never pruned.
