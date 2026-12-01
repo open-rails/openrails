@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -113,10 +114,22 @@ func TestDestructiveSafeguards(t *testing.T) {
 	t.Run("OR-J34-S41/an-archive-exports-right-after-a-catalog-edit", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
+		meter, err := w.alpha.GetMeter(t.Context(), "compute")
+		require.NoError(t, err)
+		require.NotNil(t, meter.PriceID)
+		price, err := w.alpha.GetPrice(t.Context(), *meter.PriceID)
+		require.NoError(t, err)
+		archived, err := w.alpha.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{
+			Archived: catalog.Value(true), ExpectedRevision: &price.Revision,
+		})
+		require.NoError(t, err)
+		require.True(t, archived.Archived)
+
 		var edits int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "destructive_actions"}.Sanitize()+
-			" WHERE merchant_id = $1 AND kind IN ('catalog_change', 'configuration_change') AND state = 'succeeded'", w.alpha.MerchantID().UUID()).Scan(&edits))
-		require.Positive(t, edits, "the meter's rate card is an admitted catalog edit")
+			" WHERE merchant_id = $1 AND kind = 'catalog_change' AND target = $2 AND state = 'succeeded'",
+			w.alpha.MerchantID().UUID(), "price/"+price.ID.String()).Scan(&edits))
+		require.Equal(t, 1, edits, "archiving the metered price completed its catalog action")
 		archiveBytes(t, w.alpha)
 	})
 
