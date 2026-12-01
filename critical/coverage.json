@@ -5791,6 +5791,11 @@
       "id": "OR-J39-S32",
       "journey": "J39",
       "name": "Every host fact decodes into its exported Go type: no field it carries is dropped"
+    },
+    {
+      "id": "OR-J39-S33",
+      "journey": "J39",
+      "name": "Invalid event queries answer 400 invalid_query naming limit or types without the helpers package prefix, remotely and in process"
     }
   ]
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	eventloghelpers "github.com/open-rails/helpers/eventlog"
 	riverhelpers "github.com/open-rails/helpers/river"
 	"github.com/open-rails/helpers/smtp"
 	"github.com/open-rails/helpers/smtp/smtptest"
@@ -38,6 +39,32 @@ import (
 const receiptEvent = "one_off_purchase_completed"
 
 func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		types := make([]string, eventloghelpers.MaxTypes+1)
+		for i := range types {
+			types[i] = fmt.Sprintf("event.%d", i)
+		}
+		for _, tc := range []struct {
+			query   billing.EventListParams
+			param   string
+			message string
+		}{
+			{billing.EventListParams{Limit: 501}, "limit", "limit must be between 1 and 500"},
+			{billing.EventListParams{Types: types}, "types", fmt.Sprintf("at most %d types", eventloghelpers.MaxTypes)},
+		} {
+			for _, client := range []*openrails.Client{a.alphaRemote, a.alpha} {
+				_, err := client.ListEvents(t.Context(), tc.query)
+				var refusal *billing.StatusError
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, http.StatusBadRequest, refusal.Status)
+				require.Equal(t, billing.CodeInvalidQuery, refusal.Code)
+				require.Equal(t, tc.param, deref(refusal.Param))
+				require.Equal(t, tc.message, refusal.Message)
+				require.NotContains(t, refusal.Message, "eventlog:")
+			}
+		}
+	})
 	t.Run("OR-J39-S32/every-host-fact-decodes-into-its-exported-type", func(t *testing.T) {
 		a, p := newPaymentWorld(t, lowAt600)
 		product, price := publicSale(t, a, "typed-facts", 10_000_000, nil)

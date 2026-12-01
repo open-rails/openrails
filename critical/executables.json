@@ -3723,6 +3723,9 @@
     ],
     "OR-J39-S32": [
       "TestEventLog/OR-J39-S32/every-host-fact-decodes-into-its-exported-type"
+    ],
+    "OR-J39-S33": [
+      "TestEventLog/OR-J39-S33/invalid-event-queries-answer-invalid-query-naming-the-parameter"
     ]
   }
 }
