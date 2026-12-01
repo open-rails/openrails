@@ -2149,6 +2149,9 @@
     "OR-J46-S27": [
       "TestDisputes/OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once"
     ],
+    "OR-J46-S28": [
+      "TestDisputes/OR-J46-S28/credits-bought-with-another-card-remain-spendable-after-a-chargeback"
+    ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
     ],
