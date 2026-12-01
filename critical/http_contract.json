@@ -890,6 +890,30 @@
       "feature": ""
     },
     {
+      "method": "POST",
+      "path": "/v1/merchant/findings/acknowledge",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "POST",
+      "path": "/v1/merchant/findings/snooze",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/merchant/findings/summary",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
+      "method": "GET",
+      "path": "/v1/merchant/findings/{id}/subjects",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "GET",
       "path": "/v1/merchant/provisioning-tokens",
       "auth": "merchant",
@@ -906,12 +930,6 @@
       "path": "/v1/merchant/provisioning-tokens/{id}",
       "auth": "merchant",
       "feature": "customer_provisioning"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/merchant/psp-import-mappings",
-      "auth": "merchant",
-      "feature": ""
     },
     {
       "method": "GET",
