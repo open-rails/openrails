@@ -68,6 +68,61 @@ func notifyConfigReload(t *testing.T, a *authorityWorld) {
 }
 
 func TestMerchantConfigRecovery(t *testing.T) {
+	t.Run("OR-J06-S142/a-restart-skips-vault-versions-that-a-reload-would-refuse", func(t *testing.T) {
+		a, _ := newPSPWorld(t, func(w *world) {
+			w.deps.StripeTransport = stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})
+		})
+		betaInput := pspInput()
+		betaInput.AccountID = "acct_beta"
+		betaInput.Credentials = map[string]string{"secret_key": "sk_test_acct_beta", "webhook_signing_secret": "whsec_beta_fixture"}
+		betaPSP, err := a.betaRemote.CreatePSP(t.Context(), betaInput)
+		require.NoError(t, err)
+		alphaPSP, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		require.NoError(t, err)
+		require.EqualValues(t, 1, alphaPSP.Revision)
+
+		revision := editVaultConfig(t, a, "psps/stripe", func(data map[string]any) {
+			data["account_id"] = betaInput.AccountID
+			data["secrets"] = betaInput.Credentials
+		})
+		require.EqualValues(t, 2, revision)
+		// This stands for an API write whose ownership check lost a race.
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "change_log"}.Sanitize()+
+			" (merchant_id, actor, source, object_type, object_id, action, changes) VALUES ($1, 'staff:fixture', 'api', 'psp', 'stripe', 'update', $2)",
+			a.alpha.MerchantID().UUID(), `{"version":1,"revision":2,"fields":{"account_id":{"before":"acct_e2e","after":"acct_beta"},"secrets.secret_key":"changed","secrets.webhook_signing_secret":"changed"}}`)
+		require.NoError(t, err)
+		revision = editVaultConfig(t, a, "psps/stripe", func(data map[string]any) {
+			data["secrts"] = data["secrets"]
+			delete(data, "secrets")
+		})
+		require.EqualValues(t, 3, revision)
+		path := a.cfg.Vault.KVMount + "/data/openrails/merchants/" + a.alpha.MerchantID().UUID().String() + "/psps/other"
+		_, err = a.deps.Vault.Logical().WriteWithContext(t.Context(), path, map[string]any{
+			"data": map[string]any{"rail": "stripe", "environment": "test", "account_id": betaInput.AccountID, "secrets": betaInput.Credentials},
+		})
+		require.NoError(t, err)
+
+		a.restart(t)
+		a.alphaRemote = a.remote(t, a.alpha.MerchantID(), a.alphaKey.Secret)
+		a.betaRemote = a.remote(t, a.beta.MerchantID(), a.betaKey.Secret)
+		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, "stripe", psps.Items[0].Key)
+		require.Equal(t, alphaPSP.ID, psps.Items[0].ID)
+		require.EqualValues(t, 1, psps.Items[0].Revision)
+		require.Equal(t, pspInput().AccountID, psps.Items[0].AccountID)
+		require.NotEqual(t, betaInput.AccountID, psps.Items[0].AccountID)
+		require.ElementsMatch(t, []string{"psps/stripe", "psps/other"}, refusedConfigDocuments(t, a))
+		psps, err = a.betaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		require.Equal(t, betaPSP.ID, psps.Items[0].ID)
+		require.Equal(t, betaPSP.Revision, psps.Items[0].Revision)
+		require.Equal(t, betaPSP.PSPFields, psps.Items[0].PSPFields)
+		require.Equal(t, betaPSP.Credentials, psps.Items[0].Credentials)
+	})
+
 	t.Run("OR-J06-S140/a-local-cli-configuration-write-is-recorded-as-cli-and-reaches-the-running-engine-at-once", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		recoveryConfiguration(t, a)

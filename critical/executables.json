@@ -1033,6 +1033,9 @@
     "OR-J06-S141": [
       "TestMerchantConfigRecovery/OR-J06-S141/vault-outage-writes-answer-503-with-retry-after-within-the-write-bound-while-reads-keep-serving-and-edits-recover"
     ],
+    "OR-J06-S142": [
+      "TestMerchantConfigRecovery/OR-J06-S142/a-restart-skips-vault-versions-that-a-reload-would-refuse"
+    ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
     ],
