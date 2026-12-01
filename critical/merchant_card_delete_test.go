@@ -384,16 +384,13 @@ func TestMerchantCardRemoval(t *testing.T) {
 
 	t.Run("OR-J12-S73/a-card-an-unverified-membership-bills-is-kept", func(t *testing.T) {
 		a, journal, sub := nmiMembership(t)
-		// The host's book declares the membership canceled while the switch is
-		// off: it waits unverified, still on its card.
-		asOf := sub.CurrentPeriodStartsAt.Add(time.Hour)
-		_, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "nmi"}, Customers: []billing.DeclaredCustomer{{Customer: sub.CustomerID}},
-			Subscriptions: []billing.DeclaredSubscription{{SourceID: "known-nmi-membership", Customer: sub.CustomerID, Price: *sub.PriceID, Rail: "nmi", RailSubscriptionID: *sub.RailSubscriptionID,
-				StartedAt: *sub.CurrentPeriodStartsAt, PaidThrough: sub.CurrentPeriodEndsAt, End: declaredEnd("user_canceled", sub.CurrentPeriodEndsAt, asOf.Add(-time.Minute), false)}}})
-		require.NoError(t, err)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionUnverified, current.Status)
+		// NMI cannot be read when the renewal falls due: a day on it is
+		// unverified, still on its card.
+		journal.core.QueryUnavailable(true)
+		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, a, sub.ID, "unverified")
 		methods, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)

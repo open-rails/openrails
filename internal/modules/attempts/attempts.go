@@ -107,6 +107,9 @@ type Attempt struct {
 	// Sent is the mandate whose lineage the attempt referenced, nil for a
 	// storing transaction or a purchase.
 	Sent *charge.Mandate
+	// ClientNetwork is the keyed hash of the network the customer attempted
+	// from (abuse.FailureLedger.Network), empty when none was present.
+	ClientNetwork string
 }
 
 // Cycle is one expected rebill: the subscription's paid period that came due
@@ -177,6 +180,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 		SubscriptionID: a.SubscriptionID, PaymentMethodID: a.PaymentMethodID, PaymentID: a.PaymentID,
 		ProviderIntentID: a.ProviderIntentID, Step: a.Step, InvoiceID: a.InvoiceID,
 		TransactionID: optional(a.TransactionID), ResponseText: optional(truncate(a.Answer.Text, 128)),
+		ClientNetwork: optional(a.ClientNetwork),
 	}
 	c := cardOf(a.Answer)
 	row.CardBin, row.CardBrand, row.CardLast4, row.AvsResult, row.CvvResult, row.IssuerCode, row.IssuerText = c.bin, c.brand, c.last4, c.avs, c.cvv, c.issuerCode, c.issuerText
@@ -272,13 +276,7 @@ func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
 	if _, err := q.InsertPaymentAttempt(ctx, row); err != nil {
 		return err
 	}
-	if row.CycleID != nil {
-		// The provider's answer at a renewal settles a decline a host reported.
-		if err := q.SettleRenewalDecline(ctx, gen.SettleRenewalDeclineParams{At: row.AttemptedAt, MerchantID: row.MerchantID, CycleID: *row.CycleID}); err != nil {
-			return err
-		}
-	}
-	return settleReported(ctx, q, row)
+	return nil
 }
 
 // card is an answer's card and issuer columns, as stored.

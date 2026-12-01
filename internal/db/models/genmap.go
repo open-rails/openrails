@@ -246,12 +246,17 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		LifecycleRev:          s.LifecycleRev,
 		RowVersion:            s.RowVersion,
 		DunningPolicy:         s.DunningPolicy,
+		ResumedAt:             s.ResumedAt,
 	}
 	if s.CancelType != nil {
 		ct := CancelType(*s.CancelType)
 		m.CancelType = &ct
 	}
 	m.UnverifiedReason = s.UnverifiedReason
+	if s.ProviderAmount != nil {
+		m.ProviderTerms = &ProviderTerms{Amount: *s.ProviderAmount, Currency: DerefStr(s.ProviderCurrency),
+			IntervalMonths: DerefIntPtr(s.ProviderIntervalMonths), IntervalHours: DerefIntPtr(s.ProviderIntervalHours)}
+	}
 	m.RememberLifecycle()
 	return m, nil
 }

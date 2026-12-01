@@ -167,3 +167,16 @@ FROM billing.psps p
 LEFT JOIN billing.psp_freshness f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
 LEFT JOIN billing.webhook_health w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid;
+
+-- Each PSP's webhooks and the subscriptions waiting for a read of it: the
+-- Connections page. Errors are the refused and out-of-step webhooks of the
+-- days from errors_since.
+-- name: ListPSPConnections :many
+SELECT p.id AS psp_id, w.last_accepted_at,
+       COALESCE((SELECT sum(d.rejected + d.drift) FROM billing.webhook_health_daily d
+                 WHERE d.merchant_id = p.merchant_id AND d.psp_id = p.id AND d.day_at >= sqlc.arg(errors_since)::timestamptz), 0)::bigint AS webhook_errors,
+       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads
+FROM billing.psps p
+LEFT JOIN billing.webhook_health w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+ORDER BY p.created_at, p.id;

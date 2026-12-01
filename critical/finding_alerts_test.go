@@ -33,7 +33,7 @@ func TestFindingAlerts(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114455", "0812233445566779911"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -61,7 +61,7 @@ func TestFindingAlerts(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114466", "0812233445566779922"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -250,25 +250,28 @@ func TestFindingAlerts(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S70/a-held-terminal-outcome-alerts-the-operator-once", func(t *testing.T) {
-		// The switch is off, as it ships: a declined charge that spends an NMI
-		// schedule's dunning keeps the member's access, and tells the operator.
+		// The switch is off, as it ships: a lost card's final retry passing
+		// keeps the member's access, and tells the operator once.
 		mail := &alertMailbox{}
-		b := newNMIBook(t, func(w *world) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
 			alertEmail(w)
 			w.deps.Email = mail
 		})
-		fleet := hostFleet(t, b.a.world)
+		p.core.SetDecline("4242", "lost_card")
+		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, b.a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		asOf := b.started.Add(10 * 24 * time.Hour)
-		member := billing.CustomerID(uuid.New())
-		book := b.dunnedBook(asOf, member, "alerted-dunned")
-		b.land(b.a.alpha, book)
-		require.NotEqual(t, billing.SubscriptionCanceled, b.status(member))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		a.clock.Advance(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour).Sub(a.clock.Now()))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool { return mail.count("life.terminal_outcome.held") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the held outcome alerts its operator")
-		b.land(b.a.alpha, book)
+		subscriptionState(t, a, sub.ID, "awaiting_method")
+		a.clock.Advance(time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("life.terminal_outcome.held"), "once per case")
 	})

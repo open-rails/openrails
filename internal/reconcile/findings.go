@@ -61,7 +61,7 @@ const (
 	// can say whether an imported record is true, and a withheld action must
 	// be visible.
 	//
-	// Not in stateRosterFindingTypes: the unknown-cohort and webhook planes
+	// Not in stateRosterFindingTypes: the Verifier and webhook planes
 	// write it too, so auto-resolving it on absence from a pull run would
 	// erase their open findings.
 	FindingEvidenceStale FindingType = "pull.subscription.evidence_stale"
@@ -155,10 +155,10 @@ type Finding struct {
 
 	// Change is the proposal approving the finding applies; nil when only
 	// dismissing resolves it. Source is what raised a pull.* finding, and
-	// PullID the PSP import whose pull did.
-	Change *Change
-	Source billing.ProposalSource
-	PullID uuid.UUID
+	// ImportID the import that did.
+	Change   *Change
+	Source   billing.ProposalSource
+	ImportID uuid.UUID
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a

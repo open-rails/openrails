@@ -287,7 +287,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 		return true
 	}
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
-	psphold.Clear(ctx, r.Log, pspID)
+	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
 	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
 		return status.Verdict != providerposture.Unknown
 	}
@@ -365,7 +365,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 }
 
 // heldKinds are the jobs that park on a held PSP (psphold).
-var heldKinds = []string{reconcile.KindImportRecovery, riverjobs.KindSubscriptionConverge}
+var heldKinds = []string{reconcile.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
 
 // wakeHeld runs the merchant's work a held PSP parked, now that PSPs of it
 // changed, and catches each of them up: what waited for credentials reads
@@ -402,6 +402,37 @@ func errState(err error) string {
 // PSPPostureDisarmed reports whether pspID failed its posture verification.
 func (r *Runtime) PSPPostureDisarmed(pspID uuid.UUID) bool {
 	return r != nil && r.providerPosture.PSPDisarmed(providerposture.Process(), pspID)
+}
+
+// PSPPostureRefusal is why pspID's credentials failed their last check, in
+// plain words, from the cached verdict alone: it never contacts a provider.
+func (r *Runtime) PSPPostureRefusal(pspID uuid.UUID) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	s, ok := r.providerPosture.PSPStatus(providerposture.Process(), pspID)
+	if !ok || s.Verdict == providerposture.Unknown || s.Armed() {
+		return "", false
+	}
+	why := "the provider refused them"
+	switch s.Verdict {
+	case providerposture.Mismatched:
+		why = "they belong to another account than this PSP's"
+	case providerposture.Unsupported:
+		why = "the provider cannot prove which environment they are for"
+	case providerposture.Live:
+		why = "they are live credentials on a test PSP"
+	case providerposture.Simulated:
+		why = "they are test credentials on a live PSP"
+	}
+	if s.Err != nil {
+		detail := []rune(s.Err.Error())
+		if len(detail) > 160 {
+			detail = append(detail[:160], '…')
+		}
+		why += ": " + string(detail)
+	}
+	return why, true
 }
 
 // postureState summarizes the cached posture of the loaded PSPs without

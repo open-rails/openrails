@@ -23,15 +23,12 @@ export const billingAdminMessages = {
   " Product": " Product",
   " Product access": " Product access",
   " Refund": " Refund",
-  " approved": " approved",
   " balance": " balance",
   " blocked and ": " blocked and ",
-  " corrections Apply approves": " corrections Apply approves",
   " credentials · ": " credentials · ",
   " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.":
     " days away. Card networks require that much notice before a price goes up. You can change the number in Settings.",
   " days. Pick a shorter range.": " days. Pick a shorter range.",
-  " dismissed": " dismissed",
   " is not a supported currency.": " is not a supported currency.",
   " left alone because another change was already scheduled for them.":
     " left alone because another change was already scheduled for them.",
@@ -43,30 +40,22 @@ export const billingAdminMessages = {
   " of them end access, move money or write to a provider.":
     " of them end access, move money or write to a provider.",
   " on ": " on ",
-  " open proposals": " open proposals",
   " rail. Remaining refundable: ": " rail. Remaining refundable: ",
   " requests.": " requests.",
   " seats.": " seats.",
   " subscription": " subscription",
-  " superseded": " superseded",
   " to": " to",
   " to ": " to ",
   " to confirm": " to confirm",
-  " to delete, in ": " to delete, in ",
-  " to set, ": " to set, ",
   " to this customer.": " to this customer.",
   " unmatched or conflicting stay staged.":
     " unmatched or conflicting stay staged.",
-  " were refused: ": " were refused: ",
   " with this shape.": " with this shape.",
   " · applied ": " · applied ",
   " · due ": " · due ",
   " · exp ": " · exp ",
-  " · last seen": " · last seen",
   " · owed": " · owed",
-  " · since ": " · since ",
   " · theirs": " · theirs",
-  " · txn": " · txn",
   '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.':
     '"Not sent to provider" is fixed by publishing the catalog. Everything else is fixed under Settings, Payment providers.',
   ", an edit set": ", an edit set",
@@ -89,8 +78,6 @@ export const billingAdminMessages = {
   "90 days": "90 days",
   ": the batch says": ": the batch says",
   ": yours ": ": yours ",
-  "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.":
-    "A CSV file with the header mapping,key,customer maps your own identifiers to customers. An empty customer deletes that mapping.",
   "A collection of this invoice is in progress. It must finish, or be resolved with ":
     "A collection of this invoice is in progress. It must finish, or be resolved with ",
   "A manual link wins over every rule.": "A manual link wins over every rule.",
@@ -100,8 +87,13 @@ export const billingAdminMessages = {
     "A price going down needs no notice, so today is fine.",
   "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.":
     "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.",
+  "A read could not settle it: an import.subscription.unreadable finding says why.":
+    "A read could not settle it: an import.subscription.unreadable finding says why.",
+  "A read of its provider settled it.": "A read of its provider settled it.",
   "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.":
     "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.",
+  "A subscription named by one of its charges: a read of its provider is finding its schedule.":
+    "A subscription named by one of its charges: a read of its provider is finding its schedule.",
   "Above ": "Above ",
   "Access duration": "Access duration",
   "Access ends": "Access ends",
@@ -154,7 +146,6 @@ export const billingAdminMessages = {
   Archive: "Archive",
   "Ask an administrator for a role that includes it.":
     "Ask an administrator for a role that includes it.",
-  "Attempt not found.": "Attempt not found.",
   Attempted: "Attempted",
   Attempts: "Attempts",
   "Available balance": "Available balance",
@@ -193,8 +184,8 @@ export const billingAdminMessages = {
   "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.":
     "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.",
   "Daily subscribers": "Daily subscribers",
-  "Differences a PSP pull found in what OpenRails holds. Nothing changes until a person approves it.":
-    "Differences a PSP pull found in what OpenRails holds. Nothing changes until a person approves it.",
+  "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.":
+    "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.",
   Dismiss: "Dismiss",
   "Dismiss ": "Dismiss ",
   "Dismiss provider price": "Dismiss provider price",
@@ -223,15 +214,22 @@ export const billingAdminMessages = {
   "History through ": "History through ",
   "Import of ": "Import of ",
   "Import records": "Import records",
+  "Its rules name different customers, or it contradicts what OpenRails holds.":
+    "Its rules name different customers, or it contradicts what OpenRails holds.",
+  "Landed, waiting for a read of its provider.":
+    "Landed, waiting for a read of its provider.",
+  "Landed, with nothing to read.": "Landed, with nothing to read.",
   Landing: "Landing",
   "Lands the linked records as billing. ":
     "Lands the linked records as billing. ",
-  "Lines ": "Lines ",
   Link: "Link",
   "Link record": "Link record",
   "Link removed: re-linking": "Link removed: re-linking",
   "Link saved: re-linking": "Link saved: re-linking",
   "Link to customer": "Link to customer",
+  "Linked to a customer: Apply lands it.":
+    "Linked to a customer: Apply lands it.",
+  "Linked, but it did not land.": "Linked, but it did not land.",
   Linking: "Linking",
   "Linking rules": "Linking rules",
   "Links by the rules of this PSP's latest import:":
@@ -246,8 +244,6 @@ export const billingAdminMessages = {
   "Mapped to": "Mapped to",
   "Mapping a price edits the catalog: it needs ":
     "Mapping a price edits the catalog: it needs ",
-  "Mappings file": "Mappings file",
-  "Mappings set: ": "Mappings set: ",
   "Month 0": "Month 0",
   "Needs ": "Needs ",
   "New-card authorization rate": "New-card authorization rate",
@@ -258,6 +254,7 @@ export const billingAdminMessages = {
   "No proposals are open.": "No proposals are open.",
   "No provider prices match.": "No provider prices match.",
   "No records in this state.": "No records in this state.",
+  "No rule or link names its customer.": "No rule or link names its customer.",
   "No staged subscription names a plan.":
     "No staged subscription names a plan.",
   "Not observed yet: read from the provider when mapped":
@@ -287,7 +284,6 @@ export const billingAdminMessages = {
   "Provider subscription": "Provider subscription",
   "Pulled: ready to apply": "Pulled: ready to apply",
   "Re-link": "Re-link",
-  "Re-link an import to apply them:": "Re-link an import to apply them:",
   "Re-link requested": "Re-link requested",
   "Reached ": "Reached ",
   "Reading catalog and roster": "Reading catalog and roster",
@@ -300,8 +296,8 @@ export const billingAdminMessages = {
   Records: "Records",
   Reload: "Reload",
   Retired: "Retired",
-  "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
-    "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
+  "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
+    "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
   "Review records": "Review records",
   "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.":
     "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.",
@@ -355,7 +351,6 @@ export const billingAdminMessages = {
   "Current period": "Current period",
   "Custom range": "Custom range",
   Customer: "Customer",
-  "Customer ID": "Customer ID",
   "Customer controls": "Customer controls",
   "Customer lookup": "Customer lookup",
   "Customer not found.": "Customer not found.",
@@ -476,7 +471,7 @@ export const billingAdminMessages = {
   "Last failure: ": "Last failure: ",
   "Last seen": "Last seen",
   "Last validated ": "Last validated ",
-  "Last year": "Last year",
+  "Last 12 months": "Last 12 months",
   "Leave blank to use the meter key.": "Leave blank to use the meter key.",
   "Leave the final limit blank for the unbounded tier.":
     "Leave the final limit blank for the unbounded tier.",
@@ -543,6 +538,7 @@ export const billingAdminMessages = {
     "No actions are available for your permissions and this invoice's state.",
   "No active products are available.": "No active products are available.",
   "No active subscriptions.": "No active subscriptions.",
+  "No contact": "No contact",
   "No allowance": "No allowance",
   "No billing activity yet.": "No billing activity yet.",
   "No credit grants in this currency.": "No credit grants in this currency.",
@@ -615,7 +611,6 @@ export const billingAdminMessages = {
   "Overwrite edits": "Overwrite edits",
   Owner: "Owner",
   PSP: "PSP",
-  "PSP answer": "PSP answer",
   PSPs: "PSPs",
   Package: "Package",
   "Package price": "Package price",
@@ -625,7 +620,6 @@ export const billingAdminMessages = {
   Paying: "Paying",
   "Paying, no access": "Paying, no access",
   Payment: "Payment",
-  "Payment attempts": "Payment attempts",
   "Payment health": "Payment health",
   "Payment history": "Payment history",
   "Payment method": "Payment method",
@@ -649,7 +643,6 @@ export const billingAdminMessages = {
   "Live: real money": "Live: real money",
   "Select ": "Select ",
   "Select all ": "Select all ",
-  "Sending request ": "Sending request ",
   "Sent in ": "Sent in ",
   "Set price": "Set price",
   "Settings › PSPs": "Settings › PSPs",
@@ -668,8 +661,8 @@ export const billingAdminMessages = {
   "Testnet: Solana's test network": "Testnet: Solana's test network",
   "The customer holds this product already: cancel one at the provider.":
     "The customer holds this product already: cancel one at the provider.",
-  "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was proposed. Check the PSP's account and pull again.":
-    "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was proposed. Check the PSP's account and pull again.",
+  "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again.":
+    "The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again.",
   "The provider refused this PSP's credentials. Correct them in ":
     "The provider refused this PSP's credentials. Correct them in ",
   ", then pull again.": ", then pull again.",
@@ -770,7 +763,6 @@ export const billingAdminMessages = {
   "Save changes": "Save changes",
   "Saved payment method": "Saved payment method",
   "Search customer email, ref, or id…": "Search customer email, ref, or id…",
-  "Search email, username, name or id…": "Search email, username, name or id…",
   Seats: "Seats",
   "Select dimension": "Select dimension",
   "Select product": "Select product",
@@ -825,8 +817,6 @@ export const billingAdminMessages = {
     "The keys of the products this customer holds now.",
   "The payment provider calculates the final prorated amount.":
     "The payment provider calculates the final prorated amount.",
-  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result, or when it is resolved with ":
-    "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result, or when it is resolved with ",
   "Their reference": "Their reference",
   "There were no providers to consider.":
     "There were no providers to consider.",
@@ -865,8 +855,6 @@ export const billingAdminMessages = {
   Unverified: "Unverified",
   Up: "Up",
   Updated: "Updated",
-  Upload: "Upload",
-  "Upload mappings": "Upload mappings",
   "Upper limit": "Upper limit",
   "Usage billed": "Usage billed",
   "Use matrix rates": "Use matrix rates",
@@ -902,7 +890,10 @@ export const billingAdminMessages = {
   "alerts@example.com": "alerts@example.com",
   "api-tokens": "api-tokens",
   archived: "archived",
+  operations: "operations",
   "at the first renewal from ": "at the first renewal from ",
+  "awaiting read": "awaiting read",
+  "awaiting schedule": "awaiting schedule",
   blocked: "blocked",
   breadcrumb: "breadcrumb",
   "changed cards": "changed cards",
@@ -922,10 +913,10 @@ export const billingAdminMessages = {
   "https://example.com/logo.png": "https://example.com/logo.png",
   "https://example.com/subscribe": "https://example.com/subscribe",
   "https://example.com/support": "https://example.com/support",
-  imported: "imported",
   inactive: "inactive",
   "its finding is ignored; subscriptions on it stay parked.":
     "its finding is ignored; subscriptions on it stay parked.",
+  landed: "landed",
   linked: "linked",
   "metadata.model": "metadata.model",
   "missed charges": "missed charges",
@@ -938,7 +929,6 @@ export const billingAdminMessages = {
   "no measure": "no measure",
   "of ": "of ",
   offered: "offered",
-  "openrails intents resolve": "openrails intents resolve",
   "pending ": "pending ",
   "premium, downloads": "premium, downloads",
   "premium-monthly": "premium-monthly",
@@ -946,6 +936,7 @@ export const billingAdminMessages = {
   "prior version": "prior version",
   "provider schedules to cancel": "provider schedules to cancel",
   "provider write": "provider write",
+  read: "read",
   "read-only": "read-only",
   "refunds after a cancel": "refunds after a cancel",
   "renewals to adopt": "renewals to adopt",
@@ -963,6 +954,7 @@ export const billingAdminMessages = {
   tokens: "tokens",
   transaction: "transaction",
   unmatched: "unmatched",
+  unresolved: "unresolved",
   "via ": "via ",
   "waiting for import": "waiting for import",
   "why is this being canceled?": "why is this being canceled?",
@@ -999,6 +991,22 @@ export const billingAdminMessages = {
   until: "until",
   "until the current period ends.": "until the current period ends.",
   "Cancel membership": "Cancel membership",
+  "Stop dunning": "Stop dunning",
+  "All subscriptions": "All subscriptions",
+  "In dunning": "In dunning",
+  "When collection runs": "When collection runs",
+  "Day ": "Day ",
+  "Ends unpaid": "Ends unpaid",
+  "Awaiting a read": "Awaiting a read",
+  "Resumed": "Resumed",
+  "Last paid": "Last paid",
+  "First attempt": "First attempt",
+  "No subscription is in dunning.": "No subscription is in dunning.",
+  "attempts a day: the resumed backlog in the order its first attempts will run. A read decides each overdue renewal first; one last paid more than six months ago ends unpaid without a charge.":
+    "attempts a day: the resumed backlog in the order its first attempts will run. A read decides each overdue renewal first; one last paid more than six months ago ends unpaid without a charge.",
+  "Stop dunning?": "Stop dunning?",
+  "No more attempts are made: the subscription ends now as a failed payment and its access ends.":
+    "No more attempts are made: the subscription ends now as a failed payment and its access ends.",
   "End access now instead (no refund is made)":
     "End access now instead (no refund is made)",
   "By the customer": "By the customer",
@@ -1090,6 +1098,10 @@ export const billingAdminMessages = {
   "Then by": "Then by",
   "Only where": "Only where",
   "(none)": "(none)",
+  "Legacy records": "Legacy records",
+  "from legacy records, not yet confirmed by their provider":
+    "from legacy records, not yet confirmed by their provider",
+  "Its standard name:": "Its standard name:",
   "Values, comma separated": "Values, comma separated",
   Explore: "Explore",
   "Chart any measure, split by its dimensions, over the range picked.":
@@ -1189,14 +1201,9 @@ export const billingAdminMessages = {
   "Pending actions": "Pending actions",
   "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
     "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
-  "Access report": "Access report",
-  "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.":
-    "Every subscription holding access, read from its provider and sorted by the evidence. It changes nothing: its ends and access changes are proposals you approve or deny in Pending actions.",
-  "No access report has run for this merchant.":
-    "No access report has run for this merchant.",
   "Proposed changes": "Proposed changes",
-  "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.":
-    "What a read of the providers found, such as the access report's ends and access changes. Nothing changes until a person approves it; unverified subscriptions keep their access.",
+  "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.":
+    "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",
@@ -1278,26 +1285,28 @@ export const billingAdminMessages = {
   "At risk": "At risk",
   "In dunning or delinquent, or their card expires before the renewal.":
     "In dunning or delinquent, or their card expires before the renewal.",
-  Canceling: "Canceling",
-  "Access runs to its end; the cancel is decided.":
-    "Access runs to its end; the cancel is decided.",
-  Unconfirmed: "Unconfirmed",
-  "Their provider has not confirmed the subscription yet. Not at risk.":
-    "Their provider has not confirmed the subscription yet. Not at risk.",
-  "First month of their first subscription.":
-    "First month of their first subscription.",
-  Returning: "Returning",
-  "First month of a subscription; they held access before.":
-    "First month of a subscription; they held access before.",
-  "Tenure unknown": "Tenure unknown",
-  "A first month whose start, or an earlier one's, was not recorded.":
-    "A first month whose start, or an earlier one's, was not recorded.",
-  Established: "Established",
+  "First month of a subscription, their first or after earlier access.":
+    "First month of a subscription, their first or after earlier access.",
+  Stable: "Stable",
   "Second month or later, no billing issue.":
     "Second month or later, no billing issue.",
+  Leaving: "Leaving",
+  "Canceled: access runs to the end of the period they paid for.":
+    "Canceled: access runs to the end of the period they paid for.",
+  "Their provider has not confirmed the subscription, or the import did not record when it started.":
+    "Their provider has not confirmed the subscription, or the import did not record when it started.",
   "No subscription": "No subscription",
   "Access from a grant, a comp or a one-off purchase.":
     "Access from a grant, a comp or a one-off purchase.",
+  "Paid at first try": "Paid at first try",
+  "Their first attempt went through.": "Their first attempt went through.",
+  "Paid after a failure": "Paid after a failure",
+  "A card was refused, then one went through within 7 days.":
+    "A card was refused, then one went through within 7 days.",
+  "A card was refused and nothing went through within 7 days: they gave up.":
+    "A card was refused and nothing went through within 7 days: they gave up.",
+  "A card was refused under 7 days ago and nothing has gone through yet.":
+    "A card was refused under 7 days ago and nothing has gone through yet.",
   "Unknown cause": "Unknown cause",
   "Customers lost with no recorded reason.":
     "Customers lost with no recorded reason.",
@@ -1305,11 +1314,6 @@ export const billingAdminMessages = {
   "Customers lost to a chargeback.": "Customers lost to a chargeback.",
   About: "About",
   "As of": "As of",
-  "From legacy records, not yet confirmed by NMI:":
-    "From legacy records, not yet confirmed by NMI:",
-  "renewals.": "renewals.",
-  "at risk, their renewal declined.": "at risk, their renewal declined.",
-  of: "of",
   "Window:": "Window:",
   "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).":
     "Unknown until renewals are observed: OpenRails hasn't seen any renewal paid or declined yet (for imported subscriptions, until the provider is read).",
@@ -1337,8 +1341,8 @@ export const billingAdminMessages = {
     "MRR of subscriptions in dunning (a renewal declined or needs a new card), of delinquent customers, or whose card expires before the renewal.",
   "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.":
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
-  "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.":
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
+  "How much MRR changed: new, expansion and reactivation, less contraction and churn.":
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   "Revenue earned in the window.": "Revenue earned in the window.",
   "Cash collected in the window, less refunds, chargebacks and fees.":
     "Cash collected in the window, less refunds, chargebacks and fees.",
@@ -1364,8 +1368,8 @@ export const billingAdminMessages = {
     "Customers lost to failed payments, of those subscribed as the window began.",
   "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.":
     "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
-  "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.":
-    "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
+  "Customers whose first subscription began in the window.":
+    "Customers whose first subscription began in the window.",
   "Customers who came back: a subscription began after a time with none.":
     "Customers who came back: a subscription began after a time with none.",
   "Needs renewal history": "Needs renewal history",
@@ -1378,4 +1382,140 @@ export const billingAdminMessages = {
     "Expected = due × (1 − cancel rate) × renewals paid.",
   "The states add up to the total, each member in the first that holds.":
     "The states add up to the total, each member in the first that holds.",
+  "Each product's states add up to its total, each member in the first that holds.":
+    "Each product's states add up to its total, each member in the first that holds.",
+  "All products": "All products",
+  products: "products",
+  Archived: "Archived",
+  "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.":
+    "Each product's own customers: a customer holding two products counts in each; a move from one product to another is churn on the first and a new customer on the second.",
+  For: "For",
+  "only.": "only.",
+  "Summed across the selected products:":
+    "Summed across the selected products:",
+  "Not split by product:": "Not split by product:",
+  "one charge may cover several products.":
+    "one charge may cover several products.",
+  "the card networks' monitors count the merchant's whole.":
+    "the card networks' monitors count the merchant's whole.",
+  "usage is metered per customer, not per product.":
+    "usage is metered per customer, not per product.",
+  "it covers every product.": "it covers every product.",
+  "All customers": "All customers",
+  "Members": "Members",
+  "Search username, email or id": "Search username, email or id",
+  "No customer holds access now.": "No customer holds access now.",
+  "Total spent": "Total spent",
+  "First paid ": "First paid ",
+  "Customer since ": "Customer since ",
+  "Unknown product": "Unknown product",
+  "Held while the provider confirms": "Held while the provider confirms",
+  "Card pending the provider's read: its provider holds it, and OpenRails shows it once read.":
+    "Card pending the provider's read: its provider holds it, and OpenRails shows it once read.",
+  "Renewal grace": "Renewal grace",
+  "Purchase": "Purchase",
+  "Complimentary": "Complimentary",
+  "Granted by staff": "Granted by staff",
+  "Carried over": "Carried over",
+  "Overdue": "Overdue",
+  "Needs new card": "Needs new card",
+  "Ending": "Ending",
+  "Ended": "Ended",
+  "Unconfirmed": "Unconfirmed",
+  "Ends on": "Ends on",
+  "canceled by member": "canceled by member",
+  "canceled by you": "canceled by you",
+  "chargeback": "chargeback",
+  "payment failed": "payment failed",
+  "never paid": "never paid",
+  "changed plan": "changed plan",
+  "unknown reason": "unknown reason",
+  "Its provider has not confirmed it yet; access is kept":
+    "Its provider has not confirmed it yet; access is kept",
+  "Amount pending provider read": "Amount pending provider read",
+  "Pending provider read": "Pending provider read",
+  "Billed by": "Billed by",
+  "All providers": "All providers",
+  "Started from": "Started from",
+  "Started to": "Started to",
+  "Saved view": "Saved view",
+  "No saved view": "No saved view",
+  "its id there": "its id there",
+  "As": "As",
+  "states it": "states it",
+  "Its price": "Its price",
+  "MRR": "MRR",
+  "No": "No",
+  "At renewal": "At renewal",
+  "Card deadline": "Card deadline",
+  "Final retry": "Final retry",
+  "Member's feedback": "Member's feedback",
+  "By the member": "By the member",
+  "By you": "By you",
+  "At its provider, no reason given": "At its provider, no reason given",
+  "Unknown reason": "Unknown reason",
+  "Unconfirmed by its provider": "Unconfirmed by its provider",
+  "Last renewal declined": "Last renewal declined",
+  "Card expires before renewal": "Card expires before renewal",
+  "Customer is delinquent": "Customer is delinquent",
+  "No renewal has come due.": "No renewal has come due.",
+  "First try": "First try",
+  "Retries": "Retries",
+  "Refused": "Refused",
+  "Error": "Error",
+  "Missed": "Missed",
+  "Collected by its provider": "Collected by its provider",
+  "A retry": "A retry",
+  "The member's retry": "The member's retry",
+  "A new card": "A new card",
+  "A late provider charge": "A late provider charge",
+  "Recorded as": "Recorded as",
+  "paid through": "paid through",
+  "Billing history": "Billing history",
+  "Nothing recorded yet.": "Nothing recorded yet.",
+  "What happened": "What happened",
+  "Details": "Details",
+  "What happened before OpenRails recorded this subscription is not shown.":
+    "What happened before OpenRails recorded this subscription is not shown.",
+  "MRR at risk": "MRR at risk",
+  "Disputed": "Disputed",
+  "Blocked": "Blocked",
+  "Signup": "Signup",
+  "Upgrade": "Upgrade",
+  "Transaction id": "Transaction id",
+  "Search by transaction id": "Search by transaction id",
+  "No payments match.": "No payments match.",
+  "No refunded payments.": "No refunded payments.",
+  "No disputes.": "No disputes.",
+  "Entered now": "Entered now",
+  "Saved card": "Saved card",
+  "Open its subscription": "Open its subscription",
+  "Open its payment": "Open its payment",
+  "Open its invoice": "Open its invoice",
+  "The provider's answer": "The provider's answer",
+  "Response": "Response",
+  "Issuer": "Issuer",
+  "Advice": "Advice",
+  "Transaction": "Transaction",
+  "Open the charge": "Open the charge",
+  "Created by you": "Created by you",
+  "Usage": "Usage",
+  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result.":
+    "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result.",
+  "A collection of this invoice is in progress. Other actions wait until its provider answers.":
+    "A collection of this invoice is in progress. Other actions wait until its provider answers.",
+  "Spending limits": "Spending limits",
+  "The credit limit is how much unpaid usage the customer may run up; its trust level sets how much new spend it may make in each window.":
+    "The credit limit is how much unpaid usage the customer may run up; its trust level sets how much new spend it may make in each window.",
+  "It allows": "It allows",
+  "First paid": "First paid",
+  "Set by hand": "Set by hand",
+  "By your trust tiers": "By your trust tiers",
+  "Default": "Default",
+  "Credit limit currency": "Credit limit currency",
+  "New credit limit": "New credit limit",
+  "Saving\u2026": "Saving\u2026",
+  "Set credit limit": "Set credit limit",
+  "0 turns credit off.": "0 turns credit off.",
+  "Credit limit updated": "Credit limit updated",
 } as const

@@ -3,25 +3,23 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type {
-  AccessReport,
-  ListPage,
-  PendingActionFilter,
-} from "#orck/client/generated/wire"
-import { ApiError } from "#orck/admin/lib/api/client"
+import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
-  type AccessReportLineFilter,
   type AttemptFilters,
+  type CustomerFilter,
   type CycleFilters,
   type PaymentFilters,
+  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
   type MetricsCell,
+  type MetricsPage,
   type QueryMetricsParams,
   type MetricsResult,
 } from "#orck/admin/lib/api/metrics"
+import { createMetricsBatcher } from "#orck/admin/lib/metrics-batch"
 
 import type { FindingsGauges } from "#orck/admin/lib/api/types"
 
@@ -80,6 +78,7 @@ const queryErrorMeta = (errorAction?: string) =>
 export function createQueries(client: AdminClient, api: AdminAPI) {
   const { queryRoot } = client
   const {
+    getCatalogDocument,
     getCustomer,
     getMerchantConfiguration,
     getMerchantControls,
@@ -90,6 +89,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getProduct,
     getRenewal,
     getSubscription,
+    getDunningPlan,
+    getSubscriptionHistory,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
@@ -99,11 +100,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listDestructiveHolds,
     getForecast,
     listPendingActions,
-    getAccessReport,
-    listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     listPaymentAttempts,
     listPSPs,
+    listConnections,
     listRails,
     previewPSPRouting,
     listPayments,
@@ -120,8 +120,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getDashboard,
     getMetricsSchema,
     metricsQuery,
+    metricsBatch,
     listDisputePrograms,
   } = api
+  // A page's metrics reads asked together go in one batch.
+  const metricsBatcher = createMetricsBatcher((params, answer) =>
+    metricsBatch(params, answer)
+  )
 
   const currentMerchantRoot = queryRoot
 
@@ -137,10 +142,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
   }
 
   const adminQueries = {
-    customers: (search: string, limit: number, cursor: string) =>
+    customers: (filter: CustomerFilter, limit: number, cursor: string) =>
       queryOptions({
-        queryKey: [...queryKeys.customers(), { search, limit, cursor }],
-        queryFn: ({ signal }) => listCustomers(search, limit, cursor, signal),
+        queryKey: [...queryKeys.customers(), { ...filter, limit, cursor }],
+        queryFn: ({ signal }) => listCustomers(filter, limit, cursor, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load customers" },
       }),
@@ -251,6 +256,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getSubscription(id, signal),
         enabled: Boolean(id),
       }),
+    // The resumed backlog as the daily budget will take it.
+    dunningPlan: () =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), "dunning-plan"],
+        queryFn: ({ signal }) => getDunningPlan(signal),
+        meta: { errorAction: "Load the dunning plan" },
+      }),
     // The prices staff can change the subscription to; a refusal says why
     // it cannot change.
     subscriptionChangeOptions: (id: string) =>
@@ -317,6 +329,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load renewals" },
       }),
+    subscriptionHistory: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), id, "history", { limit, cursor }],
+        queryFn: ({ signal }) =>
+          getSubscriptionHistory(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load subscription history" },
+      }),
     cycle: (id: string) =>
       queryOptions({
         queryKey: [...queryKeys.cycles(), id],
@@ -381,6 +402,12 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             signal
           ),
         meta: queryErrorMeta(options.errorAction),
+      }),
+    catalogDocument: () =>
+      queryOptions({
+        queryKey: [...queryKeys.catalog(), "document"],
+        queryFn: ({ signal }) => getCatalogDocument(signal),
+        meta: { errorAction: "Load the catalog document" },
       }),
     price: (
       id: string,
@@ -479,48 +506,17 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
       }),
-    // accessReport is the merchant's report, null when it has none; it is
-    // read again while it runs.
-    accessReport: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "access-report"],
-        queryFn: async ({ signal }): Promise<AccessReport | null> => {
-          try {
-            return await getAccessReport(signal)
-          } catch (err) {
-            if (err instanceof ApiError && err.status === 404) return null
-            throw err
-          }
-        },
-        refetchInterval: (query) =>
-          query.state.data?.status === "running" ? 5000 : false,
-        meta: { errorAction: "Load the access report" },
-      }),
-    accessReportLines: (
-      filter: AccessReportLineFilter,
-      limit: number,
-      cursor?: string
-    ) =>
+    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
       queryOptions({
         queryKey: [
           ...queryKeys.ops(),
-          "access-report",
-          "lines",
+          "pending-actions",
+          "proposals",
           { filter, limit, cursor },
         ],
         queryFn: ({ signal }) =>
-          listAccessReportLines(filter, { limit, cursor }, signal),
+          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
         placeholderData: keepPreviousData,
-        meta: { errorAction: "Load the access report" },
-      }),
-    verificationProposals: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "pending-actions", "proposals"],
-        queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listVerificationProposals(cursor, signal),
-            signal
-          ),
         meta: { errorAction: "Load proposed changes" },
       }),
     pendingActions: (
@@ -575,6 +571,13 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getMerchantControls(signal),
         meta: { errorAction: "Load the merchant's controls" },
       }),
+    connections: () =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "connections"],
+        queryFn: ({ signal }) => listConnections(signal),
+        refetchInterval: 60_000,
+        meta: { errorAction: "Load connections" },
+      }),
     psps: () =>
       queryOptions({
         queryKey: [...queryKeys.settings(), "psps"],
@@ -623,11 +626,26 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled,
         meta: { errorAction: "Load the metrics schema" },
       }),
-    widgetMetrics: (query?: QueryMetricsParams) =>
+    // A read shown on page, batched with the reads asked beside it: the
+    // page's currency applies where its measures take one and it names none.
+    widgetMetrics: (query?: QueryMetricsParams, page?: MetricsPage) =>
       queryOptions({
-        queryKey: [...queryKeys.dashboard(), "metrics", query ?? "unselected"],
-        queryFn: ({ signal }) => metricsQuery(query!, signal),
+        queryKey: [
+          ...queryKeys.dashboard(),
+          "metrics",
+          query ?? "unselected",
+          page ?? null,
+        ],
+        queryFn: () => metricsBatcher.query(query!, page),
         enabled: Boolean(query),
+      }),
+    // page as the server settles it: its range, currencies and the PSPs'
+    // known-through, read in the batch of the reads shown on it.
+    metricsPage: (page: MetricsPage, enabled = true) =>
+      queryOptions({
+        queryKey: [...queryKeys.dashboard(), "page", page],
+        queryFn: () => metricsBatcher.page(page),
+        enabled,
       }),
     disputePrograms: (at?: string) =>
       queryOptions({

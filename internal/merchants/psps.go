@@ -760,7 +760,8 @@ func pspView(scope PSPScope, openObligations int64) billing.PSP {
 	credentials := make(map[string]billing.PSPCredential)
 	for _, key := range pspCredentialKeys(scope.Rail) {
 		_, ok := configured[key]
-		credential := billing.PSPCredential{Configured: ok}
+		spec, _ := rails.CredentialKeyFor(models.Rail(scope.Rail), key)
+		credential := billing.PSPCredential{Configured: ok, Required: spec.Required}
 		if ok {
 			credential.ValidatedAt = credentialValidatedAt(scope.Rail, key, validatedAt)
 		}

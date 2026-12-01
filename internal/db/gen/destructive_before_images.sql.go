@@ -204,23 +204,6 @@ func (q *Queries) ListProviderIntentsForRun(ctx context.Context, arg ListProvide
 	return items, nil
 }
 
-const resetReconciliationStateUnproven = `-- name: ResetReconciliationStateUnproven :execrows
-UPDATE billing.reconciliation_state
-SET fully_reconciled = false, updated_at = now()
-WHERE merchant_id = $1::uuid
-  AND fully_reconciled = true
-`
-
-// After a rollback the book is incomplete: a stale fully_reconciled = true would
-// license mass retraction against it.
-func (q *Queries) ResetReconciliationStateUnproven(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, resetReconciliationStateUnproven, merchantID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const restoreSubscriptionsFromBeforeImages = `-- name: RestoreSubscriptionsFromBeforeImages :execrows
 WITH restorable AS (
     SELECT b.id, b.row_id, b.before
@@ -251,6 +234,7 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     retry_attempts           = (b.before->>'retry_attempts')::integer,
     next_retry_at            = (b.before->>'next_retry_at')::timestamptz,
     retry_advised_at         = (b.before->>'retry_advised_at')::timestamptz,
+    resumed_at               = (b.before->>'resumed_at')::timestamptz,
     canceled_at             = (b.before->>'canceled_at')::timestamptz,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',

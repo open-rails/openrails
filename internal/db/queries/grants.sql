@@ -40,30 +40,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'access' AND event = 
 -- Requests under one product-access Idempotency-Key run one at a time.
 SELECT pg_advisory_xact_lock(hashtextextended('access-grant-key:' || sqlc.arg(merchant_id)::uuid::text || ':' || sqlc.arg(idempotency_key)::text, 0));
 
--- name: LockImportedGrantSource :exec
-SELECT pg_advisory_xact_lock(hashtextextended('imported-grant:' || sqlc.arg(merchant_id)::uuid::text || ':' || sqlc.arg(source_id)::text, 0));
-
--- name: GetLatestImportedGrant :one
-SELECT * FROM billing.grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source_type = 'grant'
-  AND source_id = sqlc.arg(source_id)::text AND kind = 'access' AND event = 'grant'
-  AND grant_reason = 'import' AND actor = 'import'
-ORDER BY import_as_of DESC NULLS LAST
-LIMIT 1;
-
--- name: InsertImportedGrant :one
-INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, event,
-    starts_at, first_seen_at, ends_at, actor, grant_reason, import_as_of, import_root_id
-) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
-    'access', 'grant', sqlc.arg(source_id)::text, 'grant',
-    sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, 'import', 'import',
-    sqlc.arg(import_as_of)::timestamptz, sqlc.narg(import_root_id)::uuid
-)
-ON CONFLICT DO NOTHING
-RETURNING *;
-
 -- name: GetGrantTermination :one
 SELECT * FROM billing.grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND supersedes_id = sqlc.arg(grant_id)::uuid

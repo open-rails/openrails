@@ -35,12 +35,6 @@ SELECT id FROM billing.psps WHERE merchant_id = sqlc.arg(merchant_id)::uuid ORDE
 -- name: ListGeneralLedgerBankAccounts :many
 SELECT id, currency FROM billing.bank_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid ORDER BY id;
 
--- ListPSPImportCurrencies: the currencies a PSP import's records name.
--- name: ListPSPImportCurrencies :many
-SELECT DISTINCT (data->>'currency')::text AS currency FROM billing.psp_import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
-  AND data->>'currency' IS NOT NULL;
-
 -- name: InsertLedgerAccount :one
 INSERT INTO billing.ledger_accounts (
     merchant_id, book, class, customer_id, psp_id, bank_account_id, account_type, currency,

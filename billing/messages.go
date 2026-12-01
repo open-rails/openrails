@@ -76,7 +76,9 @@ type MessageEvent struct {
 	// non_recoverable (the card can no longer be charged), refund,
 	// chargeback, rail_cancel (the provider or a system action), access_ended
 	// (access reached its end, no cause recorded) or unknown. On
-	// invoice_collection_stopped: schedule_exhausted or non_recoverable.
+	// invoice_collection_stopped: schedule_exhausted or non_recoverable. On
+	// payment_method_update_required: card_expiring (the card expires before
+	// the renewal at PeriodEndsAt).
 	Reason string
 	// ProductName is what the fact is about: what an invoice bought, else the
 	// subscription's product.

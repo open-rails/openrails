@@ -95,7 +95,7 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 	case 1:
 		out.Kind = "subscription_transition"
 		out.Transition = &billing.SubscriptionHistoryTransition{
-			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Kind, CancelType: row.CancelType,
+			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Kind, CancelType: billing.CancelType(row.CancelType),
 			FromPeriodEnd: row.FromPeriodEnd, ToPeriodEnd: row.ToPeriodEnd,
 		}
 		if row.FromStatus != "" {

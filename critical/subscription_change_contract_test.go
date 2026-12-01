@@ -70,22 +70,7 @@ func stripeSeatMembership(t *testing.T) *stripeSeats {
 	stripeCustomer := s.stripe.AddCustomer(a.alice.Email, "Seat member", nil)
 	remote := s.stripe.AddSubscription(stripeCustomer, "pm_seats", "price_gold", 6000, s.start, s.end)
 	s.stripe.SetQuantity(remote, 3)
-	// The book recorded the member's card and the charge that paid the period.
-	card := billing.PaymentMethodRef{Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats"}
-	book := billing.DeclaredBilling{AsOf: s.start, DefaultPSP: billing.PSPRef{Key: "seats"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_seats", CreatedAt: s.start,
-			Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "three-seat-stripe-membership", Customer: customer, Price: s.gold.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: s.start, PaidThrough: &s.end, PaymentMethod: &card}},
-		Transactions: []billing.DeclaredTransaction{stripeReceipt(t, s.stripe, remote)}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	s.sub, err = a.alpha.GetSubscription(t.Context(), subs.Items[0].ID)
-	require.NoError(t, err)
+	s.sub = importStripeMember(t, a, "seats", s.gold.ID, customer, stripeCustomer, "pm_seats", remote)
 	require.Equal(t, billing.SubscriptionActive, s.sub.Status)
 	return s
 }

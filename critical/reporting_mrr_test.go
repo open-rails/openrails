@@ -38,6 +38,40 @@ func TestReportingMRR(t *testing.T) {
 	t.Run("OR-J42-S33/a-refund-that-revokes-access-finalizes-and-takes-the-customer-out-once", mrrRefunded)
 	t.Run("OR-J42-S51/a-metrics-read-compiles-nothing-even-where-postgresql-would-jit-every-plan", metricsWithoutJIT)
 	t.Run("OR-J42-S52/one-batch-answers-each-query-as-it-alone-would-the-pages-currency-applied-and-settled-first", metricsBatch)
+	t.Run("OR-J53-S31/a-level-reads-each-day-as-it-ends-its-last-point-its-figure", levelsAsDaysEnd)
+}
+
+// Alice subscribes at 10:00 on day 1 and Bob at 09:00 on day 3, two hours
+// before the read. MRR, subscribers and members read each day as it ended,
+// named by its start, and the day in progress as of the read: nothing on
+// day 0, Alice on days 1 and 2, both on day 3, which is each one's figure.
+func levelsAsDaysEnd(t *testing.T) {
+	day := 24 * time.Hour
+	d0 := time.Now().UTC().Truncate(day).Add(-6 * day)
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(d0.Add(day + 10*time.Hour).Sub(w.clock.Now())) })
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
+	a.clock.Advance(d0.Add(3*day + 9*time.Hour).Sub(a.clock.Now()))
+	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
+	a.clock.Advance(2 * time.Hour)
+
+	days := &billing.MetricsRange{From: d0.Format(time.DateOnly), To: d0.Add(3 * day).Format(time.DateOnly)}
+	for measure, want := range map[string][]int64{"mrr": {0, 10_000_000, 10_000_000, 20_000_000}, "subscribers": {0, 1, 1, 2}, "members": {0, 1, 1, 2}} {
+		q := billing.QueryMetricsParams{Measures: []string{measure}, By: []string{"time"}, Grain: "day", Range: days}
+		if measure == "mrr" {
+			q.Filters = map[string][]string{"currency": {"USD"}}
+		}
+		rows := metricTable(t, a.alpha, q)
+		require.Len(t, rows, 4, measure)
+		got := make([]int64, len(rows))
+		for i, row := range rows {
+			require.Equal(t, d0.Add(time.Duration(i)*day).Format(time.RFC3339), row["time"], "%s: day %d is named by its start", measure, i)
+			got[i] = whole(t, row[measure])
+		}
+		require.Equal(t, want, got, "%s as each day ended, day 3 as of the read", measure)
+		q.By, q.Grain = nil, ""
+		require.Equal(t, want[3], whole(t, only(t, metricTable(t, a.alpha, q))[measure]), "%s: the last point is the figure", measure)
+	}
 }
 
 // A page's queries in one batch: the page's settlement comes first (its
@@ -338,22 +372,23 @@ func recurringMeasures(t *testing.T) {
 	}
 	require.Equal(t, map[string]int64{"subscribers_gained": 4, "subscribers_lost": 3, "subscriber_net_change": 1}, sums)
 
-	// Each month's MRR, customers and ratios as it began. A month's churn
-	// counts only its opening base: Bob's second loss in M3 is not churn of
-	// the base he began it in. LTV divides ARPA by the monthly churn of the
-	// three months ending at the bucket's end: none before M3's, whose base
-	// (as M1 began) all churned.
-	type opening struct {
+	// Each month's MRR, customers, ARPA and LTV as it ended (M3, in
+	// progress, as of the read), and its churn and retention of the base it
+	// began with. A month's churn counts only its opening base: Bob's second
+	// loss in M3 is not churn of the base he began it in. LTV divides ARPA by
+	// the monthly churn of the three months ending at the bucket's end: none
+	// before M3's, whose base (as M1 began) all churned.
+	type monthly struct {
 		mrr, subscribers int64
 		arpa, ltv        any
 		churn, nrr, grr  any
 	}
 	half := func(n int64) int64 { return (n + 1) / 2 }
 	ratio := func(n, d int64) float64 { return float64(n) / float64(d) }
-	began := map[string]opening{}
+	read := map[string]monthly{}
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr", "subscribers", "arpa", "ltv", "subscriber_churn_rate", "nrr", "grr"},
 		By: []string{"time"}, Grain: "month", Range: months, Filters: usd}) {
-		s := opening{mrr: whole(t, row["mrr"]), subscribers: whole(t, row["subscribers"])}
+		s := monthly{mrr: whole(t, row["mrr"]), subscribers: whole(t, row["subscribers"])}
 		if row["arpa"] != nil {
 			s.arpa = whole(t, row["arpa"])
 		}
@@ -368,16 +403,16 @@ func recurringMeasures(t *testing.T) {
 				*r.to = fraction(t, row[r.name])
 			}
 		}
-		began[fmt.Sprint(row["time"])] = s
+		read[fmt.Sprint(row["time"])] = s
 	}
-	require.Equal(t, map[string]opening{
-		bucket(0): {},
-		bucket(1): {mrr: alice + 10_000_000, subscribers: 2, arpa: half(alice + 10_000_000), churn: 0.0,
+	require.Equal(t, map[string]monthly{
+		bucket(0): {mrr: alice + 10_000_000, subscribers: 2, arpa: half(alice + 10_000_000)},
+		bucket(1): {mrr: alice + 20_000_000, subscribers: 2, arpa: half(alice + 20_000_000), churn: 0.0,
 			nrr: ratio(alice+20_000_000, alice+10_000_000), grr: ratio(alice, alice+10_000_000)},
-		bucket(2): {mrr: alice + 20_000_000, subscribers: 2, arpa: half(alice + 20_000_000), churn: 0.5,
+		bucket(2): {mrr: 20_000_000, subscribers: 1, arpa: int64(20_000_000), churn: 0.5,
 			nrr: ratio(20_000_000, alice+20_000_000), grr: ratio(20_000_000, alice+20_000_000)},
-		bucket(3): {mrr: 20_000_000, subscribers: 1, arpa: int64(20_000_000), ltv: int64(20_000_000), churn: 1.0, nrr: 0.0, grr: 0.0},
-	}, began, "M0 begins with no MRR: no ratio")
+		bucket(3): {mrr: 10_000_000, subscribers: 1, arpa: int64(10_000_000), ltv: int64(10_000_000), churn: 1.0, nrr: 0.0, grr: 0.0},
+	}, read, "M0 begins with no MRR: no rate")
 
 	// Churn split by its cause.
 	byType := map[string]float64{}
@@ -575,13 +610,19 @@ func mrrOnFacts(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, table))
 		require.NoError(t, err)
 	}
-	byTime := map[string]string{"subscription_cancellations": "decided_at"}
+	byTime := map[string]string{"subscription_cancellations": "decided_at", "payment_attempts": "attempted_at"}
 	// What MRR is read from: the facts, and the state at-risk MRR and
-	// scheduled changes are read from now.
+	// scheduled changes are read from now; checkouts and card testing read
+	// the attempts in their window.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations"}
+		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations", "products",
+		"payment_attempts", "invoice_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
-		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate"}
+		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
+		"net_new_mrr", "net_new_mrr_at_risk",
+		"subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
+		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days",
+		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0
@@ -606,6 +647,12 @@ func mrrOnFacts(t *testing.T) {
 			}
 			if len(measure.Dims) > 1 {
 				variants = append(variants, variant{by: measure.Dims[:2]})
+			}
+			// A measure read per a dimension is grouped by it too.
+			for i, v := range variants {
+				if measure.Per != "" && !slices.Contains(v.by, measure.Per) {
+					variants[i].by = append([]string{measure.Per}, v.by...)
+				}
 			}
 			for _, v := range variants {
 				for _, timed := range []bool{false, true} {

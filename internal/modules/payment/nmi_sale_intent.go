@@ -726,7 +726,7 @@ func saleResultEvidence(evidence map[string]any) map[string]any {
 func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a attempts.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.At, a.Target, a.Step = attempts.Initial, at, p.InvoiceID.String(), "charge"
-	a.InvoiceID, a.NewCard = &p.InvoiceID, p.NewCard
+	a.InvoiceID, a.NewCard, a.ClientNetwork = &p.InvoiceID, p.NewCard, p.ClientNetwork
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(p)
 	a.Sent = p.Instrument.Mandate

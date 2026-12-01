@@ -2,12 +2,13 @@ import type { AdminClient } from "./client"
 import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
-  AccessReport,
-  AccessReportLine,
+  DunningPlan,
   AdminAccess,
   AlertWebhook,
   Allowance,
+  Application,
   CatalogApplicationReceipt,
+  Connection,
   CreateAlertWebhookParams,
   CreatePSPParams,
   Custodian,
@@ -39,6 +40,7 @@ import type {
   Renewal,
   RefundPaymentParams,
   SubscriptionChangeOption,
+  SubscriptionHistory,
   UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
@@ -69,20 +71,34 @@ export interface ProductGrant {
   note?: string
 }
 
+// --- Customers ---
+
+// CustomerFilter is a customers list's: search finds by username, email,
+// name or id; members keeps the customers holding access now.
+export interface CustomerFilter {
+  search?: string
+  members?: boolean
+}
+
 // --- Subscriptions ---
 
 export interface SubscriptionFilters {
   status?: string
+  // state is a subscription's state as a merchant reads it (Subscription.state).
+  state?: string
   // dunning "true" keeps the subscriptions past_due or awaiting_method.
   dunning?: string
   rail?: string
   customer_id?: string
   price_id?: string
+  product_id?: string
   // UTC dates (YYYY-MM-DD).
   expires_before?: string
   canceled_after?: string
-  // created_at (newest first), current_period_ends_at (soonest first) or
-  // canceled_at (latest first).
+  started_after?: string
+  started_before?: string
+  // created_at (newest first), started_at (latest start first),
+  // current_period_ends_at (soonest first) or canceled_at (latest first).
   sort?: string
   // at_risk "true" keeps the subscriptions whose MRR is at risk.
   at_risk?: string
@@ -92,6 +108,8 @@ export interface SubscriptionFilters {
 
 // Payments are listed newest first.
 export interface PaymentFilters {
+  // ids is a comma-separated list of payment ids.
+  ids?: string
   customer_id?: string
   subscription_id?: string
   invoice_id?: string
@@ -127,6 +145,7 @@ export const ATTEMPT_FILTERS = [
   "invoice_id",
   "subscription_id",
   "cycle_id",
+  "transaction_id",
   "since",
   "until",
 ] as const
@@ -147,9 +166,10 @@ export const CYCLE_FILTERS = [
 ] as const
 
 // filtersFrom reads the named filters from a console URL.
-// AccessReportLineFilter narrows an access report's lines.
-export interface AccessReportLineFilter {
-  verdict?: AccessReportLine["verdict"]
+// ProposalFilter narrows the proposals: ids alone names up to 100.
+export interface ProposalFilter {
+  ids?: string
+  kind?: NonNullable<Finding["change"]>["kind"]
   psp_id?: string
 }
 
@@ -208,14 +228,21 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Customers ---
 
+  // listCustomers is a page of customers: those a search finds, members
+  // keeping those holding access now.
   const listCustomers = (
-    search: string,
+    filter: CustomerFilter,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
     api<ListPage<Customer>>("/admin/customers", {
-      query: { search, limit, cursor },
+      query: {
+        search: filter.search,
+        members: filter.members || undefined,
+        limit,
+        cursor,
+      },
       signal,
     })
 
@@ -296,14 +323,20 @@ export function createEndpoints(client: AdminClient) {
   const getSubscription = (id: string, signal?: AbortSignal) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}`, { signal })
 
+  const getDunningPlan = (signal?: AbortSignal) =>
+    api<DunningPlan>("/admin/subscriptions/dunning-plan", { signal })
+
   const cancelSubscription = (
     id: string,
     reason: string,
-    revokeAccess: boolean
+    revokeAccess: boolean,
+    stopDunning = false
   ) =>
     api<AdminSubscription>(`/admin/subscriptions/${id}/cancel`, {
       method: "POST",
-      body: { reason, revoke_access: revokeAccess },
+      body: stopDunning
+        ? { reason, revoke_access: true, stop_dunning: true }
+        : { reason, revoke_access: revokeAccess },
     })
 
   const resumeSubscription = (id: string) =>
@@ -410,6 +443,18 @@ export function createEndpoints(client: AdminClient) {
 
   const getRenewal = (id: string, signal?: AbortSignal) =>
     api<Renewal>(`/admin/renewals/${id}`, { signal })
+
+  // getSubscriptionHistory is a page of what was recorded of a subscription,
+  // newest first: its transitions, attempts, changes and operations.
+  const getSubscriptionHistory = (
+    id: string,
+    page: PageRequest,
+    signal?: AbortSignal
+  ) =>
+    api<SubscriptionHistory>(
+      `/admin/subscriptions/${encodeURIComponent(id)}/history`,
+      { query: { ...page }, signal }
+    )
 
   // archived: false lists live products, true archived ones, undefined both.
   // Each product carries its current prices.
@@ -578,6 +623,11 @@ export function createEndpoints(client: AdminClient) {
       ...(force ? { query: { force: "true" } } : {}),
     })
 
+  // getCatalogDocument reads the catalog as the document applyCatalog
+  // takes: applying it changes nothing.
+  const getCatalogDocument = (signal?: AbortSignal) =>
+    api<Application>("/catalog/document", { signal })
+
   // --- Ops ---
 
   // listFindings reads the findings queue; type is one finding type or a prefix
@@ -648,33 +698,15 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
-  // --- Access report ---
-
-  // startAccessReport replaces the merchant's access report with a new one,
-  // read in the background. It changes nothing: its ends and access changes
-  // are proposals the pending actions approve.
-  const startAccessReport = () =>
-    api<AccessReport>("/merchant/access-report", { method: "POST" })
-
-  const getAccessReport = (signal?: AbortSignal) =>
-    api<AccessReport>("/merchant/access-report", { signal })
-
-  const listAccessReportLines = (
-    filter: AccessReportLineFilter,
+  // listProposals pages the changes OpenRails will not make without a
+  // person: open ones, most severe first, then oldest.
+  const listProposals = (
+    filter: ProposalFilter,
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<AccessReportLine>>("/merchant/access-report/lines", {
+    api<ListPage<Finding>>("/merchant/pending-actions/proposals", {
       query: { ...filter, ...page },
-      signal,
-    })
-
-  // listVerificationProposals is the open proposals a by-id read of a record
-  // OpenRails was uncertain of raised: an access report's ends and access
-  // changes, an imported end's schedule delete.
-  const listVerificationProposals = (cursor?: string, signal?: AbortSignal) =>
-    api<ListPage<Finding>>("/merchant/proposals", {
-      query: { source: "verification", limit: 100, cursor },
       signal,
     })
 
@@ -700,6 +732,10 @@ export function createEndpoints(client: AdminClient) {
 
   const updateMerchantControls = (body: UpdateMerchantControlsParams) =>
     api<MerchantControls>("/merchant/controls", { method: "PATCH", body })
+
+  // Each PSP still carrying work and its link to its provider.
+  const listConnections = (signal?: AbortSignal) =>
+    api<ListPage<Connection>>("/merchant/connections", { signal })
 
   // A merchant has a handful of PSPs: one page holds them all.
   const listPSPs = (signal?: AbortSignal) =>
@@ -795,6 +831,7 @@ export function createEndpoints(client: AdminClient) {
     revokeProductAccess,
     listSubscriptions,
     getSubscription,
+    getDunningPlan,
     cancelSubscription,
     resumeSubscription,
     changeSubscriptionPaymentMethod,
@@ -821,11 +858,13 @@ export function createEndpoints(client: AdminClient) {
     getPrice,
     updatePrice,
     getPriceHistory,
+    getSubscriptionHistory,
     previewPriceMigration,
     createPriceMigration,
     listPriceMigrations,
     cancelPriceMigration,
     applyCatalog,
+    getCatalogDocument,
     listFindings,
     getFinding,
     resolveFinding,
@@ -834,15 +873,13 @@ export function createEndpoints(client: AdminClient) {
     getForecast,
     listPendingActions,
     decidePendingActions,
-    startAccessReport,
-    getAccessReport,
-    listAccessReportLines,
-    listVerificationProposals,
+    listProposals,
     getMerchantConfiguration,
     updateMerchantConfiguration,
     getMerchantControls,
     updateMerchantControls,
     listPSPs,
+    listConnections,
     listRails,
     createPSP,
     listCustodians,

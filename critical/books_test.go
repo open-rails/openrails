@@ -620,9 +620,13 @@ func TestBooks(t *testing.T) {
 		w := a.world
 		mid := w.alpha.MerchantID().UUID()
 		price := ccbillMemberPrice(t, a.alpha)
-		res, err := a.alpha.ImportBilling(t.Context(), ccbillBook(price, a.clock.Now().UTC().Truncate(time.Second), 0, 2))
-		require.NoError(t, err)
-		require.Len(t, res.Imported, 2, "%v", res.Reasons)
+		// Two members CCBill bills, each paid through five days on.
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		land := importLegacyCCBill(t, a, now)
+		for i := range 2 {
+			// No issuer's range starts with 9: no id reads as a card number.
+			land(legacyCCBillMember(billing.CustomerID(uuid.New()), price, fmt.Sprintf("9%017d", i), fmt.Sprintf("08%017d", i), now.Add(5*24*time.Hour)))
+		}
 		rows, err := w.pool.Query(t.Context(), "SELECT id, customer_id FROM "+booksTable(w, "subscriptions")+" WHERE merchant_id=$1 ORDER BY id", mid)
 		require.NoError(t, err)
 		type member struct{ Sub, Customer uuid.UUID }

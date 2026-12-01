@@ -105,13 +105,54 @@ func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetS
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription dunning: %w", err)
 	}
-	return pagination.Map(subs, func(sub *models.Subscription) *AdminSubscriptionResponse {
+	views := pagination.Map(subs, func(sub *models.Subscription) *AdminSubscriptionResponse {
 		out := &AdminSubscriptionResponse{Subscription: sub, Dunning: dunning[sub.ID]}
 		if price := prices[sub.PriceID]; price != nil {
-			out.Price, out.Product = price, price.Product
+			out.Price = price
 		}
 		return out
-	}), nil
+	})
+	if err := s.attachProducts(ctx, subs.Items); err != nil {
+		return billing.ListPage[*AdminSubscriptionResponse]{}, err
+	}
+	return views, nil
+}
+
+// attachProducts sets each subscription's product, the one it grants
+// (product_id), its price or none.
+func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*models.Subscription) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(subs))
+	seen := map[uuid.UUID]bool{}
+	for _, sub := range subs {
+		if !seen[sub.ProductID] {
+			seen[sub.ProductID] = true
+			ids = append(ids, sub.ProductID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	d := s.SubscriptionService.Database()
+	rows, err := d.Gen(ctx).ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+	if err != nil {
+		return fmt.Errorf("load subscription products: %w", err)
+	}
+	products := make(map[uuid.UUID]*models.Product, len(rows))
+	for _, row := range rows {
+		product, err := d.ProductFromGen(ctx, row)
+		if err != nil {
+			return err
+		}
+		products[product.ID] = product
+	}
+	for _, sub := range subs {
+		sub.Product = products[sub.ProductID]
+	}
+	return nil
 }
 
 // requireSubscription loads a subscription or returns the typed not-found
@@ -138,13 +179,13 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 	response := &AdminSubscriptionResponse{Subscription: subscription}
-
-	if price, err := s.PriceService.GetByID(ctx, subscription.PriceID); err == nil {
-		response.Price = price
-
-		if product, err := s.ProductService.GetByID(ctx, price.ProductID); err == nil {
-			response.Product = product
+	if subscription.PriceID != uuid.Nil {
+		if price, err := s.PriceService.GetByID(ctx, subscription.PriceID); err == nil {
+			response.Price = price
 		}
+	}
+	if err := s.attachProducts(ctx, []*models.Subscription{subscription}); err != nil {
+		return nil, err
 	}
 
 	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
@@ -195,6 +236,17 @@ func providerCancellable(status models.SubscriptionStatus) bool {
 // cancellation and the provider-cancel intent commit in one transaction, so the
 // row is never terminal while the rail-side schedule survives unconfirmed.
 func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion bool) error {
+	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false)
+}
+
+// StopDunning ends a subscription in dunning now, as a payment that failed
+// (expired): access ends, and its provider schedule's stop is queued, held
+// while destructive provider actions are disarmed.
+func (s *AdminSubscriptionService) StopDunning(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
+	return s.cancel(ctx, subscriptionID, reason, true, false, true)
+}
+
+func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
 	subscription, err := s.requireSubscription(ctx, subscriptionID)
 	if err != nil {
 		return err
@@ -203,8 +255,15 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 	if subscription.Status == models.StatusCanceled && !revokeAccess {
 		return ErrSubscriptionNotActive
 	}
+	if stopDunning && subscription.Status != models.StatusPastDue && subscription.Status != models.StatusAwaitingMethod {
+		return ErrSubscriptionNotActive
+	}
+	cancelType, endedReason, kind := models.CancelTypeMerchant, PremiumEndReasonAdmin, lifecycle.CancelMerchant
+	if stopDunning {
+		cancelType, endedReason, kind = models.CancelTypeExpired, PremiumEndReasonExpired, lifecycle.CancelExpired
+	}
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana || subscription.Status == models.StatusCanceled && revokeAccess {
-		command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion)
+		command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion, stopDunning)
 		if err != nil {
 			return err
 		}
@@ -225,7 +284,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
 			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, nil, s.Clock())
-			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeMerchant, CancelFeedback: &reason, RevokeAccess: revokeAccess, EndedReason: PremiumEndReasonAdmin, RefuseOwnedRenewal: true, Requested: true})
+			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, CancelFeedback: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
 			if err != nil {
 				return false, err
 			}
@@ -237,7 +296,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 	if !providerCancellable(subscription.Status) {
 		return ErrSubscriptionNotActive
 	}
-	deleteHeld, err := RequireProviderCancelArmed(ctx, s.SubscriptionService.Database(), subscription, accountDeletion)
+	deleteHeld, err := RequireProviderCancelArmed(ctx, s.SubscriptionService.Database(), subscription, accountDeletion || stopDunning)
 	if err != nil {
 		return err
 	}
@@ -259,7 +318,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 
 	observedPSP, observedRail, observedReference := subscription.PspID, subscription.Rail, subscription.RailSubscriptionID
 
-	command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion)
+	command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion, stopDunning)
 	if err != nil {
 		return err
 	}
@@ -293,7 +352,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 			if subscription.PspID != observedPSP || subscription.Rail != observedRail || subscription.RailSubscriptionID != observedReference {
 				return apperr.Conflictf("subscription provider binding changed before cancellation")
 			}
-			if _, err := Transition(subscription, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: revokeAccess, At: now}, now); err != nil {
+			if _, err := Transition(subscription, lifecycle.Cancel{Kind: kind, Immediate: revokeAccess, At: now}, now); err != nil {
 				return fmt.Errorf("cancel subscription %s: %w", subscription.ID, err)
 			}
 			if reason != "" {
@@ -324,7 +383,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 			}
 			if err := NewNotificationService(txdb).CreateIfAbsent(ctx, &models.NotificationEvent{
 				ID: uuidutil.DerivedV7(now, subscription.ID, "cancel:admin:"+now.UTC().Format(time.RFC3339Nano)), CustomerID: subscription.CustomerID, EventType: models.NotificationPremiumEnded, CreatedAt: now,
-				Data: billing.NotificationData{Reason: string(PremiumEndReasonAdmin), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
+				Data: billing.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)},
 			}); err != nil {
 				return fmt.Errorf("record cancellation notification: %w", err)
 			}
@@ -341,7 +400,7 @@ func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subsc
 }
 
 // CancellationCommand is the immutable revision-bound command shared by ordinary and finding-driven cancellation.
-func CancellationCommand(ctx context.Context, sub *models.Subscription, reason string, revokeAccess, accountDeletion bool) (destructive.Command, error) {
+func CancellationCommand(ctx context.Context, sub *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning bool) (destructive.Command, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return destructive.Command{}, err
@@ -350,11 +409,14 @@ func CancellationCommand(ctx context.Context, sub *models.Subscription, reason s
 		return destructive.Command{}, apperr.Conflictf("subscription merchant mismatch")
 	}
 	key := fmt.Sprintf("cancel:%s:%d:%t", sub.ID, sub.LifecycleRev, revokeAccess)
+	if stopDunning {
+		key += ":stop_dunning"
+	}
 	return destructive.CommandFromContext(ctx, destructive.CancelSubscription, sub.ID.String(), key, struct {
-		Revision                      int64
-		Reason                        string
-		RevokeAccess, AccountDeletion bool
-	}{sub.LifecycleRev, reason, revokeAccess, accountDeletion})
+		Revision                                   int64
+		Reason                                     string
+		RevokeAccess, AccountDeletion, StopDunning bool
+	}{sub.LifecycleRev, reason, revokeAccess, accountDeletion, stopDunning})
 }
 
 // NewAdminSubscriptionService creates a new AdminSubscriptionService

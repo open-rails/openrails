@@ -120,6 +120,7 @@ SET lifecycle_rev            = s.lifecycle_rev + 1,
     retry_attempts           = (b.before->>'retry_attempts')::integer,
     next_retry_at            = (b.before->>'next_retry_at')::timestamptz,
     retry_advised_at         = (b.before->>'retry_advised_at')::timestamptz,
+    resumed_at               = (b.before->>'resumed_at')::timestamptz,
     canceled_at             = (b.before->>'canceled_at')::timestamptz,
     cancel_type              = b.before->>'cancel_type',
     cancel_feedback          = b.before->>'cancel_feedback',
@@ -164,11 +165,3 @@ SELECT
 FROM billing.destructive_run_before_images
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND destructive_run_id = sqlc.arg(run_id)::uuid;
-
--- name: ResetReconciliationStateUnproven :execrows
--- After a rollback the book is incomplete: a stale fully_reconciled = true would
--- license mass retraction against it.
-UPDATE billing.reconciliation_state
-SET fully_reconciled = false, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND fully_reconciled = true;

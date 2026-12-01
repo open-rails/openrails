@@ -57,7 +57,7 @@ LEFT JOIN billing.price_psp_bindings b ON o.kind = 'price' AND b.merchant_id = o
     AND (b.plan_id = o.ref OR b.price_ref = o.ref)
 LEFT JOIN billing.prices mapped ON mapped.merchant_id = b.merchant_id AND mapped.id = b.price_id AND mapped.provider_owned AND mapped.deleted_at IS NULL
 LEFT JOIN (
-    SELECT r.data->>'plan' AS plan, count(*) AS subscriptions FROM billing.psp_import_records r
+    SELECT r.data->>'plan' AS plan, count(*) AS subscriptions FROM billing.import_records r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.narg(import_id)::uuid AND r.kind = 'subscription'
     GROUP BY 1
 ) named ON o.kind = 'price' AND named.plan = o.ref

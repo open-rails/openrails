@@ -41,6 +41,7 @@ import { errorText } from "#orck/admin/lib/error-text"
 import { formatDate } from "#orck/admin/lib/format"
 
 import {
+  useCatalogWrites,
   useMerchantConfig,
   useMerchantConfigUpdates,
   useMetrics,
@@ -197,7 +198,8 @@ function FindingsTab() {
 
 // FindingAction is what a person does with an open finding. A pull's
 // proposal is approved or dismissed in the inbox, never resolved here; an
-// unmapped provider price is mapped or dismissed among provider prices.
+// unmapped provider price is mapped to a product in the catalog, or
+// dismissed here as not the merchant's.
 function FindingAction({
   finding: f,
   canUpdate,
@@ -207,33 +209,104 @@ function FindingAction({
   canUpdate: boolean
   onResolve: () => void
 }) {
+  const catalogWrites = useCatalogWrites()
   if (f.resolved_at) return null
   if (f.finding_type.startsWith("pull."))
     return (
       <Link
         className="text-sm underline"
-        to={`/ops/proposals?ids=${encodeURIComponent(f.id)}`}
+        to={`/ops/pending-actions?proposals=${encodeURIComponent(f.id)}`}
       >
         <AdminMessage id={"Review"} />
       </Link>
     )
   if (f.finding_type === "catalog.price.unmapped")
     return (
-      <Link
-        className="text-sm underline"
-        to={`/ops/provider-prices?${new URLSearchParams({
-          ...(f.psp_id ? { psp: f.psp_id } : {}),
-          ref: f.subject_key,
-        })}`}
-      >
-        <AdminMessage id={"Provider prices"} />
-      </Link>
+      <span className="inline-flex items-center gap-2">
+        {catalogWrites && (
+          <Link
+            className="text-sm underline"
+            to={`/catalog?${new URLSearchParams({
+              map: f.subject_key,
+              ...(f.psp_id ? { psp: f.psp_id } : {}),
+            })}`}
+          >
+            <AdminMessage id={"Map in catalog"} />
+          </Link>
+        )}
+        {canUpdate && <DismissPriceButton finding={f} />}
+      </span>
     )
   if (!canUpdate) return null
   return (
     <Button variant="outline" size="sm" onClick={onResolve}>
       <AdminMessage id={"Resolve"} />
     </Button>
+  )
+}
+
+// DismissPriceButton ignores an unmapped price's finding: the price is not
+// the merchant's to sell. Its parked subscriptions stay parked.
+function DismissPriceButton({ finding }: { finding: Finding }) {
+  const { text, id: adminId } = useAdminUI()
+  const { importMutations, toast, toastApiError } = useAdminServices()
+  const queryClient = useQueryClient()
+  const dismiss = useMutation(importMutations.dismissPrice(queryClient))
+  const [open, setOpen] = React.useState(false)
+  const [notes, setNotes] = React.useState("")
+  return (
+    <>
+      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+        <AdminMessage id="Dismiss" />
+      </Button>
+      {open && (
+        <Dialog open onOpenChange={(next) => !next && setOpen(false)}>
+          <DialogContent className={DIALOG_FORM}>
+            <DialogHeader>
+              <DialogTitle>
+                <AdminMessage id="Dismiss provider price" />
+              </DialogTitle>
+              <DialogDescription>
+                {finding.subject_key} ·{" "}
+                <AdminMessage id="its finding is ignored; subscriptions on it stay parked." />
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-1.5">
+              <Label htmlFor={adminId("dismiss-notes")}>
+                <AdminMessage id="Notes (required)" />
+              </Label>
+              <Textarea
+                id={adminId("dismiss-notes")}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setOpen(false)}>
+                <AdminMessage id="Cancel" />
+              </Button>
+              <Button
+                disabled={!notes.trim() || dismiss.isPending}
+                onClick={async () => {
+                  try {
+                    await dismiss.mutateAsync({
+                      finding: finding.id,
+                      notes: notes.trim(),
+                    })
+                    toast.success(text("Price dismissed"))
+                    setOpen(false)
+                  } catch (err) {
+                    toastApiError(err, text("Dismiss provider price"))
+                  }
+                }}
+              >
+                <AdminMessage id="Dismiss" />
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   )
 }
 

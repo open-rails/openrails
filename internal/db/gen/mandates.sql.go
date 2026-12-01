@@ -528,7 +528,7 @@ type InsertMandateParams struct {
 	InitialTransactionID *string
 	NetworkTransactionID *string
 	TransactionLinkID    *string
-	AcceptedAt           time.Time
+	AcceptedAt           *time.Time
 }
 
 // billing.mandates: stored-credential agreements and their network lineage.

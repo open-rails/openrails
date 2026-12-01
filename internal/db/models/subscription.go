@@ -47,6 +47,23 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
+// MRRCause is the MRR cause of a cancel of this type (billing.mrr_cancel_cause).
+func (c CancelType) MRRCause() string {
+	switch c {
+	case CancelTypeUser:
+		return "canceled"
+	case CancelTypeMerchant:
+		return "merchant_canceled"
+	case CancelTypeChargeback:
+		return "chargeback"
+	case CancelTypeUpgrade:
+		return "upgrade"
+	case CancelTypeExpired, CancelTypeAbandoned:
+		return "expired"
+	}
+	return "unknown"
+}
+
 // CancelFinal reports a canceled subscription no resume undoes: a merchant's
 // cancel (account deletion included), a chargeback's, one its provider
 // confirmed, a start that never paid, or one OpenRails ended at its provider.
@@ -165,6 +182,9 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
+	// ProviderTerms are what its provider states it charges, as a read
+	// recorded them; nil when no read stated terms. Read only here.
+	ProviderTerms *ProviderTerms `json:"-"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
 	// decision advances it by one against this value.
@@ -175,6 +195,10 @@ type Subscription struct {
 	// DunningPolicy is the merchant's policy recorded when the current
 	// dunning case opened; nil outside a case.
 	DunningPolicy []byte `json:"-"`
+	// ResumedAt marks a resumed dunning case (a renewal missed while
+	// OpenRails was not collecting): its window runs from here, the case's
+	// first own attempt once it is admitted. nil for a case opened on time.
+	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
 	loaded          lifecycleFields
 	decision        string
@@ -232,6 +256,7 @@ func (s *Subscription) ClearRetrySchedule() {
 	s.NextRetryAt = nil
 	s.GraceEndsAt = nil
 	s.RetryAdvisedAt = nil
+	s.ResumedAt = nil
 }
 
 // AdviceDeferred reports a dunning case the network's advice deferred to the
@@ -335,4 +360,14 @@ func (s *Subscription) KnownFrom() time.Time {
 		return *s.FirstSeenAt
 	}
 	return time.Time{}
+}
+
+// ProviderTerms are what a provider charges each cycle for all a
+// subscription's seats: Amount in Currency's native units, over exactly one
+// of IntervalMonths and IntervalHours.
+type ProviderTerms struct {
+	Amount         int64
+	Currency       string
+	IntervalMonths *int
+	IntervalHours  *int
 }

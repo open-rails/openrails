@@ -41,21 +41,16 @@ import type {
   PSPImportRecord,
 } from "#orck/client/generated/wire"
 import {
+  RECORD_STATES,
   Superseded,
   pspKey,
+  recordStates,
   selectClass,
+  staged,
   usePSPs,
   useSuccessor,
 } from "./shared"
 
-const STATES: PSPImportRecord["state"][] = [
-  "unmatched",
-  "conflict",
-  "blocked",
-  "linked",
-  "held",
-  "imported",
-]
 const KINDS: PSPImportRecord["kind"][] = [
   "customer",
   "subscription",
@@ -139,16 +134,17 @@ function Records() {
       </div>
       {newer && <Superseded by={newer} />}
       <div className="flex flex-wrap items-end gap-3">
-        <nav className="flex gap-1" aria-label={text("Record state")}>
-          {STATES.map((s) => (
+        <nav className="flex flex-wrap gap-1" aria-label={text("Record state")}>
+          {recordStates.map((s) => (
             <Button
               key={s}
               size="sm"
               variant={s === state ? "secondary" : "ghost"}
               aria-pressed={s === state}
+              title={text(RECORD_STATES[s][1])}
               onClick={() => set("state", s)}
             >
-              {text(s)}
+              {text(RECORD_STATES[s][0])}
             </Button>
           ))}
         </nav>
@@ -235,17 +231,14 @@ function Records() {
                     {r.reason}
                   </TableCell>
                   <TableCell className="space-x-1 text-right whitespace-nowrap">
-                    {editable &&
-                      r.state !== "imported" &&
-                      r.state !== "held" &&
-                      imp && (
-                        <RecordActions
-                          imp={imp}
-                          record={r}
-                          onLink={() => setLinking(r)}
-                          onPrice={() => setPricing(r)}
-                        />
-                      )}
+                    {editable && staged(r.state) && imp && (
+                      <RecordActions
+                        imp={imp}
+                        record={r}
+                        onLink={() => setLinking(r)}
+                        onPrice={() => setPricing(r)}
+                      />
+                    )}
                   </TableCell>
                 </TableRow>
               ))
@@ -375,7 +368,7 @@ function LinkDialog({
     enabled: adminRead && valid,
   }).data?.data[0]
   const found = useQuery({
-    ...adminQueries.customers(search.trim(), 10, ""),
+    ...adminQueries.customers({ search: search.trim() }, 10, ""),
     enabled: adminRead && search.trim().length > 2,
   }).data?.data
   return (

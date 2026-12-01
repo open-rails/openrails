@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"testing"
@@ -172,17 +173,17 @@ func customerCancel(t *testing.T, a *authorityWorld, sub billing.SubscriptionID)
 	require.Equal(t, http.StatusOK, status, string(raw))
 }
 
-// ccbillBook is n legacy CCBill members on price, one customer each, paid
-// five days past asOf; from keeps their ids apart from another book's.
+// ccbillBook is n CCBill members on price, one customer each, as a host's
+// book: each awaits CCBill's read. from keeps their ids apart from another
+// book's.
 func ccbillBook(price billing.PriceID, asOf time.Time, from, n int) billing.DeclaredBilling {
 	book := billing.DeclaredBilling{AsOf: asOf, DefaultPSP: billing.PSPRef{Key: "ccbill"}}
 	for i := from; i < from+n; i++ {
 		customer := billing.CustomerID(uuid.New())
-		// No issuer's range starts with 9 or 0: no id reads as a card number.
-		sub, sale := legacyCCBillMember(customer, price, fmt.Sprintf("9%017d", i), fmt.Sprintf("08%017d", i), asOf.Add(5*24*time.Hour))
+		// No issuer's range starts with 9: no id reads as a card number.
+		ref := fmt.Sprintf("9%017d", i)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
-		book.Subscriptions = append(book.Subscriptions, sub)
-		book.Transactions = append(book.Transactions, sale)
+		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "ccbill-" + ref, Customer: customer, Price: price, Rail: "ccbill", RailSubscriptionID: ref})
 	}
 	return book
 }
@@ -214,42 +215,6 @@ func ghostCCBillMembership(t *testing.T, w *world, customer billing.CustomerID, 
 			w.alpha.MerchantID().UUID(), id, paid, w.clock.Now())
 		return err
 	}))
-}
-
-// subscriptionMRRReads is the rows and index entries reads of
-// subscription_mrr returned: since the statistics began, or in q's
-// transaction (xact).
-func subscriptionMRRReads(t *testing.T, w *world, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, xact bool) int64 {
-	t.Helper()
-	fn := "pg_stat_get_tuples_returned"
-	if xact {
-		fn = "pg_stat_get_xact_tuples_returned"
-	}
-	var n int64
-	require.NoError(t, q.QueryRow(t.Context(), `SELECT (`+fn+`(c.oid) + COALESCE((SELECT sum(`+fn+`(i.indexrelid)) FROM pg_index i WHERE i.indrelid = c.oid), 0))::bigint
-		FROM pg_class c WHERE c.oid = $1::regclass`, pgx.Identifier{w.schema, "subscription_mrr"}.Sanitize()).Scan(&n))
-	return n
-}
-
-// subscriptionMRRScans is, for subscription_mrr and each of its indexes,
-// its scans and the rows or entries they returned, as subscriptionMRRReads
-// counts: where a write's reads went.
-func subscriptionMRRScans(t *testing.T, w *world, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, xact bool) string {
-	t.Helper()
-	scans, returned := "pg_stat_get_numscans", "pg_stat_get_tuples_returned"
-	if xact {
-		scans, returned = "pg_stat_get_xact_numscans", "pg_stat_get_xact_tuples_returned"
-	}
-	var out string
-	require.NoError(t, q.QueryRow(t.Context(), `SELECT string_agg(r.name || ' ' || `+scans+`(r.oid) || ' scans ' || `+returned+`(r.oid) || ' read', '; ' ORDER BY r.name)
-		FROM (SELECT c.oid, 'table' AS name FROM pg_class c WHERE c.oid = $1::regclass
-		      UNION ALL SELECT i.indexrelid, i.indexrelid::regclass::text FROM pg_index i WHERE i.indrelid = $1::regclass) r`,
-		pgx.Identifier{w.schema, "subscription_mrr"}.Sanitize()).Scan(&out))
-	return out
 }
 
 // Monthly MRR of the fixture prices. A named cadence divides exactly (720
@@ -455,7 +420,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, []string{mrrKind("USD", "new", 9_000_000)}, mrrKinds(mrrMoves(t, tw.world, tw.alpha, alice)), "the resume removes the churn")
 	})
 
-	t.Run("OR-J42-S05/ccbill-upgrade-replacing-a-subscription-is-one-expansion-an-import-is-new-at-its-start", func(t *testing.T) {
+	t.Run("OR-J42-S05/ccbill-upgrade-replacing-a-subscription-is-one-expansion", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		price := ccbillMemberPrice(t, a.alpha)
 		upper, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
@@ -464,17 +429,27 @@ func TestMRR(t *testing.T) {
 			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		bob := customerOf(a.bob)
-		now := a.clock.Now().UTC().Truncate(time.Second)
-		paid := now.Add(5 * 24 * time.Hour)
-		legacy, sale := legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid)
-		importLegacyCCBill(t, a.alpha, now)(legacy, sale)
+		// Bob buys the membership on CCBill's FlexForm.
+		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.bobToken, billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price}},
+			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.InvoicePaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-bob-member"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var invoice billing.Invoice
+		require.NoError(t, json.Unmarshal(raw, &invoice))
+		require.NotNil(t, invoice.Payment.NextAction, string(raw))
+		form, err := url.Parse(*invoice.Payment.NextAction.URL)
+		require.NoError(t, err)
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0812233445566778802",
+			"reservationId": form.Query().Get("reservationId"), "flexId": "critical-flex", "username": a.bob.Username, "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00",
+			"billedCurrencyCode": "840", "nextRenewalDate": a.clock.Now().UTC().Add(720 * time.Hour).Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
 		sub := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, billing.SubscriptionMRR{Amount: ccbillMemberMRR, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID))
 		moves := mrrMoves(t, a.world, a.alpha, bob)
-		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR)}, mrrKinds(moves), "the member is new when it started, not at the import")
+		require.Equal(t, []string{mrrKind("USD", "new", ccbillMemberMRR)}, mrrKinds(moves))
 		require.Equal(t, "subscribed", moves[0].Cause)
 		require.Equal(t, 1, moves[0].Logo)
-		started := legacy.StartedAt.UTC()
+		require.NotNil(t, sub.StartedAt)
+		started := sub.StartedAt.UTC()
 		require.True(t, moves[0].OccurredAt.Equal(started), "dated at its start, %s", moves[0].OccurredAt)
 		var cohort time.Time
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT cohort_at FROM "+pgx.Identifier{a.schema, "mrr_movements"}.Sanitize()+
@@ -483,10 +458,10 @@ func TestMRR(t *testing.T) {
 
 		// A minute later CCBill replaces its subscription with the upgrade's;
 		// OpenRails keeps the row and moves it onto the new price in one
-		// transaction. (The import's row is dated by the database's clock.)
+		// transaction.
 		a.clock.Advance(time.Minute)
 		next := a.clock.Now().UTC().Add(720 * time.Hour)
-		status, body := ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+		status, body = ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
 			"transactionId": "0812233445566778810", "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
 			"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "AMEX", "last4": "0005"})
 		require.Equal(t, http.StatusOK, status, body)
@@ -500,7 +475,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, 2, moves[1].Lines, "the subscription leaves its product and enters the upgrade's")
 	})
 
-	t.Run("OR-J42-S06/mrr-at-a-past-local-day-equals-the-movements-before-it", func(t *testing.T) {
+	t.Run("OR-J42-S06/mrr-as-a-past-local-day-ends-equals-the-movements-before-it", func(t *testing.T) {
 		zone, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
 		// New York leaves daylight time at 2:00 on 2 November 2025: that day
@@ -545,27 +520,32 @@ func TestMRR(t *testing.T) {
 		}
 		require.Equal(t, map[string]int64{"2025-11-01": 10_000_000, "2025-11-02": 20_000_000, "2025-11-03": -10_000_000}, days, "New York days")
 
-		// MRR at each local day's start is the movements before it.
+		// MRR as each local day ends (the read's instant, for the day in
+		// progress) is the movements before it, the day named by its start.
 		movements := pgx.Identifier{a.schema, "mrr_movements"}.Sanitize()
-		starts := map[string]int64{}
+		ends := map[string]int64{}
 		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "day",
 			Range: &billing.MetricsRange{From: "2025-11-01", To: "2025-11-04"}}) {
-			starts[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
+			ends[fmt.Sprint(row["time"])] = whole(t, row["mrr"])
 		}
 		for _, sample := range []struct {
 			day  int
 			want int64
-		}{{1, 0}, {2, 10_000_000}, {3, 30_000_000}, {4, 20_000_000}} {
+		}{{1, 10_000_000}, {2, 30_000_000}, {3, 20_000_000}, {4, 20_000_000}} {
 			start := time.Date(2025, time.November, sample.day, 0, 0, 0, 0, zone)
+			end := time.Date(2025, time.November, sample.day+1, 0, 0, 0, 0, zone)
+			if now := a.clock.Now(); end.After(now) {
+				end = now
+			}
 			var fromMovements int64
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(delta), 0)::bigint FROM "+movements+
-				" WHERE merchant_id = $1 AND currency = $2 AND occurred_at < $3", a.alpha.MerchantID().UUID(), "USD", start).Scan(&fromMovements))
-			require.Equal(t, sample.want, fromMovements, "MRR at the start of New York's %d November", sample.day)
-			if read, ok := starts[start.UTC().Format(time.RFC3339)]; ok {
-				require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
-			}
+				" WHERE merchant_id = $1 AND currency = $2 AND occurred_at < $3", a.alpha.MerchantID().UUID(), "USD", end).Scan(&fromMovements))
+			require.Equal(t, sample.want, fromMovements, "MRR as New York's %d November ended", sample.day)
+			read, ok := ends[start.UTC().Format(time.RFC3339)]
+			require.True(t, ok, "New York's %d November is named by its start", sample.day)
+			require.Equal(t, sample.want, read, "the metrics read of New York's %d November", sample.day)
 		}
-		require.Len(t, starts, 4)
+		require.Len(t, ends, 4)
 	})
 
 	t.Run("OR-J42-S07/an-engine-upgrade-replacing-a-subscription-is-one-expansion", func(t *testing.T) {
@@ -605,16 +585,11 @@ func TestMRR(t *testing.T) {
 		price := ccbillMemberPrice(t, w.alpha)
 		kept, gone := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		start, paid := rebill.Add(-720*time.Hour), rebill.Add(720*time.Hour)
+		// The member CCBill's roster lists lands through the host's book,
+		// awaiting CCBill's read: it adds no MRR yet.
 		res, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"},
-			Customers: []billing.DeclaredCustomer{{Customer: kept}},
-			Subscriptions: []billing.DeclaredSubscription{
-				{SourceID: "kept", Customer: kept, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored, StartedAt: start, PaidThrough: &paid,
-					AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: ccbillStored, Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: paid}},
-			},
-			Transactions: []billing.DeclaredTransaction{
-				{RailSubscriptionID: ccbillStored, TransactionID: "0812233445566778801", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start},
-				{RailSubscriptionID: ccbillStored, TransactionID: "0912233445566778801", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: rebill},
-			}})
+			Customers:     []billing.DeclaredCustomer{{Customer: kept}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "kept", Customer: kept, Price: price, Rail: "ccbill", RailSubscriptionID: ccbillStored}}})
 		require.NoError(t, err)
 		require.Equal(t, []string{"kept"}, res.Imported, "%v", res.Reasons)
 		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
@@ -635,7 +610,7 @@ func TestMRR(t *testing.T) {
 		}
 		churnAtEnd := []string{mrrKind("USD", "churn", -ccbillMemberMRR) + " " + paid.UTC().Format(time.RFC3339)}
 		require.Equal(t, churnAtEnd, scheduledChurn(), "its churn is written, dated at its end")
-		require.Equal(t, [3]int64{2 * ccbillMemberMRR, 2, 2}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
 
 		// CCBill's roster lists only the kept member: a prune removes the other.
 		database, err := producerDB(w.pool, w.schema)
@@ -659,7 +634,7 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, -1, moves[1].Logo)
 		require.Nil(t, moves[1].Voluntary)
 		require.Empty(t, scheduledChurn(), "the churn it scheduled never happens")
-		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{0, 0, 0}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
 
 		// Undoing the prune restores the row: a correction back, and its
 		// churn written again.
@@ -675,34 +650,8 @@ func TestMRR(t *testing.T) {
 		require.Equal(t, "undo", moves[2].Cause)
 		require.Equal(t, 1, moves[2].Logo)
 		require.Equal(t, churnAtEnd, scheduledChurn())
-		require.Equal(t, [3]int64{2 * ccbillMemberMRR, 2, 2}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
-		require.Equal(t, map[string]int64{"new": 2, "correction": 2}, mrrKindCounts(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, [3]int64{ccbillMemberMRR, 1, 1}, mrrTotals(t, w, w.alpha, "USD", settledBy(w)))
+		require.Equal(t, map[string]int64{"new": 1, "correction": 2}, mrrKindCounts(t, w, w.alpha, "USD", settledBy(w)))
 	})
 
-	t.Run("OR-J42-S09/a-bulk-import-settles-once-its-reads-growing-with-the-book", func(t *testing.T) {
-		a := ccbillWebhookWorld(t)
-		price := ccbillMemberPrice(t, a.alpha)
-		// The book's request body stays under the 1 MiB cap: some 700 bytes a member.
-		const members = 1200
-		before, scans := subscriptionMRRReads(t, a.world, a.pool, false), subscriptionMRRScans(t, a.world, a.pool, false)
-		res, err := a.alpha.ImportBilling(t.Context(), ccbillBook(price, a.clock.Now().UTC().Truncate(time.Second), 0, members))
-		require.NoError(t, err)
-		require.Len(t, res.Imported, members, "%v", res.Reasons)
-
-		require.Equal(t, [3]int64{members * ccbillMemberMRR, members, members}, mrrTotals(t, a.world, a.alpha, "USD", settledBy(a.world)))
-		require.Equal(t, map[string]int64{"new": members}, mrrKindCounts(t, a.world, a.alpha, "USD", settledBy(a.world)), "each customer new at its start")
-		// The commit settles once: every later row event probes its own row.
-		// The importing session reports its reads once idle.
-		var reads int64
-		require.Eventually(t, func() bool {
-			reads = subscriptionMRRReads(t, a.world, a.pool, false) - before
-			return reads >= members
-		}, 70*time.Second, 250*time.Millisecond, "the import's reads reach the statistics")
-		// Each of a row's writes queues an event that probes the row's
-		// versions, and each customer's settle reads its lines a few times:
-		// some tens of reads a member. Reading every earlier row for each
-		// would be a thousand times as many.
-		require.Less(t, reads, int64(100*members), "reads of subscription_mrr grow with the book, not its square: before %s; after %s",
-			scans, subscriptionMRRScans(t, a.world, a.pool, false))
-	})
 }

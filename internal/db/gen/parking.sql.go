@@ -175,7 +175,7 @@ func (q *Queries) GetParkBacklog(ctx context.Context, arg GetParkBacklogParams) 
 }
 
 const getProviderFinding = `-- name: GetProviderFinding :one
-SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at FROM billing.reconciliation_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND psp_id = $3::uuid AND subject_key = $4::text
 `
@@ -221,7 +221,7 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.Source,
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
-		&i.PullID,
+		&i.ImportID,
 		&i.DismissedAt,
 	)
 	return i, err
@@ -379,16 +379,18 @@ LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id 
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.psp_id = $2::uuid)
   AND ($3::text IS NULL OR p.reason = $3::text)
-  AND (p.released_at IS NOT NULL) = $4::boolean
-  AND ($5::timestamptz IS NULL OR (p.parked_at, p.id) < ($5::timestamptz, $6::uuid))
+  AND ($4::text IS NULL OR p.price_ref = $4::text)
+  AND (p.released_at IS NOT NULL) = $5::boolean
+  AND ($6::timestamptz IS NULL OR (p.parked_at, p.id) < ($6::timestamptz, $7::uuid))
 ORDER BY p.parked_at DESC, p.id DESC
-LIMIT $7::int
+LIMIT $8::int
 `
 
 type ListParkedSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	PspID      *uuid.UUID
 	Reason     *string
+	PriceRef   *string
 	Released   bool
 	AfterAt    *time.Time
 	AfterID    *uuid.UUID
@@ -418,6 +420,7 @@ func (q *Queries) ListParkedSubscriptions(ctx context.Context, arg ListParkedSub
 		arg.MerchantID,
 		arg.PspID,
 		arg.Reason,
+		arg.PriceRef,
 		arg.Released,
 		arg.AfterAt,
 		arg.AfterID,

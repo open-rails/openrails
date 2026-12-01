@@ -55,6 +55,8 @@ type merchant struct {
 	CustomerToken                               string
 	OAuth                                       iam.OAuthClientCreated
 	DirectoryKey, DirectoryKeyID, ApplicationID string
+	// RoleKeys are an API key per role the server declares, by its name.
+	RoleKeys map[string]string
 }
 type ready struct {
 	URL, ControlURL                      string
@@ -214,6 +216,12 @@ func TestServerFixture(t *testing.T) {
 		require.True(t, ok)
 		apiKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical backend", Role: owner})
 		require.NoError(t, err)
+		roleKeys := map[string]string{}
+		for _, role := range server.MerchantRoles() {
+			key, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical " + role.Name(), Role: role})
+			require.NoError(t, err)
+			roleKeys[role.Name()] = key.Secret
+		}
 		_, assertionKey, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
 		der, err := x509.MarshalPKIXPublicKey(assertionKey.Public())
@@ -236,7 +244,7 @@ func TestServerFixture(t *testing.T) {
 		require.NoError(t, err)
 		directoryKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
 		require.NoError(t, err)
-		out.Merchants[slug] = merchant{DirectoryKey: directoryKey.Secret, DirectoryKeyID: directoryKey.APIKey.ID, ApplicationID: app.ID, ID: created.MerchantID, Key: apiKey.Secret, CustomerID: customer, CustomerToken: token.AccessToken, OAuth: registered}
+		out.Merchants[slug] = merchant{DirectoryKey: directoryKey.Secret, DirectoryKeyID: directoryKey.APIKey.ID, ApplicationID: app.ID, ID: created.MerchantID, Key: apiKey.Secret, CustomerID: customer, CustomerToken: token.AccessToken, OAuth: registered, RoleKeys: roleKeys}
 		clients[slug] = client
 	}
 	if cfg.MappedCustomers {

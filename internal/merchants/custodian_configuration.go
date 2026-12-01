@@ -34,7 +34,7 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 		if descriptor, ok := custodians.Get(scope.Kind); ok {
 			for _, slot := range descriptor.Secrets {
 				if slot.MerchantWritable {
-					credentials[slot.Name] = billing.PSPCredential{Configured: scope.Secret(slot.Name) != ""}
+					credentials[slot.Name] = billing.PSPCredential{Configured: scope.Secret(slot.Name) != "", Required: slot.Required}
 				}
 			}
 		}

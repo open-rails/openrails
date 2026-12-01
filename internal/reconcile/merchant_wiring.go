@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-// The pull plane (provider refresh, unknown-cohort resolution, per-sub probes,
+// The pull plane (provider refresh, the Verifier, per-sub probes,
 // operator pulls) arms per merchant from psps rows and the merchant secret
 // store; a rail with no declared account is not armed. A missing secret holds
 // the PSP (psphold): the rail's fetcher/prober is absent and one WARN per PSP
@@ -204,7 +204,7 @@ func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID,
 	_, fetches := out.Fetchers[provider]
 	_, probes := out.Probers[provider]
 	if fetches || probes {
-		psphold.Clear(ctx, b.Log, scope.ID)
+		psphold.Clear(ctx, b.Log, mid.UUID(), scope.ID)
 		for _, what := range []string{"psp-config", "secret", "nmi-build", "ccbill-account"} {
 			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
 		}

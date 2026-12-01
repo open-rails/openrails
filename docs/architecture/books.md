@@ -284,7 +284,6 @@ Journeys J05 (money arithmetic), J22 (credits), J40 (books) and J41 (revenue rec
 - OR-J41-S14: a charge after a cancellation, on a subscription imported canceled, is forfeited at payment (`TestRevenueRecognition`).
 - OR-J41-S15: `ledger-audit` warns of a line completed before the books started and of a provider's tax line, skips an invoice in a merchant's own unit, and fails a line completed since (`TestRevenueRecognition`).
 - OR-J41-S16: an invoice applied again after a payment sorting before another arrives applies no payment beyond what it brought (`TestRevenueRecognition`).
-- OR-J41-S17: an imported purchase is applied over the access its import grants, from when it was paid (`TestRevenueRecognition`).
 - OR-J41-S18: a partial refund while the service runs is a price reduction with catch-up (`TestRevenueReversals`).
 - OR-J41-S19: a full refund that revokes access takes unrecognised revenue first (`TestRevenueReversals`).
 - OR-J41-S20: a chargeback reduces its schedule and the won dispute restores it, its deferral forfeited at once (`TestRevenueReversals`).

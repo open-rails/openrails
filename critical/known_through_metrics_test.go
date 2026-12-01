@@ -213,6 +213,35 @@ func TestKnownThroughMetrics(t *testing.T) {
 		_ = live
 	})
 
+	t.Run("OR-J42-S54/a-series-bucket-a-stale-psps-known-through-falls-in-reads-through-it-as-the-figure-does", func(t *testing.T) {
+		a, nmi, live := staleAndLive(t, true)
+		now := a.clock.Now().UTC()
+		window := &billing.MetricsRange{From: nmi.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
+		figure := whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window}))["cash"])
+		// One bucket holds nmi's known-through and live's renewal after it:
+		// it reads through the known-through, as the figure does, never the
+		// renewal nmi's gap may hide others beside.
+		var series int64
+		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "year", Range: window}) {
+			require.NotNil(t, row["cash"], "the bucket of the known-through is known through it")
+			series += whole(t, row["cash"])
+		}
+		require.Equal(t, figure, series, "the chart and the figure agree")
+		require.True(t, live.dues[0].After(nmi.asOf), "live renewed after nmi's known-through")
+
+		// So does a level: its bucket reads it at the known-through, as its
+		// figure is.
+		usd := map[string][]string{"currency": {"USD"}}
+		level := whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: window, Filters: usd}))["mrr"])
+		var last any
+		for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, By: []string{"time"}, Grain: "year", Range: window, Filters: usd}) {
+			if row["mrr"] != nil {
+				last = row["mrr"]
+			}
+		}
+		require.NotNil(t, last, "the bucket of the known-through is known through it")
+		require.Equal(t, level, whole(t, last), "MRR's chart ends at its figure")
+	})
 	t.Run("OR-J42-S47/with-every-psp-current-no-figure-is-dated-and-no-point-is-missing", func(t *testing.T) {
 		a, _, live := staleAndLive(t, false)
 		now := a.clock.Now().UTC()

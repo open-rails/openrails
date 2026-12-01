@@ -229,18 +229,14 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 // MarkUsageAccountsDue marks due, after a change to the merchant's usage
 // terms, each of its accounts whose arrears reach the collection threshold
 // with enough unbilled to bill, or that has unbilled charges and no bill
-// date.
-func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context) error {
+// date. settings are the ones the change produced.
+func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings merchantconfig.Settings) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
-	if errors.Is(err, merchantconfig.ErrNoSettings) {
+	if settings.Config.UsageBilling == nil {
 		return nil
-	}
-	if err != nil || settings.Config.UsageBilling == nil {
-		return err
 	}
 	limits := map[string]int64{}
 	minimums := map[string]int64{}

@@ -31,8 +31,12 @@ func (m *Mock) NewPaymentMethod(c Card) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	pm := m.id("pm")
+	month, year := 12, 2035
+	if c.ExpMonth != 0 {
+		month, year = c.ExpMonth, c.ExpYear
+	}
 	m.methods[pm] = Object{"object": "payment_method", "id": pm, "type": "card", "customer": nil, "livemode": false,
-		"card": Object{"brand": c.Brand, "last4": c.Last4, "exp_month": 12, "exp_year": 2035, "fingerprint": "fp_" + c.Brand + c.Last4}}
+		"card": Object{"brand": c.Brand, "last4": c.Last4, "exp_month": month, "exp_year": year, "fingerprint": "fp_" + c.Brand + c.Last4}}
 	m.declines[pm] = c.Decline
 	return pm
 }

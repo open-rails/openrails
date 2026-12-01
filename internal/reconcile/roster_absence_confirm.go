@@ -2,9 +2,14 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -48,4 +53,29 @@ func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Pr
 		}
 	}
 	return out
+}
+
+// FindingProviderRecordAbsent is a subscription whose provider answers that
+// it holds no such record under the PSP's credentials: no evidence of its
+// state, so nothing is decided from the read.
+const FindingProviderRecordAbsent = "pull.subscription.provider_absent"
+
+// recordProviderRecordAbsent tells the merchant its provider does not know
+// the subscription under this PSP's credentials.
+func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
+	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
+		"rail": string(sub.Rail), "rail_subscription_id": sub.RailSubscriptionID})
+	if err != nil {
+		return err
+	}
+	action := providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID)
+	source := string(billing.ProposalSourceVerification)
+	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
+		FindingType: FindingProviderRecordAbsent, SubjectKey: "subscription:" + sub.ID.String(),
+		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+	return err
+}
+
+func providerAbsentAction(rail, id string) string {
+	return fmt.Sprintf("the provider answers that it holds no %s subscription %s under this PSP's credentials. That is no evidence it ended: the id may be another account's, or the key may reach another gateway. Nothing is decided from the read; check the PSP's credentials and the subscription's id.", rail, id)
 }

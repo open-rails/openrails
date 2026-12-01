@@ -40,7 +40,8 @@ func accessEndedNotices(t *testing.T, w *world, customer billing.CustomerID) int
 }
 
 // stripePastDueMembership imports a Stripe subscription whose provider is
-// still dunning it: past_due, Stripe's own retries unknown to OpenRails.
+// still dunning it: past_due, as Stripe's read states it, Stripe's own
+// retries unknown to OpenRails.
 func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *billing.Subscription) {
 	t.Helper()
 	var accounts *stripeAccounts
@@ -61,17 +62,12 @@ func stripePastDueMembership(t *testing.T) (*authorityWorld, *stripeAccounts, *b
 	end := a.clock.Now().Truncate(time.Second)
 	start := end.Add(-30 * 24 * time.Hour)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	remote := old.AddSubscription(old.AddCustomer(a.alice.Email, "Dunned member", nil), "pm_dunned", "price_legacy_monthly", 1000, start, end)
-	book := billing.DeclaredBilling{AsOf: end, DefaultPSP: billing.PSPRef{Key: "old"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "dunned-stripe-membership", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote,
-			StartedAt: start, PaidThrough: &end, Dunning: &billing.DunningEvidence{Retries: 1, ScheduleLive: true}}}}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
-	require.NoError(t, err)
-	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
-	subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
-	require.NoError(t, err)
-	require.Len(t, subs.Items, 1)
-	sub := subscriptionState(t, a, subs.Items[0].ID, "past_due")
+	stripeCustomer := old.AddCustomer(a.alice.Email, "Dunned member", nil)
+	remote := old.AddSubscription(stripeCustomer, "pm_dunned", "price_legacy_monthly", 1000, start, end)
+	// Stripe failed the renewal and is still retrying it.
+	old.SetSubscriptionStatus(remote, "past_due", true)
+	imported := importStripeMember(t, a, "old", price.ID, customer, stripeCustomer, "pm_dunned", remote)
+	sub := subscriptionState(t, a, imported.ID, "past_due")
 	return a, accounts, sub
 }
 
@@ -125,13 +121,14 @@ func TestDueWork(t *testing.T) {
 		require.NotNil(t, grace, "a dunned provider subscription waits out its grace")
 		require.Nil(t, retry, "the provider runs its own retries")
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+*sub.RailSubscriptionID)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		remote := *sub.RailSubscriptionID
-		require.Eventually(t, func() bool { return accounts.read("sk_test_old", "/v1/subscriptions/"+remote) }, 20*time.Second, 20*time.Millisecond,
+		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from the provider is a question to it, by id")
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
@@ -213,9 +210,16 @@ func TestDueWork(t *testing.T) {
 				w.posture = "full"
 			})
 			dataLink.SetClock(w.clock.Now)
-			paid := w.clock.Now().Truncate(time.Second).Add(24 * time.Hour)
-			customer, sub, _ := importCCBillMember(t, w, "0223344556600000779", paid)
-			dataLink.AddMember(ccbillmock.Member{SubscriptionID: sub, Username: "member", Email: "member@critical.invalid", Signup: paid.Add(-720 * time.Hour)})
+			customer := billing.CustomerID(uuid.New())
+			book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}}
+			next := w.clock.Now().Truncate(time.Second).Add(24 * time.Hour)
+			ccbillMemberOn(&book, dataLink, ccbillMemberPrice(t, w.alpha), customer, "0223344556600000779", next.Add(-720*time.Hour), next)
+			landBook(t, w.alpha, book)
+			settleImport(t, w)
+			settled := onlySubscription(t, w.alpha, customer)
+			require.Equal(t, billing.SubscriptionActive, settled.Status, "CCBill's read settles the member")
+			require.NotNil(t, settled.CurrentPeriodEndsAt)
+			paid := *settled.CurrentPeriodEndsAt
 			w.clock.Advance(paid.Add(47 * time.Hour).Sub(w.clock.Now()))
 			fleet := quietFleet(t, w)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -225,6 +229,57 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, billing.SubscriptionUnverified, onlySubscription(t, w.alpha, customer).Status)
 			require.True(t, entitledTo(t, w.alpha, customer, "ccbill:member"), "unverified keeps access")
 		})
+	})
+	t.Run("OR-J16-S75/a-verified-stripe-row-records-every-invoice-stripe-collected-while-unanswered", func(t *testing.T) {
+		var accounts *stripeAccounts
+		a := newAuthorityWorld(t, func(w *world) {
+			accounts = newStripeAccounts(t, w, "sk_test_old")
+			w.posture = "full"
+			m := cfgMerchant(w.cfg, "alpha")
+			m.PSPs = billing.PSPs{"old": stripePSP("acct_old", "sk_test_old", false)}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		})
+		stripe := accounts.accounts["sk_test_old"].core
+		stripe.AddProduct("prod_member", "Membership")
+		stripe.AddPrice(stripemock.Price{ID: "price_member_monthly", Product: "prod_member", Amount: 1000, Interval: "month"})
+		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-member", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+		require.NoError(t, err)
+		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_member_monthly"})
+		require.NoError(t, err)
+		// Its first month began 70 days ago; Stripe has renewed it twice
+		// since, and OpenRails heard neither.
+		now := a.clock.Now().Truncate(time.Second)
+		start := now.Add(-70 * 24 * time.Hour)
+		end := start.Add(30 * 24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		stripeCustomer := stripe.AddCustomer(a.alice.Email, "Member", nil)
+		remote := stripe.AddSubscription(stripeCustomer, "pm_member", "price_member_monthly", 1000, start, end)
+		stripe.RenewSubscription(remote, true)
+		stripe.RenewSubscription(remote, true)
+		// The book names it and its card; its provider's read states the rest.
+		res, err := a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "old"},
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-member", Customer: customer, Rail: "stripe", RailCustomerRef: stripeCustomer, RailMethodRef: "pm_member"}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "stripe-member", Customer: customer, Price: price.ID, Rail: "stripe", RailSubscriptionID: remote}}})
+		require.NoError(t, err)
+		require.Empty(t, res.Blocked, "%+v", res.Reasons)
+		sub := onlySubscription(t, a.alpha, customer)
+		paid := func() int {
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'succeeded'", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&n))
+			return n
+		}
+		fleet := quietFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		// Stripe's record names only its latest invoice; the verifier reads
+		// the subscription's history with it.
+		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
+			"each invoice Stripe collected is recorded, the older ones too")
+		// Its receipts land before its decision commits.
+		require.Eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+			"Stripe's latest period makes it active")
+		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
 	t.Run("OR-J15-S72/a-complete-provider-refresh-queues-no-due-work", func(t *testing.T) {
 		a, _ := newNMIWorld(t)
@@ -404,6 +459,47 @@ func TestDueWork(t *testing.T) {
 		a.clock.Advance(8 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.True(t, stuck()[scheduled])
+	})
+	t.Run("OR-J29-S74/a-card-deletion-held-by-write-posture-stays-with-a-person", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		require.NoError(t, err)
+		psp := psps.Items[0].ID.UUID()
+		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
+		now := a.clock.Now()
+		held := ptr("held: merchant write posture is readonly")
+		card, customer := uuid.New(), uuid.New()
+		seed := func(kind, key, payload string) string {
+			var id uuid.UUID
+			require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+intents+" (merchant_id, rail, intent_type, idempotency_key, status, attempts, next_attempt_at, last_failure_reason, origin, psp_id, created_at, payload) VALUES ($1, 'stripe', $2, $3, 'pending', 0, $4, $5, 'user', $6, $7, $8::jsonb) RETURNING id",
+				a.alpha.MerchantID().UUID(), kind, key, now.Add(5*time.Minute), held, psp, now.Add(-48*time.Hour), payload).Scan(&id))
+			return id.String()
+		}
+		cancel := seed("stripe_cancel_subscription", "held-cancel", `{}`)
+		deletion := seed("platform_method_delete", "held-card-delete", `{"payment_method_id": "`+card.String()+`", "customer_id": "`+customer.String()+`"}`)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
+		require.NoError(t, err)
+		found := map[string]billing.Finding{}
+		for _, f := range page.Items {
+			found[f.SubjectKey] = f
+		}
+		require.Contains(t, found, cancel)
+		require.Equal(t, "reconcile_required", string(found[cancel].Status), "its job runs a held cancel once the posture lifts")
+		require.Contains(t, found, deletion)
+		require.Equal(t, "requires_review", string(found[deletion].Status), "no job runs a held card deletion")
+		require.NotNil(t, found[deletion].RecommendedAction)
+		action := *found[deletion].RecommendedAction
+		require.Contains(t, action, "ask the customer to remove the card again")
+		pm, cus := billing.PaymentMethodID(card).String(), billing.CustomerID(customer).String()
+		require.Contains(t, action, "DELETE /v1/admin/customers/"+cus+"/payment-methods/"+pm, "staff remove it through OpenRails, never only at the provider")
+		local, _ := found[deletion].Evidence["local"].(map[string]any)
+		require.Equal(t, pm, local["payment_method_id"], "the finding names the card")
+		require.Equal(t, cus, local["customer_id"], "and its customer")
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)

@@ -30,12 +30,6 @@ FROM (
         AND rc.due_at < sqlc.arg(attempt_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT ra.merchant_id AS mid
-       FROM billing.reported_attempts ra
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ra.merchant_id > sqlc.narg(after)::uuid)
-        AND ra.kind = 'checkout' AND ra.reported_at < sqlc.arg(attempt_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT st.merchant_id AS mid
        FROM billing.subscription_status_transitions st
       WHERE (sqlc.narg(after)::uuid IS NULL OR st.merchant_id > sqlc.narg(after)::uuid)

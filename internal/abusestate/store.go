@@ -264,6 +264,25 @@ func (s *Store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 	s.values.put(key, value, now.Add(ttl), now)
 }
 
+// Keep holds value under key for ttl unless key holds one, and returns the
+// value key holds: every caller before its ttl ends reads the first one kept.
+func (s *Store) Keep(ctx context.Context, key string, value []byte, ttl time.Duration) []byte {
+	now := s.now()
+	if s.redis() {
+		err := s.rdb.SetNX(ctx, key, value, ttl).Err()
+		if err == nil {
+			var kept []byte
+			if kept, err = s.rdb.Get(ctx, key).Bytes(); err == nil {
+				return kept
+			}
+		}
+		if !errors.Is(err, redis.Nil) {
+			s.fail(ctx, err)
+		}
+	}
+	return s.values.keep(key, value, now.Add(ttl), now)
+}
+
 // Take spends key's value: at most one caller gets it, before its ttl ends.
 func (s *Store) Take(ctx context.Context, key string) ([]byte, bool) {
 	if v, ok := s.values.take(key, s.now()); ok {

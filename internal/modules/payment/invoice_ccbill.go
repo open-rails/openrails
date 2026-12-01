@@ -330,6 +330,14 @@ func (s *InvoiceAttemptService) SettleInvoiceCCBill(ctx context.Context, attempt
 				return err
 			}
 			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_invoice_paid", attempt, invoice.ID, paymentID, sale)
+		case (invoice.Status == string(billing.InvoiceCanceled) || invoice.Status == string(billing.InvoiceExpired)) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
+			// An earlier sale already landed on the closed invoice and is held
+			// for refund: this one is held beside it.
+			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
+			if err != nil || !recorded {
+				return err
+			}
+			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
 		case !ours && (invoice.Status == string(billing.InvoiceProcessing) || invoice.PaymentStatus == string(billing.InvoicePaymentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen) && !invoices.Expired(invoice, now):

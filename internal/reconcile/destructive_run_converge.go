@@ -166,9 +166,6 @@ type ConvergeRollbackResult struct {
 	// IntentsAmbiguous were in flight or awaiting verification: they MAY have
 	// reached the provider. Treated as irreversible until the verifier resolves.
 	IntentsAmbiguous []IntentDivergence `json:"intents_ambiguous,omitempty"`
-	// ProvenDomainsReset is how many reconciliation_state rows lost their
-	// fully_reconciled flag (the confirmed-absence gate is now closed again).
-	ProvenDomainsReset int64 `json:"proven_domains_reset"`
 	// EnforcementDisarmed records that the merchant's destructive actions were
 	// disarmed, so the next pull runs advisory.
 	EnforcementDisarmed bool `json:"enforcement_disarmed"`
@@ -203,11 +200,9 @@ func (r ConvergeRollbackResult) Complete() bool {
 //     that race is what makes recovery complete rather than partial.
 //  3. Restore the stamped rows from their before-images (Class A untouched,
 //     Class D not restored).
-//  4. Reset the confirmed-absence proof, so the incomplete post-rollback book
-//     cannot license a mass retraction.
-//  5. Report, including what could not be undone.
+//  4. Report, including what could not be undone.
 //
-// Steps 2-4 share one transaction: superseding without restoring would leave
+// Steps 2-3 share one transaction: superseding without restoring would leave
 // the operator worse off. A rollback is not a complete operation (`rollback →
 // pull → converge` is); entitlements come back through Converge from the
 // append-only grant log, never restored here. Must run merchant-scoped.
@@ -283,11 +278,6 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 			return fmt.Errorf("invalidate derived entitlements: %w", e)
 		}
 
-		// --- step 4: close the confirmed-absence gate --------------------------
-		if res.ProvenDomainsReset, e = tq.ResetReconciliationStateUnproven(ctx, mid); e != nil {
-			return fmt.Errorf("reset proven source domains: %w", e)
-		}
-
 		// The manifest is read INSIDE the transaction, after the supersede, so
 		// every status in it is final with respect to this reversal.
 		if manifest, e = tq.ListProviderIntentsForRun(ctx, gen.ListProviderIntentsForRunParams{MerchantID: mid, RunID: runID}); e != nil {
@@ -303,7 +293,7 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		return ConvergeRollbackResult{RunID: runID, EnforcementDisarmed: res.EnforcementDisarmed}, err
 	}
 
-	// --- step 4b: re-derive ----------------------------------------------------
+	// --- step 3b: re-derive ----------------------------------------------------
 	// Strictly after the commit: Converge reads the restored rows. Until it
 	// runs, the invalidated access windows are gone — which is why a nil
 	// Recomputer is reported loudly rather than passed over.
@@ -316,7 +306,7 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		database.Log.WarnContext(ctx, "destructive-run reversal did not re-derive: the restored subscriptions have no access until Converge runs", "run_id", runID)
 	}
 
-	// --- step 5: report --------------------------------------------------------
+	// --- step 4: report --------------------------------------------------------
 	for i := range manifest {
 		m := &manifest[i]
 		d := IntentDivergence{
