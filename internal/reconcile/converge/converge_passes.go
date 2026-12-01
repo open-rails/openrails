@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // deriveBackfillWindow bounds derive-1: only subscriptions/payments whose
@@ -511,20 +510,16 @@ func stuckIntentFinding(si *gen.BillingProviderIntent, now time.Time) ConvergeFi
 	return f
 }
 
-// accessEndedLookback bounds the NOTIFY access-ended scan: a window closed
-// longer ago than this is stale news, never emailed.
-const accessEndedLookback = 30 * 24 * time.Hour
+// accessEndedLookback bounds the NOTIFY access-ended scan.
+const accessEndedLookback = subscriptions.AccessEndedLookback
 
-// accessLapseLookback bounds the hourly pass's access-ended scan: timed
-// windows that lapsed since the pass before last, with room for an outage.
+// accessLapseLookback bounds the hourly pass's access-ended scan, with room
+// for an outage.
 const accessLapseLookback = 25 * time.Hour
 
-// notifyPass is the NOTIFY plane: whatever plane closed a customer's last
-// entitlement window (dunning, reconcile-driven cancel, grant lapse), the
-// customer is told exactly once. It only records premium_ended facts
-// (reason access_ended, whose customer message is off by default). Dedupe:
-// any premium_ended event at or after the close means a transition site
-// already told them.
+// notifyPass sends access-ended notices for grant and purchase ends and payment
+// reversals, and finds missing notices only for subscription and grace ends.
+// Any premium_ended event at or after the close deduplicates the notice.
 type notifyPass struct {
 	e        *ConvergeEngine
 	lookback time.Duration
@@ -565,6 +560,18 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 				subscriptionID = billing.SubscriptionID(id)
 			}
 		}
+		// Grants and purchases have no transition site that tells the customer.
+		// Staff revokes tell in their transaction unless future-dated or stale;
+		// the pass delivers lapses, payment reversals and deferred revokes.
+		// Subscription transitions tell themselves, so only those can be missed.
+		grantOrPurchase := c.SourceType == string(models.AccessSourceGrant) || c.SourceType == string(models.AccessSourcePurchase)
+		paymentRevoke := c.RevokeReason != nil && (*c.RevokeReason == string(models.AccessRevokeRefund) || *c.RevokeReason == string(models.AccessRevokeChargeback) || *c.RevokeReason == string(models.AccessRevokeFraud))
+		if grantOrPurchase || paymentRevoke {
+			if err := repo.RecordAccessEnded(merchant.WithID(ctx, scope.Merchant), cust, product, subscriptionID, closedAt, now, "converge_notify"); err != nil {
+				return nil, fmt.Errorf("notify: record access ended: %w", err)
+			}
+			continue
+		}
 		out = append(out, ConvergeFinding{
 			Type:       "notify.access_ended.missing",
 			Shape:      ShapeMissing,
@@ -578,20 +585,7 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			},
 			Repair: func(ctx context.Context) error {
 				ctx = merchant.WithID(ctx, scope.Merchant)
-				return repo.CreateIfAbsent(ctx, &models.NotificationEvent{
-					ID:         uuidutil.DerivedV7(closedAt, cust, "access-ended:"+closedAt.Format(time.RFC3339Nano)),
-					CustomerID: cust,
-					EventType:  models.NotificationPremiumEnded,
-					CreatedAt:  now,
-					Data: billing.NotificationData{
-						Reason:         string(subscriptions.PremiumEndReasonAccessEnded),
-						EndedAt:        &closedAt,
-						AccessEnded:    true,
-						ProductID:      product,
-						Source:         "converge_notify",
-						SubscriptionID: subscriptionID,
-					},
-				})
+				return repo.RecordAccessEnded(ctx, cust, product, subscriptionID, closedAt, now, "converge_notify")
 			},
 		})
 	}

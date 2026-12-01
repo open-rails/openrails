@@ -260,47 +260,63 @@ ORDER BY created_at DESC, id DESC;
 -- name: MatchChargebackPayments :many
 -- NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 -- (subscription or one-time) matched by amount + card last4 within ±7d of the
--- chargeback date, closest-in-time first. LIMIT 2 so the caller can detect ambiguity.
+-- chargeback date, preferring unreversed charges nearest its calendar day.
+-- Match only one customer's unique best unreversed charge, or a sole reversed charge.
 -- The batch names no currency: (currencies, amounts) is every registered
 -- reading of its amount, and a charge matches in its own currency.
-SELECT p.id AS payment_id,
-       p.transaction_id AS payment_transaction_id,
-       p.subscription_id AS subscription_id,
-       COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
-       p.customer_id::text AS user_id,
-       p.amount AS amount,
-       p.currency AS currency,
-       p.purchased_at AS purchased_at,
-       COALESCE(pm.card_last4, '')::text AS card_last4
-FROM billing.payments p
-LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
-  AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
-  AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
-LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
-  AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
--- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
-LEFT JOIN LATERAL (
-  SELECT cpm.id FROM billing.payment_methods cpm
-  WHERE p.subscription_id IS NULL
-    AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
-    AND cpm.card_last4 = sqlc.arg(last4)::text
-  LIMIT 1) customer_card ON true
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
-  AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
-  AND p.refunded_payment_id IS NULL
-  AND p.deleted_at IS NULL
-  AND p.rail = sqlc.arg(rail)::text
-  AND p.amount > 0
-  AND (p.currency, p.amount) IN (
-    SELECT reading.currency, reading.amount
-    FROM unnest(sqlc.arg(currencies)::text[], sqlc.arg(amounts)::bigint[]) AS reading(currency, amount))
-  AND (pm.card_last4 = sqlc.arg(last4)::text
-    OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = sqlc.arg(last4)::text
-    OR customer_card.id IS NOT NULL)
-  AND p.purchased_at >= sqlc.arg(from_at)::timestamptz
-  AND p.purchased_at <= sqlc.arg(to_at)::timestamptz
-ORDER BY ABS(EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(target_at)::timestamptz))) ASC,
-         p.purchased_at DESC
+SELECT payment_id, payment_transaction_id, subscription_id, rail_subscription_id,
+       user_id, amount, currency, purchased_at, card_last4,
+       day_distance, unreversed, candidates, customer_candidates
+FROM (
+  SELECT p.id AS payment_id,
+         p.transaction_id AS payment_transaction_id,
+         p.subscription_id AS subscription_id,
+         COALESCE(sub.rail_subscription_id, '')::text AS rail_subscription_id,
+         p.customer_id::text AS user_id,
+         p.amount AS amount,
+         p.currency AS currency,
+         p.purchased_at AS purchased_at,
+         COALESCE(pm.card_last4, '')::text AS card_last4,
+         CASE WHEN p.purchased_at < sqlc.arg(day_start)::timestamptz
+                THEN EXTRACT(EPOCH FROM (sqlc.arg(day_start)::timestamptz - p.purchased_at))
+              WHEN p.purchased_at >= sqlc.arg(day_end)::timestamptz
+                THEN EXTRACT(EPOCH FROM (p.purchased_at - sqlc.arg(day_end)::timestamptz))
+              ELSE 0 END::float8 AS day_distance,
+         (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
+                      FROM billing.payments r
+                      WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
+                        AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
+         count(*) OVER () AS candidates,
+         count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates
+  FROM billing.payments p
+  LEFT JOIN billing.subscriptions sub ON sub.id = p.subscription_id
+    AND sub.merchant_id = p.merchant_id AND sub.psp_id = p.psp_id
+    AND sub.deleted_at IS NULL AND sub.rail::text = p.rail::text
+  LEFT JOIN billing.payment_methods pm ON pm.merchant_id = sub.merchant_id
+    AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)
+  -- A lateral probe, not EXISTS under OR, which plans as a hash of every merchant's cards.
+  LEFT JOIN LATERAL (
+    SELECT cpm.id FROM billing.payment_methods cpm
+    WHERE p.subscription_id IS NULL
+      AND cpm.merchant_id = p.merchant_id AND cpm.customer_id = p.customer_id AND cpm.psp_id = p.psp_id
+      AND cpm.card_last4 = sqlc.arg(last4)::text
+    LIMIT 1) customer_card ON true
+  WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id)::uuid
+    AND (p.subscription_id IS NULL OR sub.id IS NOT NULL)
+    AND p.refunded_payment_id IS NULL
+    AND p.deleted_at IS NULL
+    AND p.rail = sqlc.arg(rail)::text
+    AND p.amount > 0
+    AND (p.currency, p.amount) IN (
+      SELECT reading.currency, reading.amount
+      FROM unnest(sqlc.arg(currencies)::text[], sqlc.arg(amounts)::bigint[]) AS reading(currency, amount))
+    AND (pm.card_last4 = sqlc.arg(last4)::text
+      OR RIGHT(regexp_replace(COALESCE(p.card_last4, ''), '[^0-9]', '', 'g'), 4) = sqlc.arg(last4)::text
+      OR customer_card.id IS NOT NULL)
+    AND p.purchased_at >= sqlc.arg(from_at)::timestamptz
+    AND p.purchased_at <= sqlc.arg(to_at)::timestamptz
+) candidates
+ORDER BY unreversed DESC, day_distance ASC, purchased_at DESC
 LIMIT 2;
 
 -- name: SnapshotPaymentCards :many

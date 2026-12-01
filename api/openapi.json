@@ -9590,6 +9590,7 @@
           "payment_method_psp_mismatch",
           "payment_method_same_vault",
           "payment_method_stale",
+          "payment_method_update_failed",
           "payment_provider_rejected",
           "rebill_terms_committed",
           "resource_conflict",
@@ -26113,6 +26114,9 @@
           "reusable": {
             "type": "boolean"
           },
+          "default_eligible": {
+            "type": "boolean"
+          },
           "mandates": {
             "type": "array",
             "items": {
@@ -26149,6 +26153,7 @@
           "health",
           "contact_cardholder_at",
           "reusable",
+          "default_eligible",
           "mandates",
           "subscriptions",
           "default_currencies",

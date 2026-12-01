@@ -185,6 +185,7 @@ WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
   AND pa.product_id = $3::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.ends_at IS NOT NULL
+  AND (NOT $4::boolean OR pa.source_type <> 'grant')
 ORDER BY pa.ends_at DESC
 LIMIT 1
 `
@@ -193,12 +194,18 @@ type GetAccessTimelineTailEndParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductID  uuid.UUID
+	PaidOnly   bool
 }
 
-// The latest finite end of a customer's live windows of a product: where a new
-// rental starts.
+// The latest finite end of a customer's live product windows, excluding free
+// grants when paid_only.
 func (q *Queries) GetAccessTimelineTailEnd(ctx context.Context, arg GetAccessTimelineTailEndParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, getAccessTimelineTailEnd, arg.MerchantID, arg.CustomerID, arg.ProductID)
+	row := q.db.QueryRow(ctx, getAccessTimelineTailEnd,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.PaidOnly,
+	)
 	var ends_at *time.Time
 	err := row.Scan(&ends_at)
 	return ends_at, err
@@ -461,6 +468,37 @@ func (q *Queries) HasInitialMembershipAccess(ctx context.Context, arg HasInitial
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const hasLiveProductAccess = `-- name: HasLiveProductAccess :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.product_access pa
+    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
+      AND pa.product_id = $3::uuid
+      AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      AND pa.starts_at <= $4::timestamptz
+      AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
+)
+`
+
+type HasLiveProductAccessParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	AtTime     time.Time
+}
+
+// Whether the customer holds the product at at_time.
+func (q *Queries) HasLiveProductAccess(ctx context.Context, arg HasLiveProductAccessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLiveProductAccess,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.AtTime,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const hasPermanentProductAccess = `-- name: HasPermanentProductAccess :one

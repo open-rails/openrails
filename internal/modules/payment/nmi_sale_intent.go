@@ -629,7 +629,7 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			evidence["operator_resolution"] = record
 		}
 		if outcome.Evidence["released_unconfirmed"] == true {
-			action := fmt.Sprintf("Sale for customer %s, invoice %s was released without proof of nonexecution. Check order %s at NMI. If money appears later, reconcile the exact transaction with this invoice and any replacement payment, then refund the unhonored charge at NMI and record the refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, billing.InvoiceID(p.InvoiceID), payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+			action := fmt.Sprintf("Sale for customer %s, invoice %s was released without proof of nonexecution. Check order %s at NMI. If the sale appears at NMI later, refund it in the NMI dashboard. OpenRails books neither that sale nor its refund. A terminal intent cannot accept --receipt; release does not schedule further verification.", p.UserID, billing.InvoiceID(p.InvoiceID), payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 			facts := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "invoice_id": billing.InvoiceID(p.InvoiceID).String(), "order_reference": payments.NMISaleOrderReference(in.ID, p.E2ERunID), "submitted_at": evidence["submitted_at"], "reason": evidence["release_reason"]}
 			raw, err := json.Marshal(facts)
 			if err != nil {

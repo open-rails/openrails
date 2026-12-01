@@ -160,8 +160,8 @@ the invoice with a processing failure, resolve the unresolved finding and raise
 `life.sale.released_unconfirmed`: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released open invoice expires normally. A terminal released intent stops
-verification and cannot accept a receipt resolution; later money requires
-operator reconciliation and refund of an unhonored charge at NMI. A partial
+verification and cannot accept a receipt resolution; later money is refunded
+in the NMI dashboard, and neither the sale nor its refund is booked. A partial
 approval settles at NMI only in full (`nmi.SettleOnlyInFull`) and never pays the
 invoice. Stripe Checkout settles from `checkout.session.*` webhooks or confirm
 (`confirmInvoiceHosted`). `settle` treats a replayed payment as done; a different
@@ -250,7 +250,7 @@ Checks:
 - OR-J08-S74: a purchase that expired unpaid leaves the customer's own list; the merchant's keeps it.
 
 ### 8. Abuse protection
-The `purchase` bucket ([limits](../standalone.md#abuse-limits)) covers `POST /v1/me/invoices`, `…/pay`, `…/confirm` and `POST /v1/invoices/{id}/solana-pay` (`ClassifyBucket`), and its captcha subjects ride into the sale (`intents.WithInvoiceCaptchaSubjects`). A pay URL allows 120 reads and 10 pays a minute per invoice (`payURLLimit`) and 10 declines (`paymentpage.MaxDeclines`, `pay_url_attempts_exhausted`). `GuardCardAttempt` checks the card-testing ledger before any provider call (`card_attempts_blocked`); an Idempotency-Key or any field of the invoice create or pay body holding a card number is refused (`cardguard.ContainsPAN`, `cardguard.PANField`). Previews, carts, cancels and reads are not limited here, only bounded by `billing.MaxInvoiceLines` and `MaxCartLines`.
+The `purchase` bucket ([limits](../standalone.md#abuse-limits)) covers `POST /v1/me/invoices`, `…/pay`, `…/confirm` and `POST /v1/invoices/{id}/solana-pay` (`ClassifyBucket`), and its captcha subjects ride into the sale (`intents.WithInvoiceCaptchaSubjects`). A pay URL allows 120 reads and 10 pays a minute per invoice (`payURLLimit`) and 10 declines (`paymentpage.MaxDeclines`, `pay_url_attempts_exhausted`). `GuardCardAttempt` checks the card-testing ledger before any provider call (`card_attempts_blocked`); a saved-card payment by a customer with no declines in either window is not refused for its address, including in attack mode. Card saves and new-card payments still consult both subjects; an Idempotency-Key or any field of the invoice create or pay body holding a card number is refused (`cardguard.ContainsPAN`, `cardguard.PANField`). Previews, carts, cancels and reads are not limited here, only bounded by `billing.MaxInvoiceLines` and `MaxCartLines`.
 
 Checks:
 - `isPurchasePath` matches exactly the routes above.
