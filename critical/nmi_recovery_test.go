@@ -253,8 +253,19 @@ func settleImport(t *testing.T, w *world) {
 	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
-		_, err := verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
-		require.NoError(t, err)
+		// Read until its queue drains (a roster gap it lands is read next);
+		// then the catch-up its job queues ends the book's stale episode.
+		var wait *time.Duration
+		for range 10 {
+			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
+			require.NoError(t, err)
+			if wait == nil || *wait > 0 {
+				break
+			}
+		}
+		if wait == nil {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
 	}
 	require.NoError(t, verifier.Pass(t.Context(), mid))
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
