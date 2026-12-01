@@ -423,6 +423,61 @@ func scimBulk(operations ...map[string]any) map[string]any {
 }
 
 func TestDirectoryAuthority(t *testing.T) {
+	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		customer := billing.CustomerID(uuid.New())
+		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), customer, "kept", "kept@directory.invalid")
+		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
+		startFleet(t, a.world)
+		log := settledMessages(t, a.world, customer, 1)
+		require.Equal(t, billing.MessageSent, log[0].Status)
+		require.Equal(t, "kept@directory.invalid", deref(log[0].Recipient))
+		require.Len(t, mail.to("kept@directory.invalid"), 1)
+		before, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, before.Items, 1)
+		invoiceKept := func() {
+			t.Helper()
+			after, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			require.NoError(t, err)
+			require.Len(t, after.Items, 1)
+			require.Equal(t, before.Items[0].ID, after.Items[0].ID)
+			require.Equal(t, before.Items[0].Status, after.Items[0].Status)
+		}
+		contactErased := func() {
+			t.Helper()
+			read, err := a.alpha.GetCustomer(t.Context(), customer)
+			require.NoError(t, err)
+			require.Equal(t, customer, read.ID)
+			require.True(t, read.Contact == nil || read.Contact.Email == nil, "no contact: %+v", read.Contact)
+		}
+
+		require.NoError(t, a.alpha.EraseCustomer(t.Context(), customer))
+		contactErased()
+		log, err = customerMessages(t, a.alpha, customer)
+		require.NoError(t, err)
+		require.Empty(t, log, "erasure removes the message log and its recipient")
+		invoiceKept()
+		// A customer the merchant has no record of has nothing to erase.
+		require.NoError(t, a.alpha.EraseCustomer(t.Context(), billing.CustomerID(uuid.New())))
+
+		// Over HTTP, customer support's manage permission erases a contact
+		// that came back; the provisioning permission alone is refused.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customer_contacts"}.Sanitize()+
+			" SET email = 'again@directory.invalid', directory_updated_at = NULL WHERE merchant_id = $1 AND customer_id = $2",
+			a.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		status, raw := a.request(t, "POST", "/v1/admin/customers/"+customer.String()+"/erase", roleKey(t, a, "provisioning-erasure", billing.MerchantProvisioningManage), nil)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		require.NoError(t, remote.EraseCustomer(t.Context(), customer))
+		contactErased()
+		invoiceKept()
+	})
 	t.Run("OR-J07-S19/a-directorys-dates-pin-nothing-and-a-deleted-user-is-provisioned-again", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		token, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "directory"})

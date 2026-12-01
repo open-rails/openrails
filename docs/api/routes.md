@@ -106,7 +106,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/admin/customers` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Customer>` |  |
 | GET | `/v1/admin/customers/{customer_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Customer` |  |
 | PATCH | `/v1/admin/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerParams` | 200 `CustomerSettingsResult` | limit `grant` |
-| POST | `/v1/admin/customers/{customer_id}/erase` | merchant | `merchant:provisioning:manage`<br>`root:provisioning:manage` | — | 204 — |  |
+| POST | `/v1/admin/customers/{customer_id}/erase` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — |  |
 | GET | `/v1/admin/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
 | POST | `/v1/admin/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantBatchParams` | 201 `CreateCreditGrantBatchResult`<br>200 `CreateCreditGrantBatchResult` | limit `grant` |
 | GET | `/v1/admin/credit-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditGrant>` |  |

@@ -161,6 +161,18 @@ func TestProvisioningTokensNeedTheProvisioningPair(t *testing.T) {
 	}
 }
 
+// Every customer-support route (/v1/admin) takes customer support's pair.
+func TestAdminRoutesNeedTheCustomerPair(t *testing.T) {
+	for _, r := range Catalog() {
+		if r.Group != Admin {
+			continue
+		}
+		if got := r.Needs(); got != needAdminRead && got != needAdminUpdate {
+			t.Errorf("%s checks %v, want customer support's pair", r.Key(), got.Names())
+		}
+	}
+}
+
 // knowsNone is an Authenticator that declares no permission.
 type knowsNone struct{}
 
