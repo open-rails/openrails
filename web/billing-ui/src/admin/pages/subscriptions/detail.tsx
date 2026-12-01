@@ -313,10 +313,11 @@ export function SubscriptionDetailPage() {
             {adminText(statusLabel(sub.dunning.last_failure_reason))}
           </Fact>
         )}
+        {/* Who canceled is known even when no source dated the decision. */}
         <Fact label={adminText("Canceled")}>
-          {sub.canceled_at ? (
+          {sub.canceled_at || sub.cancel_type ? (
             <span className="flex flex-col">
-              <span>{formatDay(sub.canceled_at)}</span>
+              {sub.canceled_at && <span>{formatDay(sub.canceled_at)}</span>}
               {sub.cancel_type && (
                 <span className="text-xs text-muted-foreground">
                   {adminText(canceledBy[sub.cancel_type] ?? "Unknown reason")}
