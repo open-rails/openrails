@@ -865,7 +865,7 @@
     {
       "id": "OR-J24-S31",
       "journey": "J24",
-      "name": "A sync takes no customer lock: one beside another transaction holding the customer's spend lock settles at once; one that cannot take its locks within its lock budget (a posting holding the customer's queue row) is answered 503 service_unavailable before the commit guard, commits and renews nothing, and its retry settles once"
+      "name": "A lease sync blocked by a customer spend lock or a posting queue row returns 503 service_unavailable within its lock budget. It leaves the balance and lease progress intact, and the retry settles once"
     },
     {
       "id": "OR-J24-S32",
@@ -2055,7 +2055,7 @@
     {
       "id": "OR-J22-S06",
       "journey": "J22",
-      "name": "A lapsed lot stays in the balance until its watch, arrears included, expires it"
+      "name": "The expiry pass posts a lapsed credit lot on an arrears account"
     },
     {
       "id": "OR-J29-S08",
@@ -2320,7 +2320,7 @@
     {
       "id": "OR-J22-S50",
       "journey": "J22",
-      "name": "A lapsed lot counts in the balance and its views until its look expires it"
+      "name": "A lapsed lot counts in the balance and its views until expiry posts"
     },
     {
       "id": "OR-J22-S51",
