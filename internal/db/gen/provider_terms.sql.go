@@ -167,14 +167,15 @@ func (q *Queries) RefreshSubscriptionsMRR(ctx context.Context, arg RefreshSubscr
 	return err
 }
 
-const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :execrows
+const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :many
 UPDATE billing.subscriptions
 SET provider_amount = $1::bigint, provider_currency = $2::text,
     provider_interval_months = $3::integer, provider_interval_hours = $4::integer,
-    updated_at = $5::timestamptz
+    row_version = row_version + 1, updated_at = $5::timestamptz
 WHERE merchant_id = $6::uuid AND id = $7::uuid AND deleted_at IS NULL
   AND ROW(provider_amount, provider_currency, provider_interval_months, provider_interval_hours)
       IS DISTINCT FROM ROW($1::bigint, $2::text, $3::integer, $4::integer)
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type SetSubscriptionProviderTermsParams struct {
@@ -189,8 +190,8 @@ type SetSubscriptionProviderTermsParams struct {
 
 // The terms a read of the provider states for a subscription; the same terms
 // write nothing.
-func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubscriptionProviderTermsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setSubscriptionProviderTerms,
+func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubscriptionProviderTermsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, setSubscriptionProviderTerms,
 		arg.Amount,
 		arg.Currency,
 		arg.IntervalMonths,
@@ -200,7 +201,71 @@ func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubsc
 		arg.ID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.FactsAuthority,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

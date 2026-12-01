@@ -70,23 +70,25 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.customer_id = sqlc.arg(c
   AND (o.expires_at IS NULL OR o.expires_at > sqlc.arg(now)::timestamptz)
   AND (o.submitted_at IS NULL OR (asked.billing_country IS NOT NULL AND asked.billing_country IS DISTINCT FROM o.billing_country));
 
--- name: SetSubscriptionCheckout :execrows
+-- name: SetSubscriptionCheckout :many
 -- The checkout whose payment created the subscription, kept from the first;
 -- nothing when the invoice is not a checkout.
 UPDATE billing.subscriptions s
 SET checkout_invoice_id = o.id
 FROM billing.invoices o
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.checkout_invoice_id IS NULL
-  AND o.merchant_id = s.merchant_id AND o.id = sqlc.arg(invoice_id)::uuid AND o.purchase_number IS NOT NULL;
+  AND o.merchant_id = s.merchant_id AND o.id = sqlc.arg(invoice_id)::uuid AND o.purchase_number IS NOT NULL
+RETURNING s.*;
 
--- name: InheritSubscriptionCheckout :execrows
+-- name: InheritSubscriptionCheckout :many
 -- A membership that replaces another (an upgrade, a tier change) keeps the
 -- checkout of the one it replaces.
 UPDATE billing.subscriptions s
 SET checkout_invoice_id = p.checkout_invoice_id
 FROM billing.subscriptions p
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.checkout_invoice_id IS NULL
-  AND p.merchant_id = s.merchant_id AND p.id = sqlc.arg(predecessor_id)::uuid AND p.checkout_invoice_id IS NOT NULL;
+  AND p.merchant_id = s.merchant_id AND p.id = sqlc.arg(predecessor_id)::uuid AND p.checkout_invoice_id IS NOT NULL
+RETURNING s.*;
 
 -- name: EraseCustomerInvoiceAttribution :exec
 -- An erased customer's checkouts keep no attribution: a campaign's term or
@@ -107,15 +109,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 
 -- name: CreateRenewalInvoice :execrows
 -- A renewal's invoice, once per subscription and period: zero rows when it
--- exists.
+-- exists. It names the checkout that bought its subscription.
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind
+    subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at, subscription_bill_kind, checkout_invoice_id
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(customer_id)::uuid, 'subscription',
     'open', 'requires_payment_method', sqlc.arg(currency)::text, sqlc.arg(total)::bigint,
     sqlc.arg(subscription_id)::uuid, sqlc.arg(period_starts_at)::timestamptz, sqlc.arg(period_ends_at)::timestamptz,
-    sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal'
+    sqlc.arg(due_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, 'renewal',
+    (SELECT s.checkout_invoice_id FROM billing.subscriptions s WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(subscription_id)::uuid)
 )
 ON CONFLICT (merchant_id, subscription_id, period_starts_at) WHERE origin = 'subscription' AND collection_owner = 'engine' AND subscription_bill_kind = 'renewal' DO NOTHING;
 

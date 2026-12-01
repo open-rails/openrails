@@ -2906,7 +2906,8 @@ const reconcileMaterializeSubscription = `-- name: ReconcileMaterializeSubscript
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority,
+    unverified_reason, tier_group
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $3, NULLIF($4::text, ''),
@@ -2916,7 +2917,9 @@ SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        -- A start no source states is unknown, bounded by its earliest evidence.
        CASE WHEN $7::timestamptz IS NULL THEN $8::timestamptz END,
        pr.access_duration_hours, pr.provider_access_default, $9, $10::uuid, COALESCE(NULLIF($11::text,''),'provider'),
-       COALESCE(NULLIF($12::text,''),'provider')
+       COALESCE(NULLIF($12::text,''),'provider'),
+       CASE WHEN $2::text = 'unverified' THEN 'awaiting_provider' END,
+       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
 WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
@@ -2930,8 +2933,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $13
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $10::uuid
   )
-RETURNING id, product_id, access_duration_hours_snapshot,
-          provider_access_default_snapshot, current_period_ends_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -2951,21 +2953,13 @@ type ReconcileMaterializeSubscriptionParams struct {
 	Rails              []string
 }
 
-type ReconcileMaterializeSubscriptionRow struct {
-	ID                            uuid.UUID
-	ProductID                     uuid.UUID
-	AccessDurationHoursSnapshot   *int32
-	ProviderAccessDefaultSnapshot bool
-	CurrentPeriodEndsAt           *time.Time
-}
-
 // Enforce appliers: idempotent local writes only, never a provider call.
 // Subscription state transitions go through reconcile.Decide and
 // reconcile.ApplyDecision instead.
 // Materialization (--materialize): creates the local subscription for a rail
 // subscription resolved unambiguously to an identity and a price; access
 // follows the product as on signup. Zero rows = already materialized.
-func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg ReconcileMaterializeSubscriptionParams) ([]ReconcileMaterializeSubscriptionRow, error) {
+func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg ReconcileMaterializeSubscriptionParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, reconcileMaterializeSubscription,
 		arg.MerchantID,
 		arg.Status,
@@ -2986,15 +2980,61 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ReconcileMaterializeSubscriptionRow
+	var items []BillingSubscription
 	for rows.Next() {
-		var i ReconcileMaterializeSubscriptionRow
+		var i BillingSubscription
 		if err := rows.Scan(
 			&i.ID,
+			&i.PriceID,
 			&i.ProductID,
-			&i.AccessDurationHoursSnapshot,
-			&i.ProviderAccessDefaultSnapshot,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.FactsAuthority,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
 		); err != nil {
 			return nil, err
 		}

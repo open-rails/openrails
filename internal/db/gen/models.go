@@ -2337,7 +2337,7 @@ type BillingSubscription struct {
 	GatewayResponse []byte
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
-	// Copied from products.tier_group by trg_subscriptions_set_tier_group. Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
+	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
 	TierGroup *string
 	// Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer's product and tier-group slot. On NMI it is also when the deferred delete runs.
 	DeletionScheduledAt *time.Time
@@ -2416,7 +2416,7 @@ type BillingSubscriptionBillingChange struct {
 	OperationID          *uuid.UUID
 }
 
-// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
+// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by internal/subscriptionlog with the subscription's writes; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -2481,7 +2481,7 @@ type BillingSubscriptionStatusTransition struct {
 	OperationID             *uuid.UUID
 }
 
-// One row per unverified subscription, kept by trg_subscriptions_track_unverified at commit. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.
+// One row per unverified subscription, kept by internal/subscriptionlog with the subscription's writes. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.
 type BillingSubscriptionVerification struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID

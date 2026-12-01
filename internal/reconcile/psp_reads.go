@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
@@ -570,7 +571,10 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 	case existing.CustomerID != sub.CustomerID:
 		return nil
 	}
-	return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
+	_, err = subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
+	})
+	return err
 }
 
 // BackoffUntil is when a read its provider's pacing held back may be sent

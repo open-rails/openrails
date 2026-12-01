@@ -133,11 +133,12 @@ SELECT
 
 -- A read of the provider that could not tell: the unverified rows it read
 -- are unconfirmed, no longer awaiting it.
--- name: MarkSubscriptionsUnconfirmed :execrows
+-- name: MarkSubscriptionsUnconfirmed :many
 UPDATE billing.subscriptions
-SET unverified_reason = 'unconfirmed', updated_at = sqlc.arg(read_at)::timestamptz
+SET unverified_reason = 'unconfirmed', row_version = row_version + 1, updated_at = sqlc.arg(read_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL;
+  AND status = 'unverified' AND unverified_reason = 'awaiting_provider' AND deleted_at IS NULL
+RETURNING *;
 
 -- What awaits each PSP at now, per currency: its subscriptions unverified
 -- awaiting it, and, while it is stale, its active ones whose renewal came due.

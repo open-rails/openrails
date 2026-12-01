@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // CorrectPaidThrough moves the subscription's paid-through to what its
@@ -27,8 +28,10 @@ func (s *SubscriptionLifecycleService) CorrectPaidThrough(ctx context.Context, d
 		cut = now
 	}
 	q := d.Gen(ctx)
-	n, err := q.CorrectPaidThrough(ctx, gen.CorrectPaidThroughParams{PeriodStartsAt: start, PeriodEndsAt: end, EndsAt: cut, MerchantID: sub.MerchantID, ID: sub.ID})
-	if err != nil || n == 0 {
+	rows, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.CorrectPaidThrough(ctx, gen.CorrectPaidThroughParams{PeriodStartsAt: start, PeriodEndsAt: end, EndsAt: cut, MerchantID: sub.MerchantID, ID: sub.ID})
+	})
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	if err := s.newLifecycleEntitlementService(d).RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, cut, models.AccessRevokeSuperseded,

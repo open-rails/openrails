@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindApproval is an approval run's key in
@@ -260,11 +261,19 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		if e = db.SetMRRCause(ctx, tq, db.MRRCauseUndo); e != nil {
 			return fmt.Errorf("name the restore's MRR cause: %w", e)
 		}
-		if res.SubscriptionsRestored, e = tq.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{
-			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
+		ids, e := tq.ListRestorableSubscriptionIDs(ctx, gen.ListRestorableSubscriptionIDsParams{MerchantID: mid, RunID: runID})
+		if e != nil {
+			return fmt.Errorf("list subscriptions to restore from before-images: %w", e)
+		}
+		undo := subscriptionlog.By(ctx, "")
+		undo.Undo = true
+		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
+		})
+		if e != nil {
 			return fmt.Errorf("restore subscriptions from before-images: %w", e)
 		}
+		res.SubscriptionsRestored = int64(len(restored))
 		counts, e := tq.CountBeforeImagesForRun(ctx, gen.CountBeforeImagesForRunParams{MerchantID: mid, RunID: runID})
 		if e != nil {
 			return fmt.Errorf("count before-images: %w", e)

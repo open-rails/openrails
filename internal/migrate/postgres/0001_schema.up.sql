@@ -75,34 +75,6 @@ SELECT CASE WHEN p_months > 0 THEN p_months || 'M'
             WHEN p_hours > 0 THEN p_hours || 'H' END
 $$;
 
--- Trigger helpers shared by tables in several sections.
-CREATE FUNCTION billing.subscription_history_attribution(mid uuid, entity uuid, action text, version bigint) RETURNS jsonb
-LANGUAGE plpgsql AS $$
-DECLARE a jsonb := COALESCE(NULLIF(current_setting('openrails.subscription_history',true),''),'{}')::jsonb;
-BEGIN
-    IF a->>'merchant_id'=mid::text AND a->>'action'=action AND (
-        (a->>'entity_id'=entity::text AND (a->>'version')::bigint=version)
-        OR (action='update' AND (a->'versions'->>entity::text)::bigint=version)
-    ) THEN RETURN a; END IF;
-    RETURN '{}'::jsonb;
-END;
-$$;
-
-CREATE FUNCTION billing.release_ended_ownership_claims() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF TG_TABLE_NAME = 'subscriptions' THEN
-        IF NEW.status = 'canceled' OR NEW.deleted_at IS NOT NULL THEN
-            DELETE FROM billing.ownership_claims
-            WHERE merchant_id = NEW.merchant_id AND holder_type = 'subscription' AND holder_id = NEW.id;
-        END IF;
-    ELSIF NEW.revoked_at IS NOT NULL OR NEW.deleted_at IS NOT NULL THEN
-        DELETE FROM billing.ownership_claims
-        WHERE merchant_id = NEW.merchant_id AND holder_type = 'product_access' AND holder_id = NEW.id;
-    END IF;
-    RETURN NEW;
-END;
-$$;
 
 -- Everything a transaction keeps at commit, after every statement-time lock,
 -- in one order: each merchant's ledger rollups, then each merchant's MRR,
@@ -2042,21 +2014,8 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.release_inactive_default() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF OLD.status = 'active' AND NEW.status <> 'active' THEN
-        UPDATE billing.money_settings SET default_payment_method_id = NULL, updated_at = now()
-        WHERE merchant_id = NEW.merchant_id AND customer_id = NEW.customer_id AND default_payment_method_id = NEW.id;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
 CREATE TRIGGER guard_payment_method_status BEFORE UPDATE OF status, replaced_by_id ON billing.payment_methods
     FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_status();
-CREATE TRIGGER release_inactive_default AFTER UPDATE OF status ON billing.payment_methods
-    FOR EACH ROW EXECUTE FUNCTION billing.release_inactive_default();
 
 CREATE TABLE billing.payment_method_versions (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -2116,28 +2075,8 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.subscription_history_card_version() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE a jsonb;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'card_version',0);
-    INSERT INTO billing.subscription_billing_changes
-        (merchant_id,subscription_id,kind,decision,from_payment_method_id,to_payment_method_id,method_version_id,origin,actor,executor,operation_id)
-    SELECT s.merchant_id,s.id,'card_version',NEW.kind,NEW.payment_method_id,NEW.payment_method_id,NEW.id,
-        COALESCE(a->>'origin',NEW.source),a->>'actor',COALESCE(a->>'executor',NEW.source),(a->>'operation_id')::uuid
-    FROM billing.subscriptions s
-    WHERE s.merchant_id=NEW.merchant_id AND s.customer_id=NEW.customer_id
-      AND billing.subscription_payment_method_id(s.merchant_id,s.customer_id,s.payment_method_id,s.price_id,s.rail,s.collection_policy)=NEW.payment_method_id
-      AND s.deleted_at IS NULL AND s.status IN ('active','past_due','awaiting_method','unverified');
-    RETURN NEW;
-END;
-$$;
-
 CREATE TRIGGER guard_payment_method_version_update BEFORE UPDATE ON billing.payment_method_versions
     FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_version_update();
-CREATE TRIGGER trg_subscription_history_card_version AFTER INSERT ON billing.payment_method_versions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscription_history_card_version();
 
 CREATE TABLE billing.stored_card_checks (
     merchant_id uuid NOT NULL,
@@ -2149,15 +2088,6 @@ CREATE TABLE billing.stored_card_checks (
 COMMENT ON TABLE billing.stored_card_checks IS 'When the ahead-of-renewal pass next looks at a card a vault must be asked about; -infinity after its renewals changed. Derived from subscriptions; deleted when nothing is due.';
 
 CREATE INDEX stored_card_checks_due_at_idx ON billing.stored_card_checks (due_at);
-
-CREATE FUNCTION billing.mark_stored_card_check(p_merchant uuid, p_method uuid) RETURNS void
-LANGUAGE sql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
-SELECT pm.merchant_id, pm.id, '-infinity' FROM billing.payment_methods pm
- WHERE pm.merchant_id = p_merchant AND pm.id = p_method
-   AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
-ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = '-infinity';
-$$;
 
 CREATE TABLE billing.money_settings (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2193,40 +2123,6 @@ COMMENT ON COLUMN billing.money_settings.usage_due_at IS 'When the usage account
 
 CREATE INDEX money_settings_usage_due_at_idx ON billing.money_settings (usage_due_at, merchant_id, customer_id, currency)
     WHERE usage_due_at IS NOT NULL;
-
-CREATE FUNCTION billing.default_card_marks_stored_card_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.default_payment_method_id IS NOT NULL AND (TG_OP = 'INSERT' OR OLD.default_payment_method_id IS DISTINCT FROM NEW.default_payment_method_id) THEN
-        PERFORM billing.mark_stored_card_check(NEW.merchant_id, NEW.default_payment_method_id);
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION billing.subscription_history_default_card() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE a jsonb;
-BEGIN
-    a := billing.subscription_history_attribution(NEW.merchant_id,NEW.customer_id,'default:'||NEW.currency,0);
-    PERFORM set_config('openrails.subscription_history','',true);
-    IF billing.billing_restore_active(NEW.merchant_id) OR OLD.default_payment_method_id IS NOT DISTINCT FROM NEW.default_payment_method_id THEN RETURN NEW; END IF;
-    INSERT INTO billing.subscription_billing_changes
-        (merchant_id,subscription_id,kind,from_payment_method_id,to_payment_method_id,origin,actor,executor,operation_id)
-    SELECT s.merchant_id,s.id,'default_card',OLD.default_payment_method_id,NEW.default_payment_method_id,
-        a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid
-    FROM billing.subscriptions s JOIN billing.prices p ON p.merchant_id=s.merchant_id AND p.id=s.price_id
-    WHERE s.merchant_id=NEW.merchant_id AND s.customer_id=NEW.customer_id AND p.currency=NEW.currency
-      AND s.payment_method_id IS NULL AND s.rail IN ('stripe','nmi') AND s.collection_policy IN ('engine','nmi_schedule')
-      AND s.deleted_at IS NULL AND s.status IN ('active','past_due','awaiting_method','unverified');
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER money_settings_mark_stored_card_check AFTER INSERT OR UPDATE OF default_payment_method_id ON billing.money_settings
-    FOR EACH ROW EXECUTE FUNCTION billing.default_card_marks_stored_card_check();
-CREATE TRIGGER trg_subscription_history_default AFTER UPDATE OF default_payment_method_id ON billing.money_settings
-    FOR EACH ROW EXECUTE FUNCTION billing.subscription_history_default_card();
 
 CREATE FUNCTION billing.subscription_payment_method_id(p_merchant uuid, p_customer uuid, p_own uuid, p_price uuid, p_rail text, p_policy text) RETURNS uuid
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -2342,7 +2238,7 @@ COMMENT ON COLUMN billing.subscriptions.status IS 'Local lifecycle, answering on
 COMMENT ON COLUMN billing.subscriptions.payment_method_id IS 'The subscription''s own card. NULL on a card subscription (NMI, or Stripe collected by OpenRails) follows its customer''s default card for the currency of its price.';
 COMMENT ON COLUMN billing.subscriptions.canceled_at IS 'When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.';
 COMMENT ON COLUMN billing.subscriptions.cancel_type IS 'Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).';
-COMMENT ON COLUMN billing.subscriptions.tier_group IS 'Copied from products.tier_group by trg_subscriptions_set_tier_group. Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.';
+COMMENT ON COLUMN billing.subscriptions.tier_group IS 'Its product''s tier group, written with it by every write that moves its product, status or deletion (and by a product''s regrouping). Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.';
 COMMENT ON COLUMN billing.subscriptions.deletion_scheduled_at IS 'Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer''s product and tier-group slot. On NMI it is also when the deferred delete runs.';
 COMMENT ON COLUMN billing.subscriptions.psp_id IS 'PSP that produced this remote subscription mirror row. Required.';
 COMMENT ON COLUMN billing.subscriptions.deleted_at IS 'Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.';
@@ -2418,29 +2314,6 @@ CREATE INDEX subscriptions_status_idx ON billing.subscriptions (status);
 CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions (merchant_id, psp_id, started_at)
     WHERE deleted_at IS NULL AND (price_id IS NULL OR started_at IS NULL);
 
-CREATE FUNCTION billing.close_landed_park() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.rail_subscription_id IS NULL OR NEW.deleted_at IS NOT NULL THEN
-        RETURN NULL;
-    END IF;
-    WITH closed AS (
-        UPDATE billing.parked_provider_subscriptions p
-        SET released_at = now(), released_by = 'landed'
-        WHERE p.merchant_id = NEW.merchant_id AND p.psp_id = NEW.psp_id
-          AND billing.rail_subscription_key(p.rail, p.subscription_ref) = NEW.rail_subscription_key
-          AND p.released_at IS NULL
-        RETURNING p.subscription_ref
-    )
-    UPDATE billing.finding_subjects s
-    SET cleared_at = now(), updated_at = now()
-    FROM closed, billing.reconciliation_findings f
-    WHERE s.merchant_id = NEW.merchant_id AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
-      AND s.subject_key = closed.subscription_ref AND s.cleared_at IS NULL
-      AND f.merchant_id = s.merchant_id AND f.id = s.finding_id AND f.psp_id = NEW.psp_id;
-    RETURN NULL;
-END;
-$$;
 
 CREATE FUNCTION billing.preserve_subscription_collection_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'billing', 'pg_catalog' AS $$
@@ -2452,21 +2325,6 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.subscription_marks_stored_card_check() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF NEW.deleted_at IS NOT NULL OR NEW.current_period_ends_at IS NULL OR NEW.status NOT IN ('active', 'past_due', 'awaiting_method') THEN
-        RETURN NULL;
-    END IF;
-    IF TG_OP = 'UPDATE' AND OLD.current_period_ends_at IS NOT DISTINCT FROM NEW.current_period_ends_at AND OLD.status IS NOT DISTINCT FROM NEW.status
-       AND OLD.payment_method_id IS NOT DISTINCT FROM NEW.payment_method_id AND OLD.deleted_at IS NOT DISTINCT FROM NEW.deleted_at THEN
-        RETURN NULL;
-    END IF;
-    PERFORM billing.mark_stored_card_check(NEW.merchant_id,
-        billing.subscription_payment_method_id(NEW.merchant_id, NEW.customer_id, NEW.payment_method_id, NEW.price_id, NEW.rail, NEW.collection_policy));
-    RETURN NULL;
-END;
-$$;
 
 -- A writer that states what was unknown clears its bound.
 CREATE FUNCTION billing.subscriptions_bounds_stated() RETURNS trigger
@@ -2494,133 +2352,6 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.subscriptions_lifecycle_single_writer() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-    changed text[] := '{}';
-BEGIN
-    IF NEW.status IS DISTINCT FROM OLD.status THEN changed := changed || format('status %s->%s', OLD.status, NEW.status); END IF;
-    IF NEW.current_period_starts_at IS DISTINCT FROM OLD.current_period_starts_at THEN changed := changed || 'current_period_starts_at'::text; END IF;
-    IF NEW.current_period_ends_at IS DISTINCT FROM OLD.current_period_ends_at THEN changed := changed || 'current_period_ends_at'::text; END IF;
-    IF NEW.cancel_type IS DISTINCT FROM OLD.cancel_type THEN changed := changed || 'cancel_type'::text; END IF;
-    IF NEW.canceled_at IS DISTINCT FROM OLD.canceled_at THEN changed := changed || 'canceled_at'::text; END IF;
-    IF NEW.ended_at IS DISTINCT FROM OLD.ended_at THEN changed := changed || 'ended_at'::text; END IF;
-    IF NEW.lifecycle_rev IS DISTINCT FROM OLD.lifecycle_rev AND NEW.lifecycle_rev <> OLD.lifecycle_rev + 1 THEN
-        RAISE EXCEPTION 'subscription % lifecycle_rev must advance by one (% -> %)', OLD.id, OLD.lifecycle_rev, NEW.lifecycle_rev
-            USING ERRCODE = '55000', CONSTRAINT = 'subscriptions_lifecycle_single_writer';
-    END IF;
-    IF cardinality(changed) > 0 AND NEW.lifecycle_rev = OLD.lifecycle_rev THEN
-        RAISE EXCEPTION 'subscription % lifecycle fields changed outside a lifecycle decision: %', OLD.id, array_to_string(changed, ', ')
-            USING ERRCODE = '55000', CONSTRAINT = 'subscriptions_lifecycle_single_writer';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.subscriptions_record_billing_change() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE a jsonb;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'update',OLD.row_version);
-    IF OLD.payment_method_id IS DISTINCT FROM NEW.payment_method_id THEN
-        INSERT INTO billing.subscription_billing_changes
-            (merchant_id,subscription_id,kind,decision,from_payment_method_id,to_payment_method_id,origin,actor,executor,operation_id)
-        VALUES (NEW.merchant_id,NEW.id,'card_selection',a->>'decision',OLD.payment_method_id,NEW.payment_method_id,
-            a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
-    END IF;
-    IF ROW(OLD.next_retry_at,OLD.last_retry_at,OLD.retry_attempts,OLD.transient_retries,OLD.grace_ends_at) IS DISTINCT FROM ROW(NEW.next_retry_at,NEW.last_retry_at,NEW.retry_attempts,NEW.transient_retries,NEW.grace_ends_at) THEN
-        INSERT INTO billing.subscription_billing_changes
-            (merchant_id,subscription_id,kind,decision,from_next_retry_at,to_next_retry_at,from_last_retry_at,to_last_retry_at,from_retry_attempts,to_retry_attempts,from_transient_retries,to_transient_retries,from_grace_ends_at,to_grace_ends_at,origin,actor,executor,operation_id)
-        VALUES (NEW.merchant_id,NEW.id,'retry_schedule',a->>'decision',OLD.next_retry_at,NEW.next_retry_at,OLD.last_retry_at,NEW.last_retry_at,OLD.retry_attempts,NEW.retry_attempts,OLD.transient_retries,NEW.transient_retries,OLD.grace_ends_at,NEW.grace_ends_at,
-            a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.subscriptions_record_status_transition() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE a jsonb;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    IF TG_OP='INSERT' THEN
-        a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'insert',0);
-        INSERT INTO billing.subscription_status_transitions
-            (merchant_id,subscription_id,to_status,cancel_type,occurred_at,decision,to_current_period_ends_at,origin,actor,executor,operation_id)
-        VALUES (NEW.merchant_id,NEW.id,NEW.status,NEW.cancel_type,NEW.updated_at,'created',NEW.current_period_ends_at,
-            a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
-    ELSIF OLD.status IS DISTINCT FROM NEW.status OR OLD.current_period_ends_at IS DISTINCT FROM NEW.current_period_ends_at THEN
-        a := billing.subscription_history_attribution(NEW.merchant_id,NEW.id,'update',OLD.row_version);
-        INSERT INTO billing.subscription_status_transitions
-            (merchant_id,subscription_id,from_status,to_status,cancel_type,occurred_at,decision,from_current_period_ends_at,to_current_period_ends_at,origin,actor,executor,operation_id)
-        VALUES (NEW.merchant_id,NEW.id,OLD.status,NEW.status,NEW.cancel_type,NEW.updated_at,a->>'decision',OLD.current_period_ends_at,NEW.current_period_ends_at,
-            a->>'origin',a->>'actor',a->>'executor',(a->>'operation_id')::uuid);
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.subscriptions_row_version() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-    unchanged billing.subscriptions := NEW;
-BEGIN
-    unchanged.facts_authority := OLD.facts_authority;
-    unchanged.provider_read_at := OLD.provider_read_at;
-    unchanged.row_version := OLD.row_version;
-    unchanged.destructive_run_class := OLD.destructive_run_class;
-    unchanged.rail_subscription_key := OLD.rail_subscription_key;
-    unchanged.checkout_invoice_id := OLD.checkout_invoice_id;
-    IF billing.rail_subscription_key(NEW.rail, NEW.rail_subscription_id) IS NOT DISTINCT FROM OLD.rail_subscription_key THEN
-        unchanged.rail_subscription_id := OLD.rail_subscription_id;
-    END IF;
-    IF unchanged IS NOT DISTINCT FROM OLD THEN
-        RETURN NEW;
-    END IF;
-    NEW.row_version := OLD.row_version + 1;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.subscriptions_set_tier_group() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NEW; END IF;
-    SELECT prod.tier_group INTO NEW.tier_group
-    FROM billing.products AS prod
-    WHERE prod.id = NEW.product_id AND prod.merchant_id = NEW.merchant_id
-    FOR SHARE;
-    RETURN NEW;
-END;
-$$;
-
--- Deferred to commit so a row that enters and leaves unverified in one
--- transaction (an import resolving what it seeded) is neither tracked nor read.
-CREATE FUNCTION billing.subscriptions_track_unverified() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE
-    current_status text;
-    entered_at timestamp with time zone;
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN RETURN NULL; END IF;
-    SELECT s.status, s.updated_at INTO current_status, entered_at
-      FROM billing.subscriptions s
-     WHERE s.merchant_id = NEW.merchant_id AND s.id = NEW.id AND s.deleted_at IS NULL;
-    IF current_status = 'unverified' THEN
-        INSERT INTO billing.subscription_verifications (merchant_id, subscription_id, unverified_at)
-        VALUES (NEW.merchant_id, NEW.id, entered_at)
-        ON CONFLICT (merchant_id, subscription_id) DO NOTHING;
-        IF FOUND THEN
-            PERFORM pg_notify('openrails_unverified:' || TG_TABLE_SCHEMA, NEW.merchant_id::text || ':' || NEW.id::text);
-        END IF;
-    ELSE
-        DELETE FROM billing.subscription_verifications WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
 CREATE FUNCTION billing.void_ended_renewal_invoices() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -2641,49 +2372,16 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER subscriptions_close_landed_park AFTER INSERT ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.close_landed_park();
 CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy();
 CREATE TRIGGER subscriptions_facts_authority_one_way BEFORE UPDATE OF facts_authority ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_facts_authority_one_way();
-CREATE TRIGGER subscriptions_lifecycle_single_writer BEFORE UPDATE ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_lifecycle_single_writer();
-CREATE TRIGGER subscriptions_mark_stored_card_check AFTER INSERT OR UPDATE ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscription_marks_stored_card_check();
-CREATE TRIGGER subscriptions_release_ownership_claims AFTER UPDATE OF status, deleted_at ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.release_ended_ownership_claims();
-CREATE TRIGGER subscriptions_row_version BEFORE UPDATE ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_row_version();
 CREATE TRIGGER subscriptions_void_renewal_invoices AFTER UPDATE OF status, deleted_at ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.void_ended_renewal_invoices();
-CREATE TRIGGER trg_subscriptions_billing_changes AFTER UPDATE OF payment_method_id, next_retry_at, last_retry_at, retry_attempts, transient_retries, grace_ends_at ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_billing_change();
 
 CREATE TRIGGER trg_subscriptions_bounds_stated BEFORE UPDATE OF started_at, ended_at, status ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_bounds_stated();
-CREATE TRIGGER trg_subscriptions_set_tier_group BEFORE INSERT OR UPDATE OF product_id, tier_group, status, deleted_at ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_set_tier_group();
-CREATE TRIGGER trg_subscriptions_status_transition AFTER INSERT OR UPDATE OF status, current_period_ends_at ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_record_status_transition();
-CREATE CONSTRAINT TRIGGER trg_subscriptions_track_unverified AFTER INSERT OR UPDATE OF status ON billing.subscriptions DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_unverified();
 
--- An unverified subscription enters awaiting its provider; a read of the
--- provider that cannot tell makes it unconfirmed.
-CREATE FUNCTION billing.subscriptions_unverified_reason() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.status <> 'unverified' THEN
-        NEW.unverified_reason := NULL;
-    ELSIF TG_OP = 'INSERT' OR OLD.status <> 'unverified' THEN
-        NEW.unverified_reason := COALESCE(NEW.unverified_reason, 'awaiting_provider');
-    END IF;
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER subscriptions_unverified_reason BEFORE INSERT OR UPDATE OF status, unverified_reason ON billing.subscriptions
-    FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_unverified_reason();
 
 CREATE TABLE billing.subscription_status_transitions (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -2732,7 +2430,7 @@ CREATE TABLE billing.subscription_verifications (
     PRIMARY KEY (merchant_id, subscription_id),
     CONSTRAINT subscription_verifications_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.subscription_verifications IS 'One row per unverified subscription, kept by trg_subscriptions_track_unverified at commit. unverified_at dates entry (the row''s updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.';
+COMMENT ON TABLE billing.subscription_verifications IS 'One row per unverified subscription, kept by internal/subscriptionlog with the subscription''s writes. unverified_at dates entry (the row''s updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.';
 
 CREATE INDEX subscription_verifications_unverified_at_idx ON billing.subscription_verifications (merchant_id, unverified_at);
 
@@ -3620,19 +3318,6 @@ CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 
--- Every writer of a subscription's bill (engine renewals, provider bills,
--- imports) copies the subscription's checkout: one row read.
-CREATE FUNCTION billing.assign_checkout_invoice() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    SELECT s.checkout_invoice_id INTO NEW.checkout_invoice_id
-    FROM billing.subscriptions s
-    WHERE s.merchant_id = NEW.merchant_id AND s.id = NEW.subscription_id;
-    RETURN NEW;
-END;
-$$;
-CREATE TRIGGER assign_checkout_invoice BEFORE INSERT ON billing.invoices
-    FOR EACH ROW WHEN (NEW.origin = 'subscription' AND NEW.checkout_invoice_id IS NULL) EXECUTE FUNCTION billing.assign_checkout_invoice();
 
 ALTER TABLE billing.subscriptions ADD CONSTRAINT subscriptions_checkout_invoice_id_fkey
     FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED;
@@ -4057,8 +3742,6 @@ CREATE INDEX product_access_product_idx ON billing.product_access (merchant_id, 
 COMMENT ON INDEX billing.product_access_product_idx IS 'A product''s live holders in customer order: reverse lookups and affected-holder counts.';
 CREATE INDEX product_access_source_idx ON billing.product_access (merchant_id, source_type, source_id);
 
-CREATE TRIGGER product_access_release_ownership_claims AFTER UPDATE OF revoked_at, deleted_at ON billing.product_access
-    FOR EACH ROW EXECUTE FUNCTION billing.release_ended_ownership_claims();
 
 CREATE TABLE billing.invoice_lines (
     merchant_id uuid NOT NULL,
@@ -6453,7 +6136,7 @@ CREATE TABLE billing.subscription_cancellations (
     CONSTRAINT subscription_cancellations_subscription_id_fkey FOREIGN KEY (merchant_id, subscription_id) REFERENCES billing.subscriptions (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT subscription_cancellations_first_seen_check CHECK ((decided_at IS NULL) = (first_seen_at IS NOT NULL))
 );
-COMMENT ON TABLE billing.subscription_cancellations IS 'Each cancel decision: a subscription''s move into canceled, dated by its writer''s clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.subscription_cancellations IS 'Each cancel decision: a subscription''s move into canceled, dated by its writer''s clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by internal/subscriptionlog with the subscription''s writes; reports count cancellations here. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.subscription_cancellations.decided_at IS 'When the cancel was decided; NULL when no source recorded it (first_seen_at then bounds it). Counted in the cancellations of a range only when dated.';
 COMMENT ON COLUMN billing.subscription_cancellations.first_seen_at IS 'Set exactly when decided_at is NULL: the earliest evidence that the cancel had been decided (the as_of of the import that recorded it). Readers of whether it was decided by an instant take COALESCE(decided_at, first_seen_at).';
 
@@ -6939,33 +6622,7 @@ CREATE TRIGGER trg_subscriptions_track_mrr AFTER INSERT OR UPDATE OF status, pri
     current_period_ends_at, deleted_at, cancel_type, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours
     ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_track_mrr();
 
-CREATE FUNCTION billing.subscriptions_track_cancellations() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF billing.billing_restore_active(NEW.merchant_id) THEN
-        RETURN NULL;
-    END IF;
-    IF TG_OP = 'INSERT' THEN
-        IF NEW.status = 'canceled' AND NEW.deleted_at IS NULL AND (NEW.canceled_at IS NOT NULL OR NEW.ended_at > NEW.updated_at) THEN
-            INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at, first_seen_at)
-            VALUES (NEW.merchant_id, NEW.id, NEW.cancel_type, NEW.canceled_at, CASE WHEN NEW.canceled_at IS NULL THEN NEW.updated_at END);
-        END IF;
-    ELSIF NEW.status = 'canceled' THEN
-        INSERT INTO billing.subscription_cancellations (merchant_id, subscription_id, cancel_type, decided_at)
-        VALUES (NEW.merchant_id, NEW.id, NEW.cancel_type, NEW.updated_at);
-    ELSIF OLD.status = 'canceled' THEN
-        UPDATE billing.subscription_cancellations SET reversed_at = NEW.updated_at
-         WHERE merchant_id = NEW.merchant_id AND subscription_id = NEW.id AND reversed_at IS NULL;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-COMMENT ON FUNCTION billing.subscriptions_track_cancellations() IS 'Records a subscription''s move into canceled as a cancel decision dated by its updated_at, and a move out of canceled as that decision''s reversal. One inserted canceled records its decision at canceled_at, else undated (first_seen_at its updated_at) while its access runs past it; an ended one with no decision date records none.';
 
-CREATE TRIGGER trg_subscriptions_track_cancellations AFTER UPDATE OF status ON billing.subscriptions
-    FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION billing.subscriptions_track_cancellations();
-CREATE TRIGGER trg_subscriptions_track_inserted_cancellations AFTER INSERT ON billing.subscriptions
-    FOR EACH ROW WHEN (NEW.status = 'canceled') EXECUTE FUNCTION billing.subscriptions_track_cancellations();
 
 -- A read that makes an unverified subscription unconfirmed changes its risk.
 CREATE FUNCTION billing.subscriptions_track_mrr_risk() RETURNS trigger

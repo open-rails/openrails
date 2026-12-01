@@ -3,14 +3,14 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // findingImportAwaitingReads is reconcile.FindingImportAwaitingReads, closed
@@ -24,7 +24,17 @@ const findingImportAwaitingReads = "import.reads.awaiting"
 // read has ended it, and its customer's creation never follows what the read
 // recorded. Call it in the read's transaction, after its decision applied.
 func StampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
-	prior, err := q.StampProviderRead(ctx, gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
+	return db.Atomic(ctx, q, func(q *gen.Queries) error { return stampProviderRead(ctx, q, merchantID, subscriptionID, readAt) })
+}
+
+func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time) error {
+	stamped, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.StampProviderRead(ctx, gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
+	})
+	if err != nil || len(stamped) == 0 {
+		return err
+	}
+	prior, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status})
 	if err != nil {
 		return err
 	}
@@ -65,13 +75,13 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 // applyPendingImportEnd applies the reason, feedback and decision date a book
 // recorded while the subscription was live, now that it has ended.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
-	applied, err := q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	ended, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
+	})
+	if err != nil || len(ended) == 0 {
 		return err
 	}
+	applied := ended[0].CancelType
 	if err := q.SetCancellationTypes(ctx, gen.SetCancellationTypesParams{MerchantID: merchantID, SubscriptionIds: []uuid.UUID{subscriptionID}}); err != nil {
 		return err
 	}

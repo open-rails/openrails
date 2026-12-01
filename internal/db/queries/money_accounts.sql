@@ -99,14 +99,21 @@ UPDATE billing.money_settings
 SET credit_limit_amount = sqlc.arg(credit_limit)::bigint, credit_limit_override = true, updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
--- name: SetMoneyAccountDefaultPaymentMethod :execrows
-UPDATE billing.money_settings
-SET default_payment_method_id = sqlc.arg(payment_method_id),
+-- name: SetMoneyAccountDefaultPaymentMethod :many
+-- The customer's default card in the currency; returns the one it replaced.
+WITH prior AS (
+    SELECT default_payment_method_id FROM billing.money_settings
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+    FOR UPDATE
+)
+UPDATE billing.money_settings ms
+SET default_payment_method_id = sqlc.narg(payment_method_id)::uuid,
     updated_at = sqlc.arg(now)
-WHERE merchant_id = $1
-  AND customer_id = $2
-  AND currency = sqlc.arg(currency)
-  AND set_config('openrails.subscription_history', sqlc.arg(history_attribution)::text, true) IS NOT NULL;
+FROM prior
+WHERE ms.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND ms.customer_id = sqlc.arg(customer_id)::uuid
+  AND ms.currency = sqlc.arg(currency)::text
+RETURNING prior.default_payment_method_id AS prior_payment_method_id;
 
 -- name: RevokeMoneyCollection :exec
 -- The customer revoked its collection agreement in the currency.

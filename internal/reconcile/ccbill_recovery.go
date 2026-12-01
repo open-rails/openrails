@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // What an import did not know of a CCBill subscription, CCBill's own records
@@ -244,8 +245,10 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 		return err
 	}
 	mid := m.UUID()
-	n, err := q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
-	if err != nil || n == 0 {
+	n, err := subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
+	})
+	if err != nil || len(n) == 0 {
 		return err
 	}
 	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: mid, SubscriptionID: id}); err != nil {

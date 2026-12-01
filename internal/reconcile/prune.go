@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindPrune is this run kind's key in billing.maintenance_runs.
@@ -283,7 +284,9 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e != nil {
 				return e
 			}
-			if _, e := tq.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID}); e != nil {
+			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now, RunID: runID})
+			}); e != nil {
 				return e
 			}
 			if e := prunedRecognisingSubscription(ctx, tq, mid, subID, runID); e != nil {
@@ -425,9 +428,19 @@ func RollbackDestructiveRun(ctx context.Context, database *db.DB, runID uuid.UUI
 		tq := gen.New(tx)
 		now := time.Now().UTC()
 		var e error
-		if res.Subscriptions, e = tq.RestoreSubscriptionsByDestructiveRun(ctx, gen.RestoreSubscriptionsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now}); e != nil {
+		ids, e := tq.ListSubscriptionIDsOfDestructiveRun(ctx, gen.ListSubscriptionIDsOfDestructiveRunParams{MerchantID: mid, RunID: runID})
+		if e != nil {
+			return fmt.Errorf("list subscriptions to restore: %w", e)
+		}
+		undo := subscriptionlog.By(ctx, "")
+		undo.Undo = true
+		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RestoreSubscriptionsByDestructiveRun(ctx, gen.RestoreSubscriptionsByDestructiveRunParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
+		})
+		if e != nil {
 			return fmt.Errorf("restore subscriptions: %w", e)
 		}
+		res.Subscriptions = int64(len(restored))
 		if res.Payments, e = tq.RestorePaymentsByDestructiveRun(ctx, gen.RestorePaymentsByDestructiveRunParams{MerchantID: mid, RunID: runID}); e != nil {
 			return fmt.Errorf("restore payments: %w", e)
 		}

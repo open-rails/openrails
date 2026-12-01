@@ -380,7 +380,8 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, facts_authority,
+    unverified_reason, tier_group
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
@@ -390,7 +391,9 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        -- A start no source states is unknown, bounded by its earliest evidence.
        CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN sqlc.narg(first_seen_at)::timestamptz END,
        pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
-       COALESCE(NULLIF(sqlc.arg(facts_authority)::text,''),'provider')
+       COALESCE(NULLIF(sqlc.arg(facts_authority)::text,''),'provider'),
+       CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
+       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
 WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.id = sqlc.arg(price_id)
@@ -404,8 +407,7 @@ WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = sqlc.arg(psp_id)::uuid
   )
-RETURNING id, product_id, access_duration_hours_snapshot,
-          provider_access_default_snapshot, current_period_ends_at;
+RETURNING *;
 
 -- Adopts the rail's vault metadata for a stored payment method.
 -- name: ReconcileAdoptPaymentMethod :execrows

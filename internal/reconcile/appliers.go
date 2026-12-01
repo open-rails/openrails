@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // PGLocalWriter applies enforce writes via the sqlc layer on a merchant-pinned
@@ -179,7 +180,15 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 	if err != nil {
 		return 0, err
 	}
-	return w.DB.Gen(ctx).RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	q := w.DB.Gen(ctx)
+	ids, err := q.ListPSPSubscriptionsToRespell(ctx, gen.ListPSPSubscriptionsToRespellParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	rows, err := subscriptionlog.Write(ctx, q, mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Ids: ids})
+	})
+	return int64(len(rows)), err
 }
 
 // MaterializeSubscription creates the local subscription for a resolved
@@ -198,19 +207,21 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if a.StartedAt == nil && a.FirstSeenAt == nil {
 		return MaterializeResult{}, errors.New("a subscription of unknown start needs the evidence that bounds it: read it again")
 	}
-	rows, err := w.DB.Gen(ctx).ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
-		MerchantID:         tid.UUID(),
-		Status:             string(a.Status),
-		Rail:               a.Rail,
-		RailSubscriptionID: a.RailSubscriptionID,
-		PeriodStartsAt:     a.PeriodStartsAt,
-		PeriodEndsAt:       a.PeriodEndsAt,
-		StartedAt:          a.StartedAt,
-		FirstSeenAt:        a.FirstSeenAt,
-		CustomerID:         a.CustomerID,
-		PriceID:            a.PriceID,
-		Rails:              localRailNames(a.Provider),
-		PspID:              a.PspID,
+	rows, err := subscriptionlog.Write(ctx, w.DB.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
+			MerchantID:         tid.UUID(),
+			Status:             string(a.Status),
+			Rail:               a.Rail,
+			RailSubscriptionID: a.RailSubscriptionID,
+			PeriodStartsAt:     a.PeriodStartsAt,
+			PeriodEndsAt:       a.PeriodEndsAt,
+			StartedAt:          a.StartedAt,
+			FirstSeenAt:        a.FirstSeenAt,
+			CustomerID:         a.CustomerID,
+			PriceID:            a.PriceID,
+			Rails:              localRailNames(a.Provider),
+			PspID:              a.PspID,
+		})
 	})
 	if err != nil {
 		return MaterializeResult{}, err

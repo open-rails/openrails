@@ -168,8 +168,8 @@ Money-moving types include `nmi_sale`, `subscription_collection`,
 - **Parking**: an unmapped price, an unlinked customer or a customer already
   holding the product parks the subscription (`price_unmapped`,
   `customer_unlinked`, `product_held`) with a finding. Fixing the cause wakes
-  converge in the same transaction (`parking.Wake`); a trigger closes the park
-  when the subscription lands by any path. While the PSP's import is pulling or
+  converge in the same transaction (`parking.Wake`); the subscription's insert
+  closes the park when it lands by any path (`subscriptionlog`). While the PSP's import is pulling or
   staging the subscription, the park raises no finding.
 - **Late landings**: a subscription converge or a pull's `create_subscription` lands after it began keeps its provider's start (Stripe's `start_date`; none stated leaves it unknown, bounded by its earliest evidence, and in no MRR movement until a read states it) and is announced to no one; its access runs over the provider's period, held from when it is granted when that period's start is unknown.
 - **Provider attempts**: a provider schedule's charges are recorded as its cycles' attempts in the currency and amount the provider states (CCBill DataLink's in USD, its accounting currency); one stating neither, such as CCBill's `RenewalFailure`, is recorded with neither, its cycle billing the price, and dated when the provider says. Each cycle falls one cycle of the price after the last; without a price only the first is placed. A paused Stripe subscription is not ended: nothing is decided from it until Stripe resumes or ends it.

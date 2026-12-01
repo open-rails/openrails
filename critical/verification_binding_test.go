@@ -19,8 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -200,10 +203,18 @@ func TestVerificationBinding(t *testing.T) {
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
 		// The flag commits while the fleet and its listener are stopped. The
 		// next billing pass recovers the durable row even though it missed NOTIFY.
-		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-			" SET status='unverified', updated_at=$3, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$1 AND id=$2",
-			a.alpha.MerchantID().UUID(), sub.ID.UUID(), a.clock.Now())
+		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
+		mid := a.alpha.MerchantID()
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), mid), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := subscriptionlog.WriteIDs(ctx, gen.New(tx), mid.UUID(), []uuid.UUID{sub.ID.UUID()}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
+				var id uuid.UUID
+				err := tx.QueryRow(ctx, "UPDATE billing.subscriptions SET status='unverified', unverified_reason='awaiting_provider', updated_at=$3,"+
+					" lifecycle_rev=lifecycle_rev+1, row_version=row_version+1 WHERE merchant_id=$1 AND id=$2 RETURNING id", mid.UUID(), sub.ID.UUID(), a.clock.Now()).Scan(&id)
+				return []uuid.UUID{id}, err
+			})
+			return err
+		}))
 		a.clock.Advance(time.Hour + time.Minute)
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
 		fleet := quietFleet(t, a.world)

@@ -680,38 +680,55 @@ func (q *Queries) SetMoneyAccountCreditLimit(ctx context.Context, arg SetMoneyAc
 	return err
 }
 
-const setMoneyAccountDefaultPaymentMethod = `-- name: SetMoneyAccountDefaultPaymentMethod :execrows
-UPDATE billing.money_settings
-SET default_payment_method_id = $3,
-    updated_at = $4
-WHERE merchant_id = $1
-  AND customer_id = $2
-  AND currency = $5
-  AND set_config('openrails.subscription_history', $6::text, true) IS NOT NULL
+const setMoneyAccountDefaultPaymentMethod = `-- name: SetMoneyAccountDefaultPaymentMethod :many
+WITH prior AS (
+    SELECT default_payment_method_id FROM billing.money_settings
+    WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
+    FOR UPDATE
+)
+UPDATE billing.money_settings ms
+SET default_payment_method_id = $1::uuid,
+    updated_at = $2
+FROM prior
+WHERE ms.merchant_id = $3::uuid
+  AND ms.customer_id = $4::uuid
+  AND ms.currency = $5::text
+RETURNING prior.default_payment_method_id AS prior_payment_method_id
 `
 
 type SetMoneyAccountDefaultPaymentMethodParams struct {
-	MerchantID         uuid.UUID
-	CustomerID         uuid.UUID
-	PaymentMethodID    *uuid.UUID
-	Now                time.Time
-	Currency           string
-	HistoryAttribution string
+	PaymentMethodID *uuid.UUID
+	Now             time.Time
+	MerchantID      uuid.UUID
+	CustomerID      uuid.UUID
+	Currency        string
 }
 
-func (q *Queries) SetMoneyAccountDefaultPaymentMethod(ctx context.Context, arg SetMoneyAccountDefaultPaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setMoneyAccountDefaultPaymentMethod,
-		arg.MerchantID,
-		arg.CustomerID,
+// The customer's default card in the currency; returns the one it replaced.
+func (q *Queries) SetMoneyAccountDefaultPaymentMethod(ctx context.Context, arg SetMoneyAccountDefaultPaymentMethodParams) ([]*uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, setMoneyAccountDefaultPaymentMethod,
 		arg.PaymentMethodID,
 		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
 		arg.Currency,
-		arg.HistoryAttribution,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []*uuid.UUID
+	for rows.Next() {
+		var prior_payment_method_id *uuid.UUID
+		if err := rows.Scan(&prior_payment_method_id); err != nil {
+			return nil, err
+		}
+		items = append(items, prior_payment_method_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setMoneyAccountTier = `-- name: SetMoneyAccountTier :exec

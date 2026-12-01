@@ -35,13 +35,14 @@ SELECT billing.refresh_subscription_mrr(s, sqlc.arg(at)::timestamptz, 'renewed')
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: SetSubscriptionProviderTerms :execrows
+-- name: SetSubscriptionProviderTerms :many
 -- The terms a read of the provider states for a subscription; the same terms
 -- write nothing.
 UPDATE billing.subscriptions
 SET provider_amount = sqlc.arg(amount)::bigint, provider_currency = sqlc.arg(currency)::text,
     provider_interval_months = sqlc.narg(interval_months)::integer, provider_interval_hours = sqlc.narg(interval_hours)::integer,
-    updated_at = sqlc.arg(now)::timestamptz
+    row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND ROW(provider_amount, provider_currency, provider_interval_months, provider_interval_hours)
-      IS DISTINCT FROM ROW(sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.narg(interval_months)::integer, sqlc.narg(interval_hours)::integer);
+      IS DISTINCT FROM ROW(sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.narg(interval_months)::integer, sqlc.narg(interval_hours)::integer)
+RETURNING *;
