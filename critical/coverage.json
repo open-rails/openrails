@@ -1710,7 +1710,7 @@
     {
       "id": "OR-J06-S08",
       "journey": "J06",
-      "name": "A PSP's environment proof expires after an hour and is proven again before the next write; an account that changed environment is refused"
+      "name": "A PSP's environment proof is checked again after an hour; a live proof is kept through an unanswered check and an account that changed environment is refused"
     },
     {
       "id": "OR-J06-S09",
@@ -2416,11 +2416,6 @@
       "id": "OR-J26-S61",
       "journey": "J26",
       "name": "A billing policy's outstanding cap and collection threshold bind only money in its policy_currency: a yen policy neither refuses dollar admission nor withholds dollar collection, which follows the dollar collection_threshold"
-    },
-    {
-      "id": "OR-J26-S62",
-      "journey": "J26",
-      "name": "A usage invoice whose total is not a whole cent is paid by card, and its change is a credit lot bought at face"
     },
     {
       "id": "OR-J26-S63",
@@ -4450,12 +4445,17 @@
     {
       "id": "OR-J40-S28",
       "journey": "J40",
-      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once, and its card's rounding change is a loss; the reopened owed is billed and collected again, and the dispute won after that gives the loss back and is the customer's credit at face for the rest, with nothing left unapplied"
+      "name": "A chargeback of a usage invoice's payment owes again what it paid, in both books, once; the reopened owed is billed and collected again, and the dispute won after that is the customer's credit at face, with nothing left unapplied"
     },
     {
       "id": "OR-J40-S29",
       "journey": "J40",
-      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it and gives the loss back"
+      "name": "A merchant's refund of a usage invoice's payment, made through OpenRails or observed from the provider, records and leaves its owed settled; a chargeback after a refund owes again only what the refund left, keeps it if the refund settles later, and its won dispute settles it"
+    },
+    {
+      "id": "OR-J40-S67",
+      "journey": "J40",
+      "name": "Usage invoices bill whole minor units without a surplus deposit or credit lot; the sub-minor remainder stays pending and owed in both books until the next invoice bills it as usage_remainder"
     },
     {
       "id": "OR-J40-S50",
@@ -4570,7 +4570,7 @@
     {
       "id": "OR-J09-S74",
       "journey": "J09",
-      "name": "An empty NMI order releases after 24 hours, passes sale archive validation, and the merchant can cancel the reopened invoice or the customer's purchase expires"
+      "name": "An empty NMI order waits through a failed search past one hour and invoice expiry, then releases when the search returns and permits cancellation or expiry"
     },
     {
       "id": "OR-J09-S75",
@@ -4601,6 +4601,16 @@
       "id": "OR-J09-S80",
       "journey": "J09",
       "name": "An NMI vault refusal the vault lookup does not confirm missing, because the vault exists or the lookup fails, keeps the card chargeable"
+    },
+    {
+      "id": "OR-J09-S81",
+      "journey": "J09",
+      "name": "An unclear NMI answer releases after one hour with an empty order search and the customer pays the same invoice again with one charge"
+    },
+    {
+      "id": "OR-J09-S82",
+      "journey": "J09",
+      "name": "An approved NMI answer pays and grants access during a Query outage; its later check confirms or raises a disagreement while payment stands"
     },
     {
       "id": "OR-J28-S17",
