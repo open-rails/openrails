@@ -839,8 +839,9 @@ const reasonResumeCutoff = "unpaid_past_resume_cutoff"
 // the schedule live with its next charge ahead. The period it is in runs from
 // that charge less one cycle (NMI's, else its price's), never before its last
 // approved charge, to that charge. Its last attempt approved, it is active in
-// that period (TransitionFirstPeriod): NMI holds it live and recorded no
-// failure since. Its last attempt declined, the renewal is unpaid and
+// the period that charge paid, from it to the next (TransitionFirstPeriod): NMI
+// holds it live and recorded no failure since, and an introduction may run
+// longer than the cycle after it. Its last attempt declined, the renewal is unpaid and
 // collection resumes on that period as after any pause (TransitionResume), or
 // it ends past ResumeCutoff. NMI recording no attempt at all proves nothing:
 // it stays as it is. A Stripe subscription's is stripeFirstPeriod's. ok is
@@ -902,7 +903,8 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 		base.Reason = "first_read_no_attempt"
 		return base, true
 	case declined == nil || approved != nil && !declined.OccurredAt.After(approved.OccurredAt):
-		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &start, &next, "first_read_current_period"
+		paid := approved.OccurredAt.UTC()
+		base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &paid, &next, "first_read_current_period"
 		return base, true
 	}
 	// Unpaid: collected on the period NMI's schedule is in, unless its last
