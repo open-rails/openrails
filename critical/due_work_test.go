@@ -484,21 +484,24 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.provider_intent.stuck"})
 		require.NoError(t, err)
-		found := map[string]billing.Finding{}
-		for _, f := range page.Items {
-			found[f.SubjectKey] = f
+		require.Len(t, page.Items, 1, "one finding: the held operations are its records")
+		require.Equal(t, "requires_review", string(page.Items[0].Status), "a held card deletion needs a person, so its finding does")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		found := map[string]billing.FindingSubject{}
+		for _, record := range records.Items {
+			found[record.SubjectKey] = record
 		}
 		require.Contains(t, found, cancel)
-		require.Equal(t, "reconcile_required", string(found[cancel].Status), "its job runs a held cancel once the posture lifts")
+		require.Equal(t, "reconcile_required", found[cancel].Evidence["status"], "its job runs a held cancel once the posture lifts")
 		require.Contains(t, found, deletion)
-		require.Equal(t, "requires_review", string(found[deletion].Status), "no job runs a held card deletion")
-		require.NotNil(t, found[deletion].RecommendedAction)
-		action := *found[deletion].RecommendedAction
+		require.Equal(t, "requires_review", found[deletion].Evidence["status"], "no job runs a held card deletion")
+		action, _ := found[deletion].Evidence["recommended_action"].(string)
 		require.Contains(t, action, "ask the customer to remove the card again")
 		pm, cus := billing.PaymentMethodID(card).String(), billing.CustomerID(customer).String()
 		require.Contains(t, action, "DELETE /v1/admin/customers/"+cus+"/payment-methods/"+pm, "staff remove it through OpenRails, never only at the provider")
 		local, _ := found[deletion].Evidence["local"].(map[string]any)
-		require.Equal(t, pm, local["payment_method_id"], "the finding names the card")
+		require.Equal(t, pm, local["payment_method_id"], "the record names the card")
 		require.Equal(t, cus, local["customer_id"], "and its customer")
 	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {

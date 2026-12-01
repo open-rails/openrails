@@ -2,6 +2,7 @@ package findings
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -92,7 +93,7 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	// while its finding is (a dismissed proposal seen again stays dismissed).
 	err = q.UpsertFindingSubject(ctx, gen.UpsertFindingSubjectParams{
 		MerchantID: row.MerchantID, FindingID: row.ID, FindingType: row.FindingType, SubjectKey: subject,
-		Cleared: status == StatusAutoFixed || !IsOpen(row.Status), Evidence: o.Evidence,
+		Cleared: status == StatusAutoFixed || !IsOpen(row.Status), Evidence: recordEvidence(o, status),
 	})
 	if err != nil {
 		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
@@ -105,6 +106,25 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 		}
 	}
 	return row, nil
+}
+
+// recordEvidence is a record's own evidence: what it was seen with, its
+// status and what to do about it, which the finding holds only for its
+// latest record.
+func recordEvidence(o Observation, status string) []byte {
+	evidence := map[string]any{}
+	if len(o.Evidence) > 0 && json.Unmarshal(o.Evidence, &evidence) != nil {
+		return o.Evidence
+	}
+	evidence["status"] = status
+	if o.RecommendedAction != nil && *o.RecommendedAction != "" {
+		evidence["recommended_action"] = *o.RecommendedAction
+	}
+	out, err := json.Marshal(evidence)
+	if err != nil {
+		return o.Evidence
+	}
+	return out
 }
 
 // scopeSubject is the record a cause-level observation names: the cause, else
