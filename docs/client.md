@@ -550,6 +550,7 @@ provider's state; it keeps access until evidence arrives.
 |---|---|
 | `ListSubscriptions`, `GetSubscription` | read them, with price, product, access, scheduled change, card and recovery, their `State` (active, overdue, needs_payment_method, ending, ended, unconfirmed or pending; `CancelType` says why one ended) and `Terms` (what each cycle bills and its `MonthlyAmount`: the provider's stated terms, else the price's); `Dunning: true` lists open renewal cases, `State`, `ProductID` and `StartedAfter`/`StartedBefore` filter, `Sort: started_at` orders by the latest start |
 | `GetSubscriptionHistory` | its status and billing changes |
+| `GetDunningPlan` | the [resumed dunning](architecture/dunning.md) backlog as the daily budget will take it: each case's budget day, those awaiting a read, and those that end unpaid |
 | `CancelSubscription` | stop renewal at period end; `RevokeAccess` ends access now; `AccountDeletion` cancels locally and holds the provider stop |
 | `ResumeSubscription` | undo a scheduled cancel where the rail can (CCBill cannot); a merchant's or a chargeback's cancel, or one that ended the subscription at its provider, is final |
 | `ListSubscriptionChangeOptions`, `PreviewSubscriptionChange` | the tiers it can move to, priced |
@@ -1043,6 +1044,9 @@ A finding is a divergence OpenRails detected: `pull.*` (a local mirror against t
 | Method | Use it to |
 |---|---|
 | `ListFindings`, `GetFinding`, `ResolveFinding` | the queue; resolve one by hand |
+| `ListFindingSubjects` | the records a finding's cause affects |
+| `GetFindingSummary` | what the bell counts: open issues needing a person |
+| `AcknowledgeFindings`, `SnoozeFindings` | quiet up to 100 open findings until one opens again, or until a time |
 | `ListProposals` | proposals by PSP, change kind or source |
 | `ApproveProposals`, `DismissProposals` | apply or dismiss up to 100, each by a person or the in-process host; approving takes `idempotencyKey`, dismissing needs notes |
 

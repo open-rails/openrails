@@ -181,7 +181,7 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	return FindingRecordFromRow(row), nil
+	return FindingRecordFromRow(row, s.now()), nil
 }
 
 type proposalCols struct {
@@ -226,7 +226,7 @@ func (s *PGStore) ListActionablePullFindings(ctx context.Context, pspID uuid.UUI
 	}
 	out := make([]FindingRecord, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, FindingRecordFromRow(row))
+		out = append(out, FindingRecordFromRow(row, s.now()))
 	}
 	return out, nil
 }
@@ -304,7 +304,7 @@ func (s *PGStore) GetFinding(ctx context.Context, id uuid.UUID) (FindingRecord, 
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	return FindingRecordFromRow(row), nil
+	return FindingRecordFromRow(row, s.now()), nil
 }
 
 // Gauge type sets: named counts over open findings, one per error category.
@@ -385,7 +385,7 @@ func (s *PGStore) ListQueueFindings(ctx context.Context, filter QueueFilter) (bi
 		}
 		var page billing.ListPage[FindingRecord]
 		for _, row := range rows {
-			page.Items = append(page.Items, FindingRecordFromRow(row))
+			page.Items = append(page.Items, FindingRecordFromRow(row, s.now()))
 		}
 		return page, nil
 	}
@@ -415,7 +415,7 @@ func (s *PGStore) ListQueueFindings(ctx context.Context, filter QueueFilter) (bi
 	}
 	out := make([]FindingRecord, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, FindingRecordFromRow(row))
+		out = append(out, FindingRecordFromRow(row, s.now()))
 	}
 	return pagination.Cut(out, limit, func(f FindingRecord) any {
 		return queuePosition{Rank: severityRank(f.Severity), At: f.CreatedAt, ID: f.ID}
@@ -509,7 +509,7 @@ func (s *PGStore) AcknowledgeFindings(ctx context.Context, ids []uuid.UUID, acto
 		return nil, err
 	}
 	rows, err := s.DB.Gen(ctx).AcknowledgeFindings(ctx, gen.AcknowledgeFindingsParams{Now: s.now(), Actor: actor, MerchantID: tid.UUID(), Ids: ids})
-	return recordsOf(rows), err
+	return recordsOf(rows, s.now()), err
 }
 
 // SnoozeFindings snoozes the current episode of the open findings named until
@@ -521,13 +521,13 @@ func (s *PGStore) SnoozeFindings(ctx context.Context, ids []uuid.UUID, until *ti
 		return nil, err
 	}
 	rows, err := s.DB.Gen(ctx).SnoozeFindings(ctx, gen.SnoozeFindingsParams{Until: until, Actor: actor, Now: s.now(), MerchantID: tid.UUID(), Ids: ids})
-	return recordsOf(rows), err
+	return recordsOf(rows, s.now()), err
 }
 
-func recordsOf(rows []gen.BillingReconciliationFinding) []FindingRecord {
+func recordsOf(rows []gen.BillingReconciliationFinding, now time.Time) []FindingRecord {
 	out := make([]FindingRecord, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, FindingRecordFromRow(row))
+		out = append(out, FindingRecordFromRow(row, now))
 	}
 	return out
 }
@@ -583,7 +583,7 @@ func (s *PGStore) RaiseFinding(ctx context.Context, f RaisedFinding) (FindingRec
 	if err != nil {
 		return FindingRecord{}, err
 	}
-	return FindingRecordFromRow(row), nil
+	return FindingRecordFromRow(row, s.now()), nil
 }
 
 // ResolveRaisedFinding clears a record that recovered; its finding closes
@@ -624,7 +624,8 @@ func (s *PGStore) AppendFindingNotes(ctx context.Context, id uuid.UUID, note str
 	return err
 }
 
-func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
+// FindingRecordFromRow reads row as of now: a snooze shows until it ends.
+func FindingRecordFromRow(row gen.BillingReconciliationFinding, now time.Time) FindingRecord {
 	evidence := unmarshalEvidence(row.Evidence)
 	provider, _ := evidence["provider"].(string)
 	if row.Rail != nil {
@@ -682,7 +683,7 @@ func FindingRecordFromRow(row gen.BillingReconciliationFinding) FindingRecord {
 			rec.AcknowledgedBy = *row.AcknowledgedBy
 		}
 	}
-	if findings.Snoozed(row, time.Now()) {
+	if findings.Snoozed(row, now) {
 		rec.SnoozedUntil = row.SnoozedUntil
 	}
 	if row.Source != nil {

@@ -302,11 +302,7 @@ type ListMemberCustomerIDsParams struct {
 // The customers among ids holding access at at: a live window of a product
 // (a subscription period or its renewal grace, a grant or a purchase).
 func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCustomerIDsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listMemberCustomerIDs,
-		arg.Ids,
-		arg.MerchantID,
-		arg.At,
-	)
+	rows, err := q.db.Query(ctx, listMemberCustomerIDs, arg.Ids, arg.MerchantID, arg.At)
 	if err != nil {
 		return nil, err
 	}

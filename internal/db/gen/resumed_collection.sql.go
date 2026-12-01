@@ -16,7 +16,7 @@ const countResumedAttempts = `-- name: CountResumedAttempts :one
 SELECT count(*)::int AS attempts FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND origin = 'system'
   AND created_at >= clock_timestamp() - interval '2 days'
-  AND intent_type = 'manual_rebill' AND origin_reason = $2::text;
+  AND intent_type = 'manual_rebill' AND origin_reason = $2::text
 `
 
 type CountResumedAttemptsParams struct {
@@ -34,7 +34,7 @@ func (q *Queries) CountResumedAttempts(ctx context.Context, arg CountResumedAtte
 }
 
 const listDueResumedSubscriptions = `-- name: ListDueResumedSubscriptions :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.resumed_at IS NOT NULL AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND sub.next_retry_at <= $2::timestamptz
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id
@@ -46,7 +46,7 @@ ORDER BY sub.last_retry_at IS NULL,
                         WHERE pm.merchant_id = sub.merchant_id
                           AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)), false),
          sub.current_period_starts_at DESC NULLS LAST, sub.id
-LIMIT $3::int;
+LIMIT $3::int
 `
 
 type ListDueResumedSubscriptionsParams struct {
@@ -119,6 +119,7 @@ func (q *Queries) ListDueResumedSubscriptions(ctx context.Context, arg ListDueRe
 			&i.ProviderIntervalMonths,
 			&i.ProviderIntervalHours,
 			&i.ResumedAt,
+			&i.ProviderReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -131,14 +132,14 @@ func (q *Queries) ListDueResumedSubscriptions(ctx context.Context, arg ListDueRe
 }
 
 const listResumedBacklog = `-- name: ListResumedBacklog :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.resumed_at IS NOT NULL AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND sub.last_retry_at IS NULL
 ORDER BY NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
                         WHERE pm.merchant_id = sub.merchant_id
                           AND pm.id = billing.subscription_payment_method_id(sub.merchant_id, sub.customer_id, sub.payment_method_id, sub.price_id, sub.rail, sub.collection_policy)), false),
          sub.current_period_starts_at DESC NULLS LAST, sub.id
-LIMIT $2::int;
+LIMIT $2::int
 `
 
 type ListResumedBacklogParams struct {
@@ -208,6 +209,7 @@ func (q *Queries) ListResumedBacklog(ctx context.Context, arg ListResumedBacklog
 			&i.ProviderIntervalMonths,
 			&i.ProviderIntervalHours,
 			&i.ResumedAt,
+			&i.ProviderReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -220,11 +222,11 @@ func (q *Queries) ListResumedBacklog(ctx context.Context, arg ListResumedBacklog
 }
 
 const listUnreadOverdueSchedules = `-- name: ListUnreadOverdueSchedules :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at FROM billing.subscriptions sub
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, facts_authority, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions sub
 WHERE sub.merchant_id = $1::uuid AND sub.collection_policy = 'nmi_schedule' AND sub.deleted_at IS NULL
   AND sub.status IN ('active', 'unverified') AND sub.current_period_ends_at < $2::timestamptz
 ORDER BY sub.current_period_starts_at DESC NULLS LAST, sub.id
-LIMIT $3::int;
+LIMIT $3::int
 `
 
 type ListUnreadOverdueSchedulesParams struct {
@@ -295,6 +297,7 @@ func (q *Queries) ListUnreadOverdueSchedules(ctx context.Context, arg ListUnread
 			&i.ProviderIntervalMonths,
 			&i.ProviderIntervalHours,
 			&i.ResumedAt,
+			&i.ProviderReadAt,
 		); err != nil {
 			return nil, err
 		}

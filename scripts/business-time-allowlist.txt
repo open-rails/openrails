@@ -64,9 +64,11 @@ internal/reconcile/prune.go|now := time.Now().UTC()|db_audit_timestamp|Prune and
 internal/reconcile/prune.go|MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res),|db_audit_timestamp|Successful prune-run completion audit timestamp|1
 internal/reconcile/prune.go|MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res),|db_audit_timestamp|Failed prune-run completion audit timestamp|1
 internal/reconcile/reconcile.go|return time.Now().UTC()|business_time_boundary|Standalone provider fetch default; owning reconcile paths pass an observation instant|1
+internal/reconcile/store.go|return time.Now().UTC()|business_time_boundary|Explicit default findings-store clock boundary; supplied store clock takes precedence|1
 internal/reconcile/solana.go|return time.Now().UTC()|business_time_boundary|Explicit standalone Solana fetcher default; owning reconcile clock takes precedence|1
 internal/reconcile/unknown_probe.go|return time.Now().UTC()|business_time_boundary|Standalone provider probe default; owning reconcile paths pass an observation instant|1
 internal/river/jobs_cleanup.go|clock = clockwork.NewRealClock()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
+internal/river/jobs_finding_alerts.go|clock = clockwork.NewRealClock()|business_time_boundary|Explicit default clock boundary; supplied worker clock takes precedence|1
 internal/river/jobs_usage_invoices.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/river/jobs_delinquency.go|return time.Now().UTC()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1
 internal/river/jobs_dunning.go|return time.Now()|business_time_boundary|Explicit default clock boundary; supplied business clock takes precedence|1

@@ -573,20 +573,15 @@ products:
 		// canceled herself.
 		unpriced := c.schedule(t, start, c.now.Add(claimDay))
 		vault := c.p.core.Vault(unpriced.vault)
-		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
-			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
-			"customers": []any{map[string]any{"customer": unpriced.customer}},
-			"payment_methods": []any{map[string]any{"customer": unpriced.customer, "rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID,
-				"created_at": start}},
-			"subscriptions": []any{map[string]any{"source_id": "unpriced", "customer": unpriced.customer, "product": price.ProductID, "rail": "nmi",
-				"rail_subscription_id": unpriced.schedule, "started_at": start, "paid_through": c.now.Add(claimDay),
-				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": unpriced.vault, "rail_method_ref": vault.BillingID}}},
-		}))
-		require.NoError(t, err)
-		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		quit := c.schedule(t, start.Add(-30*claimDay), start)
-		c.land(t, string(billing.EndUserCanceled), quit)
+		c.p.core.DeleteSchedule(quit.schedule)
+		res := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: unpriced.customer}, {Customer: quit.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-unpriced", Customer: unpriced.customer, Rail: "nmi", RailCustomerRef: unpriced.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions: []billing.DeclaredSubscription{{SourceID: "unpriced", Customer: unpriced.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: unpriced.schedule},
+				c.subscription(quit, "quit", &billing.DeclaredEnd{At: start, CancelType: billing.CancelTypeUser})},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		tag := uuid.NewString()[:8]
 		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), unpriced.customer, "unpriced-"+tag, "")
 		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), quit.customer, "quit-"+tag, "")
@@ -631,7 +626,7 @@ products:
 
 		// Read from NMI: what the schedule bills, a week, over a month.
 		fleet := quietFleet(t, c.a.world)
-		wakeJobs(t, fleet, "openrails.import_recovery")
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", uuid.MustParse(strings.TrimPrefix(held["id"].(string), "sub_"))) == 1
 		}, 20*time.Second, 20*time.Millisecond)

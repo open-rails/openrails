@@ -12,102 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const stampProviderRead = `-- name: StampProviderRead :many
--- A read of its provider settled the subscription at read_at; an imported
--- record awaiting that read, or unresolved by an earlier one, is read.
-WITH stamped AS (
-    UPDATE billing.subscriptions SET provider_read_at = $1::timestamptz
-     WHERE merchant_id = $2::uuid AND id = $3::uuid
-       AND (provider_read_at IS NULL OR provider_read_at < $1::timestamptz)
-    RETURNING id, status
-), waiting AS (
-    SELECT r.id, r.state FROM billing.import_records r JOIN stamped ON r.object_id = stamped.id
-     WHERE r.merchant_id = $2::uuid AND r.kind = 'subscription'
-       AND (r.state IN ('awaiting_read', 'unresolved') OR r.state = 'conflict' AND stamped.status = 'canceled')
-)
-UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
-FROM waiting
-WHERE r.merchant_id = $2::uuid AND r.id = waiting.id
-RETURNING waiting.state::text AS prior_state, r.import_id
-`
-
-type StampProviderReadParams struct {
-	ReadAt     time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-type StampProviderReadRow struct {
-	PriorState string
-	ImportID   uuid.UUID
-}
-
-func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadParams) ([]StampProviderReadRow, error) {
-	rows, err := q.db.Query(ctx, stampProviderRead, arg.ReadAt, arg.MerchantID, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []StampProviderReadRow
-	for rows.Next() {
-		var i StampProviderReadRow
-		if err := rows.Scan(&i.PriorState, &i.ImportID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :execrows
--- A start no source had recorded, as its provider's record states it: never
--- after a paid bill of it.
-UPDATE billing.subscriptions s
-SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
-WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
-  AND (s.first_seen_at IS NULL OR s.first_seen_at >= $1::timestamptz)
-  AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
-                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < $1::timestamptz)
-`
-
-type RecoverSubscriptionStartParams struct {
-	StartedAt  time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubscriptionStartParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recoverSubscriptionStart, arg.StartedAt, arg.Now, arg.MerchantID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const restateMRRHistory = `-- name: RestateMRRHistory :exec
--- The MRR history of subscriptions whose start or price became known,
--- written again from their start.
-SELECT billing.restate_mrr_history($1::uuid, $2::uuid[], $3::timestamptz)
-`
-
-type RestateMRRHistoryParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-	AsOf            time.Time
-}
-
-func (q *Queries) RestateMRRHistory(ctx context.Context, arg RestateMRRHistoryParams) error {
-	_, err := q.db.Exec(ctx, restateMRRHistory, arg.MerchantID, arg.SubscriptionIds, arg.AsOf)
-	return err
-}
-
 const correctPaidThrough = `-- name: CorrectPaidThrough :execrows
--- A paid-through its provider's record does not cover: a live row's paid
--- period ends where the record does, an ended row's end moves to ends_at.
 UPDATE billing.subscriptions
 SET current_period_starts_at = CASE WHEN status = 'canceled' THEN current_period_starts_at ELSE $1::timestamptz END,
     current_period_ends_at = CASE WHEN status = 'canceled' THEN current_period_ends_at ELSE $2::timestamptz END,
@@ -125,8 +30,16 @@ type CorrectPaidThroughParams struct {
 	ID             uuid.UUID
 }
 
+// A paid-through its provider's record does not cover: a live row's paid
+// period ends where the record does, an ended row's end moves to ends_at.
 func (q *Queries) CorrectPaidThrough(ctx context.Context, arg CorrectPaidThroughParams) (int64, error) {
-	result, err := q.db.Exec(ctx, correctPaidThrough, arg.PeriodStartsAt, arg.PeriodEndsAt, arg.EndsAt, arg.MerchantID, arg.ID)
+	result, err := q.db.Exec(ctx, correctPaidThrough,
+		arg.PeriodStartsAt,
+		arg.PeriodEndsAt,
+		arg.EndsAt,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -134,8 +47,6 @@ func (q *Queries) CorrectPaidThrough(ctx context.Context, arg CorrectPaidThrough
 }
 
 const recoverCancellationReason = `-- name: RecoverCancellationReason :exec
--- The decision takes the recovered reason, and the decision date the
--- subscription now records where its own was unknown.
 UPDATE billing.subscription_cancellations c
 SET cancel_type = $1::text, decided_at = COALESCE(c.decided_at, s.canceled_at),
     first_seen_at = CASE WHEN COALESCE(c.decided_at, s.canceled_at) IS NULL THEN c.first_seen_at END
@@ -150,14 +61,14 @@ type RecoverCancellationReasonParams struct {
 	SubscriptionID uuid.UUID
 }
 
+// The decision takes the recovered reason, and the decision date the
+// subscription now records where its own was unknown.
 func (q *Queries) RecoverCancellationReason(ctx context.Context, arg RecoverCancellationReasonParams) error {
 	_, err := q.db.Exec(ctx, recoverCancellationReason, arg.CancelType, arg.MerchantID, arg.SubscriptionID)
 	return err
 }
 
 const recoverMRRCause = `-- name: RecoverMRRCause :exec
--- The subscription's MRR row and the movements its end wrote take the
--- recovered cause where it was unknown; nothing else of them changes.
 WITH row_cause AS (
     UPDATE billing.subscription_mrr m SET cause = $1::text
      WHERE m.merchant_id = $2::uuid AND m.subscription_id = $3::uuid AND m.cause = 'unknown'
@@ -179,7 +90,107 @@ type RecoverMRRCauseParams struct {
 	SubscriptionID uuid.UUID
 }
 
+// The subscription's MRR row and the movements its end wrote take the
+// recovered cause where it was unknown; nothing else of them changes.
 func (q *Queries) RecoverMRRCause(ctx context.Context, arg RecoverMRRCauseParams) error {
 	_, err := q.db.Exec(ctx, recoverMRRCause, arg.Cause, arg.MerchantID, arg.SubscriptionID)
 	return err
+}
+
+const recoverSubscriptionStart = `-- name: RecoverSubscriptionStart :execrows
+UPDATE billing.subscriptions s
+SET started_at = $1::timestamptz, lifecycle_rev = s.lifecycle_rev + 1, updated_at = $2::timestamptz
+WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid AND s.started_at IS NULL AND s.deleted_at IS NULL
+  AND (s.first_seen_at IS NULL OR s.first_seen_at >= $1::timestamptz)
+  AND NOT EXISTS (SELECT 1 FROM billing.invoices b WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id
+                    AND b.origin = 'subscription' AND b.status = 'complete' AND b.period_starts_at < $1::timestamptz)
+`
+
+type RecoverSubscriptionStartParams struct {
+	StartedAt  time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// A start no source had recorded, as its provider's record states it: never
+// after a paid bill of it.
+func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubscriptionStartParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recoverSubscriptionStart,
+		arg.StartedAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const restateMRRHistory = `-- name: RestateMRRHistory :exec
+SELECT billing.restate_mrr_history($1::uuid, $2::uuid[], $3::timestamptz)
+`
+
+type RestateMRRHistoryParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+	AsOf            time.Time
+}
+
+// The MRR history of subscriptions whose start or price became known,
+// written again from their start.
+func (q *Queries) RestateMRRHistory(ctx context.Context, arg RestateMRRHistoryParams) error {
+	_, err := q.db.Exec(ctx, restateMRRHistory, arg.MerchantID, arg.SubscriptionIds, arg.AsOf)
+	return err
+}
+
+const stampProviderRead = `-- name: StampProviderRead :many
+WITH stamped AS (
+    UPDATE billing.subscriptions SET provider_read_at = $2::timestamptz
+     WHERE merchant_id = $1::uuid AND id = $3::uuid
+       AND (provider_read_at IS NULL OR provider_read_at < $2::timestamptz)
+    RETURNING id, status
+), waiting AS (
+    SELECT r.id, r.state FROM billing.import_records r JOIN stamped ON r.object_id = stamped.id
+     WHERE r.merchant_id = $1::uuid AND r.kind = 'subscription'
+       AND (r.state IN ('awaiting_read', 'unresolved') OR r.state = 'conflict' AND stamped.status = 'canceled')
+)
+UPDATE billing.import_records r SET state = 'read', reason = NULL, updated_at = now()
+FROM waiting
+WHERE r.merchant_id = $1::uuid AND r.id = waiting.id
+RETURNING waiting.state::text AS prior_state, r.import_id
+`
+
+type StampProviderReadParams struct {
+	MerchantID uuid.UUID
+	ReadAt     time.Time
+	ID         uuid.UUID
+}
+
+type StampProviderReadRow struct {
+	PriorState string
+	ImportID   uuid.UUID
+}
+
+// A read of its provider settled the subscription at read_at; an imported
+// record awaiting that read, or unresolved by an earlier one, is read.
+func (q *Queries) StampProviderRead(ctx context.Context, arg StampProviderReadParams) ([]StampProviderReadRow, error) {
+	rows, err := q.db.Query(ctx, stampProviderRead, arg.MerchantID, arg.ReadAt, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StampProviderReadRow
+	for rows.Next() {
+		var i StampProviderReadRow
+		if err := rows.Scan(&i.PriorState, &i.ImportID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

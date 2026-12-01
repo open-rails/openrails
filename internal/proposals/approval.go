@@ -124,7 +124,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			result.Outcome = billing.ProposalAlreadyResolved
 			return nil
 		}
-		rec := reconcile.FindingRecordFromRow(row)
+		rec := reconcile.FindingRecordFromRow(row, a.e.now())
 		if rec.Change != nil && a.allowed != nil && !slices.Contains(a.allowed, rec.Change.Kind) {
 			result.Outcome = billing.ProposalFailed
 			result.Error = &billing.ProposalError{Code: billing.CodePermissionRequired, Message: "the proposal now changes " + string(rec.Change.Kind) + ", which this approval was not allowed"}

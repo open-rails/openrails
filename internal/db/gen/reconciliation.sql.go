@@ -1866,19 +1866,19 @@ SELECT COALESCE(f.finding_id, '00000000-0000-0000-0000-000000000000'::uuid)::uui
 FROM billing.subscriptions s
 LEFT JOIN billing.finding_subjects f ON f.merchant_id = s.merchant_id AND f.finding_type = 'life.schedule.unresolved'
     AND f.subject_key = 'subscription:' || s.id::text AND f.cleared_at IS NULL
-WHERE s.merchant_id = $1::uuid AND s.psp_id = $3::uuid AND s.deleted_at IS NULL
+WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
   AND s.rail IN ('nmi', 'ccbill') AND s.collection_policy <> 'engine' AND s.price_id IS NOT NULL AND s.rail_subscription_id IS NOT NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
   AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id)
-  AND 'subscription:' || s.id::text > $2::text
+  AND 'subscription:' || s.id::text > $3::text
 ORDER BY 2
 LIMIT $4::int
 `
 
 type ListUnresolvedScheduleSubscriptionsParams struct {
 	MerchantID uuid.UUID
-	After      string
 	PspID      uuid.UUID
+	After      string
 	RowLimit   int32
 }
 
@@ -1895,8 +1895,8 @@ type ListUnresolvedScheduleSubscriptionsRow struct {
 func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg ListUnresolvedScheduleSubscriptionsParams) ([]ListUnresolvedScheduleSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnresolvedScheduleSubscriptions,
 		arg.MerchantID,
-		arg.After,
 		arg.PspID,
+		arg.After,
 		arg.RowLimit,
 	)
 	if err != nil {
