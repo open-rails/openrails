@@ -67,45 +67,11 @@ const compared = (
   compare: "previous_period",
 })
 
-const CYCLE_MEASURES = [
-  "first_try_rebill_approval_rate",
-  "dunning_recovery_rate",
-  "rebill_rate",
-]
-const cycleTiles = (scope: Scope) => compared(CYCLE_MEASURES, scope)
-
+// TILES are the page's own figures. The overview's Payment health section
+// carries the headline ones (authorization, first-try and eventual renewal
+// payment, failed first payments, checkouts, card testing, dunning recovery)
+// and opens this page; none shows on both.
 export const TILES: Tile[] = [
-  {
-    id: "new-card-authorization",
-    title: "New-card authorization rate",
-    measure: "authorization_rate",
-    better: "higher",
-    query: (scope) => compared(["authorization_rate"], scope, NEW_CARD),
-    list: "attempts",
-    listFilters: { ...NEW_CARD, outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "purchase-failure",
-    title: "Failed new-card purchases",
-    measure: "purchases",
-    better: "lower",
-    query: (scope) =>
-      compared(["purchases"], scope, {
-        card_entry: ["new"],
-        outcome: ["failed"],
-      }),
-    list: "attempts",
-    listFilters: { card_entry: ["new"], outcome: FAILED_OUTCOMES },
-  },
-  {
-    id: "first-try-rebill",
-    title: "First-try rebill approval",
-    measure: "first_try_rebill_approval_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED },
-  },
   {
     id: "missed",
     title: "Missed rebills",
@@ -115,24 +81,6 @@ export const TILES: Tile[] = [
       compared(["rebills"], scope, { first_outcome: ["missed"] }),
     list: "cycles",
     listFilters: { first_outcome: ["missed"] },
-  },
-  {
-    id: "recovery",
-    title: "Dunning recovery rate",
-    measure: "dunning_recovery_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
-  },
-  {
-    id: "collection",
-    title: "Rebill rate",
-    measure: "rebill_rate",
-    better: "higher",
-    query: cycleTiles,
-    list: "cycles",
-    listFilters: { outcome: ["collected", "lost"] },
   },
 ]
 

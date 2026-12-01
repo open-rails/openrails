@@ -154,8 +154,6 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			Widget{ID: "dispute-programs", Title: "Dispute programs by PSP and network", Viz: Programs},
 			chart("attempts-by-psp", "Attempts by PSP and outcome", "table", metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "outcome"}}),
 			chart("authorization-rates", "Authorization and issuer-discretion decline rate", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
-			chart("declines-by-cause", "Declines by cause", "bar", metrics.Query{Measures: []string{"attempts"}, By: []string{"time", "decline_cause"}, Grain: "auto",
-				Filters: map[string][]string{"outcome": {"declined"}}}),
 			by("authorization-by-psp", "Authorization by PSP", "psp"),
 			by("authorization-by-brand", "Authorization by card brand", "card_brand"),
 			by("authorization-by-bin", "Authorization by BIN", "card_bin"),
