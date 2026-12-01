@@ -3800,21 +3800,6 @@ CREATE TABLE billing.customer_low_balance_lines (
 );
 COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance threshold per currency for balance notices; without a row the merchant''s default applies.';
 
-CREATE TABLE billing.customer_limit_overrides (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    limit_key text NOT NULL,
-    capacity bigint NOT NULL CHECK (capacity >= 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, limit_key),
-    CONSTRAINT customer_limit_overrides_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_limit_overrides_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_product_limits (merchant_id, key) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.customer_limit_overrides IS 'A customer''s own capacity for a limit, overriding the product''s allowance. No row inherits the product''s allowance.';
-
-CREATE INDEX customer_limit_overrides_limit_key_idx ON billing.customer_limit_overrides (merchant_id, limit_key);
-
 CREATE TABLE billing.limit_windows (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,
@@ -3822,7 +3807,6 @@ CREATE TABLE billing.limit_windows (
     window_starts_at timestamptz NOT NULL,
     window_ends_at timestamptz,
     capacity bigint NOT NULL,
-    adjusted bigint NOT NULL,
     reached_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -3834,8 +3818,7 @@ COMMENT ON TABLE billing.limit_windows IS 'How much of a usage limit a customer 
 COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A declared limit''s key, or spend:<hash> for a billing policy''s spend window.';
 COMMENT ON COLUMN billing.limit_windows.window_starts_at IS '1970-01-01 for the one row of a lifetime or rate limit.';
 COMMENT ON COLUMN billing.limit_windows.window_ends_at IS 'NULL for a lifetime or rate limit.';
-COMMENT ON COLUMN billing.limit_windows.capacity IS 'Capacity at the last write, before adjustments; reads use the live capacity.';
-COMMENT ON COLUMN billing.limit_windows.adjusted IS 'Capacity staff added to this window only (negative takes it away).';
+COMMENT ON COLUMN billing.limit_windows.capacity IS 'Capacity at the last write; reads use the live capacity.';
 COMMENT ON COLUMN billing.limit_windows.reached_at IS 'When usage and holds first reached capacity.';
 
 CREATE INDEX limit_windows_window_ends_at_idx ON billing.limit_windows (merchant_id, window_ends_at)
@@ -3890,26 +3873,21 @@ COMMENT ON TABLE billing.lease_in_flight IS 'Work a gate has admitted but not ye
 
 CREATE INDEX lease_in_flight_lease_id_idx ON billing.lease_in_flight (merchant_id, lease_id);
 
-CREATE TABLE billing.limit_adjustments (
+CREATE TABLE billing.limit_resets (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
     limit_key text NOT NULL,
-    kind text NOT NULL CHECK (kind IN ('adjust', 'reset')),
-    amount bigint NOT NULL,
-    window_starts_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
+    reset_at timestamptz NOT NULL,
     PRIMARY KEY (merchant_id, customer_id, source_id),
-    CONSTRAINT limit_adjustments_kind_amount_check CHECK ((kind = 'reset') = (amount = 0)),
-    CONSTRAINT limit_adjustments_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT limit_adjustments_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_product_limits (merchant_id, key) ON DELETE RESTRICT
+    CONSTRAINT limit_resets_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT limit_resets_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_product_limits (merchant_id, key) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.limit_adjustments IS 'One staff adjustment or reset of a customer''s limit window. Retention: rows are deleted 61 days after created_at.';
+COMMENT ON TABLE billing.limit_resets IS 'A staff reset of a customer''s calendar limit window. Retention: rows are deleted 61 days after reset_at.';
 
-CREATE INDEX limit_adjustments_created_at_idx ON billing.limit_adjustments (merchant_id, created_at);
-CREATE INDEX limit_adjustments_limit_key_idx ON billing.limit_adjustments (merchant_id, limit_key);
-CREATE INDEX limit_adjustments_reset_idx ON billing.limit_adjustments (merchant_id, customer_id, limit_key, window_starts_at DESC)
-    WHERE kind = 'reset';
+CREATE INDEX limit_resets_reset_at_idx ON billing.limit_resets (merchant_id, reset_at);
+CREATE INDEX limit_resets_limit_key_idx ON billing.limit_resets (merchant_id, limit_key);
+CREATE INDEX limit_resets_customer_limit_at_idx ON billing.limit_resets (merchant_id, customer_id, limit_key, reset_at DESC);
 
 CREATE TABLE billing.usage_card_prints (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

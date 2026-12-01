@@ -407,10 +407,9 @@ func TestLimitDecisions(t *testing.T) {
 		require.EqualValues(t, 1, limitsReached(t, w.alpha, began.Add(-time.Hour), began.Add(time.Hour)))
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused", 1)), "quota")
 
-		// A refill makes room again; a second overrun records nothing new.
-		_, err := w.alpha.AdjustCustomerLimit(t.Context(), customer, billing.AdjustCustomerLimitParams{Limit: "quota", Amount: 50, SourceID: "refill"})
-		require.NoError(t, err)
-		refilled := admitOne(t, w.alpha, work("after-refill", 10))
+		// Increasing the product allowance makes room in the same window.
+		setProductQuotaCapacity(t, w.alpha, "quota", 150)
+		refilled := admitOne(t, w.alpha, work("after-catalog-edit", 10))
 		require.True(t, refilled.Allowed())
 		refilled.capture(t, units(40))
 		quota = customerLimit(t, w.alpha, customer, "quota")

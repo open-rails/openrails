@@ -784,7 +784,7 @@
       "TestBillingArchive/OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book"
     ],
     "OR-J31-S14": [
-      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book"
+      "TestLimitArchive/OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book"
     ],
     "OR-J31-S15": [
       "TestBillingArchive/OR-J31-S15/canceled-renewal-retains-revocation-evidence-through-restore"

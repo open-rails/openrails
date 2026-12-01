@@ -91,6 +91,21 @@ func customerLimit(t *testing.T, client *openrails.Client, customer billing.Cust
 	return billing.CustomerLimit{}
 }
 
+func setProductQuotaCapacity(t *testing.T, client *openrails.Client, key string, capacity int64) {
+	t.Helper()
+	prior, err := client.GetLimit(t.Context(), key)
+	require.NoError(t, err)
+	params := billing.SetLimitParams{
+		Product: prior.ProductKey, Unit: prior.Unit, Capacity: capacity, Reset: prior.Reset,
+		Overrun: prior.Overrun, ExpectedRevision: &prior.Revision,
+	}
+	if prior.Meter != nil {
+		params.Meter = *prior.Meter
+	}
+	_, err = client.SetLimit(t.Context(), key, params)
+	require.NoError(t, err)
+}
+
 func mustLimits(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.CustomerLimit {
 	t.Helper()
 	page, err := client.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
@@ -244,7 +259,7 @@ func TestUsageLimits(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		none, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Empty(t, limitKeys(none.Items), "a customer no product or override gives capacity is subject to no limit")
+		require.Empty(t, limitKeys(none.Items), "only a product grants a customer a quota")
 		boosted := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, boosted, "boost", 24)
 		only, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: boosted})
@@ -298,24 +313,28 @@ func TestUsageLimits(t *testing.T) {
 
 	t.Run("OR-J23-S11/limit-reads-stay-within-their-merchant-and-customer", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		applyLimits(t, a.alphaRemote, limitsCatalog)
+		applyLimits(t, a.alphaRemote, strings.Replace(limitsCatalog,
+			"{kind: fixed, window_seconds: 604800, anchor: first_use}", "{kind: week}", 1))
 		applyLimits(t, a.betaRemote, "schema_version: 1\nlimits:\n  weekly: {product: basic, unit: USD, capacity: 7, reset: {kind: week}}\nproducts:\n  basic: {display_name: Basic}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
-		_, err := a.alphaRemote.AdjustCustomerLimit(t.Context(), alice, billing.AdjustCustomerLimitParams{Limit: "weekly", Amount: 100, SourceID: "adjust-8"})
+		params := billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "same-key"}
+		alpha, err := a.alphaRemote.ResetCustomerLimit(t.Context(), alice, params)
 		require.NoError(t, err)
-		require.EqualValues(t, 5100, customerLimit(t, a.alphaRemote, alice, "weekly").Capacity)
+		require.EqualValues(t, 5000, alpha.Capacity)
 
 		foreign, err := a.betaRemote.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: alice})
 		require.NoError(t, err)
-		require.Empty(t, foreign.Items, "another merchant's products and adjustments count nowhere else")
+		require.Empty(t, foreign.Items, "only the merchant's own products grant limits")
 		grantLimitProduct(t, a.betaRemote, alice, "basic", 24*30)
-		_, err = a.betaRemote.AdjustCustomerLimit(t.Context(), alice, billing.AdjustCustomerLimitParams{Limit: "weekly", Amount: 3, SourceID: "adjust-9"})
+		a.clock.Advance(time.Second)
+		beta, err := a.betaRemote.ResetCustomerLimit(t.Context(), alice, params)
 		require.NoError(t, err)
 		require.Equal(t, []string{"weekly"}, limitKeys(mustLimits(t, a.betaRemote, alice)), "a merchant reads its own limits only")
-		require.EqualValues(t, 10, customerLimit(t, a.betaRemote, alice, "weekly").Capacity)
-		require.EqualValues(t, 5100, customerLimit(t, a.alphaRemote, alice, "weekly").Capacity)
-		_, err = a.betaRemote.AdjustCustomerLimit(t.Context(), alice, billing.AdjustCustomerLimitParams{Limit: "five_hour", Amount: 3, SourceID: "adjust-10"})
+		require.EqualValues(t, 7, beta.Capacity)
+		require.NotEqual(t, alpha.WindowStartsAt, beta.WindowStartsAt)
+		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "the other merchant reset its own boundary")
+		_, err = a.betaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign"})
 		requireCode(t, err, billing.CodeLimitNotFound)
 		require.Empty(t, mustLimits(t, a.alphaRemote, bob), "a customer's capacity is its own")
 
@@ -329,15 +348,15 @@ func TestUsageLimits(t *testing.T) {
 			status, raw := a.request(t, http.MethodGet, list, check.token, nil)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		adjust := "/v1/admin/customers/" + alice.String() + "/limit-adjustments"
+		reset := "/v1/admin/customers/" + alice.String() + "/limit-resets"
 		for _, check := range []struct {
 			token  string
 			status int
 		}{{"", 401}, {a.bobToken, 403}, {reader.Secret, 403}} {
-			status, raw := a.request(t, http.MethodPost, adjust, check.token, billing.AdjustCustomerLimitParams{Limit: "weekly", Amount: 1000, SourceID: "adjust-11"})
+			status, raw := a.request(t, http.MethodPost, reset, check.token, params)
 			require.Equal(t, check.status, status, string(raw))
 		}
-		require.EqualValues(t, 5100, customerLimit(t, a.alphaRemote, alice, "weekly").Capacity, "a refused adjustment adds nothing")
+		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "a refused reset leaves the boundary intact")
 	})
 
 	t.Run("OR-J23-S12/a-customer-reads-its-own-limits", func(t *testing.T) {
@@ -345,8 +364,6 @@ func TestUsageLimits(t *testing.T) {
 		applyLimits(t, a.alphaRemote, limitsCatalog)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
-		_, err := a.alphaRemote.AdjustCustomerLimit(t.Context(), alice, billing.AdjustCustomerLimitParams{Limit: "weekly", Amount: 250, SourceID: "adjust-12"})
-		require.NoError(t, err)
 		staff, err := a.alphaRemote.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: alice})
 		require.NoError(t, err)
 
@@ -356,8 +373,8 @@ func TestUsageLimits(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &own))
 		require.Equal(t, staff.Items, own.Items, "the customer sees what staff see")
 		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(own.Items))
-		require.EqualValues(t, 5250, own.Items[1].Capacity)
-		require.Contains(t, string(raw), `"capacity":"5250"`, "units travel as decimal strings")
+		require.EqualValues(t, 5000, own.Items[1].Capacity)
+		require.Contains(t, string(raw), `"capacity":"5000"`, "units travel as decimal strings")
 		require.Contains(t, string(raw), `"next_cursor":null`)
 
 		grantLimitProduct(t, a.alphaRemote, bob, "boost", 24*30)

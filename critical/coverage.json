@@ -1180,7 +1180,7 @@
     {
       "id": "OR-J31-S14",
       "journey": "J31",
-      "name": "Open limit windows and staff adjustments move with the book: lifetime and current-window usage and adjustments survive a round trip"
+      "name": "Open limit windows and staff resets move with the book, preserving usage and reset replays"
     },
     {
       "id": "OR-J31-S15",

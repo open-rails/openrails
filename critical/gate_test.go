@@ -395,8 +395,7 @@ func TestGate(t *testing.T) {
 		// Eighty of a hundred taken and thirty captured leaves seventy.
 		other := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, a.alpha, other, "plan", 48)
-		_, err := a.alpha.UpdateCustomer(t.Context(), other, billing.UpdateCustomerParams{Limits: []billing.LimitOverride{{Limit: "daily", Capacity: 100}}})
-		require.NoError(t, err)
+		setProductQuotaCapacity(t, a.alpha, "daily", 100)
 		eighty := gateAdmit(t, g, gateWork(other, "eighty", 80))
 		require.NoError(t, eighty.Capture(t.Context(), workUsage(30)))
 		gateFlush(t, g)

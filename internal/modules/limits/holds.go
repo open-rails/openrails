@@ -36,11 +36,9 @@ func LeaseLiveSince(now time.Time) time.Time { return now.Add(-LeaseLifetime) }
 const SpendKeyPrefix = "spend:"
 
 // Claim is what a request asks of one limit: Cost units in Window, against
-// Capacity (the products' sum, an override, or a spend window's limit,
-// before adjustments). Opens is a session or first-use window a use opens.
-// Ungranted is a limit no product or override gives the customer: usage
-// still counts in a window row a grant or an adjustment made, and nothing
-// enforces it.
+// the product's allowance or a spend window's capacity. Opens is true when
+// usage opens a session or first-use window. Ungranted preserves usage
+// accounting for limits the customer no longer has.
 type Claim struct {
 	Key       string
 	Unit      string
@@ -55,9 +53,7 @@ type Claim struct {
 	Stored bool
 }
 
-// Standing is where a limit stands in a claim's window: its capacity with
-// adjustments, the units usage took (a rate limit's level now) and what live
-// gates' in-flight reports set aside.
+// Standing holds the capacity, settled usage and live holds of a limit window.
 type Standing struct {
 	Capacity int64
 	Settled  int64
@@ -128,17 +124,12 @@ func (h Holder) Standing(ctx context.Context, c Claim) (Standing, *gen.GetLimitW
 	if err != nil {
 		return Standing{}, nil, err
 	}
-	s, err := h.standing(ctx, c, row)
+	s, err := h.standing(ctx, c)
 	return s, row, err
 }
 
-// standing is a claim's limit's standing in its window given the window's
-// row (nil: none). A rolling limit counts its buckets from the window's
-// start; a rate limit's level is read from its recent buckets. What is held
-// is read before the event store, so an item is counted twice at worst, and
-// not at all only between its sync's commit, which ends the in-flight report
-// that held it, and its insert.
-func (h Holder) standing(ctx context.Context, c Claim, row *gen.GetLimitWindowRow) (Standing, error) {
+// standing reads the held units and usage charged to the claim's window.
+func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 	s := Standing{Capacity: c.Capacity}
 	w, from := c.Window, c.Window.StartsAt
 	if c.Reset.Kind == catalog.ResetRolling {
@@ -152,13 +143,6 @@ func (h Holder) standing(ctx context.Context, c Claim, row *gen.GetLimitWindowRo
 	s.Held = held
 	switch c.Reset.Kind {
 	case catalog.ResetRolling:
-		adjusted, err := h.Q.ListLimitWindowsFrom(ctx, gen.ListLimitWindowsFromParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: c.Key, WindowStartsAt: from})
-		if err != nil {
-			return s, err
-		}
-		for _, b := range adjusted {
-			s.Capacity = addSat(s.Capacity, b.Adjusted)
-		}
 		buckets, err := h.Units(ctx, c.Key, from, h.Now)
 		if err != nil {
 			return s, err
@@ -173,9 +157,6 @@ func (h Holder) standing(ctx context.Context, c Claim, row *gen.GetLimitWindowRo
 		}
 		s.Settled = RateLevelOf(buckets, c.Capacity, c.Reset.WindowSeconds, h.Now)
 	default:
-		if row != nil {
-			s.Capacity = addSat(s.Capacity, row.Adjusted)
-		}
 		if !c.Opens {
 			units, err := h.Units(ctx, c.Key, w.StartsAt, w.StartsAt)
 			if err != nil {
