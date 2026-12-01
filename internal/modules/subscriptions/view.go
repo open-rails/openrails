@@ -96,7 +96,7 @@ func TermsOf(sub *models.Subscription, price *models.Price) *billing.Subscriptio
 // per calendar month (720, 2160, 4320 and 8760 hours are 1, 3, 6 and 12),
 // a week 52/12 to a month, other hours 730.485 to a month.
 func monthly(amount int64, months, hours *int) int64 {
-	m := 0
+	var m int
 	if months != nil {
 		m = *months
 	} else {
