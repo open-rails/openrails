@@ -103,6 +103,9 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if DunsDecline(sub, d) {
 			return applyDunnedDecline(ctx, database, lc, sub, d)
 		}
+		if sub.CurrentPeriodEndsAt == nil && d.NewPeriodEnd == nil {
+			return false, nil // no paid period for a decline to follow
+		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionRenew:
@@ -312,6 +315,11 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			return nil
 		}
 		before := subscriptions.SnapshotOf(cur)
+		if d.Kind == TransitionPastDue && cur.CurrentPeriodEndsAt == nil && d.NewPeriodEnd != nil {
+			// A first read states the paid-through its decline follows.
+			paid := d.NewPeriodEnd.UTC()
+			cur.CurrentPeriodEndsAt = &paid
+		}
 		ev := eventFor(d, cur, now)
 		effects, err := subscriptions.Transition(cur, ev, now)
 		if err != nil {
