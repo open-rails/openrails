@@ -816,11 +816,17 @@ CREATE TABLE billing.customers (
     invoice_tax jsonb,
     invoice_billing_contacts jsonb,
     invoice_memo text CHECK (invoice_memo <> ''),
+    low_balance_amounts jsonb,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT customers_invoice_profile_check CHECK (
         (invoice_collection_method IS NULL) = (invoice_net_terms_days IS NULL)
         AND (invoice_collection_method IS NOT NULL
              OR (invoice_po_number IS NULL AND invoice_tax IS NULL AND invoice_billing_contacts IS NULL AND invoice_memo IS NULL))
+    ),
+    CONSTRAINT customers_low_balance_amounts_check CHECK (
+        jsonb_typeof(low_balance_amounts) = 'object'
+        AND NOT jsonb_path_exists(low_balance_amounts,
+            'strict $.keyvalue() ? (!(@.key like_regex "^[A-Z0-9]{3,12}$") || @.value.type() != "number" || !(@.value.string() like_regex "^[0-9]+$") || @.value > 9223372036854775807)')
     )
 );
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
@@ -828,6 +834,7 @@ COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject
 COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
+COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
 
 CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
     WHERE billing_policy IS NOT NULL;
@@ -3789,18 +3796,6 @@ CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_i
 
 CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at');
-
-CREATE TABLE billing.customer_low_balance_lines (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint NOT NULL CHECK (amount >= 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_low_balance_lines_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance threshold per currency for balance notices; without a row the merchant''s default applies.';
 
 CREATE TABLE billing.customer_limit_overrides (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

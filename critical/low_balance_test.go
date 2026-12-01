@@ -141,8 +141,15 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Contains(t, balances(), catalog.Currency("EUR"))
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
 
-		// Cleared, USD inherits the merchant's line again.
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}, {Currency: "USD", Amount: ptr(int64(0))}}, set("USD", ptr(int64(0))))
+		spend(t, w.alpha, customer, "under-the-merchant-line", 250)
+		require.Len(t, balanceFacts(t, w, customer, "balance.low"), 1, "zero disables the merchant's notice")
+
+		// Clearing USD inherits the merchant's amount and re-arms the alert.
 		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))
+		low = balanceFacts(t, w, customer, "balance.low")
+		require.Len(t, low, 2)
+		require.Equal(t, "600", low[1]["low_balance_amount"])
 	})
 	t.Run("OR-J25-S48/a-running-charge-is-low-at-the-amount-at-its-exact-instant-not-a-runway-ahead", func(t *testing.T) {
 		w := newWorld(t, futureNoon, lowAt600)
