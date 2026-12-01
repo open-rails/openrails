@@ -5281,6 +5281,7 @@
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "logx": "github.com/open-rails/openrails/internal/logx",
       "math": "math",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",

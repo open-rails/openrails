@@ -418,7 +418,7 @@ CREATE UNIQUE INDEX psps_rail_live_account_id_key ON billing.psps (rail, live, a
 CREATE TABLE billing.psp_refresh_watermarks (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     psp_id uuid NOT NULL,
-    event_domain text NOT NULL CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions', 'bulk_verify')),
+    event_domain text NOT NULL CHECK (event_domain IN ('events', 'applied_events', 'completed_events', 'history', 'history_rows', 'transactions', 'bulk_verify', 'roster')),
     watermark_at timestamptz NOT NULL,
     rows_read integer CHECK (rows_read >= 0),
     page integer CHECK (page >= 1),
@@ -429,7 +429,7 @@ CREATE TABLE billing.psp_refresh_watermarks (
     CONSTRAINT psp_refresh_watermarks_cursor_check CHECK ((page IS NOT NULL) = (event_domain = 'bulk_verify'))
 );
 COMMENT ON TABLE billing.psp_refresh_watermarks IS 'Per-PSP read cursors, one per domain; a failed or partial read never moves one.';
-COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or an interrupted bulk verification.';
+COMMENT ON COLUMN billing.psp_refresh_watermarks.event_domain IS 'What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, an interrupted bulk verification, or the last walk of the live roster.';
 COMMENT ON COLUMN billing.psp_refresh_watermarks.rows_read IS 'Transactions the latest daily read answered (transactions only).';
 
 CREATE TABLE billing.psp_sync_state (

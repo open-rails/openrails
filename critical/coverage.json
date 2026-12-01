@@ -5370,7 +5370,7 @@
     {
       "id": "OR-J15-S28",
       "journey": "J15",
-      "name": "When a PSP's read queue drains, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+      "name": "When an import's reads are done, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
     },
     {
       "id": "OR-J15-S29",
@@ -5396,6 +5396,16 @@
       "id": "OR-J15-S34",
       "journey": "J15",
       "name": "When the kept subscription of an email-matched duplicate ends, the customers sharing its email converge too, and the record clears at once"
+    },
+    {
+      "id": "OR-J15-S35",
+      "journey": "J15",
+      "name": "NMI's live roster is walked when an import's reads are done and then at most once a day by the daily transactions read: a Read now draining the queue the same day walks nothing, and the next day's read walks it and lands a schedule the book lacks on its vault's customer"
+    },
+    {
+      "id": "OR-J15-S36",
+      "journey": "J15",
+      "name": "An archived PSP's roster is never walked, neither when its import's reads are done nor by its daily read: nothing lands on it"
     },
     {
       "id": "OR-J15-S121",
