@@ -103,16 +103,23 @@ func (h *heldWorld) keyConfigured(t *testing.T) int {
 
 func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow {
 	t.Helper()
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
+	jobs, err := fleet.JobList(t.Context(), recoveryList())
 	require.NoError(t, err)
 	return jobs.Jobs
+}
+
+// recoveryList lists the PSP's read jobs still to run: a copy a configuration
+// reload queued takes over from the one it woke, which ends.
+func recoveryList() *river.JobListParams {
+	return river.NewJobListParams().Kinds("openrails.psp_reads").States(rivertype.JobStateAvailable, rivertype.JobStatePending,
+		rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)
 }
 
 // parked reports the one recovery job asleep for a day after at least
 // snoozes parks (a configuration reload may wake it once more); it never
 // fails the test itself, so it can poll.
 func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
+	jobs, err := fleet.JobList(t.Context(), recoveryList())
 	if err != nil || len(jobs.Jobs) != 1 {
 		return false
 	}
@@ -189,7 +196,10 @@ func TestPSPHolds(t *testing.T) {
 		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
 
 		// The read waits a day for the key: no error, no retry, no attempt.
-		waitRecovery(t, h, fleet, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, "the recovery parks or fails")
+		waitRecovery(t, h, fleet, func() bool {
+			jobs := recoveryJobs(t, fleet)
+			return parked(t, fleet, 1) || len(jobs) == 1 && len(jobs[0].Errors) > 0
+		}, "the recovery parks or fails")
 		require.Empty(t, recoveryJobs(t, fleet)[0].Errors, "a held PSP is no error")
 		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.

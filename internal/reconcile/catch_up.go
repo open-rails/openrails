@@ -57,7 +57,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 			at, err := v.DB.Gen(ctx).NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 			if err == nil && !at.After(now) {
 				return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return v.DB.NewWithPgxTx(tx).QueueRiverJobNowTx(ctx, tx, PSPReadsArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+					return WakePSPReads(ctx, v.DB.NewWithPgxTx(tx), mid.UUID(), psp)
 				})
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("catch-up PSP %s: %w", psp, err)

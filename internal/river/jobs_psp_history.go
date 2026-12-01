@@ -41,7 +41,7 @@ func (w *PSPHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile.PS
 		if held != nil {
 			// The PSP's catch-up reports the hold; this sleeps until a
 			// change of its configuration wakes it.
-			return river.JobSnooze(psphold.Recheck)
+			return psphold.Sleep(ctx, job.JobRow)
 		}
 	}
 	wait, err := w.Verifier.ReadHistory(ctx, mid, psp)

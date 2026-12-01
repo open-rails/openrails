@@ -82,6 +82,9 @@ const bootstrapRows = 100
 type PSPReadsArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
 	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
+	// Again follows a run that was running when a read was queued: that run
+	// may have checked its queue before the read, so this one reads after it.
+	Again bool `json:"again,omitzero" river:"unique"`
 }
 
 func (PSPReadsArgs) Kind() string { return KindPSPReads }
@@ -180,12 +183,30 @@ func queuePSPReads(ctx context.Context, d *db.DB, merchantID uuid.UUID, reason s
 			continue
 		}
 		psps = append(psps, psp)
-		// A job asleep until a later row is due runs now.
-		if err := d.QueueRiverJobNowTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp}, nil); err != nil {
+		if err := WakePSPReads(ctx, d, merchantID, psp); err != nil {
 			return nil, fmt.Errorf("queue the PSP's reads: %w", err)
 		}
 	}
 	return psps, nil
+}
+
+// WakePSPReads runs the PSP's reads job now, in d's transaction: one asleep
+// until a later row is due is woken; one running, which may have checked its
+// queue already, is followed by another run (Again), which waits for it.
+func WakePSPReads(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID) error {
+	res, err := d.InsertRiverJobTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp}, nil)
+	if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
+		return err
+	}
+	switch {
+	case res.Job.State == rivertype.JobStateRunning:
+		return d.QueueRiverJobNowTx(ctx, d.Tx(), PSPReadsArgs{MerchantID: merchantID, PSPID: psp, Again: true}, nil)
+	case res.Job.State == rivertype.JobStateAvailable && !res.Job.ScheduledAt.After(time.Now()):
+		return nil // about to run
+	}
+	// Asleep until a later row is due (scheduled, retrying, or a short
+	// snooze River keeps available): it runs now.
+	return d.RetryRiverJobTx(ctx, d.Tx(), res.Job.ID)
 }
 
 // QueueImportReads queues a read of each of ids an import landed whose rail
