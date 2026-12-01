@@ -262,7 +262,7 @@ and no sticky session.
 
 Size PostgreSQL `max_connections` for every pool, plus the 4 connections of each instance's lease pool (idempotency claims, the billing pass, merchant pulls), plus each instance's direct sessions:
 
-- **Listeners**, held while the instance runs: River's, and five on an instance running workers (unverified subscriptions, Solana Pay, customer messages, dispute responses, MRR risk changes), and on every instance one for configuration edits with Vault configuration.
+- **Listeners**, held while the instance runs: River's, and five on an instance running workers (unverified subscriptions, Solana Pay, customer messages, payment protection, MRR risk changes), and on every instance one for configuration edits with Vault configuration.
 - **Short session locks**: one while a usage policy write runs, one while a billing import lands, and `New`'s migration pool while it migrates.
 
 The billing pass and a merchant's pulls hold no session: each holds a lease row, renewed on the lease pool while it runs and lapsing within two minutes of its holder dying.

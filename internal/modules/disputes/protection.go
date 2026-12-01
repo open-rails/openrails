@@ -23,37 +23,35 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// FindingResponseWaiting is a merchant's dispute responses held by a gate:
-// raised once with its alert, resolved when none waits.
-const FindingResponseWaiting reconcile.FindingType = "life.disputes.response_waiting"
+// FindingProtectionWaiting reports payment protection held by a gate. It alerts
+// once and resolves when all waiting steps finish.
+const FindingProtectionWaiting reconcile.FindingType = "life.disputes.response_waiting"
 
-// WaitError is a response a gate holds. The response is left waiting; a
-// change of what holds it wakes it.
-type WaitError struct{ Reason string }
+// waitError leaves a protection step pending until the condition holding it changes.
+type waitError struct{ Reason string }
 
-func (e *WaitError) Error() string { return "dispute response waits: " + e.Reason }
+func (e *waitError) Error() string { return "payment protection is waiting: " + e.Reason }
 
-// gates are what a step of a response waits for. Every step waits for a full
-// write posture and the merchant's automation allowance; a case a pull found
-// for the merchant to be armed; a destructive step for the switch.
+// gates describe which protection steps require merchant destructive arming.
+// Every step requires full write posture and shared destructive admission.
 type gates struct {
 	destructive bool
 	pulled      bool
 }
 
-// Respond carries out what a chargeback or fraud report calls for. A held
-// step raises the merchant's waiting finding and ends the job.
-func (s *Service) Respond(ctx context.Context, args disputejob.ResponseArgs) error {
+// ApplyProtection applies chargeback protection or the Stripe fraud-warning policy.
+// A held step raises the merchant's waiting finding and ends the job.
+func (s *Service) ApplyProtection(ctx context.Context, args disputejob.ResponseArgs) error {
 	var err error
 	switch args.Subject {
 	case disputejob.SubjectDispute:
-		err = s.respondChargeback(ctx, args.ID)
+		err = s.protectChargeback(ctx, args.ID)
 	case disputejob.SubjectFraudReport:
-		err = s.respondFraudReport(ctx, args.ID)
+		err = s.applyFraudWarningPolicy(ctx, args.ID)
 	default:
-		return fmt.Errorf("dispute response: unknown subject %q", args.Subject)
+		return fmt.Errorf("payment protection: unknown subject %q", args.Subject)
 	}
-	var wait *WaitError
+	var wait *waitError
 	if errors.As(err, &wait) {
 		return s.raiseWaiting(ctx, wait.Reason)
 	}
@@ -63,11 +61,10 @@ func (s *Service) Respond(ctx context.Context, args disputejob.ResponseArgs) err
 	return s.resolveWaiting(ctx)
 }
 
-// respondFraudReport refunds a fraud-reported charge in full, ends what it
-// paid for and blocks its card: protective, so it does not wait for the
-// destructive switch. Canceling the customer's other provider-billed
-// subscriptions on the card at period end is destructive and does.
-func (s *Service) respondFraudReport(ctx context.Context, id uuid.UUID) error {
+// applyFraudWarningPolicy follows the merchant setting for a Stripe warning.
+// Refunding, ending funded access and blocking the card are protective steps.
+// Canceling other provider-billed subscriptions on the card requires arming.
+func (s *Service) applyFraudWarningPolicy(ctx context.Context, id uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -148,7 +145,7 @@ func (s *Service) respondFraudReport(ctx context.Context, id uuid.UUID) error {
 			if err := q.MarkFraudReportEnded(ctx, gen.MarkFraudReportEndedParams{MerchantID: mid.UUID(), ID: id, EndedAt: s.now()}); err != nil {
 				return err
 			}
-			return s.respondedIfAlone(ctx, d, payment, func() error {
+			return s.finishProtectionIfAlone(ctx, d, payment, func() error {
 				return q.MarkFraudReportResponded(ctx, gen.MarkFraudReportRespondedParams{MerchantID: mid.UUID(), ID: id, RespondedAt: s.now()})
 			})
 		})
@@ -167,10 +164,9 @@ func (s *Service) respondFraudReport(ctx context.Context, id uuid.UUID) error {
 	})
 }
 
-// respondChargeback blocks the charged-back card, protective, and cancels at
-// period end the customer's other subscriptions a provider bills on it,
-// destructive: OpenRails cannot keep a provider from charging it again.
-func (s *Service) respondChargeback(ctx context.Context, id uuid.UUID) error {
+// protectChargeback blocks the charged-back card and cancels the other
+// subscriptions a provider bills on it. The cancellations require arming.
+func (s *Service) protectChargeback(ctx context.Context, id uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -202,7 +198,7 @@ func (s *Service) respondChargeback(ctx context.Context, id uuid.UUID) error {
 		if err := s.BlockCard(ctx, d, payment, &dispute); err != nil {
 			return err
 		}
-		return s.respondedIfAlone(ctx, d, payment, func() error { return done(ctx, d) })
+		return s.finishProtectionIfAlone(ctx, d, payment, func() error { return done(ctx, d) })
 	}); err != nil {
 		return err
 	}
@@ -217,9 +213,9 @@ func (s *Service) respondChargeback(ctx context.Context, id uuid.UUID) error {
 	})
 }
 
-// respondedIfAlone finishes the response when no other subscription is
-// billed on the card: nothing destructive remains.
-func (s *Service) respondedIfAlone(ctx context.Context, d *db.DB, payment *models.Payment, finish func() error) error {
+// finishProtectionIfAlone completes protection when no other provider-billed
+// subscription on the card needs cancellation.
+func (s *Service) finishProtectionIfAlone(ctx context.Context, d *db.DB, payment *models.Payment, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil || len(others) > 0 {
 		return err
@@ -227,8 +223,8 @@ func (s *Service) respondedIfAlone(ctx context.Context, d *db.DB, payment *model
 	return finish()
 }
 
-// cancelOthers cancels at period end the customer's other subscriptions a
-// provider bills on the charge's card, then finishes the response.
+// cancelOthers cancels other provider-billed subscriptions on the charge's
+// card. It records their paid period and revokes access immediately.
 func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Payment, cause string, finish func() error) error {
 	others, err := providerBilledOnCard(ctx, d, payment)
 	if err != nil {
@@ -242,27 +238,27 @@ func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *models.Pa
 	return finish()
 }
 
-// command is one step of a response: keyed and digested on its subject and
+// command is one protection step, keyed and digested on its subject and
 // step alone, so a retry after the world changed admits the same command.
 func (s *Service) command(mid uuid.UUID, kind destructive.Kind, target, key string) destructive.Command {
 	return destructive.Command{MerchantID: mid, Kind: kind, Target: target, Key: key, Digest: destructive.Digest([]string{key}), Units: 1}
 }
 
 // admitted runs effect in one transaction with the command's outcome once
-// its gates admit it; otherwise it answers a WaitError. An effect that rolled
+// its gates admit it; otherwise it returns a waitError. An effect that rolled
 // back changed nothing and releases its unit.
 func (s *Service) admitted(ctx context.Context, command destructive.Command, g gates, effect func(context.Context, *db.DB) error) error {
 	if s.Admissions == nil || s.Postures == nil || s.Lifecycle == nil {
-		return &WaitError{Reason: "responses are not wired"}
+		return &waitError{Reason: "payment protection is not wired"}
 	}
 	// A protective step runs whatever the merchant's arming; a destructive
 	// one, or one for a case a pull found, waits for it.
 	if g.destructive || g.pulled {
 		if v := destructive.New(s.DB).Check(ctx, command.MerchantID); !v.Allowed {
 			if g.pulled {
-				return &WaitError{Reason: "a case a pull found waits for the merchant's destructive actions to be armed"}
+				return &waitError{Reason: "a case a pull found waits for the merchant's destructive actions to be armed"}
 			}
-			return &WaitError{Reason: "the merchant's destructive actions are not armed: canceling the customer's other subscriptions on the card waits for them"}
+			return &waitError{Reason: "the merchant's destructive actions are not armed: canceling the customer's other subscriptions on the card waits for them"}
 		}
 	}
 	posture, err := s.Postures.Read(ctx, command.MerchantID)
@@ -270,22 +266,22 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 		return err
 	}
 	if posture.Limited() {
-		return &WaitError{Reason: posture.Reason}
+		return &waitError{Reason: posture.Reason}
 	}
-	action, err := s.Admissions.AdmitAutonomous(ctx, command, destructive.DisputeSource)
+	action, err := s.Admissions.AdmitAutonomous(ctx, command, destructive.PaymentProtectionSource)
 	var held *destructive.HeldError
 	if errors.As(err, &held) {
-		return &WaitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+		return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
 	}
 	if err != nil {
-		return fmt.Errorf("admit dispute response: %w", err)
+		return fmt.Errorf("admit payment protection: %w", err)
 	}
 	if action.State != destructive.StateSucceeded {
 		if action, err = s.Admissions.Start(ctx, command.MerchantID, action.ID); err != nil {
 			if errors.As(err, &held) {
-				return &WaitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
+				return &waitError{Reason: "held by destructive hold " + held.Hold.ID.String()}
 			}
-			return fmt.Errorf("start dispute response: %w", err)
+			return fmt.Errorf("start payment protection: %w", err)
 		}
 	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -305,19 +301,18 @@ func (s *Service) admitted(ctx context.Context, command destructive.Command, g g
 	return errors.Join(err, s.Admissions.Finish(finish, command.MerchantID, action.ID, destructive.OutcomeNoEffect, ""))
 }
 
-// raiseWaiting records that the merchant's responses wait; its episode
-// alerts once.
+// raiseWaiting records the merchant's held protection steps and alerts once.
 func (s *Service) raiseWaiting(ctx context.Context, reason string) error {
-	_, err := (&reconcile.PGStore{DB: s.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingResponseWaiting, SubjectKey: "responses",
-		RecommendedAction: "Dispute responses wait: " + reason + ". They run when it changes.",
+	_, err := (&reconcile.PGStore{DB: s.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingProtectionWaiting, SubjectKey: "responses",
+		RecommendedAction: "Payment protection is waiting: " + reason + ". Pending steps run when this condition changes.",
 		Evidence:          map[string]any{"reason": reason}})
 	if err != nil {
-		return fmt.Errorf("raise waiting dispute responses: %w", err)
+		return fmt.Errorf("record waiting payment protection: %w", err)
 	}
 	return nil
 }
 
-// resolveWaiting resolves the waiting finding once no response waits.
+// resolveWaiting clears the finding once all held protection steps finish.
 func (s *Service) resolveWaiting(ctx context.Context) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -327,5 +322,5 @@ func (s *Service) resolveWaiting(ctx context.Context) error {
 	if err != nil || waiting {
 		return err
 	}
-	return (&reconcile.PGStore{DB: s.DB}).ResolveRaisedFinding(ctx, FindingResponseWaiting, "responses")
+	return (&reconcile.PGStore{DB: s.DB}).ResolveRaisedFinding(ctx, FindingProtectionWaiting, "responses")
 }
