@@ -275,7 +275,9 @@ func TestDueWork(t *testing.T) {
 		// the subscription's history with it.
 		require.Eventually(t, func() bool { return paid() == 3 }, 30*time.Second, 50*time.Millisecond,
 			"each invoice Stripe collected is recorded, the older ones too")
-		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, customer).Status)
+		// Its receipts land before its decision commits.
+		require.Eventually(t, func() bool { return onlySubscription(t, a.alpha, customer).Status == billing.SubscriptionActive }, 30*time.Second, 50*time.Millisecond,
+			"Stripe's latest period makes it active")
 		require.True(t, entitled(t, a.alpha, customer, "stripe:member"))
 	})
 	t.Run("OR-J15-S72/a-complete-provider-refresh-queues-no-due-work", func(t *testing.T) {
