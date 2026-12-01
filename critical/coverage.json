@@ -2228,6 +2228,11 @@
       "name": "Marked cards never starve a planned ahead-of-renewal check"
     },
     {
+      "id": "OR-J12-S31",
+      "journey": "J12",
+      "name": "A card that still expires before its subscription's renewal a week before it asks its member for another card once that paid period; a card valid through the renewal asks nothing"
+    },
+    {
       "id": "OR-J12-S12",
       "journey": "J12",
       "name": "Mastercard 51 through 55 uses 16 digits; other supported cards and formatted values remain blocked"
