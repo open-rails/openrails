@@ -37,7 +37,7 @@ func (c *NMIClient) PostureKey() providerposture.Key {
 
 // VerifyPosture runs NMI's authoritative check of the declared environment
 // and records the verdict for every client that loads the same credential. It
-// runs when credentials load (startup, create, rotation).
+// runs when credentials load (startup, a changed declaration or credential).
 func (c *NMIClient) VerifyPosture(ctx context.Context) providerposture.Status {
 	if c.LoopbackFixture && !c.Live() {
 		return providerposture.Status{Key: c.PostureKey(), Verdict: providerposture.Simulated}
@@ -86,15 +86,16 @@ func (c *NMIClient) CheckPosture(ctx context.Context) (providerposture.Verdict, 
 
 // requireArmed gates every mutation: the credential must hold a cached verdict
 // matching its declared environment (live, or simulated for test and
-// sandbox); an unseen credential, or one proven an hour ago, is verified
-// inline.
+// sandbox); an unseen credential is verified inline. An armed verdict stands
+// until the credential changes or the PSP is armed again: an account switched
+// into test mode afterwards is its merchant's to correct.
 func (c *NMIClient) requireArmed(ctx context.Context, target string) error {
 	if ctx.Value(probeContextKey{}) == c {
 		return nil
 	}
 	if c.Live() {
 		// A live credential proves it is not in test mode before its first
-		// mutation, and again hourly: test mode is a dashboard toggle.
+		// mutation.
 		if c.LoopbackFixture {
 			return nil
 		}

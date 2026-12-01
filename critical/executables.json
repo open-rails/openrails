@@ -949,9 +949,9 @@
       "TestBackgroundJobs/OR-J06-S07/psp-import-commits-with-its-job"
     ],
     "OR-J06-S08": [
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/test-account-leaves-test-mode",
-      "TestPSPPostureExpiry/OR-J06-S08/an-armed-verdict-expires-and-is-proven-again-before-the-next-write/live-account-enters-test-mode"
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again",
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again/live-account-enters-test-mode",
+      "TestPSPPostureArming/OR-J06-S08/an-armed-verdict-stands-until-the-credentials-change-or-the-psp-is-armed-again/test-account-leaves-test-mode"
     ],
     "OR-J06-S09": [
       "TestPSPControls/OR-J06-S09/a-live-stripe-key-of-another-account-is-mismatched-and-never-armed"
