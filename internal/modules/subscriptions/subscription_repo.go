@@ -181,8 +181,10 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 	}
 	// Its provider's end carries what a book left pending of it.
 	providerEnded := s.Status == models.StatusCanceled && providerEnd(ctx, s)
+	pendingApplied := false
 	if providerEnded && s.LoadedStatus() != models.StatusCanceled {
-		if err := applyBookPendingEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
+		var err error
+		if pendingApplied, err = applyBookPendingEnd(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), s); err != nil {
 			return err
 		}
 	}
@@ -244,6 +246,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		}
 		if len(rows) < 1 {
 			return fmt.Errorf("%w: subscription %s changed since it was read (%s, caller %s)", ErrSubscriptionMoved, s.ID, s.LifecycleDecision(), callerName(2))
+		}
+		// Spent once the end that carries it is written; a failed write keeps it.
+		if pendingApplied {
+			if err := r.db.Gen(ctx).DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: scopeMerchantID.UUID(), SubscriptionID: s.ID}); err != nil {
+				return fmt.Errorf("spend the pending import end of %s: %w", s.ID, err)
+			}
 		}
 		if (s.LoadedStatus() == models.StatusPastDue || s.LoadedStatus() == models.StatusAwaitingMethod || s.LoadedStatus() == models.StatusUnverified) &&
 			(s.Status == models.StatusActive || s.Status == models.StatusCanceled) {
