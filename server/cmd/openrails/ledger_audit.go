@@ -192,7 +192,8 @@ type ledgerAuditTarget struct {
 }
 
 // ledgerAuditTargets resolves the merchants to audit: one when --merchant is
-// given, otherwise every merchant on file, as the daily integrity job does.
+// given, otherwise every merchant on file (this is an on-demand operator sweep,
+// not a routine per-record job).
 func ledgerAuditTargets(ctx context.Context, database *db.DB, merchantSlug string) ([]ledgerAuditTarget, error) {
 	if strings.TrimSpace(merchantSlug) != "" {
 		id, err := resolveCLIMerchant(ctx, database, merchantSlug)

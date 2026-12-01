@@ -194,27 +194,6 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, "payment:"+skipped.String(), found.Items[0].SubjectKey)
 	})
 
-	t.Run("OR-J41-S39/the-daily-integrity-job-raises-a-finding-for-a-payment-stored-past-its-poster", func(t *testing.T) {
-		a, provider := newPaymentWorld(t)
-		sale := oneOffPrice(t, a, "sale", 10_000_000, nil)
-		invoice := buy(t, a, provider, "sale", []billing.InvoiceLineParams{{PriceID: sale}}, 10_000_000)
-		payment := invoice.Payment.PaymentID.UUID()
-
-		skipped := uuid.New()
-		_, err := a.pool.Exec(t.Context(), "INSERT INTO "+booksTable(a.world, "payments")+
-			" (merchant_id, id, customer_id, invoice_id, channel, rail, psp_id, transaction_id, amount, list_amount, currency, status, purchased_at, created_at, refunded_payment_id, reversal_kind, refund_reason, money_movement)"+
-			" SELECT merchant_id, $3, customer_id, invoice_id, channel, rail, psp_id, 're_skipped', -3000000, list_amount, currency, 'succeeded', $4, $4, id, 'refund', 'requested_by_customer', 'rail'"+
-			" FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), payment, skipped, a.clock.Now())
-		require.NoError(t, err)
-		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.ledger_integrity", 1)
-		found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "books.entry.missing"})
-		require.NoError(t, err)
-		require.Len(t, found.Items, 1)
-		require.Equal(t, "payment:"+skipped.String(), found.Items[0].SubjectKey)
-		require.Contains(t, *found.Items[0].RecommendedAction, "Find the writer that skipped the posting")
-	})
-
 	t.Run("OR-J41-S22/a-duplicate-captures-refund-returns-it-from-unapplied-cash", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		price, product := catalogLine(t, a, "sale", 10_000_000, nil)

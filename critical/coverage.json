@@ -3793,6 +3793,16 @@
       "name": "An NMI chargeback matches the card on the original payment"
     },
     {
+      "id": "OR-J46-S26",
+      "journey": "J46",
+      "name": "A reprocessed NMI batch books an entry without an id once, against the charge it first matched"
+    },
+    {
+      "id": "OR-J46-S27",
+      "journey": "J46",
+      "name": "A failed NMI chargeback match answers retryable and records nothing; the batch delivered again books the entry once"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"
@@ -4106,11 +4116,6 @@
       "id": "OR-J41-S38",
       "journey": "J41",
       "name": "A refund of a money lot the books never booked withdraws its units to units_refunded at once, records its share, books its cash against the payment and raises books.credit.unbooked"
-    },
-    {
-      "id": "OR-J41-S39",
-      "journey": "J41",
-      "name": "The daily integrity job raises a finding for a payment stored past its poster"
     },
     {
       "id": "OR-J40-S10",

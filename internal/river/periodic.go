@@ -29,8 +29,6 @@ var Periodics = []Periodic{
 	// Findings whose episode's alert is due: each alerts once, after its
 	// digest window.
 	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
-	// Daily ledger integrity and posting findings for every merchant.
-	{Args: LedgerIntegrityArgs{}, Every: LedgerIntegrityInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.
