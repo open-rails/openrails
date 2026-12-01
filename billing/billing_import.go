@@ -263,9 +263,9 @@ const (
 
 // Transient refusals: the same row may land in a later book.
 const (
-	// ImportReasonProductHeld: the customer holds a live subscription of the
-	// product or its tier group.
-	ImportReasonProductHeld ImportReason = "product_held"
+	// ImportReasonScheduleHeld: another subscription landed its provider
+	// schedule meanwhile.
+	ImportReasonScheduleHeld ImportReason = "schedule_held"
 	// ImportReasonDeleting: the card is being deleted at its provider.
 	ImportReasonDeleting ImportReason = "deleting"
 )
@@ -302,5 +302,5 @@ func ImportReasonOf(reason string) ImportReason {
 
 // Transient reports a refusal a later book may land.
 func (r ImportReason) Transient() bool {
-	return r == ImportReasonProductHeld || r == ImportReasonDeleting
+	return r == ImportReasonScheduleHeld || r == ImportReasonDeleting
 }

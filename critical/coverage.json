@@ -2110,7 +2110,7 @@
     {
       "id": "OR-J34-S44",
       "journey": "J34",
-      "name": "A second live subscription of a product the customer holds is blocked alone (product_held); the rest of the book lands"
+      "name": "A provider-owned subscription of a product the customer holds lands beside it, unverified until its read, with the rest of the book"
     },
     {
       "id": "OR-J34-S34",
@@ -5351,6 +5351,66 @@
       "id": "OR-J16-S86",
       "journey": "J16",
       "name": "Before collection runs, the dunning plan lists each overdue NMI renewal no read has settled with the budget day of its first attempt, and one last paid more than six months before as ending unpaid"
+    },
+    {
+      "id": "OR-J15-S22",
+      "journey": "J15",
+      "name": "Two live subscriptions of one product, both read live, raise one duplicate record on the PSP's finding naming the later-begun one, the one kept and its charges since the kept one began; a read that ends one clears it"
+    },
+    {
+      "id": "OR-J15-S23",
+      "journey": "J15",
+      "name": "Approving Cancel duplicate and refund refunds the duplicate's charges since the kept one began and deletes its schedule at NMI; access continues through the kept one"
+    },
+    {
+      "id": "OR-J15-S24",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it, cancels in OpenRails and holds the NMI delete and refunds on the intent ledger"
+    },
+    {
+      "id": "OR-J15-S25",
+      "journey": "J15",
+      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+    },
+    {
+      "id": "OR-J15-S26",
+      "journey": "J15",
+      "name": "One customer's subscriptions of an older and a newer SKU granting one entitlement raise a duplicate record matched by customer"
+    },
+    {
+      "id": "OR-J15-S27",
+      "journey": "J15",
+      "name": "Two customer records sharing an email, each billed for the same product, raise a likely-duplicate record matched by email"
+    },
+    {
+      "id": "OR-J15-S28",
+      "journey": "J15",
+      "name": "When a PSP's read queue drains, NMI's live roster is walked: a schedule the book lacks on a vault a customer holds lands on that customer and is read, its charges recorded; one on a vault no customer holds raises a customer_unlinked record of life.subscription.unattributed"
+    },
+    {
+      "id": "OR-J15-S29",
+      "journey": "J15",
+      "name": "A subscription period NMI charged twice raises one consistency.duplicate.provider_charge record for the extra charge, naming the charge kept; approving it refunds that charge alone at NMI, cancels nothing, and the period charged once raises nothing more"
+    },
+    {
+      "id": "OR-J15-S31",
+      "journey": "J15",
+      "name": "The same approval while the merchant is read-only records it and holds the extra charge's refund on the intent ledger; its pending refund keeps the record from being raised again"
+    },
+    {
+      "id": "OR-J15-S32",
+      "journey": "J15",
+      "name": "A CCBill sale of our checkout for a membership the customer already holds lands beside it as CCBill's subscription, an ordinary duplicate record; approving it cancels the sale's subscription through CCBill's cancel and reports its refund refused, to be refunded at CCBill"
+    },
+    {
+      "id": "OR-J15-S33",
+      "journey": "J15",
+      "name": "Approving a duplicate record matched by email cancels the duplicate on its own customer record and refunds its charges at NMI; the kept one stays on the other record"
+    },
+    {
+      "id": "OR-J15-S34",
+      "journey": "J15",
+      "name": "When the kept subscription of an email-matched duplicate ends, the customers sharing its email converge too, and the record clears at once"
     }
   ]
 }

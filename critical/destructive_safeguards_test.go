@@ -171,7 +171,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.True(t, replay.AlreadyImported)
 	})
 
-	t.Run("OR-J34-S44/a-second-live-subscription-of-a-held-product-blocks-its-row-not-the-book", func(t *testing.T) {
+	t.Run("OR-J34-S44/a-provider-owned-subscription-of-a-held-product-lands-beside-it", func(t *testing.T) {
 		b := newNMIBook(t)
 		// The customer holds the product on a live schedule.
 		holder := billing.CustomerID(uuid.New())
@@ -185,11 +185,15 @@ func TestDestructiveSafeguards(t *testing.T) {
 			Customers:     []billing.DeclaredCustomer{{Customer: holder}, {Customer: other}},
 			Subscriptions: []billing.DeclaredSubscription{b.live(other, "other-live"), b.live(holder, "holder-second")}}
 		res, err := b.a.alpha.ImportBilling(t.Context(), book)
-		require.NoError(t, err, "one held product fails no book")
-		require.Equal(t, []string{"other-live"}, res.Imported)
-		require.Equal(t, []string{"holder-second"}, res.Blocked)
-		require.Equal(t, billing.ImportReasonProductHeld, billing.ImportReasonOf(res.Reasons["holder-second"]), res.Reasons["holder-second"])
-		require.Equal(t, billing.SubscriptionUnverified, b.status(holder), "the held product is untouched")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"other-live", "holder-second"}, res.Imported, "NMI bills the second schedule whether or not the book records it")
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		held, err := b.a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: holder})
+		require.NoError(t, err)
+		require.Len(t, held.Items, 2, "the second lands beside the first")
+		for _, s := range held.Items {
+			require.Equal(t, billing.SubscriptionUnverified, s.Status, "each awaits its read")
+		}
 		require.Equal(t, billing.SubscriptionUnverified, b.status(other))
 	})
 

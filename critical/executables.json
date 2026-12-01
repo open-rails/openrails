@@ -3108,7 +3108,7 @@
       "TestPSPImport/OR-J38-S98/nmi-plan-declared-terms-stand-in-until-nmi-answers"
     ],
     "OR-J34-S44": [
-      "TestDestructiveSafeguards/OR-J34-S44/a-second-live-subscription-of-a-held-product-blocks-its-row-not-the-book"
+      "TestDestructiveSafeguards/OR-J34-S44/a-provider-owned-subscription-of-a-held-product-lands-beside-it"
     ],
     "OR-J25-S45": [
       "TestDailyPosting/OR-J25-S45/a-running-charge-posts-at-the-accounting-zones-midnight-on-the-days-receipt"
@@ -3453,6 +3453,42 @@
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs",
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/planned",
       "TestDunningPage/OR-J16-S86/the-dunning-plan-shows-the-resumed-backlog-before-collection-runs/past-the-cutoff"
+    ],
+    "OR-J15-S22": [
+      "TestDuplicateSubscriptions/OR-J15-S22/two-live-subscriptions-of-one-product-raise-one-duplicate-record"
+    ],
+    "OR-J15-S23": [
+      "TestDuplicateSubscriptions/OR-J15-S23/cancel-duplicate-and-refund-refunds-its-charges-and-cancels-it-at-nmi"
+    ],
+    "OR-J15-S24": [
+      "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
+    ],
+    "OR-J15-S25": [
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
+    ],
+    "OR-J15-S26": [
+      "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"
+    ],
+    "OR-J15-S27": [
+      "TestDuplicateSubscriptionMatches/OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate"
+    ],
+    "OR-J15-S28": [
+      "TestRosterGaps/OR-J15-S28/a-live-schedule-the-book-lacks-lands-on-its-vaults-customer-and-one-on-an-unknown-vault-is-unattributed"
+    ],
+    "OR-J15-S29": [
+      "TestDuplicateCharges/OR-J15-S29/a-period-charged-twice-raises-a-record-per-extra-charge-and-its-approval-refunds-only-that-charge"
+    ],
+    "OR-J15-S31": [
+      "TestDuplicateCharges/OR-J15-S31/a-read-only-merchants-approval-holds-the-extra-charges-refund"
+    ],
+    "OR-J15-S32": [
+      "TestCCBillSaleBesideHeldMembership/OR-J15-S32/a-ccbill-sale-for-a-held-membership-lands-beside-it-and-canceling-the-duplicate-leaves-its-refund-to-ccbill"
+    ],
+    "OR-J15-S33": [
+      "TestEmailDuplicates/OR-J15-S33/approving-an-email-matched-record-cancels-and-refunds-the-duplicate-on-its-own-customer"
+    ],
+    "OR-J15-S34": [
+      "TestEmailDuplicates/OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once"
     ]
   }
 }

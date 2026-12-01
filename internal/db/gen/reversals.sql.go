@@ -358,7 +358,7 @@ SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND cleared_at IS NULL
   AND NOT (subject_key = ANY($3::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ResolveVanishedBooksFindingsParams struct {
@@ -388,6 +388,8 @@ func (q *Queries) ResolveVanishedBooksFindings(ctx context.Context, arg ResolveV
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}

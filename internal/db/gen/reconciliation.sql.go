@@ -107,7 +107,7 @@ WHERE s.merchant_id = $1::uuid
              OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < $2::timestamptz))
   )
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at
+RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
 `
 
 type AutoResolveRecoveredAbandonedIntentFindingsParams struct {
@@ -136,6 +136,8 @@ func (q *Queries) AutoResolveRecoveredAbandonedIntentFindings(ctx context.Contex
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -161,7 +163,7 @@ WHERE s.merchant_id = $1::uuid
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= $2::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= $3::timestamptz))
   )
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at
+RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
 `
 
 type AutoResolveRecoveredStuckIntentFindingsParams struct {
@@ -193,6 +195,8 @@ func (q *Queries) AutoResolveRecoveredStuckIntentFindings(ctx context.Context, a
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -3118,7 +3122,7 @@ UPDATE billing.finding_subjects
    AND evidence->'local'->>'customer_id' = $3::text
    AND last_seen_at < $4::timestamptz
    AND NOT ((finding_type || chr(31) || subject_key) = ANY($5::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ResolveClearedCustomerFindingsParams struct {
@@ -3157,6 +3161,8 @@ func (q *Queries) ResolveClearedCustomerFindings(ctx context.Context, arg Resolv
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -3176,7 +3182,7 @@ UPDATE billing.finding_subjects
    AND cleared_at IS NULL
    AND last_seen_at < $3::timestamptz
    AND NOT ((finding_type || chr(31) || subject_key) = ANY($4::text[]))
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ResolveClearedFindingsParams struct {
@@ -3215,6 +3221,8 @@ func (q *Queries) ResolveClearedFindings(ctx context.Context, arg ResolveCleared
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}

@@ -102,6 +102,48 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 	return items, nil
 }
 
+const listRosterGaps = `-- name: ListRosterGaps :many
+SELECT r.ref::text AS ref
+FROM unnest($1::text[]) AS r(ref)
+WHERE NOT EXISTS (
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = $2::uuid AND s.psp_id = $3::uuid
+      AND s.rail_subscription_id = r.ref AND s.deleted_at IS NULL)
+  AND NOT EXISTS (
+    SELECT 1 FROM billing.parked_provider_subscriptions p
+    WHERE p.merchant_id = $2::uuid AND p.psp_id = $3::uuid
+      AND p.subscription_ref = r.ref AND p.released_at IS NULL)
+ORDER BY r.ref
+`
+
+type ListRosterGapsParams struct {
+	Refs       []string
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Which of the PSP's live provider subscriptions the book neither holds nor
+// parks: the roster walk converges each.
+func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRosterGaps, arg.Refs, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		items = append(items, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
 SELECT id, rail, rail_subscription_id
 FROM billing.subscriptions

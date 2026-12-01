@@ -2,7 +2,6 @@ package pspimport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -15,15 +14,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ErrProductHeld is an adoption the customer's live subscription to the same
-// product refused.
-var ErrProductHeld = errors.New("the customer already holds this product")
-
 // AdoptNMISubscription lands one live NMI subscription OpenRails does not
 // hold, arriving by webhook, through the book: on price (the price converge
 // resolved its plan to), as a one-subscription book. Its start, period and
-// history are read from NMI afterwards, as an import's are. The caller proved
-// customer the vault's one owner.
+// history are read from NMI afterwards, as an import's are, beside any
+// subscription of the product the customer holds. The caller proved customer
+// the vault's one owner.
 func (im *Importer) AdoptNMISubscription(ctx context.Context, pspID uuid.UUID, sub nmi.V5Subscription, customer uuid.UUID, price *models.Price) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -46,9 +42,5 @@ func (im *Importer) AdoptNMISubscription(ctx context.Context, pspID uuid.UUID, s
 	if !slices.Contains(res.Blocked, source) {
 		return nil
 	}
-	why := res.Reasons[source]
-	if billing.ImportReasonOf(why) == billing.ImportReasonProductHeld {
-		return fmt.Errorf("adopt NMI subscription %s: %w", sub.ID, ErrProductHeld)
-	}
-	return fmt.Errorf("adopt NMI subscription %s: %s", sub.ID, why)
+	return fmt.Errorf("adopt NMI subscription %s: %s", sub.ID, res.Reasons[source])
 }

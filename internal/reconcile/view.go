@@ -69,7 +69,8 @@ func optionalString(s string) *string {
 
 // SubjectView is a finding's record as the admin API answers it.
 func (s FindingSubject) View() billing.FindingSubject {
-	v := billing.FindingSubject{SubjectKey: s.SubjectKey, Evidence: s.Evidence, FirstSeenAt: s.CreatedAt, LastSeenAt: s.LastSeenAt, ClearedAt: s.ClearedAt}
+	v := billing.FindingSubject{SubjectKey: s.SubjectKey, Evidence: s.Evidence, FirstSeenAt: s.CreatedAt, LastSeenAt: s.LastSeenAt, ClearedAt: s.ClearedAt,
+		DismissedAt: s.DismissedAt, DismissedBy: s.DismissedBy}
 	if v.Evidence == nil {
 		v.Evidence = map[string]any{}
 	}

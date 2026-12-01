@@ -152,7 +152,9 @@ func (s *SubscriptionService) Create(ctx context.Context, subscription *models.S
 		return errors.New("subscription is nil")
 	}
 
-	if subscription.Status == models.StatusActive || subscription.Status == models.StatusPending || subscription.Status == models.StatusPastDue {
+	// An engine-owned subscription takes the customer's slot of the product; a
+	// provider-owned one lands beside what the customer holds.
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusActive || subscription.Status == models.StatusPending || subscription.Status == models.StatusPastDue) {
 		_, err := s.GetActiveOrPendingByUserIDAndProductID(ctx, subscription.CustomerID.String(), subscription.ProductID)
 		if err == nil {
 			return ErrActiveSubscriptionExists

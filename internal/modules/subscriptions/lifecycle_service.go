@@ -397,12 +397,17 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		}
 	}
 
+	// Our checkout, and every engine-owned membership, takes the customer's
+	// slot of the product; a provider's own subscription lands beside what the
+	// customer holds, as its provider bills it either way. A CCBill sale is
+	// CCBill's however it began: one for a held product lands beside it, a
+	// duplicate to cancel.
 	activeSub, err := subService.GetActiveOrPendingByUserIDAndProductID(ctx, params.UserID, price.ProductID)
 	if err != nil && !db.IsNotFound(err) {
 		return nil, nil, fmt.Errorf("failed to check existing subscriptions: %w", err)
 	}
-
-	if err == nil && (existingPendingSub == nil || activeSub.ID != existingPendingSub.ID) {
+	takesSlot := (params.Prepared != nil && params.Rail != models.RailCCBill) || params.Rail == models.RailSolana
+	if err == nil && takesSlot && (existingPendingSub == nil || activeSub.ID != existingPendingSub.ID) {
 		s.Log.WarnContext(ctx, "User already has an active, pending, or past_due subscription for this product; aborting membership creation", "user_id", params.UserID, "product_id", price.ProductID, "existing_subscription_id", activeSub.ID, "existing_price_id", activeSub.PriceID, "existing_status", activeSub.Status, "existing_rail", activeSub.Rail, "rail_subscription_id", activeSub.RailSubscriptionID)
 		return nil, nil, fmt.Errorf("%w: user already has an active, pending, or past_due subscription for this product", ErrMembershipSlotTaken)
 	}

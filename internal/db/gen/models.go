@@ -574,6 +574,9 @@ type BillingFindingSubject struct {
 	Evidence  []byte
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
+	DismissedAt *time.Time
+	DismissedBy *string
 }
 
 // An issuer's fraud report (TC40, SAFE) as its rail passes it on. Retention: permanent, never pruned.
@@ -2249,7 +2252,7 @@ type BillingSubscription struct {
 	GatewayResponse []byte
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
-	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
+	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live engine-owned subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
 	TierGroup *string
 	// Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer's product and tier-group slot. On NMI it is also when the deferred delete runs.
 	DeletionScheduledAt *time.Time

@@ -44,6 +44,7 @@ var registry = []Spec{
 	{Type: "consistency.reference.source_reference", Label: "Access whose source is gone", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertWebhook},
 	{Type: "consistency.refund_access", Label: "Refunded payment's access not revoked", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "consistency.stripe_payment_method_detached", Label: "Stripe card detached", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
+	{Type: "consistency.subscription.duplicate", Label: "Customer billed twice for one product", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPass, Alert: AlertEmail},
 	{Type: "consistency.stripe_webhook_endpoint", Label: "Stripe webhook endpoint not registered", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 
 	// Derivations converge repairs; those it repairs as it sees them are a log.

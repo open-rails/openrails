@@ -236,17 +236,25 @@ func providerCancellable(status models.SubscriptionStatus) bool {
 // cancellation and the provider-cancel intent commit in one transaction, so the
 // row is never terminal while the rail-side schedule survives unconfirmed.
 func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion bool) error {
-	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false)
+	return s.cancel(ctx, subscriptionID, reason, revokeAccess, accountDeletion, false, false)
 }
 
 // StopDunning ends a subscription in dunning now, as a payment that failed
 // (expired): access ends, and its provider schedule's stop is queued, held
 // while destructive provider actions are disarmed.
 func (s *AdminSubscriptionService) StopDunning(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
-	return s.cancel(ctx, subscriptionID, reason, true, false, true)
+	return s.cancel(ctx, subscriptionID, reason, true, false, true, false)
 }
 
-func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
+// CancelDuplicate ends, now, a subscription that bills its customer a second
+// time for a product, as the merchant's cancel: its access ends (the
+// customer keeps the product through the other), and its provider stop is
+// queued, held while destructive provider actions are disarmed.
+func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, subscriptionID uuid.UUID, reason string) error {
+	return s.cancel(ctx, subscriptionID, reason, true, false, false, true)
+}
+
+func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uuid.UUID, reason string, revokeAccess, accountDeletion, stopDunning, duplicate bool) error {
 	subscription, err := s.requireSubscription(ctx, subscriptionID)
 	if err != nil {
 		return err
@@ -296,7 +304,16 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscriptionID uu
 	if !providerCancellable(subscription.Status) {
 		return ErrSubscriptionNotActive
 	}
-	deleteHeld, err := RequireProviderCancelArmed(ctx, s.SubscriptionService.Database(), subscription, accountDeletion || stopDunning)
+	var hold HeldStop
+	switch {
+	case accountDeletion:
+		hold = HeldStopAccountDeletion
+	case stopDunning:
+		hold = HeldStopDunning
+	case duplicate:
+		hold = HeldStopDuplicate
+	}
+	deleteHeld, err := RequireProviderCancelArmed(ctx, s.SubscriptionService.Database(), subscription, hold)
 	if err != nil {
 		return err
 	}

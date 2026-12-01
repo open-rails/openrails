@@ -307,11 +307,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 }
 
 // landNMISchedule lands a schedule NMI charged on a known customer's vault
-// from NMI's own record (read by id: NMI lists no deleted schedule): its
-// start, the PSP's price mapping its plan, its terms and state. A live one
-// is materialized with its access; a deleted one lands ended at its last
-// approved charge, why unknown. Without a mapped price it lands nowhere: the
-// reason is answered.
+// from NMI's own record, read by id: NMI lists no deleted schedule.
 func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
 	rec, live, err := client.GetSubscription(nmi.Bulk(ctx), schedule)
 	if err != nil {
@@ -320,6 +316,16 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmi.NMIClient, merch
 	if strings.TrimSpace(rec.ID) == "" {
 		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", nil
 	}
+	return landNMIRecord(ctx, d, merchantID, psp, customer, rec, live, charges, now)
+}
+
+// landNMIRecord lands NMI's record of a schedule on customer: its start, the
+// PSP's price mapping its plan, its terms and state. A live one is
+// materialized with its access; a deleted one lands ended at its last
+// approved charge, why unknown. Without a mapped price it lands nowhere: the
+// reason is answered.
+func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid.UUID, rec nmi.V5Subscription, live bool, charges []RemoteTransaction, now time.Time) (uuid.UUID, string, error) {
+	schedule := strings.TrimSpace(rec.ID)
 	terms := nmiTerms(rec, live, now)
 	price, why, err := providerPrice(ctx, d.Gen(ctx), &models.Subscription{MerchantID: merchantID, PspID: psp, Rail: models.RailNMI}, terms)
 	if err != nil || price == nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
+	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
@@ -46,6 +47,9 @@ const PSPReadResolveSchedule = "resolve_schedule"
 // PSPReadRequested is a subscription a person asked to read now
 // (QueueRequestedReads).
 const PSPReadRequested = "requested"
+
+// PSPReadRoster is a live provider subscription the roster walk landed.
+const PSPReadRoster = "roster"
 
 // MaxRequestedReads bounds the subscriptions one request reads.
 const MaxRequestedReads = 1000
@@ -275,10 +279,23 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		}
 		at, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp})
 		if errors.Is(err, pgx.ErrNoRows) {
-			// Its subscriptions read, the PSP's history is read next, and a
-			// stale PSP's catch-up ends its episode with what they found.
+			// Its subscriptions read, the roster's gaps land and are read
+			// before the PSP's history, which then places their charges; the
+			// history is read next, and a stale PSP's catch-up ends its
+			// episode with what they found.
+			landed, gaps := v.walkRoster(ctx, reader, psp, now)
 			return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txdb := v.DB.NewWithPgxTx(tx)
+				for _, ref := range gaps {
+					if err := wakejobs.Enqueue(ctx, wakejobs.Tx{DB: txdb}, wakejobs.SubscriptionConvergeArgs{MerchantID: mid.UUID(), PSPID: psp, Rail: string(provider), SubscriptionReference: ref}, 0); err != nil {
+						return fmt.Errorf("converge roster gap %s: %w", ref, err)
+					}
+				}
+				if len(landed) > 0 {
+					next = &now
+					_, err := queuePSPReads(ctx, txdb, mid.UUID(), PSPReadRoster, landed, now)
+					return err
+				}
 				if err := queuePSPHistory(ctx, txdb, mid.UUID(), psp); err != nil {
 					return err
 				}
@@ -303,6 +320,36 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	}
 	wait := max(next.Sub(v.Clock.Now()), 0)
 	return &wait, nil
+}
+
+// A PSPRosterWalker reads its provider's live roster whole and lands what
+// the book lacks.
+type PSPRosterWalker interface {
+	// WalkRoster lands each live subscription the book neither holds nor
+	// parks that it can land on its customer, and answers those it landed
+	// and those it left to converge.
+	WalkRoster(ctx context.Context, psp uuid.UUID, now time.Time) (landed []uuid.UUID, converge []string, err error)
+}
+
+// walkRoster walks the PSP's roster, when its reader reads one. A gap the
+// walk cannot land is converged as a webhook naming it would be: converge
+// parks it on its cause (an unmapped plan, a provider customer linked to no
+// customer) with that cause's finding, and a fix of the cause wakes it.
+// Absence from the roster ends nothing; a roster not read is walked at the
+// next drain.
+func (v *Verifier) walkRoster(ctx context.Context, reader PSPReader, psp uuid.UUID, now time.Time) ([]uuid.UUID, []string) {
+	w, ok := reader.(PSPRosterWalker)
+	if !ok {
+		return nil, nil
+	}
+	landed, gaps, err := w.WalkRoster(ctx, psp, now)
+	if err != nil {
+		v.Log.WarnContext(ctx, "psp reads: the PSP's roster was not walked; its gaps wait for the next drain", "psp_id", psp, logx.Err(err))
+	}
+	if len(landed)+len(gaps) > 0 {
+		v.Log.InfoContext(ctx, "psp reads: live provider subscriptions the book lacked", "psp_id", psp, "landed", len(landed), "converged", len(gaps))
+	}
+	return landed, gaps
 }
 
 // readBatch reads one batch of rows and settles each: a row its read settled
