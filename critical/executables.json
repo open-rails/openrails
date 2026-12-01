@@ -3340,6 +3340,9 @@
     "OR-J60-S21": [
       "TestDailyTransactionsRead/OR-J60-S21/the-daily-read-records-a-renewal-nmi-took-since-the-last-read"
     ],
+    "OR-J60-S22": [
+      "TestBatchedProviderReads/OR-J60-S22/a-subscription-whose-start-no-source-recorded-is-in-no-mrr-movement-until-its-read-states-it"
+    ],
     "OR-J60-S40": [
       "TestReadShutdown/OR-J60-S40/a-read-waiting-out-nmis-backoff-ends-with-its-job-and-the-fleet-stops-in-time"
     ],

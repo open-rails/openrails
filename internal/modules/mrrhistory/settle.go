@@ -40,8 +40,8 @@ func Settle(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscriptio
 	ids := slices.Clone(subscriptions)
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	ids = slices.Compact(ids)
-	// What it adds now follows what the read recorded: a bill it paid begins
-	// one whose start no source recorded.
+	// What it adds now follows what the read recorded; one whose start no
+	// source recorded adds nothing and is in no movement.
 	if err := q.RefreshSubscriptionsMRR(ctx, gen.RefreshSubscriptionsMRRParams{At: asOf.UTC(), MerchantID: merchant, Ids: ids}); err != nil {
 		return fmt.Errorf("mrr history: refresh: %w", err)
 	}

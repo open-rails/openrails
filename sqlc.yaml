@@ -30,6 +30,7 @@ sql:
       - "internal/migrate/postgres/0028_resumed_collection.up.sql"
       - "internal/migrate/postgres/0029_general_import.up.sql"
       - "internal/migrate/postgres/0030_finding_incidents.up.sql"
+      - "internal/migrate/postgres/0031_no_openings.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
