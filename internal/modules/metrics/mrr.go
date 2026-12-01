@@ -258,7 +258,7 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		bucket = period + " AS b, "
 	}
 	// A unit's loss in a period is capped at its MRR at the period's start:
-	// MRR an opening added in it was never the base's (lost_capped,
+	// MRR it gained in the period was never the base's (lost_capped,
 	// dropped_capped).
 	upTo := "OVER (PARTITION BY y.unit, y.currency ORDER BY y.at, y.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
 	if plan.HasTime {
@@ -344,8 +344,7 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 		group = append(group, "s.product")
 	}
 	// A forecast's churn knows by when its cancel was decided: the latest
-	// open decision of a subscription it ended, an undated one by its bound.
-	// Its lines and the decisions made by the window's end are each read
+	// open decision of a subscription it ended. Its lines and the decisions made by the window's end are each read
 	// once, bounded by their instants.
 	decided, joined := "NULL::timestamptz", ""
 	if prior {
@@ -365,9 +364,9 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.delta < 0 AND l.occurred_at >= ` + from + ` AND l.occurred_at < ` + upto + ` AND l.occurred_at <= ` + asOf + sc.in("l") + `
 ), dc AS MATERIALIZED (
-  SELECT sc.subscription_id, COALESCE(sc.decided_at, sc.first_seen_at) AS decided_at, sc.reversed_at
+  SELECT sc.subscription_id, sc.decided_at, sc.reversed_at
   FROM billing.subscription_cancellations sc
-  WHERE sc.merchant_id = ` + m + ` AND COALESCE(sc.decided_at, sc.first_seen_at) < ` + upto + ` AND COALESCE(sc.decided_at, sc.first_seen_at) <= ` + asOf + `
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at < ` + upto + ` AND sc.decided_at <= ` + asOf + `
 ), dd AS (
   SELECT dl.movement_id, max(dc.decided_at) AS decided_at
   FROM dl JOIN dc ON dc.subscription_id = dl.subscription_id AND dc.reversed_at IS NULL
@@ -461,14 +460,12 @@ FROM (
 
 // compileCommitted is what was scheduled by each edge to leave after it.
 // While a cancel decision of a subscription is open (made by the edge, not
-// reversed by it: a decision counts from its own instant, an undated one an
-// import records from its as_of, so committed in a read at that as_of) its MRR there
-// counts: its lines before the edge,
-// summed as events (each line from the later of it and the decision, less
-// at the reversal) before each edge. While a downgrade of it is pending
-// (created before the edge, neither applied nor canceled before it) and no
-// cancel is, what its MRR there exceeds the target's by counts, read at each
-// edge. A blocked or skipped migration move never counts.
+// reversed by it) its MRR there counts: its lines before the edge, summed as
+// events (each line from the later of it and the decision, less at the
+// reversal) before each edge. While a downgrade of it is pending (created
+// before the edge, neither applied nor canceled before it) and no cancel is,
+// what its MRR there exceeds the target's by counts, read at each edge. A
+// blocked or skipped migration move never counts.
 func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if len(leaves) != 1 || leaves[0].Name != "committed_loss" {
 		return stmt{}, fmt.Errorf("metrics: committed compiles committed_loss alone (registry bug)")
@@ -493,9 +490,9 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   FROM billing.mrr_movement_lines l
   WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
 ), c AS MATERIALIZED (
-  SELECT sc.subscription_id, COALESCE(sc.decided_at, sc.first_seen_at) - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
+  SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
   FROM billing.subscription_cancellations sc
-  WHERE sc.merchant_id = ` + m + ` AND COALESCE(sc.decided_at, sc.first_seen_at) <= ` + last + ` AND COALESCE(sc.decided_at, sc.first_seen_at) <= ` + asOf + `
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
 ), g AS (
   SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
   FROM c JOIN l ON l.subscription_id = c.subscription_id
@@ -591,25 +588,16 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	if source == "lm" {
 		with = "lm AS MATERIALIZED (\n" + lineMovements(sc, merchant, to, asOf) + "\n), "
 	}
-	// A unit whose MRR includes an opening by the as-of instant (op, read
-	// once) has no known cohort: its subscription may have begun first.
-	known := `NOT EXISTS (SELECT 1 FROM op WHERE op.customer_id = m.customer_id AND op.currency = m.currency` + sc.same("op", "m") + `)`
-	sql := `WITH ` + with + `op AS MATERIALIZED (
-	SELECT DISTINCT o.customer_id, o.currency` + sc.unit("o") + `
-	FROM ` + source + ` o
-	WHERE o.merchant_id = ` + merchant + ` AND o.occurred_at <= ` + asOf + ` AND o.kind = 'opening'
-), f AS (
+	sql := `WITH ` + with + `f AS (
 	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, date_trunc('month', m.occurred_at, ` + zone + `) AS month,
 	       SUM(m.logo_delta)::bigint AS logos, SUM(m.delta)::bigint AS amount
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
-	  AND ` + known + `
 	GROUP BY ` + groupF + `
 ), a AS (
 	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, count(DISTINCT m.customer_id)::bigint AS members
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
-	  AND ` + known + `
 	GROUP BY ` + groupA + `
 ), g AS (
 	SELECT k.currency` + sc.unit("k") + `, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,

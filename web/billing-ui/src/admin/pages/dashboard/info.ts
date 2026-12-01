@@ -10,8 +10,6 @@ import {
   GROUP_DIM,
   PRODUCT_DIM,
   collectedRevenue,
-  undatedText,
-  type Undated,
   dimValue,
   dimValueLabel,
   formatMeasure,
@@ -55,19 +53,18 @@ const MEASURE_INFO: Record<string, string> = {
   unconfirmed_mrr:
     "MRR of subscriptions their provider hasn't confirmed: imported and not read yet, or read without an answer. It is not counted as at risk.",
   mrr_movements:
-    "How much MRR changed: new, expansion and reactivation, less contraction and churn. Opening is the MRR of subscriptions whose start no source recorded, from their first evidence: not new.",
+    "How much MRR changed: new, expansion and reactivation, less contraction and churn.",
   net_expansion_mrr:
-    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out, so is a subscription whose start no source recorded. Negative when downgrades outweigh upgrades.",
+    "What customers already paying as the window began added or gave up without leaving: upgrades less downgrades, between plans or products, seat changes and price changes, and products added or dropped while others stay. New customers, comebacks and cancels are left out. Negative when downgrades outweigh upgrades.",
   net_expansion_rate:
     "Net expansion MRR as a share of what those customers paid as the window began: the part of net revenue retention that is not churn. Negative when downgrades outweigh upgrades.",
   entry_arpa:
-    "The average MRR a new customer began with: their first subscriptions' monthly amount over the new customers. Comebacks and subscriptions whose start no source recorded are left out.",
-  entries:
-    "New customers by the plan they began on. Comebacks and subscriptions whose start no source recorded are left out.",
+    "The average MRR a new customer began with: their first subscriptions' monthly amount over the new customers. Comebacks are left out.",
+  entries: "New customers by the plan they began on. Comebacks are left out.",
   first_upgrade_days:
-    "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window. Customers whose start no source recorded are left out.",
+    "The median days from a customer's first payment to their first upgrade, of the customers who first upgraded in the window.",
   plan_move_rate:
-    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move, a cancel and a subscription whose start no source recorded are left out.",
+    "Of the subscriptions on each plan as the window began, the share that moved to another plan in it: upgrades and downgrades, between a product's prices or between products. A new subscription's move and a cancel are left out.",
   plan_moves:
     "Subscriptions that moved to another plan in the window, of those on a plan as it began.",
   nrr: "Revenue kept from the customers already paying as the window began, with their upgrades and downgrades, new customers left out. For a one-product merchant it is close to 1 minus the churn rates, but weighted by revenue, not by people.",
@@ -90,7 +87,7 @@ const MEASURE_INFO: Record<string, string> = {
 }
 
 const MOVEMENT_INFO: Record<string, string> = {
-  new: "Customers whose first subscription began in the window. A subscription whose start no source recorded opens instead: it is never new.",
+  new: "Customers whose first subscription began in the window.",
   reactivation:
     "Customers who came back: a subscription began after a time with none.",
 }
@@ -130,12 +127,10 @@ export function tileInfo(
   {
     currency,
     collected,
-    undated,
     products,
   }: {
     currency?: string
     collected?: MetricsResult
-    undated?: Undated | null
     products?: ShownProduct[]
   } = {}
 ): TileInfo {
@@ -188,10 +183,6 @@ export function tileInfo(
     return m && row ? row[m.index] : null
   }
   if (widget.viz === "forecast") {
-    const column = (name: string) => {
-      const m = idx.measures.find((x) => x.name === name)
-      return m ? result.columns[m.index] : undefined
-    }
     const period = idx.measures
       .map((m) => result.columns[m.index]?.period)
       .find(Boolean)
@@ -241,29 +232,19 @@ export function tileInfo(
         value: `${formatMeasure(cancels, "ratio")} ${text("a month")}`,
         tip: `${text("Voluntary churn, cancels already scheduled left out,")} ${months}`,
       })
-    if (paid !== null) {
-      const reported = column("expected_rebill_rate")?.reported
+    if (paid !== null)
       info.figures.push({
         key: "expected_rebill_rate",
         label: text("Renewals paid"),
         value: formatMeasure(paid, "ratio"),
-        tip: reported
-          ? `${text("Renewal outcomes,")} ${months}; ${reported.renewals} ${text("of")} ${reported.all} ${text("from legacy records, not yet confirmed by their provider")}`
-          : `${text("Renewal outcomes,")} ${months}`,
+        tip: `${text("Renewal outcomes,")} ${months}`,
       })
-    } else if (idx.measures.some((m) => m.name === "expected_involuntary_rate"))
+    else if (idx.measures.some((m) => m.name === "expected_involuntary_rate"))
       info.figures.push({
         key: "expected_involuntary_rate",
         label: text("Failed payments"),
         value: `${formatMeasure(lost, "ratio")} ${text("a month")}`,
         tip: `${text("Involuntary churn,")} ${months}: ${text("no renewal outcome is known yet")}`,
-      })
-    if (undated)
-      info.figures.splice(1, 0, {
-        key: "estimated_renewals_due",
-        label: text("Estimated from MRR, no confirmed date"),
-        value: money(undated.estimated),
-        tip: undatedText(undated, money(undated.mrr), text),
       })
     if (collected) {
       const brought = collectedRevenue(collected)
@@ -282,14 +263,7 @@ export function tileInfo(
         "Expected = due − scheduled − expected: each renewal kept at the cancel rate for the months until it, and paid at the renewals-paid rate (else one less the failed-payment rate)."
       )
     )
-    if (undated)
-      info.notes.push(
-        text(
-          "A renewal with no confirmed date counts its MRR for each month of the window, at the same rates; a read of its provider dates it."
-        )
-      )
-    if (!row && !undated)
-      info.notes.push(text("Nothing is due in this window."))
+    if (!row) info.notes.push(text("Nothing is due in this window."))
     else if (cancels === null)
       info.notes.push(
         `${text("Unknown until there is subscriber history: nobody was subscribed as")} ${months} ${text("began.")}`
@@ -354,14 +328,6 @@ export function tileInfo(
       text(
         "Subscriptions their provider hasn't confirmed are not counted here."
       )
-    )
-  const atRisk =
-    first === "mrr_at_risk"
-      ? idx.measures.map((m) => result.columns[m.index]?.reported).find(Boolean)
-      : undefined
-  if (atRisk)
-    info.notes.push(
-      `${text("From legacy records, not yet confirmed by NMI:")} ${atRisk.renewals} ${text("of")} ${atRisk.all} ${text("at risk, their renewal declined.")}`
     )
   if (widget.chart)
     info.notes.push(

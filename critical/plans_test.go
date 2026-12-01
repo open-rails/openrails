@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/stretchr/testify/require"
 
@@ -21,7 +20,6 @@ import (
 // products, for a merchant selling more than one recurring plan.
 func TestPlans(t *testing.T) {
 	t.Run("OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none", netExpansion)
-	t.Run("OR-J53-S41/an-opening-beside-a-customers-known-subscription-is-no-expansion", openingIsNoExpansion)
 	t.Run("OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info", consolePlans)
 }
 
@@ -269,61 +267,6 @@ func netExpansion(t *testing.T) {
 	}
 	require.Equal(t, map[string]int64{dayOf(t0.Add(10 * day)): 15_000_000, dayOf(t0.Add(13 * day)): 15_000_000, dayOf(t0.Add(15 * day)): 15_000_000,
 		dayOf(due): -30_000_000}, daily)
-}
-
-// A legacy CCBill member paying since 25 days ago holds a second membership
-// whose start the book did not record, first paid 10 days ago. Over the last
-// 15 days its MRR opens, which is no expansion: net expansion is none and
-// the customer's revenue is retained whole. The membership of unknown start
-// is in no plan's base for the plan movement matrix, and no entry: the
-// customer entered once, 25 days ago.
-func openingIsNoExpansion(t *testing.T) {
-	day := 24 * time.Hour
-	iw := bootImportWorld(t, "ccbill")
-	price := ccbillMemberPrice(t, iw.alpha)
-	now := iw.clock.Now().UTC().Truncate(time.Second)
-	product, err := iw.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-extra", DisplayName: "CCBill extra", Entitlements: []string{"ccbill:extra"}})
-	require.NoError(t, err)
-	extra, err := iw.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-extra-monthly", PSP: "ccbill", FlexID: "critical-flex-extra",
-		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
-	require.NoError(t, err)
-	customer := billing.CustomerID(uuid.New())
-	known, knownSale := legacyCCBillMember(customer, price, "910000000000004001", "081000000000004001", now.Add(5*day))
-	opened, openedSale := legacyCCBillMember(customer, extra.ID, "910000000000004002", "081000000000004002", now.Add(20*day))
-	opened.StartedAt = time.Time{}
-	res, err := iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: now, DefaultPSP: billing.PSPRef{Key: "ccbill"},
-		Customers:     []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{known, opened}, Transactions: []billing.DeclaredTransaction{knownSale, openedSale}})
-	require.NoError(t, err)
-	require.Len(t, res.Imported, 2, "%v", res.Reasons)
-
-	window := &billing.MetricsRange{From: now.Add(-15 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	moved := map[string]int64{}
-	for _, row := range metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, By: []string{"movement"}, Range: window, Filters: usdOnly}) {
-		moved[row["movement"].(string)] += whole(t, row["mrr_movements"])
-	}
-	require.Equal(t, map[string]int64{"opening": ccbillMemberMRR}, moved, "the second membership opens at its first sale")
-	rows := metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_mrr"}, By: []string{"movement"}, Range: window, Filters: usdOnly})
-	require.Zero(t, sumOf(t, rows, "net_expansion_mrr"), "an opening is never expansion: %v", rows)
-	row := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"net_expansion_rate", "nrr"}, Range: window, Filters: usdOnly}))
-	require.InDelta(t, 0, fraction(t, row["net_expansion_rate"]), 1e-9)
-	require.InDelta(t, 1, fraction(t, row["nrr"]), 1e-9)
-
-	// Both memberships add MRR now; the one of unknown start is in no
-	// plan's base.
-	since := &billing.MetricsRange{From: now.Add(-5 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	require.EqualValues(t, 2*ccbillMemberMRR, whole(t, only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: since, Filters: usdOnly}))["mrr"]))
-	held := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"plan_holders"}, By: []string{"from_plan"}, Range: since}))
-	require.Equal(t, "ccbill-member:ccbill-monthly", held["from_plan"])
-	require.EqualValues(t, 1, whole(t, held["plan_holders"]))
-
-	// The customer entered once, on the membership of known start; the
-	// opening is no entry.
-	month := &billing.MetricsRange{From: now.Add(-30 * day).Format(time.RFC3339), To: now.Add(time.Hour).Format(time.RFC3339)}
-	entry := only(t, metricTable(t, iw.alpha, billing.QueryMetricsParams{Measures: []string{"entries", "entry_mrr"}, By: []string{"plan"}, Range: month, Filters: usdOnly}))
-	require.Equal(t, "ccbill-member:ccbill-monthly", entry["plan"])
-	require.EqualValues(t, 1, whole(t, entry["entries"]))
-	require.EqualValues(t, ccbillMemberMRR, whole(t, entry["entry_mrr"]))
 }
 
 // Alice pays for Basic from 40 days ago, billed yearly, and upgrades to Pro

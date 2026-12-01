@@ -66,10 +66,6 @@ export interface MetricsColumn {
   // period is what a measure's rates read when not the result's range: the
   // expected rates read the three months before it.
   period?: { from: string; to: string }
-  // reported is, on a measure that reads renewal outcomes, how many of its
-  // renewals rest on attempts a host reported (legacy records) that no
-  // provider read confirmed, of all it reads.
-  reported?: { renewals: number; all: number }
 }
 
 export type MetricsCell = string | number | null

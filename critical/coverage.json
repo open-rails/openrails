@@ -3555,7 +3555,7 @@
     {
       "id": "OR-J53-S19",
       "journey": "J53",
-      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision and the second from the import until they end, and cancel decisions count only the dated one"
+      "name": "Two imported CCBill memberships canceled to run ten days more, one decided five days ago and one undated, beside a renewing one and one ended undated: committed MRR leaves out the first from its decision until it ends, the undated decision from no instant, and cancel decisions count only the dated one"
     },
     {
       "id": "OR-J53-S20",
@@ -3573,29 +3573,14 @@
       "name": "On a weekly plan four subscribe, one cancels at period end and one's card expires before his renewal; a week on one renews, one renews and cancels, one's renewal declines, the canceled one returns on another plan, one subscribes and one is comped: members by state now are one at risk, one leaving, one stable, two new (one returning) and one with no subscription, adding up to six; the morning after they subscribed read two new, one leaving and one at risk; the overview leads with the owner's tiles in order (expected renewals, MRR, members now, new and reactivated customers in 24 hours, both churns, NRR, at-risk MRR, members at risk, unconfirmed MRR), then Members, Revenue (the churn already scheduled, alone) and Retention (cohorts and net revenue retention), with no subscribers tile"
     },
     {
-      "id": "OR-J53-S23",
-      "journey": "J53",
-      "name": "A legacy membership with no recorded start, its earliest evidence a sale two hours ago: the import dates its MRR there as new, yet live new customers in the last 24 hours are none, and its member's state reads unknown"
-    },
-    {
       "id": "OR-J53-S24",
       "journey": "J53",
       "name": "Carol subscribes fifty days ago and churns twenty days ago, Alice subscribes then, Carol comes back ten days ago and Bob three: the overview's top-row tiles follow the page's range against the period before, titled without a window; over 30 days two new customers against Carol's first start before, one reactivated, voluntary churn and MRR and Members compared by their change; over 7 days Bob alone; and Members draws who joined and came back each day"
     },
     {
-      "id": "OR-J53-S25",
-      "journey": "J53",
-      "name": "A legacy book opens two members whose starts it did not record on the import's day beside one who began three days ago: over the week MRR and Members, by state too, compare with the level less the one real start, the overview's tiles reading a rise of a half"
-    },
-    {
       "id": "OR-J53-S26",
       "journey": "J53",
       "name": "Six legacy CCBill members and no renewal outcome known: two renew in the next 30 days, one's cancel ends her in them, and in the three months before one canceled, one was lost to a failed payment and one ended on a cancel decided before them: expected_rebill_rate is null, the cancel and involuntary rates are one of the five not already scheduled, and expected_renewal_revenue is what is due less the scheduled end less those rates applied to each renewal, read the same by the overview"
-    },
-    {
-      "id": "OR-J53-S27",
-      "journey": "J53",
-      "name": "Four legacy CCBill members: one whose current cycle is a sale the book holds renews in five days, and three whose paid-through is the book's claim (ten days ahead, four hundred days ahead, ten days past): renewals_due counts the first; undated_renewals names the three by the PSP whose read would date them, and the forecast counts their MRR over the window (estimated_renewals_due), never a guessed date"
     },
     {
       "id": "OR-J53-S28",
@@ -3618,9 +3603,9 @@
       "name": "Basic ($10) and Pro ($25) are two products of one tier group: Alice upgrades, Fay stays and the merchant moves Bob and Carol down at their renewal while Erin, new, and Dave, back, upgrade too: net expansion is Alice's $15 to day 20 and -$15 once the downgrades land, -15/85 of the opening base and nrr less no churn, Erin's and Dave's upgrades none of it over the range; the tier group reads as one product as nrr does (the whole, its entries and first upgrades too), each product apart has none; by day each day has its own base; the plan movement matrix reads Basic to Pro for Basic's one subscription as day 5 began and Pro to Basic for two of Pro's three, one upgrade and two downgrades; Erin is the one entry, on Basic at $10 of entry ARPA; Alice's, Erin's and Dave's first upgrades 10, 1 and 15 days after they first paid have a median of 10, and a window with none is unknown; one recurring plan and a one-off price show no Plans section, two show it, its tiles reading the same"
     },
     {
-      "id": "OR-J53-S41",
+      "id": "OR-J53-S42",
       "journey": "J53",
-      "name": "A legacy CCBill member paying since before the window holds a second membership whose start the book did not record, first paid in the window: its MRR opens there, which is no expansion, so net expansion is none and the customer's revenue is retained whole; the membership of unknown start is in no plan's base for the plan movement matrix and no entry: the customer entered once"
+      "name": "Metrics rest on provider records: the schema names no undated-renewal, unpriced, reported-evidence, opening or reported-decline measure, dimension or value, and a query naming one is refused"
     },
     {
       "id": "OR-J43-S01",
@@ -5348,16 +5333,6 @@
       "name": "A CCBill import reads DataLink's amounts as USD accounting amounts: beside a price in another currency a rebill names no price, and a member picked onto that price lands without its rebill booked in that currency"
     },
     {
-      "id": "OR-J57-S01",
-      "journey": "J57",
-      "name": "With no provider read, the outcomes a legacy book reported for its NMI charges decide its renewals (approved, recovered, lost; evidence host_reported): rebill_rate, first-try approval, dunning recovery and expected_rebill_rate are known, the renewal itself undated until NMI is read; no payment, provider attempt or ledger entry comes of them, and the same book again places nothing twice"
-    },
-    {
-      "id": "OR-J57-S02",
-      "journey": "J57",
-      "name": "NMI's record of a reported charge replaces the report: one it confirms raises nothing, one it contradicts raises life.import.reported_attempt_corrected, and the renewal's outcome follows NMI's record"
-    },
-    {
       "id": "OR-J57-S03",
       "journey": "J57",
       "name": "An imported end of unknown reason stays unknown whatever declines legacy reported: only a provider's read or a source records a reason"
@@ -5370,7 +5345,7 @@
     {
       "id": "OR-J58-S02",
       "journey": "J58",
-      "name": "An unknown start enters MRR as an opening movement at its earliest evidence, never as new: MRR counts it from there, new MRR and subscriber gains are zero for it in that month and on the import's day, and no cohort holds its customer"
+      "name": "An unknown start enters MRR as an opening movement at its earliest evidence, never as new: MRR counts it from there"
     },
     {
       "id": "OR-J58-S03",
@@ -5388,11 +5363,6 @@
       "name": "An end its source did not date is stored unknown (NULL) beside the latest evidence it was live: no access, MRR or churn, the API showing no end; NMI's later charge raises that bound and dates no end, which waits for a later book"
     },
     {
-      "id": "OR-J58-S06",
-      "journey": "J58",
-      "name": "Over a week spanning an import, MRR's and members' change counts only the member who began in it: subscriptions whose starts the book did not record open at the import's evidence, and their MRR and access are no growth (net_new_mrr, net_new_members), though the levels hold them"
-    },
-    {
       "id": "OR-J58-S07",
       "journey": "J58",
       "name": "A member canceled at a period end the book's horizon had not reached lands with its start unknown: its MRR opens at the evidence, its grant has no start, its churn waits as a scheduled movement. Once the end has passed, a later book stating the start writes the history again: new at the real start, the churn once at the end, no level below none"
@@ -5401,31 +5371,6 @@
       "id": "OR-J58-S08",
       "journey": "J58",
       "name": "An ended subscription of many periods, its last period's start unrecorded and no charge of it in the book, lands without a grant for that period: nothing shows it held, so no window is invented and the import does not fail; its MRR history stands from its start to its end. Converging the merchant twice raises no finding or repair for it, while a live member whose grant is gone is repaired"
-    },
-    {
-      "id": "OR-J58-S09",
-      "journey": "J58",
-      "name": "A member whose book kept a paid-through already gone and no charge of that period holds access only as the renewal grace from it: that grace continues a period the record does not hold, so it is an opening, not a join. A member who began in the range is the one join, and a membership that ended before the book with none of its access recorded moves nothing; members, net_new_members and net_new_members by member_state agree"
-    },
-    {
-      "id": "OR-J57-S04",
-      "journey": "J57",
-      "name": "Renewal declines legacy logged without NMI's id, naming the schedule or attributed by customer and time, decide their renewals beside the approvals it kept ids for, so the rebill rate is not the approvals' alone; a declined checkout is kept and counts in no renewal measure"
-    },
-    {
-      "id": "OR-J57-S05",
-      "journey": "J57",
-      "name": "A provider read that records a schedule's charge on a renewal replaces the attempts legacy logged on that renewal without NMI's id: the provider's record of the cycle wins"
-    },
-    {
-      "id": "OR-J57-S06",
-      "journey": "J57",
-      "name": "An earlier subscription legacy declared with no price or terms makes a cycle of each run of its reported attempts (closed by an approval or its end; the signup is none), with no amount: they move rebill_rate and add nothing to revenue, MRR or the ledger"
-    },
-    {
-      "id": "OR-J57-S07",
-      "journey": "J57",
-      "name": "A charge a book declares on a subscription with no price or terms names its currency: beside the attempts legacy logged, the same charge reported again counts once and the renewal is recovered, with no payment or ledger entry"
     },
     {
       "id": "OR-J59-S01",
@@ -5526,11 +5471,6 @@
       "id": "OR-J60-S08",
       "journey": "J60",
       "name": "A Stripe subscription OpenRails records months after it began keeps Stripe's start, not its current period's, and sends no membership started notice"
-    },
-    {
-      "id": "OR-J57-S08",
-      "journey": "J57",
-      "name": "A live subscription whose latest renewal attempt legacy reported was declined, nothing approved since, is at risk (renewal_declined, from legacy records) in mrr_at_risk, members at risk and the risk episodes, display only, until a reported approval or a provider read of the renewal settles it"
     },
     {
       "id": "OR-J57-S09",

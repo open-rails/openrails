@@ -3027,7 +3027,6 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
-                "renewal_declined",
                 "unverified"
               ]
             }
@@ -23152,7 +23151,6 @@
                 "delinquent",
                 "needs_payment_method",
                 "past_due",
-                "renewal_declined",
                 "unverified"
               ]
             }
@@ -23164,7 +23162,6 @@
               "delinquent",
               "needs_payment_method",
               "past_due",
-              "renewal_declined",
               "unverified"
             ]
           },
@@ -23966,9 +23963,6 @@
           },
           "period": {
             "$ref": "#/components/schemas/MetricsResultRange"
-          },
-          "reported": {
-            "$ref": "#/components/schemas/MetricsReported"
           }
         },
         "required": [
@@ -24227,21 +24221,6 @@
             "type": "string"
           }
         }
-      },
-      "MetricsReported": {
-        "type": "object",
-        "properties": {
-          "renewals": {
-            "type": "integer"
-          },
-          "all": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "renewals",
-          "all"
-        ]
       },
       "MetricsResult": {
         "type": "object",

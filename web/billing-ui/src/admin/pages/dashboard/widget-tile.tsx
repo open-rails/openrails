@@ -60,8 +60,6 @@ import {
   churnSplitQuery,
   deepLinkFor,
   filteredCurrency,
-  undatedOf,
-  type Undated,
   formatMeasure,
   otherChurn,
   pspNarrowable,
@@ -83,7 +81,6 @@ import {
   rangeWords,
   resolvedDates,
   sparkQuery,
-  undatedQuery,
   widgetQuery,
   type DashboardView,
   type RangeWords,
@@ -91,7 +88,7 @@ import {
 import { productNotes, tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
 import { useWidgetPSP } from "./use-range"
-import { usePSPKeys, WidgetVizView } from "./widget-viz"
+import { WidgetVizView } from "./widget-viz"
 
 // PSPChoice is a PSP a widget's picker narrows to.
 export interface PSPChoice {
@@ -284,21 +281,6 @@ function QueryTile({
     ),
     enabled: !empty && ready && forecast,
   })
-  // A forecast names the renewals no one has dated, by the PSP to read.
-  const undatedRead = useQuery({
-    ...adminQueries.widgetMetrics(
-      productNarrowed(
-        undatedQuery(view, filteredCurrency(read)),
-        view,
-        registry,
-        onPage
-      ),
-      page
-    ),
-    enabled: !empty && ready && forecast,
-  })
-  const keyOf = usePSPKeys(forecast)
-  const undated = forecast ? undatedOf(undatedRead.data, keyOf) : null
   // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, read)
   const others = useQuery({
@@ -356,7 +338,6 @@ function QueryTile({
                 view={view}
                 products={products}
                 collected={forecast ? collected.data : undefined}
-                undated={undated}
                 registry={registry}
                 currency={filteredCurrency(query)}
                 extra={churn}
@@ -408,7 +389,6 @@ function QueryTile({
               spark={spark.data}
               collected={forecast ? collected.data : undefined}
               words={words}
-              undated={undated}
               registry={registry}
               query={query}
               products={products}
@@ -532,7 +512,6 @@ function InfoButton({
   view,
   products,
   collected,
-  undated,
   registry,
   currency,
   extra = [],
@@ -543,7 +522,6 @@ function InfoButton({
   view: DashboardView
   products: ShownProduct[]
   collected?: MetricsResult
-  undated?: Undated | null
   registry: Registry
   currency?: string
   // extra are figures the tile reads beside its query (a churn tile's other
@@ -555,7 +533,6 @@ function InfoButton({
   const info = tileInfo(widget, data, registry, adminText, {
     currency,
     collected,
-    undated,
     products,
   })
   const notes = [
@@ -686,7 +663,6 @@ function TileBody({
   spark,
   collected,
   words,
-  undated,
   registry,
   query,
   products,
@@ -699,7 +675,6 @@ function TileBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words: RangeWords
-  undated?: Undated | null
   registry: Registry
   query: QueryMetricsParams
   products: ShownProduct[]
@@ -739,7 +714,6 @@ function TileBody({
       spark={spark}
       collected={collected}
       words={words}
-      undated={undated}
       products={products}
       registry={registry}
     />

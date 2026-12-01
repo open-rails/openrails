@@ -72,8 +72,6 @@ import {
   filteredCurrency,
   groupSeries,
   moved,
-  undatedText,
-  type Undated,
   rowCurrency,
   statChange,
   type StatChange,
@@ -110,7 +108,6 @@ export function WidgetVizView({
   spark,
   collected,
   words,
-  undated,
   label,
   products,
   registry = emptyRegistry(),
@@ -125,8 +122,6 @@ export function WidgetVizView({
   products?: ShownProduct[]
   // words say the page's range and its comparison.
   words?: RangeWords
-  // undated is a forecast's renewals no one has dated.
-  undated?: Undated | null
   // label names a one-series chart's values in its tooltip.
   label?: string
   // collected is a forecast's comparison: what the same renewals brought
@@ -144,7 +139,6 @@ export function WidgetVizView({
         spark={spark}
         collected={collected}
         words={words}
-        undated={undated}
         label={label}
         products={products}
         registry={registry}
@@ -160,7 +154,6 @@ function WidgetVizBody({
   spark,
   collected,
   words,
-  undated,
   label,
   products,
   registry,
@@ -171,7 +164,6 @@ function WidgetVizBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words?: RangeWords
-  undated?: Undated | null
   label?: string
   products?: ShownProduct[]
   registry: Registry
@@ -196,7 +188,6 @@ function WidgetVizBody({
           collected={collected}
           currency={currency}
           words={words}
-          undated={undated}
           registry={registry}
         />
       )
@@ -787,14 +778,12 @@ function ForecastViz({
   collected,
   currency: fallback,
   words,
-  undated,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
   words?: RangeWords
-  undated?: Undated | null
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -839,21 +828,6 @@ function ForecastViz({
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
           {adminText(needs)}
-        </span>
-      ) : null}
-      {undated ? (
-        <span
-          className="truncate text-xs text-muted-foreground"
-          title={undatedText(
-            undated,
-            formatMeasure(undated.mrr, "money", currency, units),
-            adminText
-          )}
-          data-undated
-        >
-          {adminText("Includes")}{" "}
-          {formatMeasure(undated.estimated, "money", currency, units)}{" "}
-          {adminText("estimated from MRR: no confirmed date")}
         </span>
       ) : null}
     </div>

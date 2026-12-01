@@ -583,7 +583,7 @@ func mrrOnFacts(t *testing.T) {
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"net_new_mrr", "net_new_mrr_at_risk",
-		"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
+		"subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
 		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}

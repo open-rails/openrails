@@ -12,32 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countMRRRiskNow = `-- name: CountMRRRiskNow :one
-SELECT (count(*) FILTER (WHERE 'renewal_declined' = ANY(r.reasons)))::bigint AS reported, count(*)::bigint AS total
-  FROM billing.mrr_risk_now($1::uuid, $2::timestamptz) r
- WHERE $3::text IS NULL OR r.currency = $3::text
-`
-
-type CountMRRRiskNowParams struct {
-	MerchantID uuid.UUID
-	At         time.Time
-	Currency   *string
-}
-
-type CountMRRRiskNowRow struct {
-	Reported int64
-	Total    int64
-}
-
-// How many subscriptions are at risk at at, and how many of them for a
-// renewal a host reported declined, in currency when one is named.
-func (q *Queries) CountMRRRiskNow(ctx context.Context, arg CountMRRRiskNowParams) (CountMRRRiskNowRow, error) {
-	row := q.db.QueryRow(ctx, countMRRRiskNow, arg.MerchantID, arg.At, arg.Currency)
-	var i CountMRRRiskNowRow
-	err := row.Scan(&i.Reported, &i.Total)
-	return i, err
-}
-
 const deleteReportedCheckoutsBefore = `-- name: DeleteReportedCheckoutsBefore :execrows
 DELETE FROM billing.reported_attempts
 WHERE id IN (
@@ -270,69 +244,6 @@ func (q *Queries) ListProviderAttemptsByTransaction(ctx context.Context, arg Lis
 		return nil, err
 	}
 	return items, nil
-}
-
-const recordRenewalDeclines = `-- name: RecordRenewalDeclines :exec
-WITH last AS (
-    SELECT DISTINCT ON (r.subscription_id) r.subscription_id, r.outcome, r.reported_at, r.cycle_id
-      FROM billing.reported_attempts r
-      JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-     WHERE r.merchant_id = $1::uuid AND r.subscription_id = ANY($2::uuid[]) AND r.kind = 'renewal'
-       AND r.reported_at >= s.current_period_ends_at - interval '1 day'
-     ORDER BY r.subscription_id, r.reported_at DESC, r.id DESC
-), want AS (
-    SELECT s.id, s.current_period_ends_at, l.reported_at
-      FROM billing.subscriptions s
-      JOIN last l ON l.subscription_id = s.id
-     WHERE s.merchant_id = $1::uuid AND s.status IN ('active', 'unverified') AND s.deleted_at IS NULL AND l.outcome = 'declined'
-       AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.cycle_id = l.cycle_id)
-), settled AS (
-    UPDATE billing.renewal_declines d SET settled_at = greatest($3::timestamptz, d.declined_at)
-     WHERE d.merchant_id = $1::uuid AND d.subscription_id = ANY($2::uuid[]) AND d.settled_at IS NULL
-       AND d.subscription_id NOT IN (SELECT w.id FROM want w)
-    RETURNING d.subscription_id
-)
-INSERT INTO billing.renewal_declines (merchant_id, subscription_id, period_ends_at, declined_at)
-SELECT $1::uuid, w.id, w.current_period_ends_at, w.reported_at FROM want w
-ON CONFLICT (merchant_id, subscription_id) DO UPDATE
-   SET period_ends_at = EXCLUDED.period_ends_at, declined_at = EXCLUDED.declined_at, settled_at = NULL
- WHERE (renewal_declines.period_ends_at, renewal_declines.declined_at, renewal_declines.settled_at)
-       IS DISTINCT FROM (EXCLUDED.period_ends_at, EXCLUDED.declined_at, NULL::timestamptz)
-`
-
-type RecordRenewalDeclinesParams struct {
-	MerchantID      uuid.UUID
-	SubscriptionIds []uuid.UUID
-	Now             time.Time
-}
-
-// The named subscriptions' renewal declines: a live one whose latest reported
-// attempt at its current renewal was declined, with no provider attempt
-// there, is marked from that decline; one marked that no longer is, settled.
-func (q *Queries) RecordRenewalDeclines(ctx context.Context, arg RecordRenewalDeclinesParams) error {
-	_, err := q.db.Exec(ctx, recordRenewalDeclines, arg.MerchantID, arg.SubscriptionIds, arg.Now)
-	return err
-}
-
-const settleRenewalDecline = `-- name: SettleRenewalDecline :exec
-UPDATE billing.renewal_declines d SET settled_at = greatest($1::timestamptz, d.declined_at)
-  FROM billing.rebill_cycles c
- WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
-   AND d.merchant_id = c.merchant_id AND d.subscription_id = c.subscription_id AND d.settled_at IS NULL
-   AND c.due_at >= d.period_ends_at - interval '1 day'
-`
-
-type SettleRenewalDeclineParams struct {
-	At         time.Time
-	MerchantID uuid.UUID
-	CycleID    uuid.UUID
-}
-
-// A provider's attempt at a subscription's current renewal settles what a
-// host reported of it.
-func (q *Queries) SettleRenewalDecline(ctx context.Context, arg SettleRenewalDeclineParams) error {
-	_, err := q.db.Exec(ctx, settleRenewalDecline, arg.At, arg.MerchantID, arg.CycleID)
-	return err
 }
 
 const supersedeReportedOnCycles = `-- name: SupersedeReportedOnCycles :execrows
