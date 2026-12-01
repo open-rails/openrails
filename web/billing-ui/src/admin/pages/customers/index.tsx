@@ -14,40 +14,13 @@ import { Button } from "#orck/admin/components/ui/button"
 import { Input } from "#orck/admin/components/ui/input"
 import type { Customer } from "#orck/client/generated/wire"
 import { downloadCsv } from "#orck/admin/lib/csv"
-import {
-  formatBalanceAmount,
-  formatDate,
-  shortId,
-} from "#orck/admin/lib/format"
+import { formatBalanceAmount, formatDate } from "#orck/admin/lib/format"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 const columns: ColumnDef<Customer, unknown>[] = [
   {
-    header: "Contact",
-    cell: ({ row }) => {
-      const contact = row.original.contact
-      if (!contact) return <span className="text-muted-foreground">—</span>
-      return (
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate font-medium">
-            {contact.name || contact.email || contact.username}
-          </span>
-          {contact.name && contact.email && (
-            <span className="truncate text-xs text-muted-foreground">
-              {contact.email}
-            </span>
-          )}
-        </div>
-      )
-    },
-  },
-  {
-    header: "Username",
-    cell: ({ row }) =>
-      row.original.contact?.username ? (
-        <span>{row.original.contact.username}</span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
+    header: "Customer",
+    cell: ({ row }) => <CustomerName contact={row.original.contact} detail />,
   },
   {
     header: "Balance",
@@ -74,24 +47,10 @@ const columns: ColumnDef<Customer, unknown>[] = [
     },
   },
   {
-    header: "Customer",
-    cell: ({ row }) => (
-      <span className="font-mono text-xs">{shortId(row.original.id, 13)}</span>
-    ),
-  },
-  {
     header: "Created",
     cell: ({ row }) => (
       <span className="text-muted-foreground tabular-nums">
         {formatDate(row.original.created_at)}
-      </span>
-    ),
-  },
-  {
-    header: "Last active",
-    cell: ({ row }) => (
-      <span className="text-muted-foreground tabular-nums">
-        {formatDate(row.original.last_seen_at)}
       </span>
     ),
   },
@@ -121,14 +80,13 @@ export function CustomersPage() {
       const rows = await exportCustomers.mutateAsync(search)
       downloadCsv(
         `customers-${new Date().toISOString().slice(0, 10)}.csv`,
-        ["id", "email", "name", "username", "created_at", "last_seen_at"],
+        ["id", "email", "name", "username", "created_at"],
         rows.map((r) => [
           r.id,
           r.contact?.email,
           r.contact?.name,
           r.contact?.username,
           r.created_at,
-          r.last_seen_at,
         ])
       )
     } catch (err) {

@@ -18,9 +18,9 @@ import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import {
   formatDate,
   formatNativeAmount,
-  rowCustomer,
   shortId,
 } from "#orck/admin/lib/format"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 // dueAt is when an invoice is owed: a usage invoice's or a renewal's due date.
 const dueAt = (invoice: Invoice) =>
@@ -40,7 +40,7 @@ const columns: ColumnDef<Invoice, unknown>[] = [
     header: "Customer",
     cell: ({ row }) => (
       <Link to={`/customers/${row.original.customer_id}`}>
-        {rowCustomer(row.original)}
+        <CustomerName contact={row.original.customer_contact} />
       </Link>
     ),
   },

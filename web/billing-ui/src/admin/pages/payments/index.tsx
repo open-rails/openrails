@@ -29,7 +29,7 @@ import {
   formatCard,
   formatNativeAmount,
   formatDate,
-  customerName,
+  customerLabel,
   shortId,
   unitsToDecimal,
 } from "#orck/admin/lib/format"
@@ -112,7 +112,7 @@ export function PaymentsPage() {
   const rail = params.get("rail") ?? ""
   const kind = (params.get("kind") ?? "") as Payment["kind"] | ""
   const userId = params.get("customer_id") ?? ""
-  const customerLabel = params.get("customer") ?? ""
+  const customerChip = params.get("customer") ?? ""
   const paging = useUrlCursor()
   const navigate = useNavigate()
   const exportPayments = useMutation(adminMutations.exportPayments())
@@ -141,7 +141,7 @@ export function PaymentsPage() {
   const pickCustomer = (c: Customer) => {
     const p = new URLSearchParams(params)
     p.set("customer_id", c.id)
-    p.set("customer", customerName(c))
+    p.set("customer", customerLabel(c.contact))
     p.delete("cursor")
     setParams(p)
   }
@@ -258,7 +258,7 @@ export function PaymentsPage() {
             <AdminMessage id={"Customer"} />
           </span>
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {customerLabel || shortId(userId, 13)}
+            {customerChip || adminText("No contact")}
             <Button
               variant="ghost"
               size="icon"

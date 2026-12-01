@@ -51,7 +51,7 @@ import {
 import type { ScheduledChange } from "#orck/admin/lib/api/types"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
-  customerName,
+  customerLabel,
   formatCard,
   formatDate,
   formatNativeAmount,
@@ -65,6 +65,7 @@ const formatDay = (iso: string) =>
 import { ChangeSubscriptionDialog } from "#orck/admin/pages/subscriptions/change-subscription-dialog"
 import { dunningSummary } from "#orck/admin/pages/subscriptions/dunning"
 import { useAdminUpdates } from "#orck/admin/lib/capabilities"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 export function SubscriptionDetailPage() {
   const { text: adminText } = useAdminUI()
@@ -117,7 +118,7 @@ export function SubscriptionDetailPage() {
       ? (sub.rail === "nmi" || sub.rail === "stripe") &&
         (collecting || sub.resumable)
       : sub.rail === "nmi" && collecting
-  const customerLabel = customer ? customerName(customer) : undefined
+  const customerNamed = customerLabel(customer?.contact) || undefined
   const planName = sub.product?.display_name
 
   return (
@@ -166,7 +167,7 @@ export function SubscriptionDetailPage() {
             <CancelDialog
               id={sub.id}
               customerId={sub.customer_id}
-              customer={customerLabel}
+              customer={customerNamed}
               plan={planName}
               periodEnd={sub.current_period_ends_at}
             />
@@ -181,7 +182,7 @@ export function SubscriptionDetailPage() {
               className="text-xs underline-offset-2 hover:underline"
               to={`/customers/${sub.customer_id}`}
             >
-              {customerLabel ?? shortId(sub.customer_id, 13)}
+              <CustomerName contact={customer?.contact} />
             </Link>
           ) : (
             "—"

@@ -52,6 +52,7 @@ import {
   TableRow,
 } from "#orck/admin/components/ui/table"
 import {
+  customerLabel,
   formatBalanceAmount,
   formatCard,
   formatCardExpiry,
@@ -126,14 +127,12 @@ export function CustomerDetailPage() {
         </Button>
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-            {customer.contact?.name || customer.contact?.email || "Customer"}
+            {customerLabel(customer.contact) || adminText("Customer")}
           </h1>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
             {customer.id}
             <AdminMessage id={" · since "} />
             {formatDate(customer.created_at)}
-            <AdminMessage id={" · last seen"} />{" "}
-            {formatDate(customer.last_seen_at)}
           </p>
         </div>
         {canUpdate && (

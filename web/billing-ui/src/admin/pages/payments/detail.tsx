@@ -43,7 +43,7 @@ import { REFUNDABLE_RAILS } from "#orck/admin/lib/api/endpoints"
 import type { Payment } from "#orck/client/generated/wire"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import {
-  customerName,
+  customerLabel,
   formatCard,
   formatNativeAmount,
   formatDate,
@@ -53,6 +53,7 @@ import {
 } from "#orck/admin/lib/format"
 
 import { useAdminUpdates } from "#orck/admin/lib/capabilities"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 export function PaymentDetailPage() {
   const { text: adminText } = useAdminUI()
@@ -112,7 +113,7 @@ export function PaymentDetailPage() {
         </Button>
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-            {customer ? customerName(customer) : adminText("Payment")}
+            {customerLabel(customer?.contact) || adminText("Payment")}
             <StatusBadge status={payment.status} />
           </h1>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
@@ -142,9 +143,7 @@ export function PaymentDetailPage() {
         </Fact>
         <Fact label={adminText("Customer")}>
           <Link className={link} to={`/customers/${payment.customer_id}`}>
-            {customer
-              ? customerName(customer)
-              : shortId(payment.customer_id, 16)}
+            <CustomerName contact={customer?.contact} />
           </Link>
         </Fact>
         <Fact label={adminText("Subscription")}>

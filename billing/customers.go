@@ -28,10 +28,11 @@ type Customer struct {
 }
 
 // CustomerContact is how to reach a customer, as the merchant's directory
-// holds it: read live from the host's directory when OpenRails is embedded
-// beside it (Deps.UserInfo), else the copy its SCIM provisioning and verified
-// access tokens keep. Active and SyncedAt describe that copy and are null for
-// a live read.
+// holds it: read live from the host's directory (Deps.UserInfo) and, for a
+// customer it does not name, from the copy OpenRails keeps: what the merchant
+// declared in its import, and without a live directory what its SCIM
+// provisioning and verified access tokens keep. Active and SyncedAt describe
+// that copy and are null for a live read.
 type CustomerContact struct {
 	Email    *string `json:"email"`
 	Name     *string `json:"name"`

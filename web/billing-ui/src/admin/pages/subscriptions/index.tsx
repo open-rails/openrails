@@ -25,14 +25,14 @@ import type { AdminSubscription } from "#orck/admin/lib/api/types"
 import { downloadCsv } from "#orck/admin/lib/csv"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
 import {
-  customerName,
+  customerLabel,
   formatDate,
-  rowCustomer,
   shortId,
 } from "#orck/admin/lib/format"
 
 import { dunningSummary } from "./dunning"
 import { isView, subscriptionViews, viewFilters } from "./views"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 const RAILS = ["nmi", "ccbill", "stripe", "solana"]
 
@@ -73,7 +73,9 @@ const canceledColumns: ColumnDef<AdminSubscription, unknown>[] = [
 const columns: ColumnDef<AdminSubscription, unknown>[] = [
   {
     header: "Customer",
-    cell: ({ row }) => rowCustomer(row.original),
+    cell: ({ row }) => (
+      <CustomerName contact={row.original.customer_contact} />
+    ),
   },
   {
     header: "Status",
@@ -131,7 +133,7 @@ export function SubscriptionsPage() {
   const dunning = params.get("dunning") === "true"
   const rail = params.get("rail") ?? ""
   const userId = params.get("customer_id") ?? ""
-  const customerLabel = params.get("customer") ?? ""
+  const customerChip = params.get("customer") ?? ""
   const navigate = useNavigate()
   const exportSubscriptions = useMutation(adminMutations.exportSubscriptions())
 
@@ -167,7 +169,7 @@ export function SubscriptionsPage() {
   const pickCustomer = (c: Customer) => {
     const p = new URLSearchParams(params)
     p.set("customer_id", c.id)
-    p.set("customer", customerName(c))
+    p.set("customer", customerLabel(c.contact))
     setParams(p)
   }
 
@@ -294,7 +296,7 @@ export function SubscriptionsPage() {
             <AdminMessage id={"Customer"} />
           </span>
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {customerLabel || shortId(userId, 13)}
+            {customerChip || adminText("No contact")}
             <Button
               variant="ghost"
               size="icon"

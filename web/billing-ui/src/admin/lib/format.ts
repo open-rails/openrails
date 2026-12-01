@@ -278,24 +278,17 @@ export function shortId(id: string, n = 8): string {
   return id.length > n ? `${id.slice(0, n)}…` : id
 }
 
-// customerName names a customer by its directory contact, else its id.
-export function customerName(c: {
-  id: string
-  contact: { email: string | null; name: string | null } | null
-}): string {
-  return c.contact?.name || c.contact?.email || shortId(c.id, 13)
-}
+// ContactLike is the part of a customer's contact that names it.
+export type ContactLike = Pick<
+  CustomerContact,
+  "username" | "email" | "name"
+> | null
 
-// rowCustomer names a list row's customer by its directory contact, else its
-// id.
-export function rowCustomer(row: {
-  customer_id: string
-  customer_contact?: CustomerContact
-}): string {
-  return customerName({
-    id: row.customer_id,
-    contact: row.customer_contact ?? null,
-  })
+// customerLabel names a customer as its merchant knows it: username, then
+// email, then name; "" when its contact holds none. A list never names a
+// customer by id; its own page shows the id apart.
+export function customerLabel(contact?: ContactLike): string {
+  return contact?.username || contact?.email || contact?.name || ""
 }
 
 // timeAgo renders a compact relative time ("3m", "2h", "5d") for feeds like the

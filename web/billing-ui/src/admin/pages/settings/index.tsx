@@ -56,7 +56,6 @@ import type {
 import {
   amountFromInput,
   currencyScale,
-  customerName,
   formatDate,
   formatNativeAmount,
 } from "#orck/admin/lib/format"
@@ -83,6 +82,7 @@ import {
 import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
 import { ControlsCard } from "./controls"
+import { CustomerName } from "#orck/admin/components/customer-name"
 
 // Base UI marks a tab's orientation with data-orientation, which tabs.tsx's
 // data-horizontal indicator rules never match, so the indicator is placed here.
@@ -1472,7 +1472,7 @@ function CustomerControlsTab() {
             </Label>
             {customer ? (
               <span className="inline-flex h-8 w-fit max-w-full items-center gap-1 rounded-md bg-muted pr-1 pl-2 text-sm font-medium">
-                <span className="truncate">{customerName(customer)}</span>
+                <CustomerName contact={customer.contact} />
                 <Button
                   variant="ghost"
                   size="icon"
