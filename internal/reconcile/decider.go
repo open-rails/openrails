@@ -836,14 +836,15 @@ const reasonResumeCutoff = "unpaid_past_resume_cutoff"
 
 // firstPeriodDecision is what a read decides of an NMI schedule's
 // subscription no source dated (an import's: no paid period) while NMI holds
-// the schedule live with its next charge ahead. The period it is in runs from
-// that charge less one cycle (NMI's, else its price's), never before its last
-// approved charge, to that charge. Its last attempt approved, it is active in
-// the period that charge paid, from it to the next (TransitionFirstPeriod): NMI
-// holds it live and recorded no failure since, and an introduction may run
-// longer than the cycle after it. Its last attempt declined, the renewal is unpaid and
-// collection resumes on that period as after any pause (TransitionResume), or
-// it ends past ResumeCutoff. NMI recording no attempt at all proves nothing:
+// the schedule live with its next charge ahead. Its last attempt approved, it
+// is active in the period that charge paid, from it to the next charge NMI
+// holds (TransitionFirstPeriod): NMI recorded no failure since, and an
+// introduction may run longer than the cycle after it. Its last attempt
+// declined, the renewal is unpaid and collection resumes on the period the
+// schedule is in, from its next charge less one cycle (NMI's, else its
+// price's), never before its last approved charge, as after any pause
+// (TransitionResume), or it ends past ResumeCutoff. NMI recording no attempt
+// at all proves nothing:
 // it stays as it is. A Stripe subscription's is stripeFirstPeriod's. ok is
 // false for anything else.
 func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
