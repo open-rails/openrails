@@ -55,7 +55,7 @@ func invoicePaymentBrowser(t *testing.T, browserCase string, mode ...string) (*s
 		case slices.Contains(mode, "given"):
 			config["invoice"] = created
 		case slices.Contains(mode, "buy"):
-			config["buy"] = price.ID.String()
+			config["buy"] = price
 		}
 		_ = json.NewEncoder(w).Encode(config)
 	})
