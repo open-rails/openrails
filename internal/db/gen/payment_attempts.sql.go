@@ -402,12 +402,13 @@ WHERE a.merchant_id = $1::uuid
   AND ($16::uuid IS NULL OR a.invoice_id = $16::uuid)
   AND ($17::uuid IS NULL OR a.subscription_id = $17::uuid)
   AND ($18::uuid IS NULL OR a.cycle_id = $18::uuid)
-  AND ($19::timestamptz IS NULL OR a.attempted_at >= $19::timestamptz)
-  AND ($20::timestamptz IS NULL OR a.attempted_at < $20::timestamptz)
-  AND ($21::timestamptz IS NULL
-       OR (a.attempted_at, a.id) < ($21::timestamptz, $22::uuid))
+  AND ($19::text[] IS NULL OR a.transaction_id = ANY($19::text[]))
+  AND ($20::timestamptz IS NULL OR a.attempted_at >= $20::timestamptz)
+  AND ($21::timestamptz IS NULL OR a.attempted_at < $21::timestamptz)
+  AND ($22::timestamptz IS NULL
+       OR (a.attempted_at, a.id) < ($22::timestamptz, $23::uuid))
 ORDER BY a.attempted_at DESC, a.id DESC
-LIMIT $23::int
+LIMIT $24::int
 `
 
 type ListPaymentAttemptsParams struct {
@@ -429,6 +430,7 @@ type ListPaymentAttemptsParams struct {
 	InvoiceID      *uuid.UUID
 	SubscriptionID *uuid.UUID
 	CycleID        *uuid.UUID
+	TransactionIds []string
 	Since          *time.Time
 	Until          *time.Time
 	AfterAt        *time.Time
@@ -458,6 +460,7 @@ func (q *Queries) ListPaymentAttempts(ctx context.Context, arg ListPaymentAttemp
 		arg.InvoiceID,
 		arg.SubscriptionID,
 		arg.CycleID,
+		arg.TransactionIds,
 		arg.Since,
 		arg.Until,
 		arg.AfterAt,
