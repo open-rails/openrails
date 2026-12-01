@@ -76,7 +76,7 @@ Does not apply: MRR has no entry point of its own.
 Does not apply: MRR records what the subscriptions did; a prune or an undo moves it as a `correction`, and supersedes what it scheduled.
 
 ### 10. Consistent time
-Movements are dated by the writer's `updated_at`, or the end a cancellation runs to, in UTC. A read groups them into the merchant's local days and months in its `accounting.timezone` (IANA, default UTC): month ends and daylight saving follow the zone, a change of zone needs no rebuild, and no MRR writer depends on a zone. A price on a calendar cadence divides by its months, never by days; any other window uses the average Gregorian month (730.485 hours).
+Movements are dated by the writer's `updated_at`, a subscription's entry by its start when its provider dates that earlier (as a read's history does), or the end a cancellation runs to, in UTC. A read groups them into the merchant's local days and months in its `accounting.timezone` (IANA, default UTC): month ends and daylight saving follow the zone, a change of zone needs no rebuild, and no MRR writer depends on a zone. A price on a calendar cadence divides by its months, never by days; any other window uses the average Gregorian month (730.485 hours).
 
 Checks:
 - OR-J42-S06 reads a past local day across a daylight-saving change; OR-J42-S30 every MRR measure in UTC and in a non-UTC zone.
