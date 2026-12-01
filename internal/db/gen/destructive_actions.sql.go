@@ -594,8 +594,30 @@ func (q *Queries) GetDestructiveHold(ctx context.Context, arg GetDestructiveHold
 	return i, err
 }
 
+const getDestructiveHoldHome = `-- name: GetDestructiveHoldHome :one
+SELECT merchant_id FROM billing.destructive_holds
+WHERE id=$1::uuid AND (merchant_id=$2::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+ORDER BY merchant_id=$2::uuid DESC LIMIT 1
+`
+
+type GetDestructiveHoldHomeParams struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+}
+
+// The merchant whose hold a merchant reads as id: its own, or where the
+// deployment's open trip opened.
+func (q *Queries) GetDestructiveHoldHome(ctx context.Context, arg GetDestructiveHoldHomeParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getDestructiveHoldHome, arg.ID, arg.MerchantID)
+	var merchant_id uuid.UUID
+	err := row.Scan(&merchant_id)
+	return merchant_id, err
+}
+
 const listDestructiveHolds = `-- name: ListDestructiveHolds :many
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds WHERE merchant_id=$1::uuid AND ($2::uuid IS NULL OR id>$2::uuid)
+SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
+WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
+  AND ($2::uuid IS NULL OR id>$2::uuid)
 ORDER BY id LIMIT $3::int
 `
 
@@ -605,6 +627,8 @@ type ListDestructiveHoldsParams struct {
 	RowLimit   int32
 }
 
+// A merchant's holds are its own and the deployment's open trip, wherever it
+// opened: that trip refuses every merchant's destructive actions.
 func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveHoldsParams) ([]BillingDestructiveHold, error) {
 	rows, err := q.db.Query(ctx, listDestructiveHolds, arg.MerchantID, arg.AfterID, arg.RowLimit)
 	if err != nil {
@@ -646,7 +670,9 @@ func (q *Queries) ListDestructiveHolds(ctx context.Context, arg ListDestructiveH
 }
 
 const listDestructiveHoldsByIDs = `-- name: ListDestructiveHoldsByIDs :many
-SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds WHERE merchant_id=$1::uuid AND id=ANY($2::uuid[]) ORDER BY id
+SELECT merchant_id, id, scope, scope_key, actor_issuer, actor_id, credential, action_kind, target, window_name, observed, requested, ceiling, opened_at, cleared_at, clear_through_sequence, cleared_by_issuer, cleared_by_id, clear_reason FROM billing.destructive_holds
+WHERE (merchant_id=$1::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY($2::uuid[])
+ORDER BY id
 `
 
 type ListDestructiveHoldsByIDsParams struct {

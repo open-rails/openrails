@@ -3619,6 +3619,9 @@
     "OR-J38-S123": [
       "TestMerchantConsole/OR-J38-S123/console-duplicate-records-approve-needs-customer-manage"
     ],
+    "OR-J38-S124": [
+      "TestMerchantConsole/OR-J38-S124/console-holds-show-the-deployments-trip-and-when-it-ends"
+    ],
     "OR-J38-S122": [
       "TestMerchantConsole/OR-J38-S122/console-shared-cards-name-each-account-on-a-card"
     ],
@@ -3653,6 +3656,9 @@
     ],
     "OR-J34-S51": [
       "TestDestructiveBreaker/OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits"
+    ],
+    "OR-J34-S52": [
+      "TestDestructiveBreaker/OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends"
     ],
     "OR-J12-S75": [
       "TestNMIRecovery/OR-J12-S75/a-default-change-nmi-refuses-keeps-the-schedule-on-its-card"

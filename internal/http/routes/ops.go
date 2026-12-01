@@ -13,13 +13,15 @@ var opsRoutes = []Route{
 		Doc: "ListEvents reads retained facts of the handle's merchant. Reading starts no worker and changes no " +
 			"delivery state. Persist NextCursor after processing."},
 	{Method: GET, Path: "/v1/merchant/destructive-holds", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListDestructiveHolds", Level: LevelRead, Query: billing.DestructiveHoldListParams{}, Responses: []Reply{{200, billing.ListPage[billing.DestructiveHold]{}}}, Errors: codes("invalid_cursor", "service_unavailable"), Handler: h(handlers.ListDestructiveHolds),
-		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant."},
+		Doc: "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, " +
+			"and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip " +
+			"says when its windows roll back under quota (EndsAt)."},
 	{Method: POST, Path: "/v1/merchant/destructive-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearDestructiveHold", Level: LevelUpdate, Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: incidentClear,
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
 			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
 			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:provisioning:manage, " +
-			"for any root:admin-rate-limits:unlock, which alone resets a deployment trip. Over HTTP a self-acting human's own " +
+			"for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own " +
 			"credential; in process the handle ActingFor names them, once the host has authenticated them."},
 	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Permission: needProvisioning, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
 		Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: erasureClear,

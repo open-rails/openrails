@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -618,6 +619,32 @@ products:
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": manager, "reader": reader},
 			"finding": found[0].ID.String(), "record": w.subject()}, nil, "console-duplicate-records-approve-needs-customer-manage")
 		require.NotZero(t, counts["GET /v1/merchant/findings/"+found[0].ID.String()+"/subjects"])
+		require.Empty(t, writes(counts), "looking writes nothing")
+	})
+
+	t.Run("OR-J38-S124/console-holds-show-the-deployments-trip-and-when-it-ends", func(t *testing.T) {
+		// Two an hour per merchant, four for the deployment: alpha's one,
+		// beta's two and gamma's first fill it, and gamma's second, under its
+		// own quota, trips the deployment at gamma.
+		a := newAuthorityWorld(t, withGamma, func(w *world) {
+			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
+		})
+		gamma, err := declaredMerchant(a.engine, "gamma")
+		require.NoError(t, err)
+		require.NoError(t, revokeAccess(t.Context(), a.alpha, accessGrants(t, a.alpha, 1, "alpha-access")[0]))
+		for _, g := range accessGrants(t, a.beta, 2, "beta-access") {
+			require.NoError(t, revokeAccess(t.Context(), a.beta, g))
+		}
+		gammas := accessGrants(t, gamma, 2, "gamma-access")
+		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
+		filled := a.clock.Now()
+		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
+		require.Equal(t, gamma.MerchantID(), onlyTrip(t, a.alpha).MerchantID, "alpha lists gamma's deployment trip")
+
+		staff := consoleStaff(t, a, "console-config-reader", billing.MerchantConfigRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "filled": filled.Format(time.RFC3339Nano)}, nil,
+			"console-holds-show-the-deployments-trip-and-when-it-ends")
+		require.NotZero(t, counts["GET /v1/merchant/destructive-holds"])
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 

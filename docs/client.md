@@ -1165,7 +1165,7 @@ Every destructive action, whoever asks, counts once against one breaker: refunds
 
 | Method | Use it to |
 |---|---|
-| `ListDestructiveHolds` | the merchant's trips and erasure holds |
+| `ListDestructiveHolds` | the merchant's trips and erasure holds, and the deployment's open trip wherever it opened; an open trip's `EndsAt` is when its windows roll back under quota |
 | `ClearDestructiveHold` | reset a trip after review, with a reason: a merchant trip with `merchant:config:manage`, a deployment trip with `root:admin-rate-limits:unlock` |
 | `ClearErasureHold` | clear the merchant's contact-erasure hold, with `merchant:provisioning:manage` alone |
 

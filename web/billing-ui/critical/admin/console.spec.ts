@@ -1746,6 +1746,26 @@ test("console-duplicate-records-approve-needs-customer-manage", async ({
   await expect(record.getByRole("button")).toHaveCount(0)
 })
 
+test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
+  page,
+}) => {
+  const fx = await fixture<{ filled: string }>(page)
+  // Another merchant tripped the deployment's breaker: this merchant's
+  // refunds and cancels are held too, until its hour rolls back.
+  await open(page, "/ops")
+  await expect(page.getByText("Holds on refunds and cancels")).toBeVisible()
+  const hold = page.locator('[data-hold-scope="deployment"]')
+  await expect(hold).toContainText(
+    "All merchants together reached the deployment's limit of 4 refunds, revokes or cancels in an hour. They are paused at every merchant until about"
+  )
+  const ends = await hold.getByTestId("hold-ends-at").getAttribute("datetime")
+  const after = (Date.parse(ends ?? "") - Date.parse(fx.filled)) / 1000
+  expect(after).toBeGreaterThan(3600)
+  expect(after).toBeLessThanOrEqual(3660)
+  // Reading its configuration alone, no one here clears it.
+  await expect(page.getByRole("button", { name: "Clear hold" })).toHaveCount(0)
+})
+
 test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
   type Person = { id: string; email: string }
   const fx = await fixture<{
