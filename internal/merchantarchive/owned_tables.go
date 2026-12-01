@@ -22,7 +22,6 @@ var ownedTables = []string{
 	"customer_delinquency",
 	"customer_paid_totals",
 	"customer_limit_overrides",
-	"customer_low_balance_lines",
 	"customer_messages",
 	"customers",
 	"dashboard_configs",

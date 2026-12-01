@@ -4878,6 +4878,11 @@
       "name": "With no low amount set no balance.low is sent: a running charge is told only when depleted, at its exact instant"
     },
     {
+      "id": "OR-J25-S51",
+      "journey": "J25",
+      "name": "A customer's own low-balance line is a setting of its currency: it beats the merchant's line, a line in a currency the customer holds nothing in lists that currency among its balances, prepaid and empty, and clearing it inherits the merchant's again"
+    },
+    {
       "id": "OR-J25-S50",
       "journey": "J25",
       "name": "An expiring credit lot with a running charge sends the host a depletion event"

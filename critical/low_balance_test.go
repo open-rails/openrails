@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -101,6 +102,39 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Len(t, low, 1, "a balance at its amount is low")
 		require.Equal(t, "600", low[0]["available_amount"])
 		require.Equal(t, "600", low[0]["low_balance_amount"])
+	})
+	t.Run("OR-J25-S51/a-customers-own-line-is-a-setting-of-its-currency", func(t *testing.T) {
+		w := newWorld(t, lowAt600)
+		meterForCapture(t, w)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		set := func(currency catalog.Currency, amount *int64) []billing.LowBalanceLine {
+			t.Helper()
+			res, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
+			require.NoError(t, err)
+			return res.Settings.LowBalanceLines
+		}
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
+		spend(t, w.alpha, customer, "above-the-line", 150)
+		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "850 is above the customer's own 800")
+		spend(t, w.alpha, customer, "to-the-line", 50)
+		low := balanceOutbox(t, w, customer, "balance.low")
+		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
+		require.Equal(t, "800", low[0]["low_balance_amount"])
+
+		// A line where the customer holds nothing is that currency's first setting.
+		require.Len(t, set("EUR", ptr(int64(5))), 2)
+		read, err := w.alpha.GetCustomer(t.Context(), customer)
+		require.NoError(t, err)
+		balances := map[catalog.Currency]billing.Balance{}
+		for _, b := range read.Balances {
+			balances[b.Currency] = b
+		}
+		require.Contains(t, balances, catalog.Currency("EUR"), "the customer holds settings in EUR")
+		require.Equal(t, billing.BillingModePrepaid, balances["EUR"].BillingMode)
+		require.Zero(t, balances["EUR"].BalanceAmount)
+
+		// Cleared, USD inherits the merchant's line again.
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))
 	})
 	t.Run("OR-J25-S48/a-running-charge-is-low-at-the-amount-at-its-exact-instant-not-a-runway-ahead", func(t *testing.T) {
 		w := newWorld(t, futureNoon, lowAt600)

@@ -1462,6 +1462,7 @@ CREATE TABLE billing.money_settings (
     usage_minimum_invoice_amount bigint CHECK (usage_minimum_invoice_amount >= 0),
     usage_collection_due boolean NOT NULL DEFAULT false,
     usage_due_at timestamptz,
+    low_balance_amount bigint CHECK (low_balance_amount >= 0),
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT money_settings_customer_id_default_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, default_payment_method_id) REFERENCES billing.payment_methods (merchant_id, customer_id, id) ON DELETE SET NULL (default_payment_method_id),
     CONSTRAINT money_settings_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
@@ -1474,6 +1475,7 @@ COMMENT ON COLUMN billing.money_settings.credit_limit_override IS 'False inherit
 COMMENT ON COLUMN billing.money_settings.usage_billing_anchor IS 'Monthly UTC anchor of usage pricing and invoicing; threshold payments never move it.';
 COMMENT ON COLUMN billing.money_settings.usage_next_bill_at IS 'The next monthly usage bill; NULL while nothing is pending.';
 COMMENT ON COLUMN billing.money_settings.usage_due_at IS 'When the usage account is next checked; NULL while nothing is pending.';
+COMMENT ON COLUMN billing.money_settings.low_balance_amount IS 'The customer''s own low-balance line; NULL inherits the merchant''s.';
 
 CREATE INDEX money_settings_usage_due_at_idx ON billing.money_settings (usage_due_at, merchant_id, customer_id, currency)
     WHERE usage_due_at IS NOT NULL;
@@ -3881,18 +3883,6 @@ CREATE INDEX running_charges_unposted_idx ON billing.running_charges (merchant_i
 
 CREATE TRIGGER immutable_running_charge_facts BEFORE DELETE OR UPDATE ON billing.running_charges
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('stopped_at', 'posted_through_at', 'posted_amount', 'updated_at');
-
-CREATE TABLE billing.customer_low_balance_lines (
-    merchant_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint NOT NULL CHECK (amount >= 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, currency),
-    CONSTRAINT customer_low_balance_lines_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.customer_low_balance_lines IS 'A customer''s own low-balance line per currency.';
 
 CREATE TABLE billing.customer_limit_overrides (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

@@ -36,9 +36,9 @@ type lowBalanceLine struct {
 
 // resolveLowBalanceLine resolves the line: the customer's own (own, nil with
 // none), else the merchant's.
-func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own *gen.BillingCustomerLowBalanceLine, currency string) lowBalanceLine {
+func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own *int64, currency string) lowBalanceLine {
 	if own != nil {
-		return lowBalanceLine{amount: own.Amount, source: billing.LowBalanceLineCustomer}
+		return lowBalanceLine{amount: *own, source: billing.LowBalanceLineCustomer}
 	}
 	if amount, ok := cfg.LowAmounts[currency]; ok {
 		return lowBalanceLine{amount: amount, source: billing.LowBalanceLineMerchant}
@@ -47,15 +47,15 @@ func resolveLowBalanceLine(cfg models.BalanceNoticeConfiguration, own *gen.Billi
 }
 
 // customerLine is the customer's own line in a currency; nil with none.
-func customerLine(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*gen.BillingCustomerLowBalanceLine, error) {
-	row, err := q.GetCustomerLowBalanceLine(ctx, gen.GetCustomerLowBalanceLineParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+func customerLine(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*int64, error) {
+	amount, err := q.GetCustomerLowBalanceLine(ctx, gen.GetCustomerLowBalanceLineParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &row, nil
+	return &amount, nil
 }
 
 // effectiveLine is the line a balance is judged at.
@@ -346,9 +346,9 @@ func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.Cu
 		if err != nil {
 			return err
 		}
-		byCurrency := make(map[string]*gen.BillingCustomerLowBalanceLine, len(rows))
+		byCurrency := make(map[string]*int64, len(rows))
 		for i := range rows {
-			byCurrency[rows[i].Currency] = &rows[i]
+			byCurrency[rows[i].Currency] = &rows[i].Amount
 		}
 		for _, currency := range currencies {
 			out = append(out, resolveLowBalanceLine(cfg, byCurrency[currency], currency).effective(currency))
@@ -360,29 +360,20 @@ func (s *MoneyService) LowBalanceLines(ctx context.Context, customer identity.Cu
 
 // SetLowBalanceLineTx writes a customer's own low-balance line in a currency
 // (a nil amount inherits the merchant's) in the caller's transaction, under
-// the customer lock. It decides no billing mode. A changed line re-arms the
-// low notice in this transaction; the same line
-// again writes nothing.
+// the customer lock. A currency with no settings opens them prepaid, the mode
+// an absent row reads as. A changed line re-arms the low notice in this
+// transaction; the same line again writes nothing.
 func SetLowBalanceLineTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, line billing.LowBalanceLine, now time.Time) error {
 	current, err := customerLine(ctx, q, merchantID, customer, string(line.Currency))
 	if err != nil {
 		return err
 	}
-	var curAmount *int64
-	if current != nil {
-		curAmount = &current.Amount
-	}
-	if equalPtr(curAmount, line.Amount) {
+	if equalPtr(current, line.Amount) {
 		return nil
 	}
-	if line.Amount == nil {
-		err = q.DeleteCustomerLowBalanceLine(ctx, gen.DeleteCustomerLowBalanceLineParams{MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency)})
-	} else {
-		err = q.UpsertCustomerLowBalanceLine(ctx, gen.UpsertCustomerLowBalanceLineParams{
-			MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency), Amount: *line.Amount, Now: now,
-		})
-	}
-	if err != nil {
+	if err := q.SetCustomerLowBalanceLine(ctx, gen.SetCustomerLowBalanceLineParams{
+		MerchantID: merchantID, CustomerID: customer, Currency: string(line.Currency), BillingMode: BillingModePrepaid, Amount: line.Amount, Now: now,
+	}); err != nil {
 		return err
 	}
 	return db.MarkBalanceChanged(ctx, q, merchantID, customer, string(line.Currency), false, true)
