@@ -1245,7 +1245,7 @@ CREATE TABLE billing.catalog_product_limits (
     CONSTRAINT catalog_product_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
     CONSTRAINT catalog_product_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]'))
 );
-COMMENT ON TABLE billing.catalog_product_limits IS 'Usage allowance and window for one product, measured by a meter or rated currency. Retention: state.';
+COMMENT ON TABLE billing.catalog_product_limits IS 'Usage allowance and window for one product, measured by a meter or rated currency.';
 
 CREATE INDEX catalog_product_limits_product_id_idx ON billing.catalog_product_limits (merchant_id, product_id);
 CREATE INDEX catalog_product_limits_meter_key_idx ON billing.catalog_product_limits (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
@@ -3952,7 +3952,7 @@ CREATE TABLE billing.usage_deliveries (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id)
 );
-COMMENT ON TABLE billing.usage_deliveries IS 'Accepted lease usage awaiting ClickHouse. Retention: state, deleted on acknowledgment. The lease may be pruned before delivery.';
+COMMENT ON TABLE billing.usage_deliveries IS 'Accepted lease usage awaiting ClickHouse. The row is deleted on acknowledgment. The lease may be pruned before delivery.';
 CREATE INDEX usage_deliveries_lease_idx ON billing.usage_deliveries (merchant_id, lease_id, id);
 CREATE INDEX usage_deliveries_customers_idx ON billing.usage_deliveries USING gin (customer_ids);
 CREATE INDEX usage_deliveries_created_at_idx ON billing.usage_deliveries (created_at, merchant_id, id);
