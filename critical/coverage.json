@@ -1238,6 +1238,11 @@
       "name": "With Vault holding merchant configuration, the operator CLI's merchants create claims the name, writes the display name --display-name gives into the merchant's Vault document and exits 0; run again it reports the merchant unchanged, and merchants get reads the display name back"
     },
     {
+      "id": "OR-J32-S09",
+      "journey": "J32",
+      "name": "A merchant whose billing still runs (a live or pending subscription, subscription access still paid for, an open invoice, an unfinished provider operation) is not soft-deleted, so its customers keep reaching it to cancel, pay and use what they paid for; wound down, it deletes and its routes refuse"
+    },
+    {
       "id": "OR-J34-S01",
       "journey": "J34",
       "name": "A merchant's breaker trip records the original actor, target and refused action, and refuses it again while tripped"
