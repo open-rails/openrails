@@ -769,11 +769,13 @@ func TestRevenueRecognition(t *testing.T) {
 			require.NoError(t, err)
 			return found.Items
 		}
+		// One finding per run and type, each pruned record behind it.
 		payments := findings("books.payment.pruned", "")
-		require.Len(t, payments, 2)
+		require.Len(t, payments, 1)
+		require.ElementsMatch(t, []string{"payment:" + sold.Payment.ID.String(), "payment:" + renewed.Payment.ID.String()}, findingRecords(t, w.alpha, payments[0].ID))
 		subscriptions := findings("books.subscription.pruned", "")
 		require.Len(t, subscriptions, 1)
-		require.Equal(t, "subscription:"+sub.String(), subscriptions[0].SubjectKey)
+		require.Equal(t, []string{"subscription:" + sub.String()}, findingRecords(t, w.alpha, subscriptions[0].ID))
 		require.Len(t, glFor(t, w, "payment", sold.Payment.ID.String()), 2, "the books keep what they booked until a person decides")
 
 		// The prune undone: its findings close.
@@ -782,7 +784,7 @@ func TestRevenueRecognition(t *testing.T) {
 			return err
 		}))
 		require.Empty(t, append(findings("books.payment.pruned", ""), findings("books.subscription.pruned", "")...), "none stays open")
-		require.Len(t, findings("books.payment.pruned", "fixed"), 2)
+		require.Len(t, findings("books.payment.pruned", "fixed"), 1)
 		require.Len(t, findings("books.subscription.pruned", "fixed"), 1)
 	})
 
