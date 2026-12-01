@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -335,8 +336,8 @@ func (h *AccountUpdaterHandler) stamp(ctx context.Context, m gen.BillingPaymentM
 func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaymentMethod, cause error) intents.Outcome {
 	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CustodianID, "custodian": m.Custodian, "error": cause.Error()})
 	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this finding"
-	if _, err := h.DB.Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
-		SubjectKey: m.CustodianID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+	if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
+		SubjectKey: m.CustodianID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 		return intents.Retryable("record refused vault key: " + err.Error())
 	}
 	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CustodianID)
@@ -353,8 +354,8 @@ func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaym
 		if _, err := q.StampAccountUpdaterChecked(ctx, gen.StampAccountUpdaterCheckedParams{MerchantID: m.MerchantID, ID: m.ID, CheckedAt: workerNow(h.Clock)}); err != nil {
 			return err
 		}
-		_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
-			SubjectKey: m.ID.String(), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
+			SubjectKey: m.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 		return err
 	})
 	if err != nil {

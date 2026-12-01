@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -831,9 +832,9 @@ func dunNMISchedule(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f
 	}
 	evidence, _ := json.Marshal(map[string]any{"source_id": f.SourceID, "rail_subscription_id": f.RailSubscriptionID})
 	action := fmt.Sprintf("imported NMI schedule %s has no confirmed recurring card agreement (none the book states a sale of, and no approved sale of the schedule on its recorded start's day), so OpenRails cannot retry its declines. A charge the book names is cited once NMI confirms it stored the card; otherwise import the schedule's start and first approved sale, or the card's recurring agreement", f.RailSubscriptionID)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchantID, FindingType: FindingNoRecurringAnchor, SubjectKey: f.RailSubscriptionID,
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	return "", candidate, err
 }

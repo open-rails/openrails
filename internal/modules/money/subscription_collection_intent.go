@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/attempts"
@@ -513,7 +514,7 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 				return err
 			}
 		}
-		if _, err := d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: in.MerchantID, FindingType: FindingSubmissionUnresolved, SubjectKey: in.ID.String()}); err != nil {
+		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, FindingSubmissionUnresolved, in.ID.String()); err != nil {
 			return err
 		}
 		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())

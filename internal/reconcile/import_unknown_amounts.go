@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -62,13 +63,13 @@ func unknownSubject(id uuid.UUID) string { return "subscription:" + id.String() 
 // unknown. A declared receipt of a subscription without its price is named:
 // no bill holds it until the price is known, and a later import records it.
 func recordImportUnknowns(ctx context.Context, q *gen.Queries, sub *models.Subscription, f *DeclaredSubscriptionFact, txns []RemoteTransaction) error {
-	findings, err := importUnknownFindings(sub, f, txns)
+	unknowns, err := importUnknownFindings(sub, f, txns)
 	if err != nil {
 		return err
 	}
-	for _, n := range findings {
-		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
-			FindingType: n.FindingType, SubjectKey: n.SubjectKey, Severity: n.Severity, Status: n.Status,
+	for _, n := range unknowns {
+		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
+			FindingType: n.FindingType, SubjectKey: n.SubjectKey, Status: n.Status,
 			RecommendedAction: &n.RecommendedAction, Evidence: n.Evidence}); err != nil {
 			return err
 		}
@@ -142,8 +143,8 @@ func upsertUnknownFinding(ctx context.Context, q *gen.Queries, sub *models.Subsc
 	if err != nil {
 		return err
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
-		FindingType: kind, SubjectKey: unknownSubject(sub.ID), Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview),
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
+		FindingType: kind, SubjectKey: unknownSubject(sub.ID), Status: string(FindingStatusRequiresReview),
 		RecommendedAction: &action, Evidence: evidence})
 	return err
 }
@@ -202,7 +203,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		if err := subscriptions.AdoptProviderPrice(ctx, d, sub, price, now, clock); err != nil {
 			return "", fmt.Errorf("adopt the price: %w", err)
 		}
-		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingPriceUnknown, SubjectKey: unknownSubject(sub.ID)}); err != nil {
+		if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingPriceUnknown, unknownSubject(sub.ID)); err != nil {
 			return "", err
 		}
 		changed = true
@@ -220,7 +221,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 			}
 		}
 		if n > 0 {
-			if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingStartUnknown, SubjectKey: unknownSubject(sub.ID)}); err != nil {
+			if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingStartUnknown, unknownSubject(sub.ID)); err != nil {
 				return "", err
 			}
 			changed = true
@@ -234,7 +235,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		if n == 0 {
 			return fmt.Sprintf("the end %s is before the latest evidence it was live or its cancel's decision", end.UTC().Format(time.RFC3339)), nil
 		}
-		if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingEndUnknown, SubjectKey: unknownSubject(sub.ID)}); err != nil {
+		if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingEndUnknown, unknownSubject(sub.ID)); err != nil {
 			return "", err
 		}
 		changed = true

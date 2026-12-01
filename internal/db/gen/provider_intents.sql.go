@@ -1152,10 +1152,10 @@ func (q *Queries) GetProviderIntentByIdempotencyKey(ctx context.Context, arg Get
 }
 
 const getReconciliationFindingByIdentity = `-- name: GetReconciliationFindingByIdentity :one
-SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at FROM billing.reconciliation_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid
   AND finding_type = $2
-  AND subject_key = $3
+  AND psp_id IS NULL AND cause_key = $3::text
 `
 
 type GetReconciliationFindingByIdentityParams struct {
@@ -1175,7 +1175,7 @@ func (q *Queries) GetReconciliationFindingByIdentity(ctx context.Context, arg Ge
 		&i.FindingType,
 		&i.Rail,
 		&i.PspID,
-		&i.SubjectKey,
+		&i.CauseKey,
 		&i.Severity,
 		&i.Status,
 		&i.RecommendedAction,
@@ -1197,6 +1197,20 @@ func (q *Queries) GetReconciliationFindingByIdentity(ctx context.Context, arg Ge
 		&i.ApprovalRunID,
 		&i.PullID,
 		&i.DismissedAt,
+		&i.Episode,
+		&i.OpenedAt,
+		&i.PreviousResolvedAt,
+		&i.SubjectCount,
+		&i.AlertPendingAt,
+		&i.NotifiedEpisode,
+		&i.AcknowledgedEpisode,
+		&i.AcknowledgedAt,
+		&i.AcknowledgedBy,
+		&i.SnoozedUntil,
+		&i.SnoozedEpisode,
+		&i.SnoozedSeverity,
+		&i.SnoozedBy,
+		&i.LastSubjectKey,
 	)
 	return i, err
 }

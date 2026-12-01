@@ -69,9 +69,6 @@ const (
 	// FindingOrphanedSchedule: an OpenRails-owned provider schedule still
 	// bills a subscription that ended; approving cancels it at the provider.
 	FindingOrphanedSchedule FindingType = "pull.subscription.orphaned_schedule"
-	// FindingRenewalSkipped: the provider skipped a renewal OpenRails
-	// expected; approving collects it.
-	FindingRenewalSkipped FindingType = "pull.renewal.skipped"
 )
 
 // EvidenceStaleAfter: a change that ends access is superseded rather than

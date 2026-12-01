@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
@@ -59,7 +60,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
-		if _, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		if _, err = findings.Raise(ctx, q, findings.Observation{MerchantID: hold.MerchantID, FindingType: "life.destructive.hold", SubjectKey: hold.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
 			return fmt.Errorf("project destructive finding: %w", err)
 		}
 		args := alerting.DeliveryArgs{MerchantID: hold.MerchantID, Hold: &alerting.HoldAlert{ID: hold.ID, Scope: string(hold.Scope), OpenedAt: hold.OpenedAt}}

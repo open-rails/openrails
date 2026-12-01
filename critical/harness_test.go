@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -111,6 +112,15 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	if w.posture != "" {
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
+	}
+	// A mailbox reading what was sent first sends the alerts due, as the
+	// sweep does after its digest window.
+	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mailbox.sweepWith(func() {
+			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
+		})
 	}
 	return w
 }

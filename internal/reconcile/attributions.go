@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -51,8 +52,8 @@ func RecordUnverifiedTransaction(ctx context.Context, q *gen.Queries, merchantID
 	}
 	raw, _ := json.Marshal(evidence)
 	action := "No payment was recorded for this declared charge (" + reason + "). Declare the provider's own transaction, or leave it as evidence."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
-		FindingType: FindingTransactionUnverified, SubjectKey: unverifiedTransactionSubject(transactionID), Severity: "medium",
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID,
+		FindingType: FindingTransactionUnverified, SubjectKey: unverifiedTransactionSubject(transactionID),
 		Status: "requires_review", RecommendedAction: &action, Evidence: raw})
 	return err
 }
@@ -434,8 +435,7 @@ func resolveAttributions(ctx context.Context, database *db.DB, rows []gen.Billin
 				return err
 			}
 			// A reopened charge is recorded now: no "without a payment" stands.
-			if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: r.MerchantID,
-				FindingType: FindingTransactionUnverified, SubjectKey: unverifiedTransactionSubject(r.TransactionID)}); err != nil {
+			if _, err := findings.Clear(ctx, q, r.MerchantID, FindingTransactionUnverified, unverifiedTransactionSubject(r.TransactionID)); err != nil {
 				return err
 			}
 			res.Resolved++
@@ -602,8 +602,8 @@ func recordReattributed(ctx context.Context, q *gen.Queries, r gen.BillingProvid
 	evidence, _ := json.Marshal(fields)
 	action := fmt.Sprintf("the import attached NMI transaction %s to schedule %s, but NMI's record ties it to schedule %s: it is recorded on %s. Correct the source.",
 		r.TransactionID, declared.RailSubscriptionID, schedule, landed)
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: r.MerchantID, FindingType: FindingTransactionReattributed,
-		SubjectKey: unverifiedTransactionSubject(r.TransactionID), Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: r.MerchantID, FindingType: FindingTransactionReattributed,
+		SubjectKey: unverifiedTransactionSubject(r.TransactionID), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -733,8 +733,8 @@ func settleMandateAnchor(ctx context.Context, q *gen.Queries, r gen.BillingProvi
 func refuseMandateAnchor(ctx context.Context, q *gen.Queries, r gen.BillingProviderChargeAttribution, reason string) error {
 	evidence, _ := json.Marshal(map[string]any{"psp_id": billing.PSPID(r.PspID).String(), "transaction_id": r.TransactionID, "reason": reason})
 	action := fmt.Sprintf("the import named NMI transaction %s as the card's recurring agreement, but %s; OpenRails cannot retry the schedule's declines until a confirmed agreement is declared", r.TransactionID, reason)
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: r.MerchantID, FindingType: FindingAnchorUnconfirmed,
-		SubjectKey: "mandate:" + r.MandateID.String(), Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: r.MerchantID, FindingType: FindingAnchorUnconfirmed,
+		SubjectKey: "mandate:" + r.MandateID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -353,9 +354,9 @@ func recordPaidThroughRefuted(ctx context.Context, q *gen.Queries, sub *models.S
 		action = fmt.Sprintf("the import said subscription %s is paid through %s, but its provider's payments cover only through %s. The correction, which ends access beyond it, is held by the cancel gate (the merchant's destructive posture or the pass's budget): the claim and its access stand until a later pass may apply it.",
 			billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), covered)
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
 		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -376,9 +377,9 @@ func recordPaidThroughUnpaid(ctx context.Context, q *gen.Queries, sub *models.Su
 	}
 	action := fmt.Sprintf("the import said subscription %s is paid through %s, but its provider records no approved charge of its schedule %s. What paid its period is unknown, so nothing is corrected: the claim and its access stand until a read shows what paid it, or a later import corrects the source.",
 		billing.SubscriptionID(sub.ID), claim.PaidThrough.UTC().Format(time.RFC3339), since)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
 		FindingType: FindingPaidThroughRefuted, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -397,9 +398,9 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 	}
 	action := providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID)
 	source := string(billing.ProposalSourceVerification)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
 		FindingType: FindingProviderRecordAbsent, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

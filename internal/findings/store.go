@@ -1,0 +1,125 @@
+package findings
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/db/gen"
+)
+
+// Open statuses: a finding that needs a person, or that OpenRails is
+// repairing. Every other status is closed.
+const (
+	StatusRequiresReview    = "requires_review"
+	StatusReconcileRequired = "reconcile_required"
+	StatusAutoFixed         = "auto_fixed"
+)
+
+// IsOpen reports whether a finding status is open.
+func IsOpen(status string) bool {
+	return status == StatusRequiresReview || status == StatusReconcileRequired
+}
+
+// Observation is one record a cause affects, seen now: the finding it raises
+// is keyed by (FindingType, PspID, the cause key), and Subject is the record.
+type Observation struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	// PspID names the PSP the cause is on, when it is on one.
+	PspID *uuid.UUID
+	// CauseKey names the cause when the type's Cause is a named one: the plan,
+	// the price, the import. Ignored otherwise.
+	CauseKey string
+	// SubjectKey is the affected record; empty means the cause itself.
+	SubjectKey string
+	// Status is requires_review (a person acts), reconcile_required (OpenRails
+	// is repairing it) or auto_fixed (it was repaired as it was seen).
+	Status string
+	// Severity escalates this record above its type's severity; a lesser
+	// one is the type's.
+	Severity          string
+	RecommendedAction *string
+	Evidence          []byte
+	RunID             *uuid.UUID
+	// A pull.* proposal's change, what raised it, its evidence digest and
+	// the import whose pull raised it.
+	Change         []byte
+	Source         *string
+	EvidenceDigest *string
+	PullID         *uuid.UUID
+	// DeferToPull leaves a proposal a pull raised alone: Raise then answers
+	// pgx.ErrNoRows.
+	DeferToPull bool
+}
+
+// Raise opens, or observes again, the finding o's cause stands for and
+// records o's subject on it. A closed finding opens a new episode, which
+// alerts once after its digest window (DecideAlert). Severity is the type's,
+// or o's when graver.
+func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingReconciliationFinding, error) {
+	spec, ok := Lookup(o.FindingType)
+	if !ok {
+		return gen.BillingReconciliationFinding{}, fmt.Errorf("finding type %q is not registered", o.FindingType)
+	}
+	cause, err := spec.causeKey(o)
+	if err != nil {
+		return gen.BillingReconciliationFinding{}, err
+	}
+	status := o.Status
+	if status == "" {
+		status = StatusRequiresReview
+	}
+	severity := spec.Severity
+	if o.Severity != "" && SeverityRank(o.Severity) < SeverityRank(severity) {
+		severity = o.Severity
+	}
+	subject := o.SubjectKey
+	if subject == "" {
+		subject = scopeSubject(cause, o.PspID)
+	}
+	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, SubjectKey: subject, Severity: severity, Status: status,
+		RecommendedAction: o.RecommendedAction, Evidence: o.Evidence, RunID: o.RunID, PspID: o.PspID, Change: o.Change,
+		Source: o.Source, EvidenceDigest: o.EvidenceDigest, PullID: o.PullID, DeferToPull: o.DeferToPull,
+		Aggregate: spec.Cause != CauseSubject,
+	})
+	if err != nil {
+		return row, err
+	}
+	// A record repaired as it was seen is cleared; any other is open exactly
+	// while its finding is (a dismissed proposal seen again stays dismissed).
+	err = q.UpsertFindingSubject(ctx, gen.UpsertFindingSubjectParams{
+		MerchantID: row.MerchantID, FindingID: row.ID, FindingType: row.FindingType, SubjectKey: subject,
+		Cleared: status == StatusAutoFixed || !IsOpen(row.Status), Evidence: o.Evidence,
+	})
+	if err != nil {
+		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
+	}
+	return row, nil
+}
+
+// scopeSubject is the record a cause-level observation names: the cause, else
+// its PSP, else the merchant.
+func scopeSubject(cause string, psp *uuid.UUID) string {
+	switch {
+	case cause != "":
+		return cause
+	case psp != nil:
+		return "psp:" + psp.String()
+	}
+	return "merchant"
+}
+
+// Clear clears an affected record of a type wherever an open finding holds
+// it; a finding whose last record cleared closes (auto_vanished).
+func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (int64, error) {
+	return q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+}
+
+// Resolve closes the open finding of a cause with every record it holds: the
+// cause no longer holds. Its next episode alerts again.
+func Resolve(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, psp *uuid.UUID, cause string) (int64, error) {
+	return q.ResolveFindingCause(ctx, gen.ResolveFindingCauseParams{MerchantID: merchantID, FindingType: findingType, PspID: psp, CauseKey: cause})
+}

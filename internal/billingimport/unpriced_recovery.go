@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/findings"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -185,8 +186,8 @@ func noteUnpricedPurchase(ctx context.Context, q *gen.Queries, merchantID uuid.U
 	evidence, _ := json.Marshal(map[string]any{"source_id": row.SourceID, "psp_id": billing.PSPID(row.PspID).String(), "rail": row.Rail,
 		"transaction_id": row.TransactionID, "currency": row.Currency, "paid_at": row.PaidAt.UTC().Format(time.RFC3339), "chain": reason})
 	action := "Declared sale " + row.SourceID + " has no recorded amount, and its rail did not give it (" + reason + "): its access is granted, and revenue and cash leave it out. A later import stating its amount records it."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
-		FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + row.SourceID, Severity: "medium", Status: "requires_review",
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID,
+		FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + row.SourceID, Status: "requires_review",
 		RecommendedAction: &action, Evidence: evidence})
 	return err
 }

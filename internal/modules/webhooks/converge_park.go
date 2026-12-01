@@ -10,12 +10,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // heldProductIndexes are the one-live-subscription indexes a customer who
@@ -32,9 +30,10 @@ func productHeld(err error) bool {
 	return ok && heldProductIndexes[constraint]
 }
 
-// parkSubscription parks a live provider subscription converge cannot land
-// and notifies its finding. The job completes: the park waits for its cause.
-func parkSubscription(ctx context.Context, database *db.DB, findings reconcile.FindingNotifier, s parking.Subject, now time.Time) error {
+// parkSubscription parks a live provider subscription converge cannot land;
+// its finding alerts once per episode. The job completes: the park waits for
+// its cause.
+func parkSubscription(ctx context.Context, database *db.DB, s parking.Subject, now time.Time) error {
 	res, err := parking.Park(ctx, database, s, now)
 	if err != nil {
 		return err
@@ -45,17 +44,12 @@ func parkSubscription(ctx context.Context, database *db.DB, findings reconcile.F
 		return nil
 	}
 	database.Log.With(fields...).WarnContext(ctx, "converge: parked a live provider subscription it cannot land")
-	if res.Finding != nil && findings != nil {
-		if err := findings.NotifyFinding(ctx, reconcile.FindingRecordFromRow(*res.Finding)); err != nil && ctx.Err() == nil {
-			database.Log.With(fields...).WarnContext(ctx, "converge: notifying the park's finding failed; it stays in the console", logx.Err(err))
-		}
-	}
 	return nil
 }
 
 // raisePlanless raises the finding for an unheld subscription that names no
 // plan, or resolves it while the PSP's import owns the subscription.
-func raisePlanless(ctx context.Context, database *db.DB, findings reconcile.FindingNotifier, s parking.Subject) error {
+func raisePlanless(ctx context.Context, database *db.DB, s parking.Subject) error {
 	f, err := parking.SyncPlanless(ctx, database, s)
 	if err != nil {
 		return err
@@ -66,11 +60,6 @@ func raisePlanless(ctx context.Context, database *db.DB, findings reconcile.Find
 		return nil
 	}
 	database.Log.With(fields...).WarnContext(ctx, "converge: unheld subscription names no plan and cannot land; raised a finding")
-	if findings != nil {
-		if err := findings.NotifyFinding(ctx, reconcile.FindingRecordFromRow(*f)); err != nil && ctx.Err() == nil {
-			database.Log.With(fields...).WarnContext(ctx, "converge: notifying the plan-less finding failed; it stays in the console", logx.Err(err))
-		}
-	}
 	return nil
 }
 

@@ -241,5 +241,5 @@ UPDATE billing.reconciliation_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND evidence->>'run_id' = sqlc.arg(run_id)::text
+   AND cause_key = sqlc.arg(run_id)::text
    AND status IN ('reconcile_required', 'requires_review');

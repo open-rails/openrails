@@ -442,7 +442,6 @@ export const billingAdminMessages = {
   "How long it lasts": "How long it lasts",
   "Human-readable quantity shown in billing.":
     "Human-readable quantity shown in billing.",
-  Ignore: "Ignore",
   Included: "Included",
   "Included units": "Included units",
   "Included units per period": "Included units per period",
@@ -572,9 +571,6 @@ export const billingAdminMessages = {
   "No widgets yet": "No widgets yet",
   "None required": "None required",
   Note: "Note",
-  "Notes ": "Notes ",
-  "Nothing here can be fixed automatically. You can only note why you are leaving it.":
-    "Nothing here can be fixed automatically. You can only note why you are leaving it.",
   "Nothing in this range. Pick a wider range.":
     "Nothing in this range. Pick a wider range.",
   "Nothing needs attention right now.": "Nothing needs attention right now.",
@@ -1519,4 +1515,24 @@ export const billingAdminMessages = {
   "Set credit limit": "Set credit limit",
   "0 turns credit off.": "0 turns credit off.",
   "Credit limit updated": "Credit limit updated",
+  Issues: "Issues",
+  Informational: "Informational",
+  "Show snoozed": "Show snoozed",
+  "Hide snoozed": "Hide snoozed",
+  "Acknowledge selected": "Acknowledge selected",
+  "Snooze selected for a day": "Snooze selected for a day",
+  Issue: "Issue",
+  Affected: "Affected",
+  Opened: "Opened",
+  Acknowledged: "Acknowledged",
+  "Snoozed until ": "Snoozed until ",
+  Acknowledge: "Acknowledge",
+  "Affected records": "Affected records",
+  "No open records.": "No open records.",
+  affected: "affected",
+  Notes: "Notes",
+  "Mark resolved": "Mark resolved",
+  Select: "Select",
+  "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.":
+    "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.",
 } as const

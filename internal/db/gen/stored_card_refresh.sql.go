@@ -237,10 +237,9 @@ func (q *Queries) PlanStoredCardCheck(ctx context.Context, arg PlanStoredCardChe
 
 const resolveStoredCardVaultHold = `-- name: ResolveStoredCardVaultHold :execrows
 UPDATE billing.reconciliation_findings
-SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NULL AND subject_key = $3::text
+  AND psp_id IS NULL AND cause_key = $3::text
   AND status IN ('reconcile_required', 'requires_review')
 `
 
@@ -323,7 +322,7 @@ const storedCardVaultHeld = `-- name: StoredCardVaultHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NULL AND subject_key = $3::text
+      AND psp_id IS NULL AND cause_key = $3::text
       AND status IN ('reconcile_required', 'requires_review')
 )::bool
 `

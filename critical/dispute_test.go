@@ -869,6 +869,7 @@ func thresholdFinding(t *testing.T, a *authorityWorld, psp billing.PSPID, progra
 // notifiedAt is the severity a finding was last alerted at ("" for none).
 func notifiedAt(t *testing.T, a *authorityWorld, id billing.FindingID) string {
 	t.Helper()
+	sweepAlerts(t, a.world, incidentDB(t, a.world))
 	var severity *string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT notified_severity FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), id.UUID()).Scan(&severity))
@@ -878,9 +879,11 @@ func notifiedAt(t *testing.T, a *authorityWorld, id billing.FindingID) string {
 	return *severity
 }
 
-// findingAlerts is the alerts queued for a finding: one per notification episode.
+// findingAlerts is the alerts queued for a finding, once the sweep sent what
+// is due: one per episode, and one more when it grows graver.
 func findingAlerts(t *testing.T, a *authorityWorld, id billing.FindingID) int {
 	t.Helper()
+	sweepAlerts(t, a.world, incidentDB(t, a.world))
 	var n int
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 		" WHERE kind = 'openrails.operator_alert' AND args->'finding'->>'id' = $1 AND args->'channel' IS NULL", id.UUID().String()).Scan(&n))

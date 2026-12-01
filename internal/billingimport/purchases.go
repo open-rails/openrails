@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/money/books"
@@ -278,8 +279,8 @@ func refusePurchase(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UU
 	res.Reasons[p.SourceID] = reason
 	evidence, _ := json.Marshal(map[string]any{"source_id": p.SourceID, "psp_id": billing.PSPID(psp).String(), "transaction_id": p.TransactionID, "reason": reason})
 	action := "Declared purchase " + p.SourceID + " was not recorded (" + reason + "). Fix the declared facts and import it again."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
-		FindingType: FindingPurchaseRefused, SubjectKey: "purchase:" + p.SourceID, Severity: "high", Status: "requires_review",
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID,
+		FindingType: FindingPurchaseRefused, SubjectKey: "purchase:" + p.SourceID, Status: "requires_review",
 		RecommendedAction: &action, Evidence: evidence})
 	return err
 }
@@ -461,8 +462,8 @@ func recordUnpricedPurchase(ctx context.Context, d *db.DB, merchantID uuid.UUID,
 	evidence, _ := json.Marshal(map[string]any{"source_id": p.decl.SourceID, "psp_id": billing.PSPID(p.psp).String(), "rail": row.Rail,
 		"transaction_id": p.decl.TransactionID, "currency": p.currency, "paid_at": p.decl.PaidAt.UTC().Format(time.RFC3339), "settlement": p.decl.Settlement})
 	action := "Declared sale " + p.decl.SourceID + " has no recorded amount: its access is granted, and revenue and cash leave it out. A later import stating its amount records it."
-	if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchantID,
-		FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + p.decl.SourceID, Severity: "medium", Status: "requires_review",
+	if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID,
+		FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + p.decl.SourceID, Status: "requires_review",
 		RecommendedAction: &action, Evidence: evidence}); err != nil {
 		return false, err
 	}
@@ -485,7 +486,7 @@ func priceUnpricedPurchase(ctx context.Context, q *gen.Queries, merchantID uuid.
 	if _, err := q.PriceUnpricedPurchase(ctx, gen.PriceUnpricedPurchaseParams{MerchantID: merchantID, ID: row.ID, PaymentID: payment, Now: now}); err != nil {
 		return err
 	}
-	_, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchantID, FindingType: FindingPurchaseAmountUnknown, SubjectKey: "purchase:" + p.decl.SourceID})
+	_, err := findings.Clear(ctx, q, merchantID, FindingPurchaseAmountUnknown, "purchase:"+p.decl.SourceID)
 	return err
 }
 

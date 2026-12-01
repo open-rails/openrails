@@ -830,7 +830,7 @@ UPDATE billing.reconciliation_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = $1::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')
-   AND evidence->>'run_id' = $2::text
+   AND cause_key = $2::text
    AND status IN ('reconcile_required', 'requires_review')
 `
 

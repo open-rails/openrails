@@ -204,7 +204,7 @@ func TestDestructiveControls(t *testing.T) {
 		require.Len(t, findings.Items, 1)
 		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "attempt bypass"})
 		require.Error(t, err)
-		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingIgnore, Notes: "hide incident"})
+		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "hide incident"})
 		require.Error(t, err)
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)

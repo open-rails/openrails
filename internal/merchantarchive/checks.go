@@ -52,6 +52,7 @@ var excludedTables = map[string]string{
 	"carts":                         "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operation_log":                 "the source deployment's record of the provider operations it ran: operator evidence, never moved",
 	"reconciliation_findings":       "operator observations",
+	"finding_subjects":              "operator observations: the records a finding affects",
 	"access_reports":                "operator observations: a person's read of the providers; the destination reads them again",
 	"access_report_lines":           "operator observations: a person's read of the providers; the destination reads them again",
 	"destructive_run_before_images": "unsupported byte-exact undo history; any rows refused",
@@ -121,7 +122,8 @@ var excludedColumns = map[string]string{
 	"solana_pay_receipts":               "merchant_id reference signature invoice_attempt_id disposition review_reason recipient token_mint expected_amount received_amount payer landed_at payment_id resolved_at resolution created_at",
 	"access_reports":                    "merchant_id id status requested_by started_at completed_at failure after_psp_id after_subscription_id created_at updated_at",
 	"access_report_lines":               "merchant_id report_id subscription_id customer_id psp_id rail verdict reason recorded provider mrr currency change access_ends_at proposal_id read_at",
-	"reconciliation_findings":           "id merchant_id finding_type rail psp_id subject_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id pull_id dismissed_at",
+	"reconciliation_findings":           "id merchant_id finding_type rail psp_id cause_key severity status recommended_action first_seen_run last_seen_run last_seen_at resolved_at resolution operator_notes created_at updated_at evidence resolved_by notified_at notified_severity change source evidence_digest approval_run_id pull_id dismissed_at episode opened_at previous_resolved_at subject_count alert_pending_at notified_episode acknowledged_episode acknowledged_at acknowledged_by snoozed_until snoozed_episode snoozed_severity snoozed_by",
+	"finding_subjects":                  "merchant_id finding_id finding_type subject_key last_seen_at cleared_at evidence created_at updated_at",
 	"destructive_run_before_images":     "id merchant_id destructive_run_id table_name row_id before captured_at restored_at destructive_run_class after_lifecycle_rev",
 
 	"price_keys":              "merchant_id product_id key revision created_at updated_at",

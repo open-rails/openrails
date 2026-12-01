@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -380,11 +381,10 @@ func (c *RateCeiling) emitFinding(ctx context.Context, merchantID uuid.UUID, fin
 	fctx, cancel := context.WithTimeout(merchant.WithID(context.Background(), billing.MerchantID(merchantID)), 5*time.Second)
 	defer cancel()
 	return c.db.MerchantTx(fctx, func(txctx context.Context, tx pgx.Tx) error {
-		_, err := gen.New(tx).UpsertReconciliationFinding(txctx, gen.UpsertReconciliationFindingParams{
+		_, err := findings.Raise(txctx, gen.New(tx), findings.Observation{
 			MerchantID:        merchantID,
 			FindingType:       findingType,
 			SubjectKey:        subjectKey,
-			Severity:          severity,
 			Status:            "requires_review",
 			RecommendedAction: &action,
 			Evidence:          ev,

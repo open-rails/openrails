@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -99,9 +100,9 @@ func openedLate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r Ref, 
 		return err
 	}
 	action := "A posting created this general-ledger account inside its own transaction, where a concurrent first posting waits on it. Open the books where its currency or PSP becomes sellable (books.Open)."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: merchant, FindingType: OpenedLateFindingType, SubjectKey: subject,
-		Severity: "low", Status: "requires_review", RecommendedAction: &action, Evidence: raw,
+		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
 	})
 	if err != nil {
 		return fmt.Errorf("books: raise %s: %w", OpenedLateFindingType, err)

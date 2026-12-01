@@ -3,16 +3,15 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -87,9 +86,9 @@ func raiseProviderCancelHeld(ctx context.Context, d *db.DB, sub *models.Subscrip
 	}
 	ctx = merchant.WithID(ctx, billing.MerchantID(sub.MerchantID))
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := db.NewWithPgxTx(d.Log, tx).Gen(ctx).UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+		_, err := findings.Raise(ctx, db.NewWithPgxTx(d.Log, tx).Gen(ctx), findings.Observation{
 			MerchantID: sub.MerchantID, FindingType: ProviderCancelHeldFindingType, SubjectKey: sub.ID.String(),
-			Severity: "critical", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 		})
 		if err != nil {
 			return fmt.Errorf("raise %s finding: %w", ProviderCancelHeldFindingType, err)
@@ -98,17 +97,9 @@ func raiseProviderCancelHeld(ctx context.Context, d *db.DB, sub *models.Subscrip
 	})
 }
 
-// resolveProviderCancelHeld closes the subscription's held-cancel finding once
-// a cancel with its provider delete is accepted.
+// resolveProviderCancelHeld clears the subscription from the held-cancel
+// finding once a cancel with its provider delete is accepted.
 func resolveProviderCancelHeld(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	q := d.Gen(ctx)
-	row, err := q.GetReconciliationFindingByIdentity(ctx, gen.GetReconciliationFindingByIdentityParams{MerchantID: sub.MerchantID, FindingType: ProviderCancelHeldFindingType, SubjectKey: sub.ID.String()})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = q.MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: sub.MerchantID, ID: row.ID})
+	_, err := findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, ProviderCancelHeldFindingType, sub.ID.String())
 	return err
 }

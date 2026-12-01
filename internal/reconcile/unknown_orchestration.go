@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -165,8 +166,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 					return err
 				}
 				// The charge is recorded: no "declared charge without a payment" stands.
-				_, err = d.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID,
-					FindingType: FindingTransactionUnverified, SubjectKey: unverifiedTransactionSubject(t.TransactionID)})
+				_, err = findings.Clear(ctx, d.Gen(ctx), sub.MerchantID, FindingTransactionUnverified, unverifiedTransactionSubject(t.TransactionID))
 				return err
 			}
 			return err
@@ -211,9 +211,9 @@ func (e *UnresolvedReceiptError) Unwrap() error { return e.Err }
 func recordUnresolvedReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, e *UnresolvedReceiptError) error {
 	evidence, _ := json.Marshal(map[string]any{"transaction_id": e.TransactionID, "subscription_id": billing.SubscriptionID(sub.ID).String(), "error": e.Err.Error()})
 	action := "Resolve the accepted provider bill or cycle evidence, then replay this observation. No collection or entitlement was inferred."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
 		PspID: &sub.PspID, FindingType: "pull.bill.unresolved", Source: pullSource(), SubjectKey: "receipt:" + e.TransactionID,
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -227,11 +227,10 @@ func chargeAttempt(t TransactionType) bool {
 // could not attach to its original sale. Best-effort, like every finding.
 func recordUnlinkedReversalFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, sub *models.Subscription, t RemoteTransaction) {
 	action := fmt.Sprintf("a %s of %s (transaction %s) was reported for subscription %s without its original sale; record it against the sale it reverses", t.Type, t.formatAmount(), t.TransactionID, billing.SubscriptionID(sub.ID).String())
-	if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID:        sub.MerchantID,
 		FindingType:       string(FindingReversalUnlinked),
 		SubjectKey:        string(sub.Rail) + ":" + t.TransactionID,
-		Severity:          string(SeverityHigh),
 		Status:            string(FindingStatusRequiresReview),
 		RecommendedAction: &action,
 		Source:            verificationSource(),
@@ -265,11 +264,10 @@ func evidenceStaleAction(reason string) string {
 // retries into an unsafe one.
 func recordEvidenceStaleFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subscriptionID, reason string) {
 	action := evidenceStaleAction(reason)
-	if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID:        merchantID.UUID(),
 		FindingType:       string(FindingEvidenceStale),
 		SubjectKey:        evidenceStaleSubjectKey(provider, subscriptionID),
-		Severity:          string(SeverityHigh),
 		Status:            string(FindingStatusRequiresReview),
 		RecommendedAction: &action,
 		Source:            verificationSource(),
@@ -289,11 +287,10 @@ func evidenceStaleSubjectKey(provider Provider, subscriptionID string) string {
 // and a failed write must never turn a safe outcome into an error that retries
 // into an unsafe one.
 func recordGuardFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subject, reason string) {
-	if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	if _, err := findings.Raise(ctx, q, findings.Observation{
 		MerchantID:        merchantID.UUID(),
 		FindingType:       string(FindingCancellationCapped),
 		SubjectKey:        string(provider) + ":unknown_cohort:" + subject,
-		Severity:          string(SeverityCritical),
 		Status:            string(FindingStatusRequiresReview),
 		RecommendedAction: &reason,
 		Source:            verificationSource(),

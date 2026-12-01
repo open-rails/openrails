@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -215,9 +216,9 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 		case len(held) > 0:
 			action = fmt.Sprintf("NMI holds %d transaction(s) for subscription %s's rebill due at %s that no attempt records (%s; ids in the evidence). OpenRails will not charge this period. Review them at NMI and settle the period there; the member keeps access until then.", len(held), sub.ID, due.Format(time.RFC3339), reason)
 		}
-		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+		if _, err := findings.Raise(ctx, q, findings.Observation{
 			MerchantID: sub.MerchantID, FindingType: FindingRebillMissed, SubjectKey: cycle.String(),
-			Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 		}); err != nil || !collect {
 			return err
 		}

@@ -45,11 +45,6 @@ type Engine struct {
 	// diff. Nil leaves those receipts as visible findings.
 	RecoverUsagePayment func(context.Context, uuid.UUID, string) error
 
-	// Notifier bridges persisted findings into the operator notification
-	// store. Optional; nil is a no-op. Best-effort: a notify failure is
-	// logged, never fails the run (the finding is already persisted).
-	Notifier FindingNotifier
-
 	// Disputes records the dispute cases each pull read, whatever their kind,
 	// so a missed webhook's case still counts. Nil records none.
 	Disputes DisputeRecorder
@@ -620,8 +615,8 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	applyByID := map[uuid.UUID]*Finding{}
 	for i := range findings {
 		f := &findings[i]
+		f.PSPID = binding.ID
 		if strings.HasPrefix(string(f.Type), "pull.") {
-			f.PSPID = binding.ID
 			f.Source = billing.ProposalSourcePull
 		}
 		rec, err := e.Store.UpsertFinding(ctx, runID, *f)
@@ -629,11 +624,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			return rep, records, planned, appliedChanges, fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
 		}
 		records = append(records, rec)
-		if e.Notifier != nil {
-			if nerr := e.Notifier.NotifyFinding(ctx, rec); nerr != nil {
-				e.Log.WarnContext(ctx, "reconcile: finding notification failed; continuing", logx.Err(nerr), "finding_id", rec.ID)
-			}
-		}
 		if f.Apply != nil {
 			planned = append(planned, mutationRecordsForFinding(provider, rec.ID, f, nil, "planned")...)
 		}
@@ -785,12 +775,12 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		default:
 			continue
 		}
-		if !observedTransactions[rec.SubjectKey] {
+		if !observedTransactions[rec.CauseKey] {
 			continue
 		}
 		// An executing operation has not yet supplied local payment
 		// evidence. Keep any earlier financial finding visible until it does.
-		if rec.Type == FindingChargeMissingLocal && deferredCharges[rec.SubjectKey] {
+		if rec.Type == FindingChargeMissingLocal && deferredCharges[rec.CauseKey] {
 			continue
 		}
 		if err := e.Store.MarkFindingVanished(ctx, rec.ID); err != nil {

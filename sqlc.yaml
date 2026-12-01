@@ -28,6 +28,7 @@ sql:
       - "internal/migrate/postgres/0025_no_reported_risk.up.sql"
       - "internal/migrate/postgres/0027_attempt_client_network.up.sql"
       - "internal/migrate/postgres/0028_resumed_collection.up.sql"
+      - "internal/migrate/postgres/0029_finding_incidents.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

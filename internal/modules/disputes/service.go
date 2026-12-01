@@ -34,8 +34,6 @@ import (
 type Service struct {
 	DB    *db.DB
 	Clock clockwork.Clock
-	// Notifier alerts the operator of a finding; nil leaves it in the console.
-	Notifier reconcile.FindingNotifier
 	// Limits are each PSP's declared dispute_ratio_limit, in basis points;
 	// nil declares none.
 	Limits func(ctx context.Context, psp uuid.UUID) (int64, bool)

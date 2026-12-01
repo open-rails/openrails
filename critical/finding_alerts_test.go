@@ -52,7 +52,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once")
 	})
 
-	t.Run("OR-J06-S71/distinct-repairs-of-one-transaction-alert-separately", func(t *testing.T) {
+	t.Run("OR-J06-S71/repairs-of-one-cause-are-one-finding-and-one-alert", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a := ccbillWebhookWorld(t, func(w *world) {
 			alertEmail(w)
@@ -68,7 +68,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.NoError(t, fleet.Start(t.Context()))
 
 		// Two refunds of the sale with no time to tell them apart: each is its
-		// own repair, though both name the sale.
+		// own record of the one cause, a provider event the ledger cannot book.
 		for _, amount := range []string{"2.00", "3.00"} {
 			status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
 				"amount": amount, "currencyCode": "840", "reason": "customer request", "timestamp": ""})
@@ -76,11 +76,15 @@ func TestFindingAlerts(t *testing.T) {
 		}
 		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
-		require.Len(t, unbooked.Items, 2)
-		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 2 }, 20*time.Second, 20*time.Millisecond,
-			"each repair alerts its operator")
+		require.Len(t, unbooked.Items, 1, "one finding per cause")
+		require.EqualValues(t, 2, unbooked.Items[0].SubjectCount, "each repair is a record of it")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), unbooked.Items[0].ID, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 2)
+		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
+			"the finding alerts its operator")
 		alertsSettled(t, fleet)
-		require.Equal(t, 2, mail.count("consistency.ledger.unbooked"))
+		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once, naming both records")
 	})
 
 	t.Run("OR-J06-S67/a-low-cranker-alerts-the-operator", func(t *testing.T) {
@@ -142,6 +146,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, limited.Items, 1)
 		finding := limited.Items[0].ID.UUID()
+		mail.count("")
 		alertsSettled(t, fleet)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").First(100))
 		require.NoError(t, err)

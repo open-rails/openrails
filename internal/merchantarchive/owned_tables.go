@@ -107,6 +107,7 @@ var ownedTables = []string{
 	"rebill_cycles",
 	"reported_attempts",
 	"reconciliation_findings",
+	"finding_subjects",
 	"revenue_schedules",
 	"running_charges",
 	"scheduled_changes",

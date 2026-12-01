@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
 
@@ -25,8 +24,6 @@ type CustomerConvergeWorker struct {
 	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
-	// Alerts sends requires_review findings to the operator. nil = none.
-	Alerts *alerting.Service
 }
 
 func (CustomerConvergeWorker) Kind() string { return convergejob.Kind }
@@ -34,9 +31,6 @@ func (CustomerConvergeWorker) Kind() string { return convergejob.Kind }
 func (w CustomerConvergeWorker) Work(ctx context.Context, job *river.Job[convergejob.Args]) error {
 	mid, customer := billing.MerchantID(job.Args.MerchantID), job.Args.CustomerID
 	engine := converge.NewConvergeEngine(w.DB, w.Clock)
-	if w.Alerts != nil {
-		engine.Notifier = w.Alerts
-	}
 	postures := controls.View{DB: w.DB}
 	return w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		// A readonly merchant is observed, never written.

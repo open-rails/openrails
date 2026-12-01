@@ -84,7 +84,7 @@ ON CONFLICT(merchant_id,dedupe_key) DO NOTHING;
 
 -- name: ResolveDestructiveHoldFinding :exec
 UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND subject_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required','ignored');
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required');
 
 -- name: DestructiveArchiveBarrier :one
 -- What keeps a merchant's book from moving, empty when nothing does: a

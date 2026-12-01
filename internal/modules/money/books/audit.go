@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -249,8 +250,8 @@ func SyncPostingFindings(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 		if err != nil {
 			return "", err
 		}
-		if _, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant, FindingType: typ,
-			SubjectKey: subject, Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchant, FindingType: typ,
+			SubjectKey: subject, Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
 			return "", fmt.Errorf("books: raise %s: %w", typ, err)
 		}
 		return subject, nil

@@ -39,6 +39,8 @@ import { ApiError } from "#orck/admin/lib/api/client"
 import { DIALOG_CONFIRM, DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import { errorText } from "#orck/admin/lib/error-text"
 import { formatDate } from "#orck/admin/lib/format"
+import { useCursorPages } from "#orck/admin/lib/cursor-pages"
+import { CursorPager } from "#orck/admin/components/cursor-pager"
 
 import {
   useCatalogWrites,
@@ -65,26 +67,74 @@ const severityTone: Record<string, string> = {
 
 function FindingsTab() {
   const { text: adminText } = useAdminUI()
-
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, adminMutations, toast, toastApiError } =
+    useAdminServices()
+  const queryClient = useQueryClient()
 
   const canRead = useMerchantConfig()
   const canUpdate = useMerchantConfigUpdates()
   const metrics = useMetrics()
-  const { data, isPending: loading } = useQuery(adminQueries.findings(canRead))
+  const [view, setView] = React.useState<"issue" | "info">("issue")
+  const [showSnoozed, setShowSnoozed] = React.useState(false)
+  const pages = useCursorPages(`${view}:${showSnoozed}`, 25)
+  const { data, isPending: loading, isFetching } = useQuery(
+    adminQueries.findings(
+      { class: view, include_snoozed: showSnoozed },
+      { limit: pages.size, cursor: pages.cursor },
+      canRead
+    )
+  )
   const { data: gauges } = useQuery({
     ...adminQueries.findingSummary(),
     enabled: metrics,
   })
   const [resolving, setResolving] = React.useState<Finding | null>(null)
+  const [selected, setSelected] = React.useState<string[]>([])
   // The bell and alert emails link one finding: ?finding=<id>.
   const [params] = useSearchParams()
   const linked = params.get("finding")
+  const [expanded, setExpanded] = React.useState<string | null>(linked)
+  const acknowledge = useMutation(
+    adminMutations.acknowledgeFindings(queryClient)
+  )
+  const snooze = useMutation(adminMutations.snoozeFindings(queryClient))
+  const busy = acknowledge.isPending || snooze.isPending
+  const rows = data?.data ?? []
+
+  const act = async (
+    run: () => Promise<unknown>,
+    done: string,
+    failed: string
+  ) => {
+    try {
+      await run()
+      toast.success(done)
+      setSelected([])
+    } catch (err) {
+      toastApiError(err, failed)
+    }
+  }
+  const acknowledgeAll = (ids: string[]) =>
+    act(() => acknowledge.mutateAsync(ids), "Acknowledged", "Acknowledge")
+  const snoozeDay = (ids: string[]) =>
+    act(
+      () =>
+        snooze.mutateAsync({
+          ids,
+          until: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        }),
+      "Snoozed for a day",
+      "Snooze"
+    )
+  const toggle = (id: string) =>
+    setSelected((ids) =>
+      ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]
+    )
 
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">
-        <AdminMessage id={"Findings"} />
+        <AdminMessage id={"Issues"} />
       </h1>
       <DestructiveHolds canUpdate={canUpdate} />
       {metrics && gauges && (
@@ -110,11 +160,54 @@ function FindingsTab() {
           />
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant={view === "issue" ? "default" : "outline"}
+          onClick={() => setView("issue")}
+        >
+          <AdminMessage id={"Needs attention"} />
+        </Button>
+        <Button
+          size="sm"
+          variant={view === "info" ? "default" : "outline"}
+          onClick={() => setView("info")}
+        >
+          <AdminMessage id={"Informational"} />
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => setShowSnoozed((shown) => !shown)}
+        >
+          <AdminMessage id={showSnoozed ? "Hide snoozed" : "Show snoozed"} />
+        </Button>
+        {canUpdate && selected.length > 0 && (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => acknowledgeAll(selected)}
+            >
+              <AdminMessage id={"Acknowledge selected"} /> ({selected.length})
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => snoozeDay(selected)}
+            >
+              <AdminMessage id={"Snooze selected for a day"} />
+            </Button>
+          </>
+        )}
+      </div>
       {loading ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Loading…"} />
         </p>
-      ) : !data?.data.length ? (
+      ) : !rows.length ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Nothing needs attention right now."} />
         </p>
@@ -123,14 +216,15 @@ function FindingsTab() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
+                {canUpdate && <TableHead />}
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Severity"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Type"} />
+                  <AdminMessage id={"Issue"} />
                 </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Subject"} />
+                <TableHead className="text-right text-muted-foreground">
+                  <AdminMessage id={"Affected"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Status"} />
@@ -139,59 +233,171 @@ function FindingsTab() {
                   <AdminMessage id={"Recommendation"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Last seen"} />
+                  <AdminMessage id={"Opened"} />
                 </TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.data.map((f) => (
-                <TableRow
-                  key={f.id}
-                  className={f.id === linked ? "bg-primary/[0.06]" : undefined}
-                >
-                  <TableCell>
-                    <Badge
-                      variant="secondary"
-                      className={severityTone[f.severity] ?? ""}
+              {rows.map((f) => (
+                <React.Fragment key={f.id}>
+                  <TableRow
+                    className={`cursor-pointer ${f.id === linked ? "bg-primary/[0.06]" : ""}`}
+                    onClick={() =>
+                      setExpanded((open) => (open === f.id ? null : f.id))
+                    }
+                  >
+                    {canUpdate && (
+                      <TableCell onClick={(event) => event.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={adminText("Select")}
+                          checked={selected.includes(f.id)}
+                          onChange={() => toggle(f.id)}
+                        />
+                      </TableCell>
+                    )}
+                    <TableCell>
+                      <Badge
+                        variant="secondary"
+                        className={severityTone[f.severity] ?? ""}
+                      >
+                        {f.severity}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="min-w-48 whitespace-normal">
+                      <p className="text-sm font-medium">{f.label}</p>
+                      <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+                        {f.finding_type}
+                        {f.cause_key ? ` · ${f.cause_key}` : ""}
+                      </p>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {f.subject_count}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1">
+                        <StatusBadge status={f.status} />
+                        {f.acknowledged_at && (
+                          <Badge variant="secondary">
+                            <AdminMessage id={"Acknowledged"} />
+                          </Badge>
+                        )}
+                        {f.snoozed_until && (
+                          <Badge variant="secondary">
+                            <AdminMessage id={"Snoozed until "} />
+                            {formatDate(f.snoozed_until)}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="min-w-48 [overflow-wrap:anywhere] whitespace-normal">
+                      {f.recommendation?.action ?? f.recommended_action ?? "—"}
+                    </TableCell>
+                    <TableCell className="min-w-24 whitespace-normal">
+                      {formatDate(f.opened_at)}
+                    </TableCell>
+                    <TableCell
+                      className="text-right"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      {f.severity}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="min-w-32 text-xs [overflow-wrap:anywhere] whitespace-normal">
-                    {f.finding_type}
-                  </TableCell>
-                  <TableCell className="max-w-52 truncate text-xs">
-                    {f.subject_key}
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge status={f.status} />
-                  </TableCell>
-                  <TableCell className="min-w-48 [overflow-wrap:anywhere] whitespace-normal">
-                    {f.recommendation?.action ?? f.recommended_action ?? "—"}
-                  </TableCell>
-                  <TableCell className="min-w-24 whitespace-normal">
-                    {formatDate(f.last_seen_at)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <FindingAction
-                      finding={f}
-                      canUpdate={canUpdate}
-                      onResolve={() => setResolving(f)}
-                    />
-                  </TableCell>
-                </TableRow>
+                      <div className="flex justify-end gap-2">
+                        {canUpdate && !f.resolved_at && !f.acknowledged_at && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => acknowledgeAll([f.id])}
+                          >
+                            <AdminMessage id={"Acknowledge"} />
+                          </Button>
+                        )}
+                        <FindingAction
+                          finding={f}
+                          canUpdate={canUpdate}
+                          onResolve={() => setResolving(f)}
+                        />
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                  {expanded === f.id && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={canUpdate ? 8 : 7}>
+                        <AffectedRecords finding={f} />
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </React.Fragment>
               ))}
             </TableBody>
           </Table>
         </div>
       )}
+      <CursorPager
+        pages={pages}
+        rows={rows.length}
+        nextCursor={data?.next_cursor}
+        busy={isFetching}
+      />
       {resolving && (
         <ResolveFindingDialog
           finding={resolving}
           onClose={() => setResolving(null)}
         />
       )}
+    </div>
+  )
+}
+
+// AffectedRecords pages the records one finding's cause affects.
+function AffectedRecords({ finding }: { finding: Finding }) {
+  const { adminQueries } = useAdminServices()
+  const pages = useCursorPages(finding.id, 25)
+  const { data, isPending, isFetching } = useQuery(
+    adminQueries.findingSubjects(finding.id, {
+      limit: pages.size,
+      cursor: pages.cursor,
+    })
+  )
+  const rows = data?.data ?? []
+  if (isPending)
+    return (
+      <p className="text-sm text-muted-foreground">
+        <AdminMessage id={"Loading…"} />
+      </p>
+    )
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-xs font-medium text-muted-foreground uppercase">
+        <AdminMessage id={"Affected records"} />
+      </p>
+      {!rows.length ? (
+        <p className="text-sm text-muted-foreground">
+          <AdminMessage id={"No open records."} />
+        </p>
+      ) : (
+        <ul className="grid gap-1 text-xs">
+          {rows.map((record) => (
+            <li
+              key={record.subject_key}
+              className="flex flex-wrap justify-between gap-2"
+            >
+              <span className="[overflow-wrap:anywhere]">
+                {record.subject_key}
+              </span>
+              <span className="text-muted-foreground">
+                {formatDate(record.last_seen_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <CursorPager
+        pages={pages}
+        rows={rows.length}
+        nextCursor={data?.next_cursor}
+        busy={isFetching}
+      />
     </div>
   )
 }
@@ -227,7 +433,7 @@ function FindingAction({
           <Link
             className="text-sm underline"
             to={`/catalog?${new URLSearchParams({
-              map: f.subject_key,
+              map: f.cause_key,
               ...(f.psp_id ? { psp: f.psp_id } : {}),
             })}`}
           >
@@ -353,7 +559,7 @@ function ResolveFindingDialog({
   const form = useForm({ defaultValues: { notes: "" } })
   const canApprove = Boolean(finding.recommendation)
 
-  const resolve = async (outcome: "approve" | "ignore") => {
+  const resolve = async (outcome: "approve" | "resolve") => {
     try {
       await resolution.mutateAsync({
         id: finding.id,
@@ -361,7 +567,7 @@ function ResolveFindingDialog({
         notes: form.state.values.notes,
       })
       toast.success(
-        outcome === "approve" ? "Recommendation executed" : "Finding ignored"
+        outcome === "approve" ? "Recommendation executed" : "Issue resolved"
       )
       onClose()
     } catch (err) {
@@ -377,7 +583,8 @@ function ResolveFindingDialog({
             <AdminMessage id={"Resolve finding"} />
           </DialogTitle>
           <DialogDescription>
-            {finding.finding_type} · {finding.subject_key}
+            {finding.label} · {finding.subject_count}{" "}
+            <AdminMessage id={"affected"} />
           </DialogDescription>
         </DialogHeader>
         {finding.recommendation ? (
@@ -396,7 +603,7 @@ function ResolveFindingDialog({
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "Nothing here can be fixed automatically. You can only note why you are leaving it."
+                "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again."
               }
             />
           </p>
@@ -405,8 +612,7 @@ function ResolveFindingDialog({
           {(field) => (
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("f-notes")}>
-                <AdminMessage id={"Notes "} />
-                {canApprove ? "(required to ignore)" : "(required)"}
+                <AdminMessage id={"Notes"} />
               </Label>
               <Textarea
                 id={adminId("f-notes")}
@@ -425,17 +631,13 @@ function ResolveFindingDialog({
           >
             <AdminMessage id={"Cancel"} />
           </Button>
-          <form.Subscribe selector={(state) => state.values.notes}>
-            {(notes) => (
-              <Button
-                variant="outline"
-                disabled={resolution.isPending || !notes.trim()}
-                onClick={() => resolve("ignore")}
-              >
-                <AdminMessage id={"Ignore"} />
-              </Button>
-            )}
-          </form.Subscribe>
+          <Button
+            variant="outline"
+            disabled={resolution.isPending}
+            onClick={() => resolve("resolve")}
+          >
+            <AdminMessage id={"Mark resolved"} />
+          </Button>
           {canApprove && (
             <Button
               disabled={resolution.isPending}

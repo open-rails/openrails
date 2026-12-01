@@ -626,6 +626,22 @@ type BillingEventlogStream struct {
 	MerchantID    *uuid.UUID
 }
 
+// The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with its finding.
+type BillingFindingSubject struct {
+	MerchantID uuid.UUID
+	FindingID  uuid.UUID
+	// The finding's type, for lookups of a record by type.
+	FindingType string
+	// The affected record: a subscription, payment, intent or provider object, in the raiser's words.
+	SubjectKey string
+	LastSeenAt time.Time
+	ClearedAt  *time.Time
+	// The record's own evidence as last seen.
+	Evidence  []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // An issuer's report that a charge was fraud (Visa TC40, Mastercard SAFE) as its rail passes it on: a Stripe early fraud warning. Visa counts each in its monitoring ratio, refunded or not. Retention: permanent, never pruned.
 type BillingFraudReport struct {
 	MerchantID uuid.UUID
@@ -2120,8 +2136,8 @@ type BillingReconciliationFinding struct {
 	Rail        *string
 	// pull.*, catalog.price.unmapped and life.subscription.unattributed findings: the PSP whose read raised the finding. Part of the identity; absence can be proven only by a complete read of this PSP.
 	PspID *uuid.UUID
-	// Stable identity of the drifted subject within (provider, finding_type): rail subscription id, transaction id, local subscription/payment-method uuid, or customer uuid depending on the check.
-	SubjectKey        string
+	// What one finding stands for within (merchant, finding_type, psp_id): empty for one finding per type and PSP, else the named cause (a plan, a price, an import) or, for a finding of one record, the record.
+	CauseKey          string
 	Severity          string
 	Status            string
 	RecommendedAction *string
@@ -2156,6 +2172,29 @@ type BillingReconciliationFinding struct {
 	PullID *uuid.UUID
 	// When a person last dismissed this proposal, kept when it reopens: an import's Apply never approves a proposal once dismissed.
 	DismissedAt *time.Time
+	// The finding's episode: 1 when first opened, one more each time it opens again after closing.
+	Episode int32
+	// When the current episode opened.
+	OpenedAt time.Time
+	// When the previous episode closed; an episode opening soon after one that alerted is a flap (findings.Spec.Hold).
+	PreviousResolvedAt *time.Time
+	// Open records the finding holds in finding_subjects, kept by trigger; the finding closes when the last clears.
+	SubjectCount int32
+	// When this episode's alert became pending: it opened or came to need a person (or a snooze ends). The sweep sends it after the digest window; NULL when none is pending.
+	AlertPendingAt *time.Time
+	// The episode last alerted (or claimed silently); the episode is alerted while it equals episode.
+	NotifiedEpisode *int32
+	// The episode a person acknowledged; acknowledged while it equals episode.
+	AcknowledgedEpisode *int32
+	AcknowledgedAt      *time.Time
+	AcknowledgedBy      *string
+	// A snooze hides the episode snoozed_episode from the bell and the queue until snoozed_until, unless it grows graver than snoozed_severity.
+	SnoozedUntil    *time.Time
+	SnoozedEpisode  *int32
+	SnoozedSeverity *string
+	SnoozedBy       *string
+	// The record the finding last saw.
+	LastSubjectKey *string
 }
 
 // A charge attempt a host book reported: its outcome and time as the source recorded them, unconfirmed, and NMI's id when the source kept one. A renewal attempt sits on the rebill cycle it tried to collect and the rebill measures count it (evidence host_reported) until the provider's record replaces it: the record of its id, or a read of its cycle (an id-less one). A checkout attempt counts in no renewal measure. Neither records a payment, a ledger entry or revenue, or decides dunning, a retry or a cancel. Retention: renewal rows are deleted with their rebill cycle; checkout rows 25 months (761 days) after reported_at.

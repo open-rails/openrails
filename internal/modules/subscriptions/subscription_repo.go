@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -240,7 +241,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		}
 		if (s.LoadedStatus() == models.StatusPastDue || s.LoadedStatus() == models.StatusAwaitingMethod || s.LoadedStatus() == models.StatusUnverified) &&
 			(s.Status == models.StatusActive || s.Status == models.StatusCanceled) {
-			if _, err := r.db.Gen(ctx).ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: scopeMerchantID.UUID(), FindingType: FindingTerminalHeld, SubjectKey: s.ID.String()}); err != nil {
+			if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), FindingTerminalHeld, s.ID.String()); err != nil {
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
 		}

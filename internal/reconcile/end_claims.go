@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -352,8 +353,8 @@ func settleRunway(ctx context.Context, database *db.DB, lc *subscriptions.Subscr
 		action = fmt.Sprintf("the import said canceled subscription %s keeps access until its end, but its provider's payments cover only through %s. The correction, which ends access beyond it, is held by the cancel gate (the merchant's destructive posture or the pass's budget): the end and its access stand until a later read may apply it.",
 			billing.SubscriptionID(sub.ID), covered)
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, FindingType: FindingRunwayRefuted,
-		SubjectKey: "subscription:" + sub.ID.String(), Severity: string(SeverityMedium), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingRunwayRefuted,
+		SubjectKey: "subscription:" + sub.ID.String(), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -541,9 +542,9 @@ func recordEndContradicted(ctx context.Context, q *gen.Queries, sub *models.Subs
 	default:
 		action += "it stays ended. Correct the source."
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
 		FindingType: FindingEndContradicted, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: string(SeverityHigh), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 
@@ -579,8 +580,8 @@ func proposeScheduleDelete(ctx context.Context, q *gen.Queries, sub *models.Subs
 		return err
 	}
 	action := f.RecommendedAction
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Severity: string(f.Severity), Status: string(f.Status), RecommendedAction: &action,
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
+		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
 }

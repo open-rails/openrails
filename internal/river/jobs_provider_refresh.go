@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -100,9 +99,6 @@ type ProviderRefreshWorker struct {
 	DeferDelete subscriptions.ProviderCancelScheduler
 	// Contacts supplies customer emails for identity matching.
 	Contacts identity.Directory
-	// Alerts sends requires_review findings to the operator notification
-	// store. nil = no-op.
-	Alerts *alerting.Service
 
 	NMIClients *railresolve.NMIFactory
 	// Endpoints are the loopback fakes the pulls reach (Deps.ProviderEndpoints).
@@ -362,11 +358,6 @@ func (w *ProviderRefreshWorker) runUnknownReconcile(ctx context.Context, mid uui
 func (w *ProviderRefreshWorker) runConvergence(ctx context.Context, mid uuid.UUID) error {
 	engine := converge.NewConvergeEngine(w.DB, w.Clock)
 	engine.Now = func() time.Time { return w.now() }
-	if w.Alerts != nil {
-		// A nil *alerting.Service boxed into the FindingNotifier interface
-		// would panic on first use.
-		engine.Notifier = w.Alerts
-	}
 	_, err := engine.Converge(ctx, converge.Scope{Merchant: billing.MerchantID(mid)})
 	return err
 }
@@ -448,9 +439,6 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Disputes = w.Disputes
 	engine.Now = func() time.Time { return now }
-	if w.Alerts != nil {
-		engine.Notifier = w.Alerts // nil-check: see runConvergence
-	}
 	// A run reads the account's whole roster, so one run covers the batch: a
 	// run per day would read the roster once per day of backlog. Each run is
 	// a link of the chain to the horizon, its watermark advanced once read:
@@ -576,9 +564,6 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete)
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Now = func() time.Time { return now }
-	if w.Alerts != nil {
-		engine.Notifier = w.Alerts
-	}
 	res, err := engine.Run(ctx, params)
 	if wait, paced := ccbill.PacedFor(err); paced {
 		w.Log.DebugContext(ctx, "Provider Refresh: paced account waits for its next request", "provider", provider, "psp_id", binding.ID, "wait", wait)

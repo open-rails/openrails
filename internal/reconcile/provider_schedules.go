@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -351,14 +351,6 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 }
 
 func resolveScheduleFinding(ctx context.Context, q *gen.Queries, a acceptedSchedule, replayed int) error {
-	resolution := map[string]any{"schedule_source_reference": a.source, "receipts_placed": replayed}
-	if a.entry != nil {
-		resolution["provider"] = providerRecordEvidence(a.sub.Rail, a.entry)
-	}
-	raw, err := json.Marshal(resolution)
-	if err != nil {
-		return err
-	}
-	_, err = q.MarkReconciliationFindingAutoFixed(ctx, gen.MarkReconciliationFindingAutoFixedParams{ResolutionEvidence: raw, MerchantID: a.sub.MerchantID, ID: a.finding})
+	_, err := findings.Clear(ctx, q, a.sub.MerchantID, "life.import.schedule_unresolved", unknownSubject(a.sub.ID))
 	return err
 }

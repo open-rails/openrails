@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/migrate"
 )
@@ -122,8 +123,8 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 	if err != nil {
 		return err
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: mid.UUID(), FindingType: eventstore.DormantFindingType,
-		SubjectKey: eventstore.DormantFindingSubject, Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: eventstore.DormantFindingType,
+		SubjectKey: eventstore.DormantFindingSubject, Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

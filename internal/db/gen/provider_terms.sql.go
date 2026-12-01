@@ -13,9 +13,9 @@ import (
 )
 
 const listPriceMismatchSubjects = `-- name: ListPriceMismatchSubjects :many
-SELECT subject_key::text FROM billing.reconciliation_findings
+SELECT cause_key::text FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
-ORDER BY subject_key
+ORDER BY cause_key
 `
 
 type ListPriceMismatchSubjectsParams struct {

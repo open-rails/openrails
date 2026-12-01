@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -1223,9 +1224,9 @@ func recordUnresolvedSchedule(ctx context.Context, q *gen.Queries, sub *models.S
 	}
 	evidence, _ := json.Marshal(fields)
 	action := "Declare this provider schedule's accepted terms (accepted_schedule) and import it again; until then its receipts stay unresolved and no renewal is inferred. A provider pull accepts the provider's own recurring record when it matches the subscription's price."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
 		FindingType: FindingScheduleUnresolved, SubjectKey: "subscription:" + sub.ID.String(),
-		Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
 

@@ -98,6 +98,10 @@ export type AccountingSettings = {
   basis?: "accrual" | "cash"
 }
 
+export type AcknowledgeFindingsParams = {
+  ids?: string[]
+}
+
 export type AdjustCustomerLimitParams = {
   limit?: string
   amount?: string
@@ -1271,11 +1275,21 @@ export type EventSubject = {
 export type Finding = {
   id: string
   finding_type: string
+  label: string
+  class: "info" | "issue" | "proposal"
   provider: string | null
   psp_id: string | null
+  cause_key: string
   subject_key: string
   severity: string
   status: string
+  subject_count: number
+  episode: number
+  opened_at: string
+  notified_at: string | null
+  acknowledged_at: string | null
+  acknowledged_by: string | null
+  snoozed_until: string | null
   recommended_action: string | null
   evidence: Record<string, unknown> | null
   recommendation: FindingRecommendation | null
@@ -1313,6 +1327,23 @@ export type FindingRecommendation = {
 export type FindingResolution = {
   finding: Finding
   execution: Record<string, unknown> | null
+}
+
+export type FindingResults = {
+  findings: Finding[]
+}
+
+export type FindingSubject = {
+  subject_key: string
+  evidence: Record<string, unknown> | null
+  first_seen_at: string
+  last_seen_at: string
+  cleared_at: string | null
+}
+
+export type FindingSummary = {
+  needs_attention: number
+  urgent: number
 }
 
 export type FlatPrice = {
@@ -2766,7 +2797,8 @@ export type ReportedAttemptCounts = {
 }
 
 export type ResolveFindingParams = {
-  outcome?: "approve" | "ignore"
+  outcome?: "approve" | "resolve"
+  subject_key?: string
   notes?: string
   override_params?: unknown
 }
@@ -2883,6 +2915,11 @@ export type SetPSPImportMappingsParams = {
 
 export type SetSubscriptionPaymentMethodParams = {
   payment_method_id?: string | null
+}
+
+export type SnoozeFindingsParams = {
+  ids?: string[]
+  until?: string | null
 }
 
 export type SolanaPayGetResponse = {

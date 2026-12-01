@@ -54,17 +54,16 @@ WHERE merchant_id = sqlc.arg(merchant_id) AND id = sqlc.arg(id);
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-      AND psp_id IS NULL AND subject_key = sqlc.arg(subject_key)::text
+      AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
       AND status IN ('reconcile_required', 'requires_review')
 )::bool;
 
 -- The vault answered again: its refused-key finding is over.
 -- name: ResolveStoredCardVaultHold :execrows
 UPDATE billing.reconciliation_findings
-SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'auto_fixed', resolution = 'enforced', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND psp_id IS NULL AND subject_key = sqlc.arg(subject_key)::text
+  AND psp_id IS NULL AND cause_key = sqlc.arg(subject_key)::text
   AND status IN ('reconcile_required', 'requires_review');
 
 -- The merchants with an active subscription renewing in (now, horizon]

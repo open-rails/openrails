@@ -762,11 +762,19 @@ func alertsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 }
 
 // alertMailbox records the email OpenRails sends, refusing the first refuse.
+// Reading it first runs sweep, the finding alert sweep with no digest window.
 type alertMailbox struct {
 	mu      sync.Mutex
 	sent    []openrails.Email
 	refuse  int
 	refused int
+	sweep   func()
+}
+
+func (m *alertMailbox) sweepWith(sweep func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweep = sweep
 }
 
 func (m *alertMailbox) Send(_ context.Context, email openrails.Email) error {
@@ -784,6 +792,12 @@ func (m *alertMailbox) CheckHealth(context.Context) error { return nil }
 
 // count is how many messages mention text.
 func (m *alertMailbox) count(text string) int {
+	m.mu.Lock()
+	sweep := m.sweep
+	m.mu.Unlock()
+	if sweep != nil {
+		sweep()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0

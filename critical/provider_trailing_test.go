@@ -161,7 +161,11 @@ func (tw *trailWorld) findings(t *testing.T, kind string) map[string]billing.Fin
 	for _, status := range []billing.FindingStatus{"fixed", ""} {
 		page, err := tw.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind, Status: status, PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
+		// A finding is found by its cause and by the record it last saw.
 		for _, f := range page.Items {
+			if f.CauseKey != "" {
+				out[f.CauseKey] = f
+			}
 			out[f.SubjectKey] = f
 		}
 	}

@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // The operator alert job is alertjob's, below the modules that raise findings.
@@ -25,8 +25,9 @@ type (
 )
 
 // Channels snapshots the destinations of a's alert: the alert email, and the
-// enabled alert webhooks. A finding's severity selects among them; one whose
-// episode ended has none. Call outside a transaction: configuration may use
+// enabled alert webhooks. A finding's type names its channel (the email and
+// the webhooks, or the webhooks); one whose episode ended or was
+// acknowledged has none. Call outside a transaction: configuration may use
 // Vault.
 func (s *Service) Channels(ctx context.Context, a DeliveryArgs) ([]ChannelRef, error) {
 	if s == nil || s.store == nil || s.store.config == nil {
@@ -34,12 +35,11 @@ func (s *Service) Channels(ctx context.Context, a DeliveryArgs) ([]ChannelRef, e
 	}
 	email, hooks := true, true
 	if a.Finding != nil {
-		row, current, err := s.episode(ctx, *a.Finding)
+		_, current, err := s.episode(ctx, *a.Finding)
 		if err != nil || !current {
 			return nil, err
 		}
-		sev := reconcile.Severity(row.Severity)
-		email, hooks = findingAlertSeverity(sev) == SeverityCritical, sev != reconcile.SeverityLow
+		email = a.Finding.Channel == string(findings.AlertEmail)
 	}
 	out := []ChannelRef{}
 	if email {
@@ -91,16 +91,20 @@ func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 		if err != nil || !current {
 			return err
 		}
-		alert = s.findingAlert(reconcile.FindingRecordFromRow(row), a.Finding.NotifiedAt)
-		key = "finding:" + row.ID.String() + ":" + strconv.FormatInt(a.Finding.NotifiedAt.UnixMicro(), 10)
+		digest, err := s.digest(ctx, row)
+		if err != nil {
+			return err
+		}
+		alert = s.findingAlert(row, digest)
+		key = "finding:" + row.ID.String() + ":" + strconv.FormatInt(int64(a.Finding.Episode), 10) + ":" + a.Finding.Severity
 	default:
 		return errors.New("operator alert names no source")
 	}
 	return s.deliverOnce(ctx, *a.Channel, alert, key)
 }
 
-// episode reads the finding f names; current while f is its open notification
-// episode.
+// episode reads the finding f names; current while f's episode is open,
+// needs a person and is neither acknowledged nor snoozed.
 func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingReconciliationFinding, bool, error) {
 	var row gen.BillingReconciliationFinding
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -114,8 +118,42 @@ func (s *Service) episode(ctx context.Context, f FindingAlert) (gen.BillingRecon
 	if err != nil {
 		return row, false, err
 	}
-	current := row.Status == string(reconcile.FindingStatusRequiresReview) && row.NotifiedAt != nil && row.NotifiedAt.Equal(f.NotifiedAt)
+	current := row.Status == findings.StatusRequiresReview && row.Episode == f.Episode &&
+		!findings.Acknowledged(row) && !findings.Snoozed(row, s.now())
 	return row, current, nil
+}
+
+// digestSize is how many affected records an alert names.
+const digestSize = 10
+
+// digest is how many records the finding's cause affects now and the first
+// of them; for findings of one subject, the open findings of its group (type
+// and PSP), which alert once.
+func (s *Service) digest(ctx context.Context, row gen.BillingReconciliationFinding) (findingDigest, error) {
+	var out findingDigest
+	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		q := s.db.Gen(ctx)
+		if spec, ok := findings.Lookup(row.FindingType); ok && spec.Cause == findings.CauseSubject {
+			group, err := q.ListOpenFindingGroup(ctx, gen.ListOpenFindingGroupParams{MerchantID: row.MerchantID, FindingType: row.FindingType, PspID: row.PspID, RowLimit: digestSize})
+			for _, g := range group {
+				out.total, out.first = g.Total, append(out.first, g.CauseKey)
+			}
+			return err
+		}
+		subjects, err := q.ListFindingSubjects(ctx, gen.ListFindingSubjectsParams{MerchantID: row.MerchantID, FindingID: row.ID, RowLimit: digestSize})
+		for _, subject := range subjects {
+			out.first = append(out.first, subject.SubjectKey)
+		}
+		out.total = int64(row.SubjectCount)
+		return err
+	})
+	return out, err
+}
+
+// findingDigest is what an alert counts and names.
+type findingDigest struct {
+	total int64
+	first []string
 }
 
 // alertEmail is the merchant's alert address; empty when it has none.

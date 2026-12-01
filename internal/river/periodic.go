@@ -26,6 +26,9 @@ var Periodics = []Periodic{
 	{Args: BillingPassArgs{}, Every: BillingPassInterval, Hourly: true},
 	// Health findings and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
+	// Findings whose episode's alert is due: each alerts once, after its
+	// digest window.
+	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

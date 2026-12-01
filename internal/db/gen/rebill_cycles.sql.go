@@ -72,9 +72,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $13::float8 ELSE $14::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -115,7 +115,7 @@ WITH cy AS (
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $12::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
 )
-SELECT cf.id, cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
+SELECT cf.*
 FROM cf
 WHERE ($1::text[] IS NULL OR cf.owner = ANY($1::text[]))
   AND ($2::text[] IS NULL OR cf.first_outcome = ANY($2::text[]))
@@ -242,9 +242,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $2::float8 ELSE $3::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -286,7 +286,7 @@ WITH cy AS (
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
      WHERE c.id = ANY($5::uuid[])
 )
-SELECT cf.id, cf.subscription_id, cf.customer_id, cf.psp_id, cf.rail, cf.owner, cf.due_at, cf.amount, cf.currency, cf.missed_at, cf.miss_reason, cf.won_at, cf.first_outcome, cf.closed_at, cf.recovered_by, cf.outcome
+SELECT cf.*
 FROM cf
 ORDER BY cf.due_at DESC, cf.id DESC
 `

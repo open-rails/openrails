@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -333,8 +334,8 @@ func refuseTransactionRef(ctx context.Context, q *gen.Queries, merchant, psp uui
 	evidence, _ := json.Marshal(map[string]any{"source_id": ref.SourceID, "psp_id": billing.PSPID(psp).String(), "transaction_id": ref.TransactionID,
 		"customer_id": ref.Customer.String(), "reason": reason})
 	action := "Transaction ref " + key + " was not declared (" + reason + "). Fix the declared customer and import it again."
-	_, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant,
-		FindingType: FindingTransactionRefRefused, SubjectKey: "transaction:" + ref.TransactionID, Severity: "high", Status: "requires_review",
+	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchant,
+		FindingType: FindingTransactionRefRefused, SubjectKey: "transaction:" + ref.TransactionID, Status: "requires_review",
 		RecommendedAction: &action, Evidence: evidence})
 	return err
 }

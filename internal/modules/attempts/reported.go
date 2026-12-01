@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/findings"
 )
 
 // FindingReportedCorrected is a charge attempt a host reported that its
@@ -72,8 +73,8 @@ func RecordContradiction(ctx context.Context, q *gen.Queries, merchant, psp uuid
 		return err
 	}
 	action := fmt.Sprintf("The host reported transaction %s as %s; %s. The provider's record counts now; check the legacy record if the difference matters.", transaction, outcome, why)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant,
-		FindingType: FindingReportedCorrected, SubjectKey: "transaction:" + transaction, Severity: "low", Status: "requires_review",
+	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchant,
+		FindingType: FindingReportedCorrected, SubjectKey: "transaction:" + transaction, Status: "requires_review",
 		RecommendedAction: &action, Evidence: evidence})
 	return err
 }

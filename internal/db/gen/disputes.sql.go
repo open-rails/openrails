@@ -850,10 +850,10 @@ func (q *Queries) ListNetworkActivity(ctx context.Context, arg ListNetworkActivi
 }
 
 const listOpenThresholdFindings = `-- name: ListOpenThresholdFindings :many
-SELECT subject_key FROM billing.reconciliation_findings
+SELECT cause_key FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
   AND status IN ('reconcile_required', 'requires_review')
-ORDER BY subject_key
+ORDER BY cause_key
 `
 
 type ListOpenThresholdFindingsParams struct {
@@ -903,68 +903,6 @@ func (q *Queries) ListPSPsWithDisputes(ctx context.Context, merchantID uuid.UUID
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnnotifiedFindings = `-- name: ListUnnotifiedFindings :many
-SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at FROM billing.reconciliation_findings
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND status = 'requires_review' AND notified_at IS NULL
-ORDER BY created_at
-LIMIT 100
-`
-
-type ListUnnotifiedFindingsParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-}
-
-// Open findings of one type no alert has claimed yet.
-func (q *Queries) ListUnnotifiedFindings(ctx context.Context, arg ListUnnotifiedFindingsParams) ([]BillingReconciliationFinding, error) {
-	rows, err := q.db.Query(ctx, listUnnotifiedFindings, arg.MerchantID, arg.FindingType)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingReconciliationFinding
-	for rows.Next() {
-		var i BillingReconciliationFinding
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.FindingType,
-			&i.Rail,
-			&i.PspID,
-			&i.SubjectKey,
-			&i.Severity,
-			&i.Status,
-			&i.RecommendedAction,
-			&i.FirstSeenRun,
-			&i.LastSeenRun,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.Resolution,
-			&i.OperatorNotes,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Evidence,
-			&i.ResolvedBy,
-			&i.NotifiedAt,
-			&i.NotifiedSeverity,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.PullID,
-			&i.DismissedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1154,7 +1092,7 @@ const pSPHasOpenThresholdFinding = `-- name: PSPHasOpenThresholdFinding :one
 SELECT EXISTS (
     SELECT 1 FROM billing.reconciliation_findings
     WHERE merchant_id = $1::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = $2::uuid
-      AND status IN ('reconcile_required', 'requires_review') AND subject_key LIKE '%:' || $3::text
+      AND status IN ('reconcile_required', 'requires_review') AND cause_key LIKE '%:' || $3::text
 )::boolean
 `
 

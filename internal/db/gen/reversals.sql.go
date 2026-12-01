@@ -353,10 +353,10 @@ func (q *Queries) RecordBooksStart(ctx context.Context, arg RecordBooksStartPara
 }
 
 const resolveVanishedBooksFindings = `-- name: ResolveVanishedBooksFindings :execrows
-UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
+UPDATE billing.finding_subjects
+SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND status IN ('reconcile_required', 'requires_review')
+  AND cleared_at IS NULL
   AND NOT (subject_key = ANY($3::text[]))
 `
 
