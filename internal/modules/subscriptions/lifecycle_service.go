@@ -2367,14 +2367,16 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				}
 			}
 		}
-		// The ending is its own fact, naming its cause: failed payments. It
-		// is the customer's confirmation.
+		// The ending is its own fact, naming its cause: failed payments, and
+		// the payment that failed. It is the customer's confirmation.
+		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
 		if subscription.Status == models.StatusCanceled {
 			reason := PremiumEndReasonExpired
 			if params.Decline == decline.NonRecoverable {
 				reason = PremiumEndReasonNonRecoverable
 			}
-			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason}, s.now())
+			notice := billing.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
+			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
 			if err != nil {
 				return err
 			}
@@ -2385,6 +2387,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// access ledger independently publishes the actual membership expiry.
 		eventType := models.NotificationPaymentMethodFailed
 		data := subscriptionFailureNotice(subscription, params, held.Reason != "")
+		data.AmountDue, data.Currency = amountDue, currency
 		switch {
 		case needsPaymentMethodUpdate:
 			eventType = models.NotificationPaymentMethodUpdateRequired
@@ -2416,8 +2419,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
 			data.NextAttemptAt = nil
 		}
+		// One payment-issue notice a case: its first failed attempt's. A
+		// retry, or a later ask for a card, sends nothing more.
 		notification := &models.NotificationEvent{
-			ID:         uuidutil.ChildV7(params.FailureID, "payment_failure"),
+			ID:         PaymentIssueNoticeID(subscription),
 			CustomerID: subscription.CustomerID,
 			EventType:  eventType,
 			Data:       data,

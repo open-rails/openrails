@@ -329,16 +329,16 @@ func TestStoredCardRefresh(t *testing.T) {
 		v := newVaultCards(t, false, true)
 		method, sub, fleet, _ := expiredRenewal(t, v, btReissue{})
 		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
-		require.Eventually(t, func() bool { return noticeCount(t, v.authorityWorld, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
-			"no new card at the vault: the customer is asked")
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"))
+		require.Eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "no new card at the vault: the case's failure notice asks the customer")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "and nothing more in the same case")
 		require.Len(t, v.vendor.updaterAsked(), 2, "asked again at the decline")
 		require.Equal(t, "1111", *v.card(t, method).Card.Last4)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "awaiting_method")
 		v.journal.money(t, 1, 2300)
 		require.Len(t, v.vendor.updaterAsked(), 2)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
 	})
 
 	t.Run("OR-J12-S10/ahead-of-renewal-pass-picks-due-cards-of-armed-vaults", func(t *testing.T) {
@@ -361,8 +361,9 @@ func TestStoredCardRefresh(t *testing.T) {
 		v.clock.Advance(declined.CurrentPeriodEndsAt.Sub(v.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, declined.ID, "awaiting_method")
-		require.Eventually(t, func() bool { return noticeCount(t, v.authorityWorld, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"))
+		require.Eventually(t, func() bool { return refreshJobsDeclinedDone(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_failed"), "the case's failure notice asks the customer")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"))
 		require.Empty(t, v.vendor.updaterAsked())
 		// Alice's renewal is paced behind Bob's on the one NMI account, so it
 		// may land after his decline.
@@ -390,7 +391,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 2, refreshJobs(t, fleet), "a card checked for its renewal is not checked again")
 		require.Len(t, v.vendor.updaterAsked(), 2)
-		require.Equal(t, 1, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "a refresh ahead of renewal asks nobody")
+		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "a refresh ahead of renewal asks nobody")
 	})
 
 	t.Run("OR-J12-S10/throttled-vault-is-retried-without-checking-the-card", func(t *testing.T) {

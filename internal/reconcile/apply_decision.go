@@ -334,7 +334,12 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				return err
 			}
 		}
-		if _, err = lc.ApplyEffects(ctx, txdb, cur, customerNotices(effects, d.Declared, d.RemoteGone), now, subscriptions.EffectOptions{}); err != nil {
+		notices, opts := customerNotices(effects, d.Declared, d.RemoteGone), subscriptions.EffectOptions{}
+		if d.Certainty == collection.CertaintyResumeCutoff {
+			// An end for failure to pay, told as one, naming the renewal.
+			notices, opts = effects, subscriptions.UnpaidEndOptions(ctx, txdb, cur)
+		}
+		if _, err = lc.ApplyEffects(ctx, txdb, cur, notices, now, opts); err != nil {
 			return err
 		}
 		if cur.Status == models.StatusPastDue && cur.GraceEndsAt == nil && !d.GraceEndsAt.IsZero() {
