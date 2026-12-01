@@ -28,10 +28,7 @@ func NewUsageSettlement(store *eventstore.Store) *UsageSettlement {
 // Events is how many events the transaction settled.
 func (u *UsageSettlement) Events() int { return len(u.events) }
 
-// Changed are the balances the settled usage took from, for the caller to
-// watch once committed (WatchUsage): one that crosses a line of its balance
-// watch queues a look, and one that takes arrears to the threshold asks for a
-// usage invoice.
+// Changed are the balances the settled usage took from.
 func (u *UsageSettlement) Changed() []UsageAccount { return u.changed }
 
 // Ping, before the transaction commits, refuses events the store cannot

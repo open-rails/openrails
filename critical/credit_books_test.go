@@ -217,7 +217,7 @@ func creditBreakageAndReinstatement(t *testing.T) {
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
-	// Both lapse and are expired, as the balance watch and admission do. The
+	// Both lapse and are expired, as the credit-expiry pass and admission do. The
 	// pack's 10 credits left are worth $9.090910; the gift deferred nothing.
 	a.clock.Advance(49 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {

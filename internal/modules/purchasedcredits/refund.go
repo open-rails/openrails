@@ -125,11 +125,6 @@ func (s *Service) ReleaseRefund(ctx context.Context, paymentID, reversal uuid.UU
 			if err := postUnits(ctx, ledger.New(q, mid.UUID()), lot, reversal, ledger.UnitsRefunded, to, state.Withdrawn, ledger.CreditRefundRestore, "credit_release"); err != nil {
 				return err
 			}
-			if !retired && lot.ExpiresAt != nil {
-				if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: lot.CustomerID, Currency: lot.Unit, Now: s.now()}); err != nil {
-					return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-				}
-			}
 		}
 		lots := credits.New(q, mid.UUID(), s.now)
 		if err := lots.SyncRefunding(ctx, paymentID); err != nil {
@@ -386,11 +381,6 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				if err := postUnits(ctx, l, g, reversalID, ledger.UnitsRefunded, to, excess, ledger.CreditRefundRestore, "credit_excess"); err != nil {
 					return 0, err
 				}
-				if excess > 0 && to == ledger.CustomerUnits && g.ExpiresAt != nil {
-					if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
-						return 0, fmt.Errorf("credits: watch the lapsing lot: %w", err)
-					}
-				}
 			}
 			// The reversal is settled: its units are no longer refunding.
 			if err := lots.SyncRefunding(ctx, paymentID); err != nil {
@@ -534,11 +524,6 @@ func (s *Service) ApplyReversal(ctx context.Context, paymentID, reversalID uuid.
 				}
 				if err := postUnits(ctx, ledger.New(q, mid.UUID()), g, reversalID, ledger.UnitsRefunded, to, committed.Withdrawn, ledger.CreditRefundRestore, "credit_excess"); err != nil {
 					return err
-				}
-				if !retired && g.ExpiresAt != nil {
-					if err := ledger.WatchLapsingCredit(ctx, q, gen.WatchLapsingCreditParams{MerchantID: mid.UUID(), CustomerID: g.CustomerID, Currency: g.Unit, Now: s.now()}); err != nil {
-						return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-					}
 				}
 				lots := credits.New(q, mid.UUID(), s.now)
 				if err := lots.SyncRefunding(ctx, paymentID); err != nil {

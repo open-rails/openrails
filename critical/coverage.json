@@ -995,7 +995,7 @@
     {
       "id": "OR-J24-S65",
       "journey": "J24",
-      "name": "A merchant's configuration first read inside a balance look's transaction loads on its own: the look expires the lapsed lot and the pass succeeds"
+      "name": "A merchant's configuration first read inside credit expiry loads in its transaction and the pass succeeds"
     },
     {
       "id": "OR-J25-S01",
@@ -2670,17 +2670,17 @@
     {
       "id": "OR-J25-S40",
       "journey": "J25",
-      "name": "Usage, a revocation or a lapse that takes a balance to its line queues the balance's look and its notice lands within seconds"
+      "name": "A deduction or expiry crossing a line records an alert with its balance change"
     },
     {
       "id": "OR-J25-S41",
       "journey": "J25",
-      "name": "Usage that leaves a balance above its line queues no look"
+      "name": "Usage that leaves a balance above its line records no alert"
     },
     {
       "id": "OR-J25-S42",
       "journey": "J25",
-      "name": "A balance look that fails leaves its watch due and the next billing pass delivers its notice"
+      "name": "An alert write failure rolls back the deduction"
     },
     {
       "id": "OR-J37-S70",
@@ -2765,12 +2765,12 @@
     {
       "id": "OR-J25-S37",
       "journey": "J25",
-      "name": "A billing pass that waited behind a balance's look leaves the watch that look moved on"
+      "name": "Funding supersedes an earlier projected low-balance deadline"
     },
     {
       "id": "OR-J25-S43",
       "journey": "J25",
-      "name": "While ClickHouse is out of reach a balance look at a customer without pending usage expires its lapsed lot"
+      "name": "Credit expiry settles a lot with no pending usage while ClickHouse is out of reach"
     },
     {
       "id": "OR-J25-S44",

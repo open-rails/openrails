@@ -1658,8 +1658,8 @@
       "type Info struct {\n\tTenantID   string `json:\"tenant_id,omitempty\"`\n\tMerchantID string `json:\"merchant_id\"`\n\tDigest     string `json:\"digest\"`\n\tRows       int64  `json:\"rows\"`\n}",
       "type Record struct {\n\tKind   string    `json:\"kind\"`\n\tTable  string    `json:\"table,omitempty\"`\n\tValues []*string `json:\"values,omitempty\"`\n\tRows   *int64    `json:\"rows,omitempty\"`\n\tDigest string    `json:\"digest,omitempty\"`\n}"
     ],
-    "internal/balancelook": [
-      "type Args struct {\n\tMerchantID uuid.UUID  `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID  `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string     `json:\"currency\" river:\"unique\"`\n\tAt         *time.Time `json:\"at,omitempty\" river:\"unique\"`\n}"
+    "internal/balancedeadline": [
+      "type Args struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\" river:\"unique\"`\n\tCustomerID uuid.UUID `json:\"customer_id\" river:\"unique\"`\n\tCurrency   string    `json:\"currency\" river:\"unique\"`\n\tAt         time.Time `json:\"at\" river:\"unique\"`\n}"
     ],
     "internal/billingfact": [
       "type SendArgs struct {\n\tMerchantID uuid.UUID `json:\"merchant_id\"`\n\tMessageID  uuid.UUID `json:\"message_id\"`\n}"
@@ -2743,7 +2743,7 @@
       "regexp": "regexp",
       "sha256": "crypto/sha256"
     },
-    "internal/balancelook/look.go": {
+    "internal/balancedeadline/deadline.go": {
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "time": "time",
@@ -3801,6 +3801,7 @@
     },
     "internal/merchantarchive/archive.go": {
       "archivewire": "github.com/open-rails/openrails/internal/archivewire",
+      "balancedeadline": "github.com/open-rails/openrails/internal/balancedeadline",
       "billing": "github.com/open-rails/openrails/billing",
       "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "clockwork": "github.com/jonboulle/clockwork",

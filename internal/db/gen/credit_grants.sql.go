@@ -12,6 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
+const creditExpiryDueBy = `-- name: CreditExpiryDueBy :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.credit_grants
+    WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
+      AND revoked_at IS NULL AND units_credited > units_debited
+)
+`
+
+// CROSS-MERCHANT: an indexed due-work probe by lot expiry.
+func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, error) {
+	row := q.db.QueryRow(ctx, creditExpiryDueBy, now)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getCreditGrant = `-- name: GetCreditGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.created_at,
@@ -959,6 +975,66 @@ func (q *Queries) ListCustomerCreditGrants(ctx context.Context, arg ListCustomer
 			&i.Expired,
 			&i.Revoked,
 			&i.Refunded,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueCreditExpiries = `-- name: ListDueCreditExpiries :many
+SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
+FROM billing.credit_grants
+WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
+  AND revoked_at IS NULL AND units_credited > units_debited
+  AND ($2::timestamptz IS NULL OR
+       (expires_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
+ORDER BY expires_at, merchant_id, id
+LIMIT $5::int
+`
+
+type ListDueCreditExpiriesParams struct {
+	Now             time.Time
+	AfterAt         *time.Time
+	AfterMerchantID *uuid.UUID
+	AfterID         *uuid.UUID
+	RowLimit        int32
+}
+
+type ListDueCreditExpiriesRow struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Unit       string
+	ExpiresAt  time.Time
+}
+
+// CROSS-MERCHANT: a cursor over the lots that still own unexpired work.
+func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditExpiriesParams) ([]ListDueCreditExpiriesRow, error) {
+	rows, err := q.db.Query(ctx, listDueCreditExpiries,
+		arg.Now,
+		arg.AfterAt,
+		arg.AfterMerchantID,
+		arg.AfterID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueCreditExpiriesRow
+	for rows.Next() {
+		var i ListDueCreditExpiriesRow
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Unit,
+			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}

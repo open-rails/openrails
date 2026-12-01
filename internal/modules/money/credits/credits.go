@@ -66,7 +66,7 @@ type Lots struct {
 // New binds a merchant's lots to a query handle and the caller's clock.
 func New(q *gen.Queries, merchant uuid.UUID, now func() time.Time) *Lots {
 	clock := func() time.Time { return now().UTC().Truncate(time.Microsecond) }
-	return &Lots{q: q, merchant: merchant, money: ledger.New(q, merchant).SetClock(clock), now: clock, books: books.New(q, merchant)}
+	return &Lots{q: q, merchant: merchant, money: ledger.New(q, merchant), now: clock, books: books.New(q, merchant)}
 }
 
 // DrawLiveAt makes Spend draw the lots that had not lapsed by t in place of
@@ -187,12 +187,6 @@ func (l *Lots) Materialize(ctx context.Context, id uuid.UUID) error {
 	if err := l.deferPrice(ctx, lot); err != nil {
 		return err
 	}
-	// A lot that lapses is expired by its balance's watch.
-	if lot.ExpiresAt != nil {
-		if err := ledger.WatchLapsingCredit(ctx, l.q, gen.WatchLapsingCreditParams{MerchantID: l.merchant, CustomerID: lot.CustomerID, Currency: lot.Unit, Now: l.now()}); err != nil {
-			return fmt.Errorf("credits: watch the lapsing lot: %w", err)
-		}
-	}
 	return nil
 }
 
@@ -302,11 +296,6 @@ func (l *Lots) Reinstate(ctx context.Context, id uuid.UUID, reason, actor, key s
 		}
 		if err := l.move(ctx, id, books.CreditReinstated, leg, nil); err != nil {
 			return lot, err
-		}
-		if lot.ExpiresAt != nil {
-			if err := ledger.WatchLapsingCredit(ctx, l.q, gen.WatchLapsingCreditParams{MerchantID: l.merchant, CustomerID: lot.CustomerID, Currency: lot.Unit, Now: l.now()}); err != nil {
-				return lot, fmt.Errorf("credits: watch the lapsing lot: %w", err)
-			}
 		}
 	}
 	return l.Get(ctx, id)

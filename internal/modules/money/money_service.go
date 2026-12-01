@@ -44,7 +44,7 @@ func (s *MoneyService) creditLots(q *gen.Queries, tenantID uuid.UUID) *credits.L
 // moneyLedger binds the double-entry money ledger to the query handle +
 // merchant (for direct transfers like owed accrual/settlement).
 func (s *MoneyService) moneyLedger(q *gen.Queries, tenantID uuid.UUID) *ledger.Ledger {
-	return ledger.New(q, tenantID).SetClock(s.now)
+	return ledger.New(q, tenantID)
 }
 
 func derefStr(s *string) string {

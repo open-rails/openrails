@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -160,21 +159,11 @@ var ErrInsufficientFunds = books.ErrInsufficientFunds
 type Ledger struct {
 	q        *gen.Queries
 	merchant uuid.UUID
-	now      func() time.Time
 }
 
 // New binds a Ledger to a query handle and the merchant whose ledgers it serves.
 func New(q *gen.Queries, merchant uuid.UUID) *Ledger {
-	return &Ledger{q: q, merchant: merchant, now: func() time.Time { return time.Now().UTC() }}
-}
-
-// SetClock sets the time a balance watch reads holds at; nil keeps the real
-// clock.
-func (l *Ledger) SetClock(now func() time.Time) *Ledger {
-	if now != nil {
-		l.now = now
-	}
-	return l
+	return &Ledger{q: q, merchant: merchant}
 }
 
 // EnsureSystemAccount get-or-creates the merchant's system account of the given
@@ -186,18 +175,10 @@ func (l *Ledger) EnsureSystemAccount(ctx context.Context, t AccountType, currenc
 
 // EnsureCustomerBalance get-or-creates a customer's balance account, flagged
 // debits_must_not_exceed_credits so it cannot be overdrawn beyond an
-// applier-supplied arrears floor. A new account of a customer not billed in
-// arrears is watched.
+// applier-supplied arrears floor.
 func (l *Ledger) EnsureCustomerBalance(ctx context.Context, customer uuid.UUID, currency string) (uuid.UUID, error) {
-	c := customer
-	id, created, err := l.ensureAccount(ctx, CustomerUnits, currency, &c)
-	if err != nil || !created {
-		return id, err
-	}
-	if err := l.q.InsertPrepaidBalanceWatch(ctx, gen.InsertPrepaidBalanceWatchParams{MerchantID: l.merchant, CustomerID: customer, Currency: currency}); err != nil {
-		return uuid.Nil, fmt.Errorf("ledger: watch the balance: %w", err)
-	}
-	return id, nil
+	id, _, err := l.ensureAccount(ctx, CustomerUnits, currency, &customer)
+	return id, err
 }
 
 // CustomerCurrency names one customer's account in a currency.
@@ -420,12 +401,13 @@ func (l *Ledger) ApplyIdempotent(ctx context.Context, t Transfer) (tr gen.Billin
 		return gen.BillingLedgerTransfer{}, false, err
 	}
 	if applied {
-		// A transfer that names a customer changes what it may spend: one
-		// that crosses a line of its balance watch queues a look, and a
-		// funding re-arms its notices.
 		if t.Customer != nil {
-			if err := WatchChange(ctx, l.q, l.merchant, *t.Customer, t.Currency, fundingTransfers[t.Type], l.now()); err != nil {
-				return gen.BillingLedgerTransfer{}, false, fmt.Errorf("ledger: balance watch: %w", err)
+			err := db.RecordBalanceChange(ctx, l.q, db.BalanceChange{
+				MerchantID: l.merchant, CustomerID: *t.Customer, Currency: t.Currency,
+				Funded: fundingTransfers[t.Type], Expired: t.Type == CreditExpire,
+			})
+			if err != nil {
+				return gen.BillingLedgerTransfer{}, false, err
 			}
 		}
 		return tr, true, nil
