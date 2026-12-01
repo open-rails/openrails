@@ -396,9 +396,9 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
-	grant = lotMatchesLedger(t, a.world, lot)
-	require.EqualValues(t, 7, grant.ExpiredAmount)
-	require.Zero(t, grant.RefundedAmount)
+	expired := lotMatchesLedger(t, a.world, lot)
+	require.EqualValues(t, 7, expired.ExpiredAmount)
+	require.Zero(t, expired.RefundedAmount)
 	deferred, released := lotMoney(t, a.world, lot)
 	require.Equal(t, deferred, released)
 	require.Empty(t, lotLegs(t, a.world, lot, "refund_deferred"))

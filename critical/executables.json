@@ -2550,8 +2550,8 @@
       "TestCreditBooksEdges/OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed"
     ],
     "OR-J40-S16": [
-      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/without-owed",
-      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/with-reopened-owed",
+      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/after-usage",
+      "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units/after-repaying-owed",
       "TestCreditBooksEdges/OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units"
     ],
     "OR-J40-S17": [
@@ -2569,9 +2569,7 @@
       "TestCreditBooksEdges/OR-J40-S26/a-lot-whose-payment-brought-no-cash-defers-nothing-and-raises-a-finding"
     ],
     "OR-J40-S42": [
-      "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases",
-      "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases/partial",
-      "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases/full"
+      "TestCreditBooksEdges/OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases"
     ],
     "OR-J41-S18": [
       "TestRevenueReversals/OR-J41-S18/a-partial-refund-while-service-runs-is-a-price-reduction-with-catch-up"
