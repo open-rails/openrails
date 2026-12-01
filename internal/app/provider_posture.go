@@ -308,9 +308,10 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 // configuration as this replica loads it: a PSP no longer live is forgotten,
 // and one whose document changed is verified again, so purchase on every
 // replica serves the current credentials without a restart. A readonly
-// merchant's are proven by reads alone (StartProviderPosture).
+// merchant's are proven by reads alone (StartProviderPosture). It runs once
+// the cache serves current.
 func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current merchantdocs.Set) {
-	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil {
+	if r == nil || r.Config == nil || r.DB == nil || r.Merchants == nil || r.MerchantConfig == nil {
 		return
 	}
 	changed := map[string]bool{}
@@ -329,6 +330,11 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 	}
 	merchants.RegisterStripePosture(r.StripeClients, mid, previous, current)
 	r.Go("provider posture follow", func(ctx context.Context) {
+		// The hook runs before the cache serves current; read earlier, the
+		// scopes miss a new PSP and hold a changed one's previous credentials.
+		if err := r.MerchantConfig.Settled(ctx, mid); err != nil {
+			return
+		}
 		ctx = merchant.WithID(ctx, mid)
 		scopes, err := r.Merchants.LivePSPScopes(ctx, mid)
 		if err != nil {
