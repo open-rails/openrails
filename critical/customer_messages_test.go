@@ -42,6 +42,64 @@ import (
 const receiptEvent = "one_off_purchase_completed"
 
 func TestEventLog(t *testing.T) {
+	t.Run("OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on", func(t *testing.T) {
+		w := newWorld(t, withoutEventStore)
+		ctx := t.Context()
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mid := w.alpha.MerchantID()
+		customer := uuid.New()
+		for range 2 {
+			fact := models.NotificationEvent{ID: uuid.New(), CustomerID: customer, EventType: receiptEvent}
+			require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+				return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &fact)
+			}))
+		}
+		require.NoError(t, database.DataPool().MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+			return hostevents.Record(ctx, gen.New(tx), hostevents.Fact{
+				MerchantID: mid.UUID(), EventType: string(billing.HostEventMandateRevoked), SubjectType: "mandate",
+				SubjectID: uuid.New(), OccurredAt: time.Now(), Data: []byte(`{}`), DedupeKey: "after-notifications",
+			})
+		}))
+		events := pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()
+		var positions []int64
+		var ids []string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification'", mid.UUID()).Scan(&positions, &ids))
+		require.Len(t, positions, 2)
+		page, err := eventlog.List(ctx, database, mid, billing.EventListParams{Limit: 1}, time.Now())
+		require.NoError(t, err)
+		require.Len(t, page.Events, 1)
+		require.Equal(t, ids[0], page.Events[0].ID)
+		require.True(t, page.HasMore, "the cursor rests on the first notification fact")
+
+		setControl(t, w, "destructive_armed", true, mid)
+		purge := func(out any, args ...string) {
+			stdout, err := hostCLICommand(t, w, nil, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(stdout, out))
+		}
+		var inventory billing.MerchantPurgeInventory
+		purge(&inventory)
+		require.Equal(t, 2, inventory.RowCounts["eventlog_events"])
+		var purged billing.MerchantPurge
+		purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", fmt.Sprint(inventory.TotalRows))
+		require.Equal(t, inventory.TotalRows, purged.Rows)
+
+		next, err := eventlog.List(ctx, database, mid, billing.EventListParams{After: page.NextCursor}, time.Now())
+		require.NoError(t, err, "a cursor resting on a purged notification fact reads on")
+		require.Len(t, next.Events, 1)
+		require.Equal(t, "host", next.Events[0].Source)
+		require.Equal(t, hostevents.ID("after-notifications"), next.Events[0].ID)
+		require.False(t, next.HasMore)
+		var erasedPositions []int64
+		var erasedIDs []string
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT array_agg(position ORDER BY position), array_agg(id ORDER BY position) FROM "+events+" WHERE merchant_id = $1 AND source = 'notification' AND erased_at IS NOT NULL AND subject_id IS NULL AND data = '{}'::jsonb", mid.UUID()).Scan(&erasedPositions, &erasedIDs))
+		require.Equal(t, positions, erasedPositions)
+		require.Equal(t, ids, erasedIDs)
+		remaining, err := database.GenDirectory().CountMerchantNotificationFacts(ctx, mid.UUID())
+		require.NoError(t, err)
+		require.Zero(t, remaining, "the inventory counts only notification facts a purge would still clear")
+	})
 	t.Run("OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on", func(t *testing.T) {
 		w := newWorld(t, withoutEventStore)
 		ctx := t.Context()

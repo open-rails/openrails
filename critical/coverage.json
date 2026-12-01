@@ -5806,6 +5806,11 @@
       "id": "OR-J39-S35",
       "journey": "J39",
       "name": "A cursor past retention expires before and after pruning, a caught-up one reads on, and a pruned fact can be recorded again under the same id"
+    },
+    {
+      "id": "OR-J39-S36",
+      "journey": "J39",
+      "name": "A merchant purge clears notification facts while keeping their positions and ids, and a reader whose cursor rests on one reads on to the host fact"
     }
   ]
 }

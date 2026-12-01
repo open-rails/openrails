@@ -119,6 +119,9 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) error {
 	switch table {
 	case "eventlog_events":
+		if err := q.LockEventLogStream(ctx, id); err != nil {
+			return err
+		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
 	case "customer_messages":
 		return q.PurgeMerchantCustomerMessages(ctx, id)

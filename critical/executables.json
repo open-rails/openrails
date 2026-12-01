@@ -3732,6 +3732,9 @@
     ],
     "OR-J39-S35": [
       "TestEventLog/OR-J39-S35/a-cursor-past-retention-expires-and-a-caught-up-one-reads-on"
+    ],
+    "OR-J39-S36": [
+      "TestEventLog/OR-J39-S36/a-merchant-purge-clears-notification-facts-and-a-reader-reads-on"
     ]
   }
 }
