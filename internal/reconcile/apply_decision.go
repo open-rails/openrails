@@ -371,7 +371,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			cur.GraceEndsAt = &grace
 		}
 		if cur.Status == models.StatusCanceled && before.Status != lifecycle.Canceled {
-			feedback := "provider-confirmed: " + d.Reason
+			feedback := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
 				feedback = subscriptions.CancelResumeCutoff
 			}

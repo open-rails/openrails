@@ -533,6 +533,40 @@ func (q *Queries) ReverseSubscriptionCancellation(ctx context.Context, arg Rever
 	return err
 }
 
+const takePendingImportEnd = `-- name: TakePendingImportEnd :many
+UPDATE billing.import_records SET pending_end = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND object_id = $2::uuid AND kind = 'subscription'
+  AND pending_end IS NOT NULL
+RETURNING pending_end
+`
+
+type TakePendingImportEndParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The end a book left pending on a subscription its provider is now ending,
+// spent as the end's own write takes it.
+func (q *Queries) TakePendingImportEnd(ctx context.Context, arg TakePendingImportEndParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, takePendingImportEnd, arg.MerchantID, arg.SubscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var pending_end []byte
+		if err := rows.Scan(&pending_end); err != nil {
+			return nil, err
+		}
+		items = append(items, pending_end)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows
 INSERT INTO billing.subscription_verifications (merchant_id, subscription_id, unverified_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz)
