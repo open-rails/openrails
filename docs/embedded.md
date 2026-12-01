@@ -95,7 +95,7 @@ for _, p := range bill.Probes() { // optional parts: report them, never fail on 
 }
 ```
 
-`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, balance watches, delinquency, invoice expiry, usage billing) due since before yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
+`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, delinquency, invoice expiry, usage billing) due since before yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
 
 ## Config
 
@@ -116,7 +116,7 @@ an optional section is on once set.
 | `RateLimits` | `billing.RateLimitsConfig`, one `*billing.RateLimit` per bucket: `Purchase` (10 a minute), `Payment` (40), `Subscribe` (20), `Webhook` (1200). Nil takes the default; `&billing.RateLimit{}` (`RequestsPerMinute` 0) leaves the bucket unlimited, so a host fronting billing with its own limiter sets every bucket to it. |
 | `Captcha` | `billing.CaptchaAccount`: `SiteKey`, `SecretKey`, `Provider` (`turnstile`, `recaptcha-v3`, `hcaptcha`); both keys turn it on. It challenges a subject at 3× a bucket's limit. |
 | `Vault` | `KVMount` (merchant configuration in Vault), `ScopePrefix` (default `openrails`), `TransitMount` (Solana signing, default `transit`). The client is `Deps.Vault`, which turns it on. |
-| `CardVault`, `HyperSwitch` | A platform card vault and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
+| `CardVault`, `HyperSwitch` | The hosted card vault a PSP can store its cards in (`custodian: platform`) and HyperSwitch ([custody](client.md#merchant-configuration-and-psps)). |
 | `Solana` | The deployment's crankers: they publish plans and pull renewals. Without one, Solana rebilling is off. |
 | `ReadCache` | Overrides how long a handle serves catalog and configuration reads from memory ([caching](client.md#caching)); code only. |
 
@@ -154,10 +154,10 @@ and closes none.
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage reporting (`SyncLeases` and the `Gate`), meters, limits, usage rate cards, spend windows, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With ClickHouse:** usage reporting (`SyncLeases` and the `Gate`), meters, limits, metered prices, spend windows, failed-usage grace and cutoffs, usage history and usage metrics.
 - **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
-Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring meters, limits, a product's `limits` or `rate_cards`, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Meters and limits already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding, and the next document `ApplyCatalog` applies removes them. `GET /v1/config` reports `usage: false`.
+Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring meters, limits, a product's `limits` or metered prices, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Meters and limits already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
 `New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the ledger has not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
@@ -210,8 +210,7 @@ one instance migrates, the rest wait. To migrate as a deploy step instead, run
   migrations alone), so rolling upgrades work in both directions within v1.
 - Released migrations never change: a database that applied a migration whose
   file differs from the build's by even a byte is refused, and nothing is applied.
-- Only OpenRails' objects may live in its schemas. Before v1 a release may break
-  the schema in one step; its notes say so, and hosts sharing it upgrade together.
+- Only OpenRails' objects may live in its schemas. Before v1 the schema is one baseline migration that a release may change, so a database an earlier release built is refused: rebuild it (drop, migrate fresh, import its data again).
 
 ## River
 

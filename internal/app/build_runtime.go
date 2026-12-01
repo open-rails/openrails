@@ -259,11 +259,13 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		return nil, err
 	}
 
-	// Who customers are: the host's directory in process, else the kept copy.
-	var directory identity.Directory = identity.Kept{DB: database}
+	// Who customers are: the host's directory in process, with the kept copy
+	// behind it for the customers it does not name; else the kept copy alone.
+	kept := identity.Kept{DB: database}
+	var directory identity.Directory = kept
 	hostUserInfo := overrides != nil && overrides.UserInfo != nil
 	if hostUserInfo {
-		directory = identity.Live{Lookup: overrides.UserInfo, DB: database}
+		directory = identity.Layered{Live: identity.Live{Lookup: overrides.UserInfo, DB: database}, Kept: kept}
 	}
 	customers := &identity.Customers{Directory: directory}
 	// Leases renew on their own connections (idempotency claims, the billing
@@ -386,7 +388,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	}
 
 	runtime.Disputes = disputes.New(database, clock)
-	runtime.Disputes.Notifier, runtime.Disputes.Log = alertService, logger
+	runtime.Disputes.Log = logger
 	runtime.Disputes.Limits = runtime.disputeRatioLimit
 	if serviceInstances.WebhookDispatcher != nil {
 		serviceInstances.WebhookDispatcher.Disputes = runtime.Disputes

@@ -82,7 +82,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND deleted_at IS NULL;
 
--- name: PruneSoftDeleteAccessBySubscription :execrows
+-- name: PruneSoftDeleteAccessBySubscription :many
 UPDATE billing.product_access
 SET deleted_at = sqlc.arg(now)::timestamptz,
     destructive_run_id = sqlc.arg(run_id)::uuid,
@@ -90,17 +90,20 @@ SET deleted_at = sqlc.arg(now)::timestamptz,
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND source_type IN ('subscription', 'grace')
   AND source_id = sqlc.arg(subscription_id)::uuid::text
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+RETURNING id;
 
--- name: PruneSoftDeleteSubscriptionByID :execrows
+-- name: PruneSoftDeleteSubscriptionByID :many
 UPDATE billing.subscriptions
 SET deleted_at = sqlc.arg(now)::timestamptz,
     destructive_run_id = sqlc.arg(run_id)::uuid,
+    row_version = row_version + 1,
+    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-
   AND id = sqlc.arg(id)::uuid
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+RETURNING *;
 
 -- name: PruneSoftDeletePaymentByID :execrows
 UPDATE billing.payments
@@ -114,25 +117,35 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- Rollback is keyed on the run stamp: a whole prune reverses as a unit, and an
 -- unrelated soft delete is never resurrected.
 
--- name: RestoreSubscriptionsByDestructiveRun :execrows
-UPDATE billing.subscriptions
-SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
+-- name: ListSubscriptionIDsOfDestructiveRun :many
+SELECT id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
 
--- name: RestorePaymentsByDestructiveRun :execrows
+-- name: RestoreSubscriptionsByDestructiveRun :many
+UPDATE billing.subscriptions
+SET deleted_at = NULL, destructive_run_id = NULL, row_version = row_version + 1,
+    tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = subscriptions.merchant_id AND p.id = subscriptions.product_id FOR SHARE),
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND destructive_run_id = sqlc.arg(run_id)::uuid
+RETURNING *;
+
+-- name: RestorePaymentsByDestructiveRun :many
+-- Each payment restored, with when it had been deleted.
 UPDATE billing.payments
 SET deleted_at = NULL, destructive_run_id = NULL
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
+RETURNING id, old.deleted_at AS old_deleted_at;
 
 -- name: RestoreInvoiceAttemptsByDestructiveRun :execrows
 UPDATE billing.invoice_attempts
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
 
--- name: RestoreAccessByDestructiveRun :execrows
+-- name: RestoreAccessByDestructiveRun :many
 UPDATE billing.product_access
 SET deleted_at = NULL, destructive_run_id = NULL, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND destructive_run_id = sqlc.arg(run_id)::uuid
+RETURNING id;
 
 -- Destructive runs (maintenance_runs kinds prune, approval,
 -- merchant_purge). A run is opened before anything is written, so a crash

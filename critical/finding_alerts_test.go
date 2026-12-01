@@ -33,7 +33,7 @@ func TestFindingAlerts(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114455", "0812233445566779911"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
@@ -52,7 +52,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once")
 	})
 
-	t.Run("OR-J06-S71/distinct-repairs-of-one-transaction-alert-separately", func(t *testing.T) {
+	t.Run("OR-J06-S71/repairs-of-one-cause-are-one-finding-and-one-alert", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a := ccbillWebhookWorld(t, func(w *world) {
 			alertEmail(w)
@@ -61,14 +61,14 @@ func TestFindingAlerts(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900114466", "0812233445566779922"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
 
 		// Two refunds of the sale with no time to tell them apart: each is its
-		// own repair, though both name the sale.
+		// own record of the one cause, a provider event the ledger cannot book.
 		for _, amount := range []string{"2.00", "3.00"} {
 			status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
 				"amount": amount, "currencyCode": "840", "reason": "customer request", "timestamp": ""})
@@ -76,11 +76,15 @@ func TestFindingAlerts(t *testing.T) {
 		}
 		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
-		require.Len(t, unbooked.Items, 2)
-		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 2 }, 20*time.Second, 20*time.Millisecond,
-			"each repair alerts its operator")
+		require.Len(t, unbooked.Items, 1, "one finding per cause")
+		require.EqualValues(t, 2, unbooked.Items[0].SubjectCount, "each repair is a record of it")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), unbooked.Items[0].ID, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 2)
+		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
+			"the finding alerts its operator")
 		alertsSettled(t, fleet)
-		require.Equal(t, 2, mail.count("consistency.ledger.unbooked"))
+		require.Equal(t, 1, mail.count("consistency.ledger.unbooked"), "once, naming both records")
 	})
 
 	t.Run("OR-J06-S67/a-low-cranker-alerts-the-operator", func(t *testing.T) {
@@ -142,6 +146,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, limited.Items, 1)
 		finding := limited.Items[0].ID.UUID()
+		mail.count("")
 		alertsSettled(t, fleet)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.operator_alert").First(100))
 		require.NoError(t, err)
@@ -166,7 +171,7 @@ func TestFindingAlerts(t *testing.T) {
 		a, journal := newNMIWorld(t, alertEmail)
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "membership", DisplayName: "Membership"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "membership-day", UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 		require.NoError(t, err)
@@ -238,37 +243,43 @@ func TestFindingAlerts(t *testing.T) {
 		wave := page.Items[0]
 		require.EqualValues(t, 5, wave.Evidence["card_removals"], "the finding names the wave: %v", wave.Evidence)
 		require.NotEmpty(t, wave.Evidence["wave_started_at"])
+		database := incidentDB(t, a.world)
+		sweepAlerts(t, a.world, database)
 		var alerts int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind = 'openrails.operator_alert' AND args->'finding'->>'id' = $1", wave.ID.UUID().String()).Scan(&alerts))
 		require.Equal(t, 1, alerts, "staff hear of the wave once")
 		status, raw = remove(5)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		sweepAlerts(t, a.world, database)
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
 			" WHERE kind = 'openrails.operator_alert' AND args->'finding'->>'id' = $1", wave.ID.UUID().String()).Scan(&alerts))
 		require.Equal(t, 1, alerts, "a second refusal of the same wave alerts no one again")
 	})
 
 	t.Run("OR-J06-S70/a-held-terminal-outcome-alerts-the-operator-once", func(t *testing.T) {
-		// The switch is off, as it ships: a declined charge that spends an NMI
-		// schedule's dunning keeps the member's access, and tells the operator.
+		// The switch is off, as it ships: a lost card's final retry passing
+		// keeps the member's access, and tells the operator once.
 		mail := &alertMailbox{}
-		b := newNMIBook(t, func(w *world) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, func(w *world) {
 			alertEmail(w)
 			w.deps.Email = mail
 		})
-		fleet := hostFleet(t, b.a.world)
+		p.core.SetDecline("4242", "lost_card")
+		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
-		require.NoError(t, b.a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
 		require.NoError(t, fleet.Start(t.Context()))
-		asOf := b.started.Add(10 * 24 * time.Hour)
-		member := billing.CustomerID(uuid.New())
-		book := b.dunnedBook(asOf, member, "alerted-dunned")
-		b.land(b.a.alpha, book)
-		require.NotEqual(t, billing.SubscriptionCanceled, b.status(member))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
+		a.clock.Advance(waiting.Dunning.FinalRetryAt.Add(2 * time.Hour).Sub(a.clock.Now()))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool { return mail.count("life.terminal_outcome.held") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the held outcome alerts its operator")
-		b.land(b.a.alpha, book)
+		subscriptionState(t, a, sub.ID, "awaiting_method")
+		a.clock.Advance(time.Hour)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		alertsSettled(t, fleet)
 		require.Equal(t, 1, mail.count("life.terminal_outcome.held"), "once per case")
 	})

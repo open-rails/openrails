@@ -187,7 +187,6 @@ func TestDunning(t *testing.T) {
 		a, provider, stuck := purchasedMembershipWith(t, 24, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
 			beta.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e_beta", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_beta", PublishableKey: "pk_test_critical"}.PSPConfig()}
-			beta.CardVault = "stripe"
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
 		a.clock.Advance(time.Hour)
@@ -197,7 +196,7 @@ func TestDunning(t *testing.T) {
 		// Alpha's member can be neither renewed nor recorded as refused, so
 		// every pass that reaches it fails.
 		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
-		storageFault(t, a.world, a.schema, "reconciliation_findings", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
+		storageFault(t, a.world, a.schema, "finding_subjects", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
 		a.clock.Advance(stuckDue.Sub(a.clock.Now()))
 		// The fleet's own periodic schedule queues the billing pass on start;
 		// the next hour's is its retry.

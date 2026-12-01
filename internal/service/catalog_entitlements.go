@@ -11,8 +11,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 )
@@ -79,6 +81,11 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		if err != nil {
 			return err
 		}
+		if len(rows) > 0 {
+			if err := catalogrev.Authored(ctx, q, mid.UUID()); err != nil {
+				return err
+			}
+		}
 		for _, row := range rows {
 			change := changes[row.ProductID]
 			if change == nil {
@@ -94,7 +101,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		}
 	}
 	if len(order) > 0 {
-		if err := q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: mid.UUID(), ProductIds: order}); err != nil {
+		if _, err := q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: mid.UUID(), ProductIds: order}); err != nil {
 			return err
 		}
 	}
@@ -169,7 +176,9 @@ func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 		if err != nil {
 			return err
 		}
-		if err := q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data}); err != nil {
+		if _, err := hostevents.With(ctx, q, func(q *gen.Queries) ([]gen.BillingHostOutbox, error) {
+			return q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data})
+		}); err != nil {
 			return err
 		}
 	}

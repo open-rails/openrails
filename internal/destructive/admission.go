@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -152,7 +151,7 @@ func validBatch(commands []Command) error {
 		if c.Kind == EraseContact {
 			return errors.New("an erasure is admitted by AdmitErasure")
 		}
-		if c.MerchantID != first.MerchantID || c.Actor.Issuer != first.Actor.Issuer || c.Actor.ID != first.Actor.ID || c.origin != first.origin || c.merchantOperation != first.merchantOperation {
+		if c.MerchantID != first.MerchantID || c.Actor.Issuer != first.Actor.Issuer || c.Actor.ID != first.Actor.ID || c.origin != first.origin {
 			return errors.New("destructive batch must share merchant and actor")
 		}
 		if keysSeen[c.Key] {
@@ -209,110 +208,6 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 	return out, nil, nil
 }
 
-// StartMerchantOperation admits and starts the commands of one
-// merchant-level operation (a billing book) in one transaction. They spend
-// the merchant's and the deployment's budgets, not their actor's, though the
-// actor is recorded and its open hold stops them. A replay that is not final
-// is started again for this attempt to finish.
-func (a *Admissions) StartMerchantOperation(ctx context.Context, commands []Command) ([]Action, error) {
-	commands = slices.Clone(commands)
-	for i := range commands {
-		commands[i].merchantOperation = true
-	}
-	if err := validBatch(commands); err != nil {
-		return nil, err
-	}
-	first := commands[0]
-	var out []Action
-	var held *HeldError
-	err := a.transaction(ctx, first.MerchantID, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
-		if first.originName() != "host" {
-			if h, err := q.FindOpenDestructiveHold(ctx, scopeKeys(first.Actor, first.MerchantID)); err == nil {
-				held = &HeldError{Hold: holdOf(h)}
-				return nil
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		actions, h, err := a.admitTx(ctx, q, tx, commands)
-		if err != nil || h != nil {
-			held = h
-			return err
-		}
-		now := a.clock.Now().UTC()
-		for i, action := range actions {
-			if action.State != StateReserved {
-				continue
-			}
-			row, err := q.StartDestructiveAction(ctx, gen.StartDestructiveActionParams{MerchantID: action.MerchantID, ID: action.ID, Now: now})
-			if err != nil {
-				return err
-			}
-			actions[i] = actionOf(row)
-			actions[i].Replayed = action.Replayed
-		}
-		out = actions
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if held != nil {
-		return nil, held
-	}
-	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: FailpointKind}); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// FailpointKind names a merchant-level admission at its failpoints.
-const FailpointKind = "destructive_admission"
-
-// AbandonMerchantOperation records, in one transaction, that the actions
-// admitted under keys for an operation whose transaction did not commit had
-// no effect. It waits for a commit still in flight, without the admission
-// lock: an action that committed is final, or names its pending provider
-// effect, and is left as it is.
-func (a *Admissions) AbandonMerchantOperation(ctx context.Context, mid uuid.UUID, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	if a == nil || a.db == nil {
-		return errors.New("destructive admissions unavailable")
-	}
-	return a.db.DataPool().CommittedMerchantTx(ctx, billing.MerchantID(mid), func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		for _, key := range keys {
-			found, err := q.GetDestructiveActionByKey(ctx, gen.GetDestructiveActionByKeyParams{MerchantID: mid, ActionKey: key})
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			row, err := q.LockDestructiveAction(ctx, gen.LockDestructiveActionParams{MerchantID: mid, ID: found.ID})
-			if err != nil {
-				return err
-			}
-			if row.State == string(StateSucceeded) || row.State == string(StateNoEffect) {
-				continue
-			}
-			provider, err := q.DestructiveActionProviderState(ctx, gen.DestructiveActionProviderStateParams{MerchantID: mid, ID: row.ID})
-			if err != nil {
-				return err
-			}
-			if provider.Pending || provider.Succeeded {
-				continue
-			}
-			if err := a.FinishTx(ctx, tx, mid, row.ID, OutcomeNoEffect, ""); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, c Command, units int64) (*HeldError, error) {
 	if c.originName() == "host" {
 		// The host's own work is trusted: audited, but never counted or held.
@@ -328,9 +223,6 @@ func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 		return &HeldError{Hold: holdOf(h)}, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
-	}
-	if c.merchantOperation {
-		keys, scopes = keys[1:], scopes[1:]
 	}
 	now := a.clock.Now().UTC()
 	for i, scope := range scopes {
@@ -403,15 +295,6 @@ func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, 
 		}
 		if count+units <= limit {
 			continue
-		}
-		if c.merchantOperation {
-			// An operation too large for what is left is refused, not an
-			// incident: holds are for anomalies.
-			retry := int64(time.Hour / time.Second)
-			if window == "day" {
-				retry = int64(24 * time.Hour / time.Second)
-			}
-			return nil, &BudgetError{Scope: scope, Window: window, Requested: units, Remaining: max(limit-count, 0), RetryAfterSeconds: retry}
 		}
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -641,6 +524,9 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		}
 		row, err = q.ClearDestructiveHold(ctx, gen.ClearDestructiveHoldParams{MerchantID: mid, ID: id, Issuer: by.Issuer, ActorID: by.ID, Reason: reason, Now: a.clock.Now().UTC()})
 		if err != nil {
+			return err
+		}
+		if err := disputejob.Wake(ctx, q); err != nil {
 			return err
 		}
 		out = holdOf(row)

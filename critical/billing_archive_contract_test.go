@@ -52,25 +52,51 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 }
 
 func TestBillingArchive(t *testing.T) {
-	t.Run("OR-J31-S16/a-restored-psp-keeps-what-its-import-brought-and-when", func(t *testing.T) {
+	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
+		source := newWorld(t, futureNoon)
+		start := source.clock.Now()
+		running, _ := fundedCustomer(t, source)
+		_, err := source.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: "USD", RatePerHour: 100})
+		require.NoError(t, err)
+		lapse := start.Add(time.Hour)
+		expiring, lot := fundForBalance(t, source, 1200, &lapse)
+		artifact := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source, func(w *world) { advanceTo(w, start) })
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(artifact))
+		require.NoError(t, err)
+		fleet := quietFleet(t, target)
+
+		cutoff := start.Add(10 * time.Hour)
+		require.Eventually(t, func() bool {
+			charge, chargeErr := findBalanceDeadline(t, fleet, running, cutoff)
+			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
+			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
+		}, 10*time.Second, 20*time.Millisecond, "the restored active charge and credit lot schedule their deadlines")
+		advanceTo(target, lapse)
+		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, expiring, lapse))
+		require.EqualValues(t, 1200, lotExpired(t, client, lot))
+		requireDepletedNotice(t, target, expiring, "expired")
+		advanceTo(target, cutoff)
+		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, running, cutoff))
+		requireDepletedNotice(t, target, running, "")
+	})
+	t.Run("OR-J31-S16/a-restored-psp-is-stale-from-the-restore-until-the-destination-reads-it", func(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI)
-		b := importNMIBook(t, a, p, 3*24*time.Hour)
+		importNMIBook(t, a, p, 3*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPImported }, 20*time.Second, 20*time.Millisecond,
-			"the import finds its PSP cannot be read")
 		catchUpsSettled(t, fleet)
 		archive := archiveBytes(t, a.alpha)
 		_, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		before := time.Now()
 		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
 		require.NoError(t, err)
 		f := pspFreshness(t, client, "nmi")
 		require.True(t, f.HasData)
 		require.False(t, f.Current, "the destination has read none of it")
-		require.NotNil(t, f.KnownThrough, "never undated after a restore")
-		require.True(t, f.KnownThrough.Equal(b.asOf), "known through the import's as_of, not %s", f.KnownThrough)
-		require.Equal(t, billing.KnownThroughImport, f.Source)
 		require.NotNil(t, f.StaleSince)
-		require.True(t, f.StaleSince.Equal(b.asOf), "stale from the import until the destination reads the gap")
+		require.False(t, f.StaleSince.Before(before.Truncate(time.Microsecond)), "stale from the restore, not %s", f.StaleSince)
+		require.Nil(t, f.KnownThrough, "nothing the destination read dates it")
+		require.Equal(t, billing.KnownThroughNone, f.Source)
 		require.Nil(t, f.LastReadAt, "the source's reads stay behind")
 		require.Nil(t, f.FailingSince)
 	})
@@ -127,7 +153,8 @@ func TestBillingArchive(t *testing.T) {
 		importedHistory := func(w *world) string {
 			t.Helper()
 			var state string
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND source_id='archive-import'", source.alpha.MerchantID().UUID()).Scan(&state))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_agg(g ORDER BY id)::text FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g WHERE merchant_id=$1 AND customer_id=$2 AND product_id=$3",
+				source.alpha.MerchantID().UUID(), customer.UUID(), product.ID.UUID()).Scan(&state))
 			return state
 		}
 		before, err := source.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
@@ -222,6 +249,31 @@ func TestBillingArchive(t *testing.T) {
 		require.Len(t, grants.Items, 1)
 		require.Equal(t, ptr("already-here"), grants.Items[0].SourceID)
 	})
+	t.Run("OR-J31-S17/a-destination-holding-any-merchant-table-is-not-empty", func(t *testing.T) {
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "archive-source"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+		merchant := client.MerchantID().UUID()
+		// A landed book the destination imported, and nothing else of it.
+		imports := pgx.Identifier{target.schema, "imports"}.Sanitize()
+		_, err = target.pool.Exec(t.Context(), "INSERT INTO "+imports+" (merchant_id,kind,status,as_of,imported,updated,skipped,blocked) VALUES ($1,'book','landed',now(),0,0,0,0)", merchant)
+		require.NoError(t, err)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, billing.CodeBillingArchiveNotEmpty, refused.Code)
+		require.Equal(t, "imports", refused.Metadata["table"], "a restore refuses a destination holding any merchant table, a table added later included")
+		items, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, items.Items)
+		_, err = target.pool.Exec(t.Context(), "DELETE FROM "+imports+" WHERE merchant_id=$1", merchant)
+		require.NoError(t, err)
+		_, err = client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err, "the same destination emptied takes the restore")
+	})
 	t.Run("OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm", func(t *testing.T) {
 		source, provider := newPaymentWorld(t)
 		input := saleInput(t, source, provider)
@@ -242,7 +294,7 @@ func TestBillingArchive(t *testing.T) {
 		cfg := target.cfg
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
 		// The restored merchant keeps its issuer: its return URLs' origin.
-		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}, MerchantSettings: billing.MerchantSettings{CardVault: "stripe"}}})
+		setCfgMerchant(&cfg, "restored-source", billing.MerchantDeclaration{Issuer: alphaSite, MerchantDocument: billing.MerchantDocument{DisplayName: "Restored", PSPs: billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}}})
 		deps := target.deps
 		page := declareCheckoutPage(t, &cfg, &deps)
 		target.engine, err = openrails.New(t.Context(), cfg, deps)
@@ -298,7 +350,7 @@ func TestBillingArchive(t *testing.T) {
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
 		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archived-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 		require.NoError(t, err)
-		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", UnitAmount: 9_990_000, Currency: "USD"})
+		price, err := source.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "archived-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 		require.NoError(t, err)
 		sale := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(9_990_000)), Reusable: ptr(false),
 			Payment: &billing.InvoicePaymentParams{Token: provider.core.Tokenize(nmimock.Card{Brand: "mastercard", Last4: "5454", Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}

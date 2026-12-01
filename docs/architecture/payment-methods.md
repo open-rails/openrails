@@ -11,18 +11,19 @@ agreement, and keeps each card true to its vault.
 
 - **Payment method** (`payment_methods`): one stored card, with `rail`, `custodian`, and `psp_id` when the PSP holds it.
 - **Custodian**: who holds the card: `psp` (the processor itself), `basis_theory`, `hyperswitch`, or `platform` (the deployment's vault, one partition per merchant). Each kind is a `custodians.Descriptor` in code; a merchant declares custodians of a kind.
-- **`card_vault`, `charge_psps`**: merchant settings: where new cards are held, and which PSPs charge them.
+- **Card storage**: a card PSP's `custodian`, where the cards it takes are held: its own vault, a declared custodian of its environment, or `platform`. A PSP's `takes_new_payments` decides whether new checkouts may use it.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable when `active` with no `park_reason` (`paymentmethods.Chargeable`).
 - **Card version** (`payment_method_versions`): an append-only change to a card: `saved`, `updated`, `brand_changed`, `closed` or `contact_cardholder`.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection in one currency) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
+- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` (`ListSharedCards`) lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
 
 ## How it works
 
 ### Saving a card
 
-`POST /v1/me/payment-methods` follows the merchant's custody:
+`POST /v1/me/payment-methods` follows the card storage of the PSP it names:
 
 - **NMI** (`RailPaymentMethodService.CreatePaymentMethod`): vault a Collect.js
   token (`CreateCustomerVault`), or with `card_entry: server` the `card` field
@@ -74,6 +75,8 @@ Basis Theory's Account Updater is asked about due cards only: triggers mark
 an expired-card decline) queues `openrails.stored_card_refresh`, which runs an
 `account_updater` operation whose id is the vendor's idempotency key.
 
+A card that still expires before its subscription's renewal a week before it (`subscriptions.CardExpiringNotice`), after the updaters had their turn (the vault's ahead of the renewal, NMI's and Stripe's on their own schedules), asks its member for another: the same scan finds active subscriptions renewing within the week on such cards (`ListExpiringCardRenewals`) and queues `payment_method_update_required` with reason `card_expiring` (`AskForExpiringCard`), once per paid period like every ask for a card. Expiry is what the card's provider or vault last reported.
+
 When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
 
 ### Removal
@@ -85,7 +88,10 @@ budget (`customer_destructive_reservations`); a staff or host removal is admitte
 `park_reason` names the operation), then a request-only operation
 (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`)
 verifies, then executes. Only on the provider's confirmation is the row
-`removed`; its versions stay, and an erased handle cannot be saved again.
+`removed`; its versions stay, and an erased handle cannot be saved again. No job
+retries a removal the write posture held: it runs only on a request, so its
+`life.provider_intent.stuck` finding stays with a person (`requires_review`), names the card and
+the customer, and says to ask the customer again or remove it with the admin `DeletePaymentMethod`.
 
 An NMI vault OpenRails will not delete whole is refused before removal is admitted, answering 400 `payment_method_delete_unsupported`, and the card stays usable.
 
@@ -106,8 +112,7 @@ Tables owned: `payment_methods`, `payment_method_versions`, `mandates`,
   `GET /v1/admin/customers/{customer_id}/payment-methods`,
   `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}`,
   `GET /v1/merchant/custodians`, `PUT /v1/merchant/custodians/{key}`.
-- **Configuration**: `card_vault`, `charge_psps`, a PSP's `custodian` and
-  `card_entry`, the deployment's `card_vault` (`tenant_id`, `kv_mount`).
+- **Configuration**: a PSP's `custodian`, `card_entry` and `takes_new_payments`, the deployment's `card_vault` (`tenant_id`, `kv_mount`).
 - **Docs**: [custody](../client.md#merchant-configuration-and-psps), [agreements](../client.md#payments-and-refunds), [limits](../standalone.md#abuse-limits).
 
 ## Guarantees
@@ -184,7 +189,7 @@ Account Updater checks are marked by triggers and read by due time
 `payment_methods_requires_action_idx`. Removals run only on request.
 
 Checks:
-- OR-J12-S10: only due cards of armed vaults are asked; OR-J12-S30: marked cards never starve a planned check.
+- OR-J12-S10: only due cards of armed vaults are asked; OR-J12-S30: marked cards never starve a planned check; OR-J12-S31: a card expiring before its renewal asks its member a week before, once.
 - OR-J12-S70: a save past its 24-hour cutoff is removed without waiting for a pass.
 
 ### 8. Abuse protection

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
@@ -214,12 +215,12 @@ func EvaluateTx(ctx context.Context, d *db.DB, customerID uuid.UUID, currency st
 	// transition_seq makes racing evaluators of one transition collapse
 	// into one instruction to the host.
 	dedupe := fmt.Sprintf("delinquency:%s:%s:%d", customerID, currency, row.TransitionSeq)
-	if _, err := q.EnqueueHostLifecycleEvent(ctx, gen.EnqueueHostLifecycleEventParams{
+	if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
 		MerchantID:  tid.UUID(),
 		EventType:   eventTypeFor(ParseState(row.State)),
 		SubjectType: subjectCustomer,
 		SubjectID:   customerID,
-		Currency:    currency,
+		Currency:    &currency,
 		OccurredAt:  now,
 		Data:        data,
 		DedupeKey:   dedupe,
@@ -252,8 +253,23 @@ func readExposure(ctx context.Context, d *db.DB, q *gen.Queries, tid billing.Mer
 	if err != nil {
 		return Policy{}, Exposure{}, liveExposure{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
 	}
+	graceDays, amountFloor := int32(-1), int64(-1)
+	in, err := q.GetCustomerPolicyInputs(ctx, gen.GetCustomerPolicyInputsParams{MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency})
+	switch {
+	case err == nil:
+		if p, bound := settings.AccountPolicy(currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now); bound {
+			if p.DelinquencyGraceDays != nil {
+				graceDays = int32(*p.DelinquencyGraceDays) // #nosec G115 -- validated grace days
+			}
+			if p.PolicyCurrency == currency && p.DelinquencyAmountFloor != nil {
+				amountFloor = *p.DelinquencyAmountFloor
+			}
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Policy{}, Exposure{}, liveExposure{}, err
+	}
 	row, err := q.GetOverdueInvoiceAggregate(ctx, gen.GetOverdueInvoiceAggregateParams{
-		MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency, Now: now, Policies: settings.PoliciesParam(),
+		MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency, Now: now, GraceDays: graceDays, AmountFloor: amountFloor,
 	})
 	if err != nil {
 		return Policy{}, Exposure{}, liveExposure{}, err

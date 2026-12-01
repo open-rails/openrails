@@ -5,6 +5,8 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,7 +22,13 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
+	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,7 +93,6 @@ func newNMIWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *nmi
 		w.posture = "full"
 		merchant := cfgMerchant(w.cfg, "alpha")
 		merchant.PSPs = billing.PSPs{"nmi": openrails.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
-		merchant.CardVault = "nmi"
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		for _, change := range configure {
 			change(w)
@@ -166,8 +173,10 @@ func nmiMembershipDeclared(t *testing.T, a *authorityWorld, p *nmiJournal, acces
 	return sub
 }
 
-// importNMISchedule imports alice's weekly NMI schedule, paid once, through
-// the declared book, and returns it and its initial sale's transaction id.
+// importNMISchedule imports alice's weekly NMI schedule, paid once, and
+// settles it as the workers do: the book names the member, her card and
+// the schedule, and NMI's read states its start, period, terms and charge.
+// It returns the subscription and its initial sale's transaction id.
 func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access catalog.Field[int], declare func(*billing.DeclaredBilling), configure ...func(*nmimock.Schedule)) (*billing.Subscription, string) {
 	t.Helper()
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
@@ -176,27 +185,13 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD", AccessDurationHours: access})
 	require.NoError(t, err)
 	// NMI-owned prices are retained legacy schedules, not new checkout
-	// products. Construct real external receipts and import their accepted
-	// terms through the public migration boundary, never private row edits.
-	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour)
-	vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-	vault := p.core.Vault(vaultID)
-	schedule := nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: "legacy-nmi-membership"}
-	for _, change := range configure {
-		change(&schedule)
-	}
-	scheduleID := p.core.AddSchedule(schedule)
-	initial := p.core.AddScheduleSale(scheduleID, started)
-	require.NoError(t, p.persist(t.Context()))
+	// products: the schedule and its receipt exist at NMI before the import.
+	// NMI states its next charge as a calendar date: the period ends at that
+	// day's start.
+	started, due := a.clock.Now(), a.clock.Now().Add(7*24*time.Hour).UTC().Truncate(24*time.Hour)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"},
-		Customers:      []billing.DeclaredCustomer{{Customer: customer}},
-		PaymentMethods: []billing.DeclaredPaymentMethod{{Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "known-nmi-membership", Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: scheduleID, StartedAt: started, PaidThrough: &due,
-			PaymentMethod:    &billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID},
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: scheduleID, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}}},
-		Transactions: []billing.DeclaredTransaction{{SourceID: "known-nmi-initial-receipt", RailSubscriptionID: scheduleID, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due}},
-	}
+	book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+	scheduleID, initial := nmiMember(t, p, &book, price.ID, customer, "known-nmi-membership", configure...)
 	if declare != nil {
 		declare(&book)
 	}
@@ -204,6 +199,7 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	require.Contains(t, imported.Imported, "known-nmi-membership")
+	settleImport(t, a.world)
 	subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
 	require.NoError(t, err)
 	i := slices.IndexFunc(subscriptions.Items, func(s billing.Subscription) bool {
@@ -212,13 +208,110 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	require.GreaterOrEqual(t, i, 0, "the declared schedule is the customer's")
 	sub, err := a.alpha.GetSubscription(t.Context(), subscriptions.Items[i].ID)
 	require.NoError(t, err)
+	require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the schedule")
+	require.NotNil(t, sub.MandateID, "NMI's read records the schedule's recurring agreement: its signup sale stored the card")
 	require.Equal(t, "nmi_schedule", sub.CollectionPolicy)
 	require.NotNil(t, sub.RailSubscriptionID)
 	require.Equal(t, scheduleID, *sub.RailSubscriptionID)
+	require.NotNil(t, sub.CurrentPeriodStartsAt)
+	require.NotNil(t, sub.CurrentPeriodEndsAt)
 	require.Equal(t, started, *sub.CurrentPeriodStartsAt)
 	require.Equal(t, due, *sub.CurrentPeriodEndsAt)
-	require.Equal(t, 7*24*time.Hour, sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt))
-	return sub, initial.TransactionID
+	return sub, initial
+}
+
+// nmiMember seeds a weekly NMI schedule on a card of its own for customer,
+// first charged at the book's as_of, and adds what NMI cannot state to the
+// book: the customer, a reference to the card and the schedule's price. It
+// returns the schedule and its first sale.
+func nmiMember(t *testing.T, p *nmiJournal, book *billing.DeclaredBilling, price billing.PriceID, customer billing.CustomerID, source string, configure ...func(*nmimock.Schedule)) (string, string) {
+	t.Helper()
+	started := book.AsOf
+	vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	vault := p.core.Vault(vaultID)
+	schedule := nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: started.Add(7 * 24 * time.Hour), Order: source}
+	for _, change := range configure {
+		change(&schedule)
+	}
+	id := p.core.AddSchedule(schedule)
+	initial := p.core.AddScheduleSale(id, started)
+	require.NoError(t, p.persist(t.Context()))
+	book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
+	book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: source + "-card", Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID})
+	book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: source, Customer: customer, Price: price, Rail: "nmi", RailSubscriptionID: id})
+	return id, initial.TransactionID
+}
+
+// settleImport runs what alpha's book left its workers, with no fleet: each
+// PSP's queued reads, the Verifier's read of every row still unverified (its
+// listener's work on the book's notifications), each stale PSP's catch-up,
+// which ends the episode the book opened once its reads are done, then a
+// provider refresh, which accepts each live schedule's terms from its
+// provider's record, run again as River runs a job that snoozes until it has
+// read through now (a long cycle's period reads back many windows).
+func settleImport(t *testing.T, w *world) {
+	t.Helper()
+	rt := embedded.Graph(w.engine).Runtime
+	verifier := worldVerifier(w)
+	mid := w.alpha.MerchantID()
+	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	for _, psp := range psps.Items {
+		// Read until its queue drains (a roster gap it lands is read next);
+		// then the catch-up its job queues ends the book's stale episode.
+		var wait *time.Duration
+		for range 10 {
+			wait, err = verifier.ReadQueued(t.Context(), mid, psp.ID.UUID())
+			require.NoError(t, err)
+			if wait == nil || *wait > 0 {
+				break
+			}
+		}
+		// A disarmed PSP runs no catch-up.
+		if wait == nil && psp.Armed {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
+	}
+	require.NoError(t, verifier.Pass(t.Context(), mid))
+	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	require.NoError(t, err)
+	for _, psp := range psps.Items {
+		if !psp.Freshness.Current {
+			require.NoError(t, verifier.CatchUp(t.Context(), mid, psp.ID.UUID()))
+		}
+	}
+	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: w.clock, Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
+		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Endpoints: rt.ProviderEndpoints, DataLinkPacing: rt.DataLinkPacing(), Verifier: verifier, Log: slog.Default()}
+	job := &river.Job[riverjobs.ProviderRefreshRequestArgs]{JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()}}
+	for range 60 {
+		err := refresh.Work(t.Context(), job)
+		var snooze *rivertype.JobSnoozeError
+		if !errors.As(err, &snooze) {
+			require.NoError(t, err)
+			return
+		}
+	}
+	t.Fatal("the provider refresh still snoozes after 60 runs")
+}
+
+// worldVerifier is the Verifier as the runtime's workers build it.
+func worldVerifier(w *world) *reconcile.Verifier {
+	rt := embedded.Graph(w.engine).Runtime
+	return &reconcile.Verifier{DB: rt.DB, Clock: w.clock, DeferDelete: rt.DeferredDeletes, Notifications: rt.NotificationService, Log: slog.Default(),
+		Builder: reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
+			NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), Log: slog.Default()}}
+}
+
+// verifyLanded reads and decides alpha's unverified subscriptions as the
+// Verifier does on the notice each one sends when it lands unverified: no
+// fleet listens in a world that has not started one, and a refresh of a
+// disarmed merchant verifies nothing.
+func verifyLanded(t *testing.T, w *world) {
+	t.Helper()
+	mid := w.alpha.MerchantID()
+	require.NoError(t, embedded.Graph(w.engine).Runtime.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+		return worldVerifier(w).Pass(ctx, mid)
+	}))
 }
 
 func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) {

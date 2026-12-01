@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventlog"
 )
 
 const (
@@ -55,8 +56,9 @@ type Fact struct {
 
 // Record writes f once by its id in q's transaction, with its email message
 // (queued) and that message's send job. It returns when f happened; zero,
-// writing nothing, when f was recorded before. A billing restore's fact, or
-// one whose message was logged before, queues no message. While the
+// writing nothing, when f was recorded before. A fact whose message was
+// logged before queues no message. A new fact is appended to its merchant's
+// event log. While the
 // merchant's provider writes are readonly the message ends readonly, with no
 // job: it is never sent. Without a River producer bound to q's transaction it
 // is refused with db.ErrNoRiverProducer: a fact never commits without its
@@ -69,6 +71,9 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if err != nil {
+		return time.Time{}, err
+	}
+	if err := appendEvent(ctx, q, f, row.CreatedAt); err != nil {
 		return time.Time{}, err
 	}
 	if row.MessageID != nil {
@@ -87,4 +92,26 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 		}
 	}
 	return row.CreatedAt, nil
+}
+
+// appendEvent publishes a new fact on its merchant's event log, with an
+// account snapshot of its customer.
+func appendEvent(ctx context.Context, q *gen.Queries, f Fact, at time.Time) error {
+	payload, err := eventlog.Payload(f.Data)
+	if err != nil {
+		return err
+	}
+	payload["customer_id"] = f.CustomerID.String()
+	payload["account_id"] = f.CustomerID.String()
+	if payload["account_issuer"], err = eventlog.AccountIssuer(ctx, q, f.MerchantID, f.CustomerID); err != nil {
+		return err
+	}
+	data, err := eventlog.PublicData(payload)
+	if err != nil {
+		return err
+	}
+	return eventlog.Append(ctx, q, eventlog.Event{
+		MerchantID: f.MerchantID, ID: "ntf_" + f.ID.String(), Source: "notification", Type: f.EventType, OccurredAt: at,
+		SubjectType: "customer", SubjectID: f.CustomerID.String(), Data: data,
+	})
 }

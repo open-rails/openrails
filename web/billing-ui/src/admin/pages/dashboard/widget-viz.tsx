@@ -57,18 +57,21 @@ import { useAdminServices } from "#orck/admin/context"
 import { useMerchantConfig } from "#orck/admin/lib/capabilities"
 
 import {
+  changeAmount,
   changeOf,
   changeLine,
   collectedRevenue,
   donutSlices,
   type DonutSlice,
   chartColor,
+  dimValueLabel,
+  type DimLabel,
   exactKey,
+  isProductDim,
+  productDim,
   filteredCurrency,
   groupSeries,
   moved,
-  undatedText,
-  type Undated,
   rowCurrency,
   statChange,
   type StatChange,
@@ -88,6 +91,13 @@ import {
   type Registry,
 } from "./registry"
 import { band, inForce, nearest, reached, severest } from "./levels"
+import {
+  productLines,
+  productName,
+  productOrder,
+  type ProductLine,
+  type ShownProduct,
+} from "./products"
 import { MerchantUnitsContext, useDeclaredUnits, useUnits } from "./units"
 import type { RangeWords } from "./range"
 
@@ -98,7 +108,8 @@ export function WidgetVizView({
   spark,
   collected,
   words,
-  undated,
+  label,
+  products,
   registry = emptyRegistry(),
 }: {
   viz: VizType
@@ -106,10 +117,13 @@ export function WidgetVizView({
   query?: QueryMetricsParams
   // spark is a kpi's query by time.
   spark?: MetricsResult
+  // products are those the widget covers, in the page's order: a result
+  // split by product names them and draws each apart.
+  products?: ShownProduct[]
   // words say the page's range and its comparison.
   words?: RangeWords
-  // undated is a forecast's renewals no one has dated.
-  undated?: Undated | null
+  // label names a one-series chart's values in its tooltip.
+  label?: string
   // collected is a forecast's comparison: what the same renewals brought
   // over the page's range.
   collected?: MetricsResult
@@ -125,7 +139,8 @@ export function WidgetVizView({
         spark={spark}
         collected={collected}
         words={words}
-        undated={undated}
+        label={label}
+        products={products}
         registry={registry}
       />
     </MerchantUnitsContext.Provider>
@@ -139,7 +154,8 @@ function WidgetVizBody({
   spark,
   collected,
   words,
-  undated,
+  label,
+  products,
   registry,
 }: {
   viz: VizType
@@ -148,7 +164,8 @@ function WidgetVizBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words?: RangeWords
-  undated?: Undated | null
+  label?: string
+  products?: ShownProduct[]
   registry: Registry
 }) {
   const currency = filteredCurrency(query)
@@ -160,6 +177,7 @@ function WidgetVizBody({
           spark={spark}
           currency={currency}
           words={words}
+          products={products}
           registry={registry}
         />
       )
@@ -170,18 +188,18 @@ function WidgetVizBody({
           collected={collected}
           currency={currency}
           words={words}
-          undated={undated}
           registry={registry}
         />
       )
     case "breakdown":
-      return <BreakdownViz result={result} />
+      return <BreakdownViz result={result} products={products} />
     case "stat":
       return (
         <StatViz
           result={result}
           currency={currency}
           words={words}
+          products={products}
           registry={registry}
         />
       )
@@ -193,15 +211,30 @@ function WidgetVizBody({
           viz={viz}
           result={result}
           currency={currency}
+          label={label}
+          products={products}
           registry={registry}
         />
       )
     case "donut":
-      return <DonutViz result={result} currency={currency} />
+      return (
+        <DonutViz
+          result={result}
+          currency={currency}
+          products={products}
+          registry={registry}
+        />
+      )
     case "table":
-      return <TableViz result={result} currency={currency} />
+      return (
+        <TableViz result={result} currency={currency} products={products} />
+      )
     case "cohort":
-      return <CohortViz result={result} currency={currency} />
+      return (
+        <CohortViz result={result} currency={currency} products={products} />
+      )
+    case "matrix":
+      return <MatrixViz result={result} currency={currency} />
     case "funnel":
       return <FunnelViz result={result} query={query} registry={registry} />
     case "heading":
@@ -228,6 +261,65 @@ export function usePSPKeys(enabled: boolean): (id: string) => string {
     select: keysByID,
   }).data
   return React.useCallback((id: string) => keys?.[id] ?? id, [keys])
+}
+
+// useDimLabel names a dimension's value: a product by its name, a PSP by
+// its key when pspKey is given, any other in its own words.
+function useDimLabel(
+  products?: ShownProduct[],
+  pspKey?: (id: string) => string
+): DimLabel {
+  return React.useCallback(
+    (dim, value) =>
+      isProductDim(dim)
+        ? productName(products, value)
+        : dim === "psp" && pspKey && value
+          ? pspKey(String(value))
+          : dimValueLabel(dim, value),
+    [products, pspKey]
+  )
+}
+
+// perProductSplit says how a result split by product draws when its
+// measures count each product's customers apart: apart, each product's
+// series on a chart of its own, when more than product splits it; else
+// each product's series in its colour. Never stacked on another's.
+function perProductSplit(
+  columns: MetricsResult["columns"],
+  registry: Registry
+): "apart" | "coloured" | null {
+  const idx = indexColumns(columns)
+  if (!productDim(idx.dims)) return null
+  if (!registry.perProduct(idx.measures.map((m) => m.name))) return null
+  return idx.dims.some((d) => !isProductDim(d.name) && d.name !== "currency")
+    ? "apart"
+    : "coloured"
+}
+
+// unnamed is label without the product: a chart of one product's series
+// is named by it.
+const unnamed =
+  (label: DimLabel): DimLabel =>
+  (dim, value) =>
+    isProductDim(dim) ? "" : label(dim, value)
+
+// productSeries are series split by product as split draws them: in their
+// product's colour when only product splits them, each product its own
+// stack.
+function productSeries<T extends PivotSeries>(
+  series: T[],
+  split: "apart" | "coloured" | null,
+  products?: ShownProduct[]
+): T[] {
+  if (!split) return series
+  return series.map((s) => ({
+    ...s,
+    stack: `${s.measure}:${s.product ?? ""}`,
+    color:
+      split === "coloured"
+        ? (products?.find((p) => p.id === s.product)?.color ?? s.color)
+        : s.color,
+  }))
 }
 
 // useDrawn is what a chart draws of result: the same object while refetches
@@ -290,24 +382,28 @@ function better(
 
 // Change is a figure's change from its comparison in one line: its
 // direction, how far (a ratio's points, anything else's percentage) and
-// from what, when, coloured by the measure's direction.
+// from what, when, coloured by the measure's direction; compact, how far
+// alone, the rest on hover.
 function Change({
   change,
   unit,
   currency,
   good,
   when,
+  compact = false,
 }: {
   change: StatChange
   unit?: string
   currency?: string
   good: boolean | null
   when: string
+  compact?: boolean
 }) {
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
-  const text = changeLine(change, when, unit, currency, units)
+  const line = changeLine(change, unit, currency, units)
+  const text = compact ? changeAmount(change, unit, currency, units) : line
   return (
     <span
       className={cn(
@@ -318,7 +414,7 @@ function Change({
             ? "text-settled"
             : "text-failed"
       )}
-      title={text}
+      title={`${line} ${when}`}
       data-change
     >
       {shown && (
@@ -354,18 +450,29 @@ function KpiViz({
   spark,
   currency: fallback,
   words,
+  products,
   registry,
 }: {
   result: MetricsResult
   spark?: MetricsResult
   currency?: string
   words?: RangeWords
+  products?: ShownProduct[]
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
+  // Split by product, each product is a line of its own: one product's is
+  // the tile's figure.
+  const lines = React.useMemo(
+    () => productLines(result, products),
+    [result, products]
+  )
+  const split = !!lines && lines.length > 1
+  const row = lines ? lines[0]?.rows[0] : result.rows[0]
+  const currency = row ? rowCurrency(row, idx, fallback) : fallback
   // A program's ratio reads its level from the dispute monitor, whose
   // minimum counts the ratio alone does not know.
   const program = primary ? registry.measure(primary.name)?.program : undefined
@@ -384,19 +491,33 @@ function KpiViz({
     () => (sparkDrawn ? pivotTimeSeries(sparkDrawn, fallback) : undefined),
     [sparkDrawn, fallback]
   )
+  const sparkSeries = React.useMemo(
+    () => sparkLines(line, lines, primary?.name, currency),
+    [line, lines, primary?.name, currency]
+  )
+  const drawn =
+    line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
   if (!primary) return <Empty label={adminText("no measure")} />
-  const row = result.rows[0]
-  const currency = row ? rowCurrency(row, idx, fallback) : fallback
-  const value =
-    !row &&
-    ((primary.unit === "money" && !currency) || primary.unit === "ratio")
-      ? "—"
-      : formatMeasure(
-          row ? row[primary.index] : 0,
-          primary.unit,
-          currency,
-          units
-        )
+  if (split && lines)
+    return (
+      <div className="flex h-full flex-col justify-between gap-1">
+        <ProductFigures
+          result={result}
+          lines={lines}
+          measure={primary}
+          currency={fallback}
+          words={words}
+          registry={registry}
+        />
+        {drawn ? <Sparkline data={drawn.data} series={sparkSeries} /> : null}
+      </div>
+    )
+  const value = figure(
+    row,
+    { ...primary, class: registry.measure(primary.name)?.class },
+    currency,
+    units
+  )
   const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
@@ -411,11 +532,6 @@ function KpiViz({
       : "text-held"
     : undefined
   const ahead = nearest(levels, direction)
-  const series = line?.series.find(
-    (s) =>
-      s.measure === primary.name &&
-      (!currency || !s.currency || s.currency === currency)
-  )
   return (
     <div className="flex h-full flex-col justify-between gap-1">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -424,10 +540,11 @@ function KpiViz({
             "text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl",
             tone
           )}
+          data-headline
         >
           {value}
         </span>
-        {result.rows.length > 1 ? (
+        {!lines && result.rows.length > 1 ? (
           <span className="text-xs text-muted-foreground">
             +{result.rows.length - 1}
             <AdminMessage id={" more"} />
@@ -476,9 +593,158 @@ function KpiViz({
           )}
         </span>
       ) : null}
-      {line && series && line.data.length > 1 ? (
-        <Sparkline data={line.data} dataKey={series.key} thresholds={levels} />
+      {drawn ? (
+        <Sparkline data={drawn.data} series={sparkSeries} thresholds={levels} />
       ) : null}
+    </div>
+  )
+}
+
+// sparkLines are what a kpi's sparkline draws of its measure: each
+// product in its colour when split, else the figure in its currency.
+function sparkLines(
+  line: Pivoted | undefined,
+  lines: ProductLine[] | null,
+  measure: string | undefined,
+  currency: string | undefined
+): { key: string; color: string }[] {
+  if (!line || !measure) return []
+  if (lines && lines.length > 1)
+    return productOrder(
+      line.series.filter((s) => s.measure === measure),
+      (s) => s.product,
+      lines.map((l) => l.product)
+    ).map((s) => ({
+      key: s.key,
+      color:
+        lines.find((l) => l.product.id === s.product)?.product.color ??
+        chartColor(0),
+    }))
+  const own = line.series.find(
+    (s) =>
+      s.measure === measure &&
+      (!currency || !s.currency || s.currency === currency)
+  )
+  return own ? [{ key: own.key, color: chartColor(0) }] : []
+}
+
+// figure is a tile's value in its row; with no row a count is zero, money
+// with no currency and a rate unknown.
+function figure(
+  row: MetricsResult["rows"][number] | undefined,
+  measure: { index: number; unit?: string; class?: string },
+  currency: string | undefined,
+  units: ReturnType<typeof useUnits>
+): string {
+  // A ratio or a median of nothing is unknown, whatever its unit.
+  if (
+    !row &&
+    ((measure.unit === "money" && !currency) ||
+      measure.unit === "ratio" ||
+      measure.class === "ratio" ||
+      measure.class === "median")
+  )
+    return "—"
+  return formatMeasure(
+    row ? row[measure.index] : 0,
+    measure.unit,
+    currency,
+    units
+  )
+}
+
+// ProductFigures are a figure split by product, a line each: the product
+// in its colour, its figure and, compared, its change.
+function ProductFigures({
+  result,
+  lines,
+  measure,
+  currency: fallback,
+  words,
+  registry,
+}: {
+  result: MetricsResult
+  lines: ProductLine[]
+  measure: { name: string; index: number; unit?: string }
+  currency?: string
+  words?: RangeWords
+  registry: Registry
+}) {
+  const units = useUnits()
+  const idx = indexColumns(result.columns)
+  const when = whenOf(registry, measure.name, words)
+  return (
+    <ProductList
+      items={lines.map(({ product, rows }) => {
+        const row = rows[0]
+        const currency = row ? rowCurrency(row, idx, fallback) : fallback
+        const change = row ? statChange(result, row, measure.index) : null
+        return {
+          product,
+          value: figure(
+            row,
+            { ...measure, class: registry.measure(measure.name)?.class },
+            currency,
+            units
+          ),
+          change:
+            change !== null ? (
+              <Change
+                compact
+                change={change}
+                unit={measure.unit}
+                currency={currency}
+                good={better(registry, measure.name, change.amount)}
+                when={when}
+              />
+            ) : null,
+        }
+      })}
+    />
+  )
+}
+
+// ProductList is a figure per product: the product in its colour, its
+// figure and what follows it, scrolling when the tile is short of room.
+function ProductList({
+  items,
+}: {
+  items: {
+    product: ShownProduct
+    value: string
+    change?: React.ReactNode
+  }[]
+}) {
+  return (
+    <div
+      className="flex min-h-0 flex-col gap-0.5 overflow-y-auto"
+      data-products
+    >
+      {items.map(({ product, value, change }) => (
+        <div
+          key={product.id}
+          className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-x-2"
+          data-product={product.id}
+        >
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-full"
+              style={{ background: product.color }}
+            />
+            <span className="truncate" title={product.name}>
+              {product.name}
+            </span>
+          </span>
+          <span
+            className="text-base font-semibold tabular-nums"
+            data-product-value
+          >
+            {value}
+          </span>
+          <span className="min-w-0">{change}</span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -512,14 +778,12 @@ function ForecastViz({
   collected,
   currency: fallback,
   words,
-  undated,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
   words?: RangeWords
-  undated?: Undated | null
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -566,39 +830,43 @@ function ForecastViz({
           {adminText(needs)}
         </span>
       ) : null}
-      {undated ? (
-        <span
-          className="truncate text-xs text-muted-foreground"
-          title={undatedText(
-            undated,
-            formatMeasure(undated.mrr, "money", currency, units),
-            adminText
-          )}
-          data-undated
-        >
-          {adminText("Includes")}{" "}
-          {formatMeasure(undated.estimated, "money", currency, units)}{" "}
-          {adminText("estimated from MRR: no confirmed date")}
-        </span>
-      ) : null}
     </div>
   )
 }
 
 // BreakdownViz is a count's total; its count at each value of its one
-// dimension is in the tile's info.
-function BreakdownViz({ result }: { result: MetricsResult }) {
+// dimension is in the tile's info. Split by product, each product's total
+// is a line of its own: products' counts are never summed.
+function BreakdownViz({
+  result,
+  products,
+}: {
+  result: MetricsResult
+  products?: ShownProduct[]
+}) {
   const { text: adminText } = useAdminUI()
   const idx = indexColumns(result.columns)
   const measure = idx.measures[0]
   if (!measure) return <Empty label={adminText("no measure")} />
-  const total = result.rows.reduce(
-    (sum, row) => sum + Number(row[measure.index] ?? 0),
-    0
-  )
+  const total = (rows: MetricsResult["rows"]) =>
+    rows.reduce((sum, row) => sum + Number(row[measure.index] ?? 0), 0)
+  const lines = productLines(result, products)
+  if (lines && lines.length > 1)
+    return (
+      <ProductList
+        items={lines.map(({ product, rows }) => ({
+          product,
+          value: formatMeasure(total(rows), measure.unit),
+        }))}
+      />
+    )
   return (
     <Headline
-      value={result.rows.length ? formatMeasure(total, measure.unit) : "—"}
+      value={
+        result.rows.length
+          ? formatMeasure(total(result.rows), measure.unit)
+          : "—"
+      }
     />
   )
 }
@@ -625,15 +893,18 @@ function useMonitorLevel(program: string | undefined, at: string) {
 // levels), unlabelled.
 const Sparkline = React.memo(function Sparkline({
   data,
-  dataKey,
+  series,
   thresholds = [],
 }: {
   data: Record<string, number | string | null>[]
-  dataKey: string
+  // series are the lines drawn, each in its colour.
+  series: { key: string; color: string }[]
   thresholds?: MetricsThreshold[]
 }) {
   const [entering, entered] = useEntrance()
-  const config: ChartConfig = { [dataKey]: { color: chartColor(0) } }
+  const config: ChartConfig = Object.fromEntries(
+    series.map((s) => [s.key, { color: s.color }])
+  )
   return (
     <ChartContainer
       config={config}
@@ -653,17 +924,20 @@ const Sparkline = React.memo(function Sparkline({
             ifOverflow="extendDomain"
           />
         ))}
-        <Line
-          dataKey={dataKey}
-          type="monotone"
-          stroke={chartColor(0)}
-          strokeWidth={1.5}
-          dot={false}
-          activeDot={false}
-          connectNulls
-          isAnimationActive={entering}
-          onAnimationEnd={entered}
-        />
+        {series.map((s) => (
+          <Line
+            key={s.key}
+            dataKey={s.key}
+            type="monotone"
+            stroke={s.color}
+            strokeWidth={1.5}
+            dot={false}
+            activeDot={false}
+            connectNulls
+            isAnimationActive={entering}
+            onAnimationEnd={entered}
+          />
+        ))}
       </LineChart>
     </ChartContainer>
   )
@@ -681,11 +955,13 @@ function StatViz({
   result,
   currency: fallback,
   words,
+  products,
   registry,
 }: {
   result: MetricsResult
   currency?: string
   words?: RangeWords
+  products?: ShownProduct[]
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -716,7 +992,11 @@ function StatViz({
         const dimLabel =
           rows.length > 1
             ? idx.dims
-                .map((d) => String(row[d.index] ?? ""))
+                .map((d) =>
+                  isProductDim(d.name)
+                    ? productName(products, row[d.index])
+                    : String(row[d.index] ?? "")
+                )
                 .filter(Boolean)
                 .join(" ·")
             : ""
@@ -828,21 +1108,50 @@ function TimeSeriesViz({
   viz,
   result,
   currency,
+  label,
+  products,
   registry,
 }: {
   viz: "line" | "area" | "bar"
   result: MetricsResult
   currency?: string
+  // label names a one-series chart's values.
+  label?: string
+  products?: ShownProduct[]
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
 
   const drawn = useDrawn(result)
-  const { data, series } = React.useMemo(
-    () => pivotTimeSeries(drawn, currency),
-    [drawn, currency]
+  const dimLabel = useDimLabel(products)
+  // A measure counting each product's customers apart draws each product
+  // apart: on a chart of its own when something else splits it too, else
+  // in its colour; never stacked on another product's.
+  const { data, series, apart } = React.useMemo(() => {
+    const split = perProductSplit(drawn.columns, registry)
+    const pivoted = pivotTimeSeries(
+      drawn,
+      currency,
+      split === "apart" ? unnamed(dimLabel) : dimLabel
+    )
+    const series = productSeries(pivoted.series, split, products)
+    return {
+      data: pivoted.data,
+      series: label && series.length === 1 ? [{ ...series[0], label }] : series,
+      apart: split === "apart",
+    }
+  }, [drawn, currency, dimLabel, registry, products, label])
+  const groups = React.useMemo(
+    () =>
+      apart
+        ? productOrder(
+            groupSeries(series, (id) => productName(products, id)),
+            (g) => g.product,
+            products
+          )
+        : groupSeries(series),
+    [series, apart, products]
   )
-  const groups = React.useMemo(() => groupSeries(series), [series])
   if (data.length === 0 || series.length === 0)
     return <Empty label={adminText("no data in range")} />
   if (groups.length === 1)
@@ -859,7 +1168,11 @@ function TimeSeriesViz({
   return (
     <div className="flex h-full flex-col gap-4 overflow-auto">
       {groups.map((group) => (
-        <section key={group.key} className="min-h-44 shrink-0">
+        <section
+          key={group.key}
+          className="min-h-44 shrink-0"
+          data-product={group.product}
+        >
           <div className="mb-1 text-xs font-medium text-muted-foreground">
             {group.label}
           </div>
@@ -1073,11 +1386,12 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   )
   const tooltip = <ChartTooltip content={<MetricTooltip series={series} />} />
   // Signed stacked bars (MRR movements, cash by kind) draw their net: one
-  // line per measure whose series go both ways.
+  // line per stack whose series go both ways.
+  const stackOf = (s: PivotSeries) => s.stack ?? s.measure
   const nets =
     viz === "bar"
-      ? [...new Set(series.map((s) => s.measure))].flatMap((measure) => {
-          const parts = series.filter((s) => s.measure === measure)
+      ? [...new Set(series.map(stackOf))].flatMap((stack) => {
+          const parts = series.filter((s) => stackOf(s) === stack)
           const signed =
             parts.length > 1 &&
             data.some((row) =>
@@ -1088,7 +1402,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
             ? [
                 {
                   ...parts[0],
-                  key: `net:${measure}`,
+                  key: `net:${stack}`,
                   label: "Net",
                   dimensions: [],
                   parts,
@@ -1119,8 +1433,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   if (nets.length)
     for (const n of nets)
       config[n.key] = { label: n.label, color: "var(--foreground)" }
+  // A series apart by a dimension is named by its value, even alone.
   const legend =
-    series.length > 1 ? (
+    series.length > 1 || series.some((s) => s.dimensions.length > 0) ? (
       <ChartLegend
         content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
       />
@@ -1163,7 +1478,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               key={s.key}
               dataKey={s.key}
               type="monotone"
-              stackId={s.measure}
+              stackId={stackOf(s)}
               stroke={color(s, i)}
               fill={color(s, i)}
               fillOpacity={0.35}
@@ -1181,7 +1496,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
             <Bar
               key={s.key}
               dataKey={s.key}
-              stackId={s.measure}
+              stackId={stackOf(s)}
               fill={color(s, i)}
               radius={2}
               isAnimationActive={entering}
@@ -1206,12 +1521,18 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   )
 })
 
+// DonutViz is a count's parts; split by product as well, a measure that
+// counts each product's customers apart draws a donut per product.
 function DonutViz({
   result,
   currency,
+  products,
+  registry,
 }: {
   result: MetricsResult
   currency?: string
+  products?: ShownProduct[]
+  registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
 
@@ -1219,10 +1540,23 @@ function DonutViz({
   const idx = indexColumns(columns)
   const primary = idx.measures[0]
   const pspKey = usePSPKeys(idx.dims.some((d) => d.name === "psp"))
-  const groups = React.useMemo(
-    () => groupSeries(donutSlices({ columns, rows }, currency, pspKey)),
-    [columns, rows, currency, pspKey]
-  )
+  const label = useDimLabel(products, pspKey)
+  const groups = React.useMemo(() => {
+    const split = perProductSplit(columns, registry)
+    const slices = donutSlices(
+      { columns, rows },
+      currency,
+      split === "apart" ? unnamed(label) : label
+    )
+    const drawn = productSeries(slices, split, products)
+    return split === "apart"
+      ? productOrder(
+          groupSeries(drawn, (id) => productName(products, id)),
+          (g) => g.product,
+          products
+        )
+      : groupSeries(drawn)
+  }, [columns, rows, currency, label, registry, products])
   if (!primary) return <Empty label={adminText("no measure")} />
   if (groups.length === 0)
     return <Empty label={adminText("no data in range")} />
@@ -1232,6 +1566,7 @@ function DonutViz({
         <DonutChart
           key={group.key}
           label={group.label}
+          product={group.product}
           slices={group.series}
           several={groups.length > 1}
         />
@@ -1242,10 +1577,12 @@ function DonutViz({
 
 const DonutChart = React.memo(function DonutChart({
   label,
+  product,
   slices,
   several,
 }: {
   label: string
+  product?: string
   slices: DonutSlice[]
   several: boolean
 }) {
@@ -1258,7 +1595,10 @@ const DonutChart = React.memo(function DonutChart({
     }
   })
   return (
-    <section className={several ? "min-h-44 shrink-0" : "h-full"}>
+    <section
+      className={several ? "min-h-44 shrink-0" : "h-full"}
+      data-product={product}
+    >
       {several && (
         <div className="mb-1 text-xs font-medium text-muted-foreground">
           {label}
@@ -1358,9 +1698,11 @@ const humanizeColumn = measureLabel
 function TableViz({
   result,
   currency: fallback,
+  products,
 }: {
   result: MetricsResult
   currency?: string
+  products?: ShownProduct[]
 }) {
   const { text: adminText } = useAdminUI()
   const units = useUnits()
@@ -1405,6 +1747,8 @@ function TableViz({
                   rendered = formatMeasure(cell, c.unit, currency, units)
                 } else if (c.name === "psp" && cell)
                   rendered = pspKey(String(cell))
+                else if (isProductDim(c.name) && cell)
+                  rendered = productName(products, cell)
                 else
                   rendered = cell === null || cell === "" ? "—" : String(cell)
                 return (
@@ -1430,13 +1774,15 @@ function TableViz({
 // CohortViz is a cohort heatmap: a row per cohort (the month its customers
 // first had MRR), a column per month since, each cell the share of its
 // customers still with MRR, or of its MRR, shaded by it. A query by basis
-// offers both. One grid per currency.
+// offers both. One grid per product and currency.
 function CohortViz({
   result,
   currency,
+  products,
 }: {
   result: MetricsResult
   currency?: string
+  products?: ShownProduct[]
 }) {
   const { text: adminText } = useAdminUI()
   const [basis, setBasis] = React.useState("subscribers")
@@ -1448,13 +1794,24 @@ function CohortViz({
   const basisAt = at("basis")
   if (!primary || cohortAt < 0 || monthAt < 0)
     return <Empty label={adminText("group by cohort and months since start")} />
-  const byCurrency = new Map<string, MetricsResult["rows"]>()
+  const product = productDim(idx.dims)
+  const grids = new Map<
+    string,
+    { product?: string; currency: string; rows: MetricsResult["rows"] }
+  >()
   for (const row of result.rows) {
     if (basisAt >= 0 && row[basisAt] !== basis) continue
     const c = idx.currency >= 0 ? String(row[idx.currency] ?? "") : ""
     if (currency && c && c !== currency) continue
-    byCurrency.set(c, [...(byCurrency.get(c) ?? []), row])
+    const p = product ? String(row[product.index] ?? "") : undefined
+    const key = JSON.stringify([p ?? null, c])
+    const grid = grids.get(key) ?? { product: p, currency: c, rows: [] }
+    grid.rows.push(row)
+    grids.set(key, grid)
   }
+  const currencies = new Set([...grids.values()].map((g) => g.currency))
+  const several = new Set([...grids.values()].map((g) => g.product)).size > 1
+  const drawn = productOrder([...grids.values()], (g) => g.product, products)
   return (
     <div className="flex h-full flex-col gap-2">
       {basisAt >= 0 ? (
@@ -1469,15 +1826,23 @@ function CohortViz({
           </TabsList>
         </Tabs>
       ) : null}
-      {byCurrency.size === 0 ? (
+      {drawn.length === 0 ? (
         <Empty label={adminText("no data in range")} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
-          {[...byCurrency].map(([c, rows]) => (
+          {drawn.map((grid) => (
             <CohortGrid
-              key={c}
-              currency={byCurrency.size > 1 ? c : undefined}
-              rows={rows}
+              key={JSON.stringify([grid.product ?? null, grid.currency])}
+              label={[
+                several && grid.product !== undefined
+                  ? productName(products, grid.product)
+                  : "",
+                currencies.size > 1 ? grid.currency : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              product={grid.product}
+              rows={grid.rows}
               cohortAt={cohortAt}
               monthAt={monthAt}
               valueAt={primary.index}
@@ -1491,14 +1856,17 @@ function CohortViz({
 }
 
 function CohortGrid({
-  currency,
+  label,
+  product,
   rows,
   cohortAt,
   monthAt,
   valueAt,
   unit,
 }: {
-  currency?: string
+  // label names the grid among several: its product, its currency.
+  label: string
+  product?: string
   rows: MetricsResult["rows"]
   cohortAt: number
   monthAt: number
@@ -1512,10 +1880,10 @@ function CohortGrid({
     rows.map((r) => [`${r[cohortAt]}:${r[monthAt]}`, r[valueAt]])
   )
   return (
-    <section className="min-w-0">
-      {currency ? (
+    <section className="min-w-0" data-product={product}>
+      {label ? (
         <div className="mb-1 text-xs font-medium text-muted-foreground">
-          {currency}
+          {label}
         </div>
       ) : null}
       <div className="overflow-x-auto">
@@ -1575,5 +1943,109 @@ function CohortGrid({
         </table>
       </div>
     </section>
+  )
+}
+
+// MatrixViz is a measure by two dimensions: a row per value of the first, a
+// column per value of the second, each cell its first measure shaded by it
+// (a ratio by its share, anything else against the largest) and the other
+// measures in its title. A pair with no row is empty.
+function MatrixViz({
+  result,
+  currency,
+}: {
+  result: MetricsResult
+  currency?: string
+}) {
+  const { text: adminText } = useAdminUI()
+  const units = useUnits()
+  const idx = indexColumns(result.columns)
+  const [rowDim, colDim] = idx.dims.filter((d) => d.name !== "currency")
+  const primary = idx.measures[0]
+  if (!primary || !rowDim || !colDim)
+    return <Empty label={adminText("group by two dimensions")} />
+  if (result.rows.length === 0)
+    return <Empty label={adminText("no data in range")} />
+  const label = (r: MetricsResult["rows"][number], at: number) =>
+    String(r[at] ?? "")
+  const rows = [...new Set(result.rows.map((r) => label(r, rowDim.index)))]
+  const cols = [...new Set(result.rows.map((r) => label(r, colDim.index)))]
+  rows.sort()
+  cols.sort()
+  const cells = new Map(
+    result.rows.map((r) => [
+      `${label(r, rowDim.index)}\u0000${label(r, colDim.index)}`,
+      r,
+    ])
+  )
+  const top = Math.max(
+    ...result.rows.map((r) => Math.abs(Number(r[primary.index] ?? 0))),
+    0
+  )
+  const format = (
+    r: MetricsResult["rows"][number],
+    m: { index: number; unit?: string }
+  ) => formatMeasure(r[m.index], m.unit, rowCurrency(r, idx, currency), units)
+  return (
+    <div className="h-full overflow-auto">
+      <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] tabular-nums">
+        <thead>
+          <tr>
+            <th className="pr-2 text-left font-medium whitespace-nowrap text-muted-foreground">
+              {humanizeColumn(rowDim.name)} → {humanizeColumn(colDim.name)}
+            </th>
+            {cols.map((c) => (
+              <th
+                key={c}
+                className="min-w-14 px-1 text-center font-medium whitespace-nowrap text-muted-foreground"
+              >
+                {dimValueLabel(colDim.name, c)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r}>
+              <th className="pr-2 text-left font-medium whitespace-nowrap">
+                {dimValueLabel(rowDim.name, r)}
+              </th>
+              {cols.map((c) => {
+                const row = cells.get(`${r}\u0000${c}`)
+                const v = row ? row[primary.index] : null
+                if (!row || v === null || v === undefined)
+                  return <td key={c} data-matrix-cell={`${r} ${c}`} />
+                const share =
+                  primary.unit === "ratio"
+                    ? Number(v)
+                    : top > 0
+                      ? Math.abs(Number(v)) / top
+                      : 0
+                // The shade deepens with the value; past the middle the text
+                // takes the page's background to stay legible in either theme.
+                const shade = Math.round(Math.max(0, Math.min(1, share)) * 85)
+                return (
+                  <td
+                    key={c}
+                    data-matrix-cell={`${r} ${c}`}
+                    title={idx.measures
+                      .map((m) => `${measureLabel(m.name)}: ${format(row, m)}`)
+                      .join("\n")}
+                    className="rounded-sm px-1 py-1 text-center"
+                    style={{
+                      background: `color-mix(in oklch, var(--chart-1) ${shade}%, var(--muted))`,
+                      color:
+                        shade > 45 ? "var(--background)" : "var(--foreground)",
+                    }}
+                  >
+                    {format(row, primary)}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }

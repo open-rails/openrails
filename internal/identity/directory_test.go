@@ -252,3 +252,69 @@ func TestServerAccountsNameOnlyCustomersWhoSignedInThere(t *testing.T) {
 		require.Empty(t, held, "%s's username names no customer of an account that never signed in here", username)
 	}
 }
+
+// copied is the merchant's kept copy.
+type copied map[uuid.UUID]Contact
+
+func (c copied) Contacts(_ context.Context, _ billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]Contact, error) {
+	out := map[uuid.UUID]Contact{}
+	for _, id := range ids {
+		if v, ok := c[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
+}
+
+func (c copied) Search(_ context.Context, _ billing.MerchantID, query string, limit int) ([]Contact, error) {
+	var out []Contact
+	for _, v := range c {
+		if v.matches(query) && len(out) < limit {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func (c copied) SearchCustomers(ctx context.Context, m billing.MerchantID, query string, limit int) ([]Contact, error) {
+	return c.Search(ctx, m, query, limit)
+}
+
+func TestLayeredReadsTheCopyOnlyForCustomersNoLiveSourceNames(t *testing.T) {
+	accounts, asserted, customers := &people{cap: 1000}, &people{cap: 1000}, &book{}
+	start := time.Now()
+	alice := accounts.join("keptalice")
+	customers.rows = append(customers.rows, customerRow{id: alice, createdAt: start, signedIn: true})
+	bob := accounts.join("keptbob") // an account the merchant made a customer of
+	customers.add(bob, start.Add(time.Hour))
+	carol := uuid.New() // the merchant's own declared customer, in no directory
+	customers.add(carol, start.Add(2*time.Hour))
+	d := Layered{Live: Live{Lookup: server{accounts, asserted}, rows: customers}, Kept: copied{
+		alice: {CustomerID: alice, Username: "keptstale", Email: "stale@example.com"},
+		bob:   {CustomerID: bob, Username: "keptdeclaredbob"},
+		carol: {CustomerID: carol, Username: "keptcarol", Email: "carol@example.com"},
+	}}
+	found, err := d.Contacts(t.Context(), mid, []uuid.UUID{alice, bob, carol})
+	require.NoError(t, err)
+	require.Equal(t, "keptalice", found[alice].Username, "a live source wins")
+	require.Equal(t, "keptdeclaredbob", found[bob].Username, "what the merchant declared, never his account")
+	require.Equal(t, "keptcarol", found[carol].Username)
+	all, err := d.SearchCustomers(t.Context(), mid, "kept", 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"keptcarol", "keptdeclaredbob", "keptalice"}, names(all), "both answers, newest first")
+	exact, err := d.SearchCustomers(t.Context(), mid, "keptalice", 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"keptalice"}, names(exact))
+	for _, query := range []string{"stale", "keptbob"} {
+		none, err := d.SearchCustomers(t.Context(), mid, query, 10)
+		require.NoError(t, err)
+		require.Empty(t, none, "%q: neither a replaced copy nor an account that never signed in here", query)
+		people, err := d.Search(t.Context(), mid, query, 10)
+		require.NoError(t, err)
+		require.Empty(t, people, "%q", query)
+	}
+	held, err := Holders(t.Context(), d, mid, "keptdeclaredbob", Username)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	require.Equal(t, bob, held[0].CustomerID)
+}

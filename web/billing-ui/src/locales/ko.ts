@@ -218,6 +218,12 @@ export const ko: BillingUiMessageBundle = {
     removeFailed: "카드 삭제를 확인할 수 없습니다. 다시 시도해 주세요.",
     inUse:
       "이 카드는 활성 구독의 결제에 사용 중입니다. 먼저 해당 구독을 다른 카드로 변경하세요.",
+    removePending:
+      "카드 삭제가 보류 중입니다. 이 카드는 결제에 사용할 수 없습니다.",
+    removeNeedsSupport:
+      "카드 삭제를 완료하려면 고객 지원이 필요합니다. 참조 번호 {reference}를 알려 주세요.",
+    retryRemoval: "삭제 다시 시도",
+    contactSupport: "고객 지원에 문의",
   },
   purchase: {
     renews: "{period} 갱신",

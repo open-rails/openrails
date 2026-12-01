@@ -21,6 +21,10 @@ var subscriptionsRoutes = []Route{
 	{Method: GET, Path: "/v1/admin/subscriptions", Group: Admin, Auth: AuthMerchant, Name: "ListSubscriptions", Level: LevelRead,
 		Doc:   "ListSubscriptions returns one page of the merchant's subscriptions matching params, newest first.",
 		Query: billing.SubscriptionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Subscription]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.GetAdminSubscriptions)},
+	{Method: GET, Path: "/v1/admin/subscriptions/dunning-plan", Group: Admin, Auth: AuthMerchant, Name: "GetDunningPlan", Level: LevelRead,
+		Doc: "GetDunningPlan returns the resumed dunning backlog as the merchant's daily budget will take it: resumed cases " +
+			"waiting for a first attempt, then overdue NMI renewals no read has settled, each with its budget day.",
+		Responses: []Reply{{200, billing.DunningPlan{}}}, Errors: codes(), Handler: h(handlers.GetDunningPlan)},
 	{Method: GET, Path: "/v1/admin/subscriptions/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetSubscription", Level: LevelRead,
 		Args:      []any{billing.SubscriptionID{}},
 		Doc:       "GetSubscription reads one subscription.",
@@ -33,7 +37,8 @@ var subscriptionsRoutes = []Route{
 	{Method: POST, Path: "/v1/admin/subscriptions/{id}/cancel", Group: Admin, Auth: AuthMerchant, Name: "CancelSubscription", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},
 		Doc: "CancelSubscription cancels at the end of the paid period or, with RevokeAccess, immediately, and " +
-			"returns the subscription. Both stop provider billing.",
+			"returns the subscription. Both stop provider billing. StopDunning ends a subscription in dunning now as a " +
+			"payment that failed.",
 		Request: handlers.AdminCancelSubscriptionRequest{}, Responses: []Reply{{200, billing.Subscription{}}}, Errors: codes("cancel_unsupported_on_rail", "invalid_param", "payment_in_progress", "provider_cancel_held", "resource_conflict", "subscription_not_active", "subscription_not_found"), Handler: h(handlers.AdminCancelSubscription)},
 	{Method: POST, Path: "/v1/admin/subscriptions/{id}/resume", Group: Admin, Auth: AuthMerchant, Name: "ResumeSubscription", Level: LevelUpdate,
 		Args: []any{billing.SubscriptionID{}},

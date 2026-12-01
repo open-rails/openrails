@@ -1,9 +1,11 @@
 import * as React from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Add01Icon, Delete02Icon } from "@hugeicons/core-free-icons"
+import { z } from "zod"
 
 import type { BillingAppearance } from "#orck/appearance"
 import type { BillingError } from "#orck/client/errors"
+import type { PaymentMethodRemoval } from "#orck/client/generated/wire"
 import type { PaymentMethod } from "#orck/client/types"
 import { CardBrandPlate } from "#orck/components/card-brands"
 import {
@@ -55,10 +57,19 @@ function methodLabel(method: PaymentMethod, m: Translator): string {
   return cardText(method.card, m)
 }
 
+const removalStatusSchema: z.ZodType<PaymentMethodRemoval> = z.object({
+  status: z.enum(["pending", "needs_support"]),
+  reference: z.string().startsWith("pin_"),
+})
+
 function removeMessage(error: BillingError, m: Translator): string {
   if (error.status === 409 && error.code === "resource_conflict")
     return m.t("paymentMethods.inUse")
-  if (error.status === 503 || error.code === "invalid_response")
+  if (
+    error.status === 503 ||
+    error.code === "invalid_response" ||
+    error.code === "network_error"
+  )
     return m.t("paymentMethods.removeFailed")
   return m.error(error)
 }
@@ -78,7 +89,10 @@ export function PaymentMethodsPanel({
   const scope = useScopeProps(appearance)
   const state = usePaymentMethods()
   const [removing, setRemoving] = React.useState<PaymentMethod | null>(null)
-  const [removeError, setRemoveError] = React.useState<string | null>(null)
+  const [removeError, setRemoveError] = React.useState<BillingError | null>(
+    null
+  )
+  const confirming = React.useRef(false)
   const [rowError, setRowError] = React.useState<{
     id: string
     message: string
@@ -102,17 +116,27 @@ export function PaymentMethodsPanel({
   const psp = savable.find((item) => item.psp_id === pspId) ?? savable[0]
   const [notice, announce] = useNotice()
   const currency = defaultCurrency?.toUpperCase()
+  const { data: removal } = removalStatusSchema.safeParse(
+    removeError?.metadata.removal
+  )
+  const needsSupport = removal?.status === "needs_support"
+  const supportUrl = config.config?.merchant.support_url
 
   const confirmRemove = async () => {
-    if (!removing) return
+    if (!removing || confirming.current || needsSupport) return
+    confirming.current = true
     setRemoveError(null)
-    const result = await state.remove(removing.id)
-    if (result) {
-      setRemoveError(removeMessage(result, m))
-      return
+    try {
+      const result = await state.remove(removing.id)
+      if (result) {
+        setRemoveError(result)
+        return
+      }
+      setRemoving(null)
+      announce(t("paymentMethods.removed"))
+    } finally {
+      confirming.current = false
     }
-    setRemoving(null)
-    announce(t("paymentMethods.removed"))
   }
 
   const makeDefault = async (method: PaymentMethod) => {
@@ -299,22 +323,44 @@ export function PaymentMethodsPanel({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {removeError ? (
-            <p role="alert" className="text-sm text-destructive">
-              {removeError}
+            <p role="alert" className="break-words text-sm text-destructive">
+              {needsSupport
+                ? t("paymentMethods.removeNeedsSupport", {
+                    reference: removal.reference,
+                  })
+                : removal
+                  ? t("paymentMethods.removePending")
+                  : removeMessage(removeError, m)}
             </p>
           ) : null}
+          {needsSupport && supportUrl && /^https:\/\//i.test(supportUrl) && (
+            <a
+              className="text-sm underline"
+              href={supportUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {t("paymentMethods.contactSupport")}
+            </a>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={removingBusy}>
-              {t("common.cancel")}
+              {t(needsSupport ? "common.close" : "common.cancel")}
             </AlertDialogCancel>
-            <Button
-              variant="destructive"
-              disabled={removingBusy}
-              onClick={() => void confirmRemove()}
-            >
-              {removingBusy ? <Spinner /> : null}
-              {t("paymentMethods.removeConfirm")}
-            </Button>
+            {!needsSupport && (
+              <Button
+                variant="destructive"
+                disabled={removingBusy}
+                onClick={() => void confirmRemove()}
+              >
+                {removingBusy ? <Spinner /> : null}
+                {t(
+                  removeError
+                    ? "paymentMethods.retryRemoval"
+                    : "paymentMethods.removeConfirm"
+                )}
+              </Button>
+            )}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

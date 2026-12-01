@@ -229,30 +229,47 @@ func (s *MoneyService) requestUsageBilling(ctx context.Context, q *gen.Queries, 
 // MarkUsageAccountsDue marks due, after a change to the merchant's usage
 // terms, each of its accounts whose arrears reach the collection threshold
 // with enough unbilled to bill, or that has unbilled charges and no bill
-// date.
-func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context) error {
+// date. settings are the ones the change produced.
+func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context, settings merchantconfig.Settings) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
-	if errors.Is(err, merchantconfig.ErrNoSettings) {
+	if settings.Config.UsageBilling == nil {
 		return nil
-	}
-	if err != nil || settings.Config.UsageBilling == nil {
-		return err
 	}
 	limits := map[string]int64{}
 	minimums := map[string]int64{}
-	thresholds := map[string]int64{}
+	thresholds := map[string]*int64{}
+	currencies := []string{}
 	for _, cur := range settings.Config.UsageBilling.Currencies {
 		limits[string(cur.Currency)] = cur.CreditLimit
 		minimums[string(cur.Currency)] = cur.MinimumInvoiceAmount
-		if cur.CollectionThreshold != nil {
-			thresholds[string(cur.Currency)] = *cur.CollectionThreshold
-		}
+		thresholds[string(cur.Currency)] = cur.CollectionThreshold
+		currencies = append(currencies, string(cur.Currency))
 	}
-	encodedLimits, err := json.Marshal(limits)
+	q := s.db.Gen(ctx)
+	inputs, err := q.ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: currencies})
+	if err != nil {
+		return err
+	}
+	type account struct {
+		CustomerID uuid.UUID `json:"customer_id"`
+		Currency   string    `json:"currency"`
+		Threshold  *int64    `json:"effective_threshold"`
+	}
+	now := s.now()
+	accounts := make([]account, 0, len(inputs))
+	for _, in := range inputs {
+		policy, bound := settings.AccountPolicy(in.Currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now)
+		limit := merchantconfig.UsageCreditLimit(in.Currency, policy, bound, in.CreditLimitOverride, in.CreditLimitAmount, limits[in.Currency])
+		threshold := &limit
+		if t := merchantconfig.UsageCollectionThreshold(in.Currency, policy, bound, thresholds[in.Currency]); t != nil && *t < limit {
+			threshold = t
+		}
+		accounts = append(accounts, account{CustomerID: in.CustomerID, Currency: in.Currency, Threshold: threshold})
+	}
+	encodedAccounts, err := json.Marshal(accounts)
 	if err != nil {
 		return err
 	}
@@ -260,13 +277,7 @@ func (s *MoneyService) MarkUsageAccountsDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	encodedThresholds, err := json.Marshal(thresholds)
-	if err != nil {
-		return err
-	}
-	return s.db.Gen(ctx).MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{
-		MerchantID: mid.UUID(), Limits: encodedLimits, Minimums: encodedMinimums, Thresholds: encodedThresholds, Policies: settings.PoliciesParam(), Now: s.now(),
-	})
+	return q.MarkUsageAccountsDue(ctx, gen.MarkUsageAccountsDueParams{MerchantID: mid.UUID(), Accounts: encodedAccounts, Minimums: encodedMinimums, Now: now})
 }
 
 // BillDueUsageAccount checks one due usage account and bills what is due:

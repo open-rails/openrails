@@ -6,8 +6,11 @@
 //
 // Rules the table encodes:
 //   - only a payment fact extends the paid period or restores an unpaid one;
-//   - only a decline fact, or proof that NMI's schedule skipped the period,
-//     opens dunning;
+//     a subscription no source dated takes its first one from its provider's
+//     read;
+//   - only a decline fact, proof that NMI's schedule skipped the period, or
+//     a provider read finding a renewal missed during a pause unpaid, opens
+//     dunning;
 //   - a clock reading alone moves a row to unverified, never further;
 //   - access is kept through dunning and verification (the default policy);
 //     only a confirmed outcome ends it.
@@ -121,6 +124,12 @@ type RenewalDeclined struct {
 // period instead.
 type RenewalSkipped struct{ PeriodStart time.Time }
 
+// CollectionResumed is a renewal missed while OpenRails was not collecting,
+// which a provider read newer than the pause found unpaid on a live
+// schedule: the periods from PeriodStart to Due are passed over unbilled,
+// and OpenRails collects the renewal due at Due.
+type CollectionResumed struct{ PeriodStart, Due time.Time }
+
 // Reinstate reactivates a canceled subscription with a paid period on an
 // explicit decision (an operator override, a won dispute).
 type Reinstate struct{ PeriodStart, PeriodEnd time.Time }
@@ -143,6 +152,12 @@ type TerminalHeld struct{}
 // subscription is alive while its paid period is still running. It restores
 // the state and extends nothing.
 type ProviderConfirmedCurrent struct{ At time.Time }
+
+// PeriodStated is a provider read stating the period a subscription no
+// source dated is in (an import's first read): its live schedule's current
+// period, its last attempt approved. It grants the period and the row is
+// active; a row with a paid period ignores it.
+type PeriodStated struct{ PeriodStart, PeriodEnd time.Time }
 
 // DunningStale is a dunning case whose window closed with no payment and no
 // spent schedule (the charges could not run). Nothing is known, so the row is
@@ -188,12 +203,15 @@ func (DunningStale) event() string     { return "dunning_stale" }
 func (ProviderConfirmedCurrent) event() string {
 	return "provider_confirmed_current"
 }
+func (PeriodStated) event() string     { return "period_stated" }
 func (RenewalOverdue) event() string   { return "renewal_overdue" }
 func (ProviderCanceled) event() string { return "provider_canceled" }
 func (Cancel) event() string           { return "cancel" }
 func (Resume) event() string           { return "resume" }
 
 func (RecurringAgreementRestored) event() string { return "recurring_agreement_restored" }
+
+func (CollectionResumed) event() string { return "collection_resumed" }
 
 // Name is the event's stable name for the transition log.
 func Name(e Event) string { return e.event() }
@@ -378,6 +396,15 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		s.Status = PastDue
 		return s, []Effect{OpenDunning{ev.PeriodStart}}, nil
 
+	case CollectionResumed:
+		// Nothing was charged for the passed-over periods: the paid-through
+		// moves to the renewal collected, with no paid period granted.
+		if s.Owner == Provider || (s.Status != Active && s.Status != Unverified) || !ev.PeriodStart.Equal(s.PaidThrough) || ev.Due.Before(s.PaidThrough) {
+			return s, nil, nil
+		}
+		s.Status, s.PaidThrough = PastDue, ev.Due
+		return s, []Effect{OpenDunning{ev.Due}}, nil
+
 	case Reinstate:
 		if (s.Status != Canceled && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {
 			return s, nil, illegal(s, e)
@@ -419,6 +446,16 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		s.Status = Active
 		return s, nil, nil
+
+	case PeriodStated:
+		if !ev.PeriodEnd.After(ev.PeriodStart) {
+			return s, nil, invalid(e, "empty period")
+		}
+		if s.Status != Unverified && s.Status != Active || !s.PaidThrough.IsZero() {
+			return s, nil, nil
+		}
+		s.Status, s.PaidThrough = Active, ev.PeriodEnd
+		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}, nil
 
 	case DunningStale:
 		if s.Status != PastDue && s.Status != Active {

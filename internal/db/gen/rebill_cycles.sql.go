@@ -61,9 +61,9 @@ func (q *Queries) DeleteRebillCyclesBefore(ctx context.Context, arg DeleteRebill
 
 const listRebillCycles = `-- name: ListRebillCycles :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $12::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = $12::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -72,9 +72,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $13::float8 ELSE $14::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -108,17 +108,9 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $15::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = $12::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
                           WHERE a.merchant_id = $12::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $12::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
@@ -182,9 +174,8 @@ type ListRebillCyclesRow struct {
 // is first. Outcome is collected, unobserved (a provider's cycle with no
 // attempt and no recorded miss: nothing says how it ended), lost (closed by
 // now uncollected) or open; a text filter matches any of its values; a page
-// continues after its cursor. A cycle's attempts include those a host
-// reported; a cycle with no terms (no amount) is not listed. The metrics
-// rebill_cycles family derives the same facts.
+// continues after its cursor. The metrics rebill_cycles family derives the
+// same facts.
 func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesParams) ([]ListRebillCyclesRow, error) {
 	rows, err := q.db.Query(ctx, listRebillCycles,
 		arg.Owners,
@@ -240,9 +231,9 @@ func (q *Queries) ListRebillCycles(ctx context.Context, arg ListRebillCyclesPara
 
 const listRebillCyclesByIDs = `-- name: ListRebillCyclesByIDs :many
 WITH cy AS (
-    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, COALESCE(c.amount, 0)::bigint AS amount, c.currency, c.missed_at, c.miss_reason
+    SELECT c.id, c.subscription_id, c.customer_id, c.psp_id, c.rail, c.owner, c.due_at, c.amount, c.currency, c.missed_at, c.miss_reason
       FROM billing.rebill_cycles c
-     WHERE c.merchant_id = $1::uuid AND c.amount IS NOT NULL
+     WHERE c.merchant_id = $1::uuid
     UNION ALL
     -- An engine renewal nothing attempted by its deadline, with none in
     -- flight, is read as missed: a cycle row exists only once attempted.
@@ -251,9 +242,9 @@ WITH cy AS (
            pr.amount * COALESCE(s.quantity, 1)::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $2::float8 ELSE $3::float8 END),
            CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-                WHEN EXISTS (SELECT 1 FROM billing.reconciliation_findings f
-                              WHERE f.merchant_id = s.merchant_id AND f.finding_type = 'life.due_pass.refused' AND f.subject_key = s.id::text
-                                AND f.status IN ('reconcile_required', 'requires_review')) THEN 'refused'
+                WHEN EXISTS (SELECT 1 FROM billing.finding_subjects fs
+                              WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
+                                AND fs.cleared_at IS NULL) THEN 'refused'
                 ELSE 'not_attempted' END::text
       FROM billing.subscriptions s
       JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -287,17 +278,9 @@ WITH cy AS (
                 WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') <= $4::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
       FROM cy c
-      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.outcome, a.attempted_at FROM billing.payment_attempts a
                           WHERE a.merchant_id = $1::uuid AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
-      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM (SELECT pa.merchant_id, pa.cycle_id, pa.id, pa.outcome, pa.attempted_at, pa.kind, pa.source, pa.payment_method_id
-                                FROM billing.payment_attempts pa
-                              UNION ALL
-                              SELECT r.merchant_id, r.cycle_id, r.id, r.outcome, r.reported_at, 'rebill', 'external', NULL::uuid
-                                FROM billing.reported_attempts r) a
+      LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id FROM billing.payment_attempts a
                           WHERE a.merchant_id = $1::uuid AND a.cycle_id = c.id AND a.outcome = 'approved'
                           ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
       LEFT JOIN billing.subscriptions s ON s.merchant_id = $1::uuid AND s.id = c.subscription_id AND s.deleted_at IS NULL
@@ -482,10 +465,10 @@ func (q *Queries) RebillCycleSettled(ctx context.Context, arg RebillCycleSettled
 }
 
 const upsertRebillCycle = `-- name: UpsertRebillCycle :one
-INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency, quantity)
+INSERT INTO billing.rebill_cycles (id, merchant_id, subscription_id, customer_id, psp_id, rail, owner, due_at, amount, currency)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::uuid, $6::text, $7::text, $8::timestamptz,
-    $9::bigint, $10::text, $11::int)
+    $9::bigint, $10::text)
 ON CONFLICT (merchant_id, subscription_id, due_at) DO UPDATE SET due_at = EXCLUDED.due_at
 RETURNING id
 `
@@ -499,9 +482,8 @@ type UpsertRebillCycleParams struct {
 	Rail           string
 	Owner          string
 	DueAt          time.Time
-	Amount         *int64
+	Amount         int64
 	Currency       string
-	Quantity       *int32
 }
 
 // The cycle for a subscription's period that came due at due_at.
@@ -517,7 +499,6 @@ func (q *Queries) UpsertRebillCycle(ctx context.Context, arg UpsertRebillCyclePa
 		arg.DueAt,
 		arg.Amount,
 		arg.Currency,
-		arg.Quantity,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

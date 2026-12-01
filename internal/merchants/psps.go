@@ -183,9 +183,15 @@ func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, page billi
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
+	j, err := s.load(ctx, id)
+	if err != nil {
+		return billing.ListPage[billing.PSP]{}, err
+	}
 	out := billing.ListPage[billing.PSP]{Items: make([]billing.PSP, 0, len(page.Items)), Next: page.Next}
 	for _, p := range page.Items {
-		out.Items = append(out.Items, pspView(p, obligations[p.ID]))
+		view := pspView(p, obligations[p.ID])
+		view.CardStorageOptions = s.cardStorageOptions(j, p)
+		out.Items = append(out.Items, view)
 	}
 	return out, nil
 }
@@ -254,7 +260,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 		}
 		return s.pspByKey(ctx, id, key)
 	}
-	if err := s.refusePSPForCardVault(set.Merchant.Value.MerchantSettings, set.PSPs, key, doc); err != nil {
+	if err := s.refusePSPCustody(ctx, id, set.PSPs, key, doc); err != nil {
 		return billing.PSP{}, err
 	}
 	// An identity this merchant declared under the same key (imported
@@ -346,7 +352,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil) {
+	if req.Archived && (len(settings) > 0 || len(req.Credentials) > 0 || req.RetireWebhookOverlap || req.Custodian != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -414,9 +420,12 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, err
 				}
 				next.Custodian = *req.Custodian
-				if err := s.refusePSPForCardVault(j.set.Merchant.Value.MerchantSettings, j.set.PSPs, scope.Key, next); err != nil {
+				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
 					return billing.PSP{}, err
 				}
+			}
+			if req.TakesNewPayments != nil {
+				next.TakesNewPayments = *req.TakesNewPayments
 			}
 			if len(credentials) > 0 {
 				if err := s.verifyNMIEnvironment(ctx, id, next); err != nil {
@@ -722,11 +731,11 @@ func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 }
 
 func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, scope PSPScope) (billing.PSP, error) {
-	obligations, err := s.pspOpenObligations(ctx, id, []uuid.UUID{scope.ID})
+	page, err := s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	return pspView(scope, obligations[scope.ID]), nil
+	return page.Items[0], nil
 }
 
 func (s *Service) pspOpenObligations(ctx context.Context, id billing.MerchantID, pspIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
@@ -760,24 +769,26 @@ func pspView(scope PSPScope, openObligations int64) billing.PSP {
 	credentials := make(map[string]billing.PSPCredential)
 	for _, key := range pspCredentialKeys(scope.Rail) {
 		_, ok := configured[key]
-		credential := billing.PSPCredential{Configured: ok}
+		spec, _ := rails.CredentialKeyFor(models.Rail(scope.Rail), key)
+		credential := billing.PSPCredential{Configured: ok, Required: spec.Required}
 		if ok {
 			credential.ValidatedAt = credentialValidatedAt(scope.Rail, key, validatedAt)
 		}
 		credentials[key] = credential
 	}
 	return billing.PSP{
-		ID:              billing.PSPID(scope.ID),
-		Key:             scope.Key,
-		Rail:            billing.Rail(scope.Rail),
-		Environment:     billing.Environment(scope.Environment),
-		Archived:        scope.Archived,
-		OpenObligations: openObligations,
-		PSPFields:       pspFields(scope),
-		Credentials:     credentials,
-		Revision:        scope.Revision,
-		CreatedAt:       scope.CreatedAt,
-		UpdatedAt:       scope.UpdatedAt,
+		ID:               billing.PSPID(scope.ID),
+		Key:              scope.Key,
+		Rail:             billing.Rail(scope.Rail),
+		Environment:      billing.Environment(scope.Environment),
+		Archived:         scope.Archived,
+		TakesNewPayments: scope.TakesNewPayments,
+		OpenObligations:  openObligations,
+		PSPFields:        pspFields(scope),
+		Credentials:      credentials,
+		Revision:         scope.Revision,
+		CreatedAt:        scope.CreatedAt,
+		UpdatedAt:        scope.UpdatedAt,
 	}
 }
 

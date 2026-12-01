@@ -33,7 +33,5 @@ func NewEngine(d *db.DB, cfg *billing.Config, contacts identity.Directory, fetch
 		Runs: &PGDestructiveRunRecorder{DB: d},
 		Log:  d.Log,
 	}
-	// Third dunning-forensics evidence source: failed payment attempts.
-	e.History = NewPGHistorySource(d)
 	return e
 }

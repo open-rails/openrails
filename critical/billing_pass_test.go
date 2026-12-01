@@ -251,7 +251,7 @@ func TestBillingPass(t *testing.T) {
 			}
 		}
 		require.NotNil(t, grace, "the paid period carries its renewal grace")
-		require.Equal(t, due, *grace.StartsAt)
+		require.Equal(t, due, grace.StartsAt)
 		require.NotNil(t, grace.EndsAt)
 		renewing := nextHour(due)
 		require.False(t, grace.EndsAt.Before(due.Add(2*time.Hour)), "grace reaches two passes past the due instant")
@@ -466,7 +466,7 @@ func TestBillingPass(t *testing.T) {
 		invoice := openPurchase(t, a, price.ID, 1)
 		require.True(t, invoice.ExpiresAt.Before(nextHour(due)), "it expires by the pass after the renewal")
 		fleet := quietFleet(t, a.world)
-		// The pass at the hour fails partway: the balance watch cannot post.
+		// The pass at the hour fails partway: credit expiry cannot post.
 		restore := storageFault(t, a.world, a.schema, "ledger_transfers", "NEW.transfer_type = 'credit_expire'")
 		first := nextHour(due)
 		advanceTo(a.world, first)
@@ -507,7 +507,7 @@ func TestBillingPass(t *testing.T) {
 		err = progress(t.Context())
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "a day overdue")
-		require.Contains(t, err.Error(), "openrails.balance_watch")
+		require.Contains(t, err.Error(), "openrails.credit_expiry")
 		restore()
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID))

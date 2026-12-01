@@ -3,7 +3,6 @@ package history
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/billingauth"
@@ -33,18 +32,4 @@ func FromContext(ctx context.Context) Attribution {
 		return Attribution{Origin: "user", Actor: billingauth.InvokerKey(who), Executor: "request"}
 	}
 	return Attribution{}
-}
-
-// Bind confines transaction-local metadata to one row write, including its old version.
-func Bind(ctx context.Context, merchant, entity uuid.UUID, action string, version int64, decision string) string {
-	a := struct {
-		Attribution
-		MerchantID uuid.UUID `json:"merchant_id"`
-		EntityID   uuid.UUID `json:"entity_id"`
-		Action     string    `json:"action"`
-		Version    int64     `json:"version"`
-		Decision   string    `json:"decision,omitempty"`
-	}{FromContext(ctx), merchant, entity, action, version, decision}
-	raw, _ := json.Marshal(a) // Concrete strings, UUIDs and integers cannot fail to encode.
-	return string(raw)
 }

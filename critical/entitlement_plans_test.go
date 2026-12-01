@@ -154,8 +154,8 @@ func TestEntitlementReadPlans(t *testing.T) {
 			SELECT o.id, p.id FROM others o CROSS JOIN generate_series(0, 2) k
 			JOIN `+table("products")+` p ON p.merchant_id = $1 AND p.key = 'plan-' || lpad(((o.n * 7 + k * 13331) % $4::int)::text, 6, '0')
 		), gr AS (
-			INSERT INTO `+table("grants")+` (merchant_id, customer_id, product_id, kind, source_type, source_id, event, starts_at, actor, grant_reason)
-			SELECT $1, customer_id, product_id, 'access', 'grant', 'critical:' || customer_id || ':' || product_id, 'grant', $3, 'critical', 'comp'
+			INSERT INTO `+table("grants")+` (merchant_id, customer_id, product_id, source_type, source_id, event, starts_at, actor, grant_reason)
+			SELECT $1, customer_id, product_id, 'grant', 'critical:' || customer_id || ':' || product_id, 'grant', $3, 'critical', 'comp'
 			FROM holdings ORDER BY md5(customer_id::text || product_id::text)
 			RETURNING id, customer_id, product_id, source_id)
 			INSERT INTO `+table("product_access")+` (merchant_id, customer_id, product_id, grant_id, source_type, source_id, starts_at)

@@ -1,0 +1,78 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+)
+
+// readOf is how far the PSP keyed key is read at its provider.
+func readOf(t *testing.T, c *claimWorld, key string) billing.ProviderRead {
+	t.Helper()
+	reads, err := c.a.alphaRemote.ListProviderReads(t.Context())
+	require.NoError(t, err)
+	for _, read := range reads.Items {
+		if read.PSP.Key == key {
+			return read
+		}
+	}
+	t.Fatalf("no provider read of %s", key)
+	return billing.ProviderRead{}
+}
+
+func TestProviderImports(t *testing.T) {
+	t.Run("OR-J61-S10/provider-imports-count-each-psps-catch-up-and-read-now-reads-what-a-person-names", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-3 * claimDay)
+		one := c.schedule(t, start, c.now.Add(4*claimDay))
+		two := c.schedule(t, start, c.now.Add(4*claimDay))
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: one.customer}, {Customer: two.customer}},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(one, "one", nil), c.subscription(two, "two", nil)}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		nmi := readOf(t, c, "nmi")
+		require.True(t, nmi.Readable)
+		require.Equal(t, billing.ProviderCatchUp{Read: 0, Total: 2, Queued: 2, NextAt: nmi.CatchUp.NextAt}, nmi.CatchUp, "0 of 2 read, both queued")
+		require.NotNil(t, nmi.CatchUp.NextAt)
+		require.Nil(t, nmi.DailyRead.Through, "the daily read has not begun")
+
+		c.readAll(t, one, two)
+		nmi = readOf(t, c, "nmi")
+		require.Equal(t, int64(2), nmi.CatchUp.Read)
+		require.Equal(t, int64(2), nmi.CatchUp.Total)
+		require.Zero(t, nmi.CatchUp.Queued)
+		require.Nil(t, nmi.CatchUp.FinishesAt, "nothing is left to read")
+		require.Eventually(t, func() bool { return readOf(t, c, "nmi").DailyRead.Through != nil }, 2*time.Minute, 100*time.Millisecond,
+			"the history read marks where the daily read begins")
+
+		// Read now: the named customer's subscription is read again, the
+		// other's is not.
+		first, second := *c.stored(t, one).Read, *c.stored(t, two).Read
+		c.a.clock.Advance(time.Minute)
+		queued, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
+		require.NoError(t, err)
+		require.Equal(t, 1, queued.Subscriptions)
+		require.Eventually(t, func() bool {
+			read := c.stored(t, one).Read
+			return read != nil && read.After(first)
+		}, 2*time.Minute, 100*time.Millisecond, "the named customer's subscription is read again")
+		require.Equal(t, second, *c.stored(t, two).Read)
+
+		// A window of transactions is read again; nothing named, or a window
+		// too long, is refused.
+		now := c.a.clock.Now()
+		window, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-2 * claimDay)), To: new(now)})
+		require.NoError(t, err)
+		require.Zero(t, window.Subscriptions)
+		require.NotNil(t, window.From)
+		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID})
+		requireCode(t, err, billing.CodeInvalidParam)
+		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-100 * claimDay)), To: new(now)})
+		requireCode(t, err, billing.CodeInvalidParam)
+	})
+}

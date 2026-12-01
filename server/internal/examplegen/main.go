@@ -435,7 +435,11 @@ func (w *yamlWriter) psps(depth int) {
 			if doc == "" {
 				w.missing = append(w.missing, t.Name()+"."+f.Name)
 			}
-			w.line(depth+1, tag+": "+zero(f.Type), doc)
+			value := zero(f.Type)
+			if f.Type == reflect.TypeFor[*bool]() {
+				value = "true" // a declaration's *bool is on when absent
+			}
+			w.line(depth+1, tag+": "+value, doc)
 		}
 		if len(secrets) > 0 {
 			w.line(depth+1, "secrets:", "Its credentials.")

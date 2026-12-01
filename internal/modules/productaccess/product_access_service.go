@@ -97,7 +97,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*models.ProductAcc
 	}
 	recorded, err := s.db.Gen(ctx).GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: g.IdempotencyKey})
 	if err == nil {
-		if recorded.CustomerID != g.CustomerID || recorded.ProductID == nil || *recorded.ProductID != g.ProductID || !sameGrantTerms(recorded, g) {
+		if recorded.CustomerID != g.CustomerID || recorded.ProductID != g.ProductID || !sameGrantTerms(recorded, g) {
 			return nil, false, ErrIdempotencyKeyReused
 		}
 		window, err := s.db.Gen(ctx).GetProductAccessByGrant(ctx, gen.GetProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: recorded.ID})
@@ -156,7 +156,7 @@ func sameGrantTerms(recorded gen.BillingGrant, g Grant) bool {
 	}
 	switch {
 	case g.Hours != nil:
-		return recorded.StartsAt != nil && recorded.EndsAt != nil && recorded.EndsAt.Sub(*recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
+		return recorded.EndsAt != nil && recorded.EndsAt.Sub(recorded.StartsAt) == time.Duration(*g.Hours)*time.Hour
 	case g.EndsAt != nil:
 		return recorded.EndsAt != nil && recorded.EndsAt.Equal(g.EndsAt.Truncate(time.Microsecond))
 	default:

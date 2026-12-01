@@ -111,7 +111,6 @@ type UndoResult struct {
 	IntentsSuperseded   int                `json:"intents_superseded"`
 	IntentsIrreversible []IntentDivergence `json:"intents_irreversible,omitempty"`
 	IntentsAmbiguous    []IntentDivergence `json:"intents_ambiguous,omitempty"`
-	ProvenDomainsReset  int64              `json:"proven_domains_reset"`
 	EnforcementDisarmed bool               `json:"enforcement_disarmed"`
 	Recomputed          bool               `json:"recomputed"`
 }
@@ -259,7 +258,6 @@ func UndoRun(ctx context.Context, database *db.DB, runID uuid.UUID, actor string
 		res.IntentsSuperseded = r.IntentsSuperseded
 		res.IntentsIrreversible = r.IntentsIrreversible
 		res.IntentsAmbiguous = r.IntentsAmbiguous
-		res.ProvenDomainsReset = r.ProvenDomainsReset
 		res.EnforcementDisarmed = r.EnforcementDisarmed
 		res.Recomputed = r.Recomputed
 	}

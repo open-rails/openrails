@@ -1,16 +1,15 @@
 -- The append-only grant ledger (billing.grants). derive-1 appends events here;
--- derive-2 folds them into product_access windows. entitlement and ownership
--- events are history; credit lots are credit_grants.
+-- derive-2 folds them into product_access windows; credit lots are credit_grants.
 
 -- name: InsertGrant :one
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
-    event, supersedes_id, spec_snapshot, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
+    event, supersedes_id, starts_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.narg(product_id)::uuid,
-    sqlc.arg(kind)::text, sqlc.arg(source_type)::text, NULLIF(sqlc.arg(source_id)::text, ''), sqlc.narg(payment_id)::uuid,
-    sqlc.arg(event)::text, sqlc.narg(supersedes_id)::uuid, sqlc.narg(spec_snapshot)::jsonb,
-    sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(reason)::text,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
+    sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
+    sqlc.arg(event)::text, sqlc.narg(supersedes_id)::uuid,
+    sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(reason)::text,
     sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(quantity)::int
 )
 RETURNING *;
@@ -19,12 +18,12 @@ RETURNING *;
 -- An access grant at its natural key: a replay returns no row and the caller
 -- reads the recorded grant.
 INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, payment_id,
-    event, starts_at, first_seen_at, ends_at, reason, actor, grant_reason, quantity
+    merchant_id, customer_id, product_id, source_type, source_id, payment_id,
+    event, starts_at, ends_at, reason, actor, grant_reason, quantity
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
-    'access', sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
-    'grant', sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
+    sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
+    'grant', sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz,
     sqlc.narg(reason)::text, sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(quantity)::int
 )
 ON CONFLICT DO NOTHING
@@ -32,37 +31,12 @@ RETURNING *;
 
 -- name: GetAccessGrantByIdempotencyKey :one
 SELECT * FROM billing.grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'access' AND event = 'grant'
-  AND source_type = 'grant' AND source_id = sqlc.arg(idempotency_key)::text AND grant_reason <> 'migration'
-  AND import_root_id IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND event = 'grant'
+  AND source_type = 'grant' AND source_id = sqlc.arg(idempotency_key)::text AND grant_reason <> 'migration';
 
 -- name: LockAccessGrantKey :exec
 -- Requests under one product-access Idempotency-Key run one at a time.
 SELECT pg_advisory_xact_lock(hashtextextended('access-grant-key:' || sqlc.arg(merchant_id)::uuid::text || ':' || sqlc.arg(idempotency_key)::text, 0));
-
--- name: LockImportedGrantSource :exec
-SELECT pg_advisory_xact_lock(hashtextextended('imported-grant:' || sqlc.arg(merchant_id)::uuid::text || ':' || sqlc.arg(source_id)::text, 0));
-
--- name: GetLatestImportedGrant :one
-SELECT * FROM billing.grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source_type = 'grant'
-  AND source_id = sqlc.arg(source_id)::text AND kind = 'access' AND event = 'grant'
-  AND grant_reason = 'import' AND actor = 'import'
-ORDER BY import_as_of DESC NULLS LAST
-LIMIT 1;
-
--- name: InsertImportedGrant :one
-INSERT INTO billing.grants (
-    merchant_id, customer_id, product_id, kind, source_type, source_id, event,
-    starts_at, first_seen_at, ends_at, actor, grant_reason, import_as_of, import_root_id
-) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
-    'access', 'grant', sqlc.arg(source_id)::text, 'grant',
-    sqlc.narg(starts_at)::timestamptz, sqlc.narg(first_seen_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, 'import', 'import',
-    sqlc.arg(import_as_of)::timestamptz, sqlc.narg(import_root_id)::uuid
-)
-ON CONFLICT DO NOTHING
-RETURNING *;
 
 -- name: GetGrantTermination :one
 SELECT * FROM billing.grants
@@ -71,7 +45,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND supersedes_id = sqlc.arg(gra
 
 -- name: GetAccessGrantByPurchase :one
 SELECT * FROM billing.grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'access' AND event = 'grant'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND event = 'grant'
   AND source_type = 'purchase' AND payment_id = sqlc.arg(payment_id)::uuid AND product_id = sqlc.arg(product_id)::uuid;
 
 -- name: ListLiveGrantsBySource :many
@@ -79,7 +53,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'access' AND event = 
 -- purchase. Indexed by source; never the customer's whole history.
 SELECT g.* FROM billing.grants g
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.customer_id = sqlc.arg(customer_id)::uuid
-  AND g.kind = sqlc.arg(kind)::text AND g.event = 'grant'
+  AND g.event = 'grant'
   AND g.source_type = ANY(sqlc.arg(source_types)::text[]) AND g.source_id = sqlc.arg(source_id)::text
   AND NOT EXISTS (SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id AND t.event IN ('revoke', 'expire', 'supersede'))
@@ -88,15 +62,6 @@ ORDER BY g.id;
 -- name: GetGrant :one
 SELECT * FROM billing.grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
-
--- ListGrantsByCustomer: every grant-event for the customer (live or terminated),
--- the full input to a customer-scoped re-derive.
--- name: ListGrantsByCustomer :many
-SELECT * FROM billing.grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND customer_id = sqlc.arg(customer_id)::uuid
-  AND event = 'grant'
-ORDER BY created_at;
 
 -- name: IsGrantTerminated :one
 SELECT EXISTS (
@@ -134,7 +99,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- goodwill refund may keep access, so an operator decides. NULL customer_id =
 -- merchant-wide.
 -- name: ListLiveGrantsWithRefundedPayment :many
-SELECT g.id, g.customer_id, g.kind, g.payment_id
+SELECT g.id, g.customer_id, g.payment_id
 FROM billing.grants g
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR g.customer_id = sqlc.narg(customer_id)::uuid)
@@ -171,12 +136,11 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
   )
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
-      WHERE g.kind = 'access' AND g.source_type = 'subscription'
+      WHERE g.source_type = 'subscription'
         AND s.merchant_id = g.merchant_id AND s.customer_id = g.customer_id AND s.id::text = g.source_id
         AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-        AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
+        AND g.starts_at >= s.canceled_at
   )
-  AND g.kind = 'access' AND NOT (g.import_root_id IS NOT NULL AND g.ends_at IS NOT NULL AND g.ends_at <= g.import_as_of)
   AND NOT EXISTS (
       SELECT 1 FROM billing.product_access pa
       WHERE pa.merchant_id = g.merchant_id AND pa.grant_id = g.id AND pa.deleted_at IS NULL)
@@ -191,9 +155,9 @@ SELECT EXISTS (
     JOIN billing.subscriptions s ON s.merchant_id = g.merchant_id
       AND s.customer_id = g.customer_id AND s.id::text = g.source_id
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = sqlc.arg(grant_id)::uuid
-      AND g.kind = 'access' AND g.event = 'grant' AND g.source_type = 'subscription'
+      AND g.event = 'grant' AND g.source_type = 'subscription'
       AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-      AND COALESCE(g.starts_at, g.first_seen_at) >= s.canceled_at
+      AND g.starts_at >= s.canceled_at
       AND NOT EXISTS (
           SELECT 1 FROM billing.grants t
           WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
@@ -214,7 +178,7 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
         AND t.event IN ('revoke', 'expire', 'supersede')
   )
-  AND g.kind = 'access' AND EXISTS (
+  AND EXISTS (
       SELECT 1 FROM billing.product_access pa
       WHERE pa.merchant_id = g.merchant_id AND pa.grant_id = g.id
         AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
@@ -232,8 +196,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- (computed Go-side). A chargeback cancel grants no runway. scan_since skips
 -- windows that ended long ago. A provider-default window ends at the paid
 -- period end; dunning access is grace's. A period whose start no source
--- recorded runs to its end; an end no source dated grants nothing. NULL
--- customer_id = merchant-wide.
+-- recorded runs to its end; a subscription with no period derives nothing
+-- (its landing or its read gave its access). NULL customer_id = merchant-wide.
 -- name: ListUngrantedSubscriptions :many
 SELECT s.id, s.customer_id, s.product_id, s.status,
        s.current_period_starts_at, s.current_period_ends_at,
@@ -246,7 +210,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
   AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
   AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
-  AND s.last_seen_at IS NULL
+  AND s.current_period_ends_at IS NOT NULL
   -- A period of unknown start that ended by held_at with no paid bill of it
   -- grants nothing: derive declines it, so it is no finding.
   AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
@@ -256,47 +220,14 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
                           AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
   AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
        OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= sqlc.arg(scan_since)::timestamptz))
+       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= sqlc.arg(scan_since)::timestamptz))
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants g
       WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
-ORDER BY COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id
+ORDER BY s.current_period_ends_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
-
--- name: ListUngrantedSubscriptionsOfCustomers :many
--- ListUngrantedSubscriptions of these customers, by customer.
-SELECT s.id, s.customer_id, s.product_id, s.status,
-       s.current_period_starts_at, s.current_period_ends_at,
-       s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
-FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND s.deleted_at IS NULL
-  -- Engine card access is authored only by its atomic accepted-payment writer.
-  AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
-  AND (s.status IN ('active', 'canceled', 'unverified', 'awaiting_method') OR (s.status = 'past_due' AND s.collection_policy <> 'engine'))
-  AND NOT (s.status = 'canceled' AND s.cancel_type = 'chargeback')
-  AND s.last_seen_at IS NULL
-  -- A period of unknown start that ended by held_at with no paid bill of it
-  -- grants nothing: derive declines it, so it is no finding.
-  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
-       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
-       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
-                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'complete'
-                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
-       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                COALESCE(s.started_at, s.first_seen_at) + s.access_duration_hours_snapshot * interval '1 hour') >= sqlc.arg(scan_since)::timestamptz))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
-        AND g.source_type = 'subscription' AND g.source_id = s.id::text
-  )
-ORDER BY s.customer_id, COALESCE(s.current_period_starts_at, s.started_at, s.first_seen_at), s.id;
 
 -- derive.wallet.missing: succeeded Solana wallet payments with a stored access
 -- window (metadata.expiration_rfc3339) and no grant. The stored expiry makes the
@@ -328,17 +259,19 @@ ORDER BY p.purchased_at, p.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- An access window is a distinct fact even when it overlaps another paid
--- window or has no expiry. A replay must not reinstate a revoked grant.
+-- window or has no expiry. A replay must not reinstate a revoked grant. A
+-- window no source dates (no starts_at) is its source's of the same end,
+-- whenever it was recorded.
 -- name: AccessGrantWindowExists :one
 SELECT EXISTS (
     SELECT 1 FROM billing.grants g
     WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
       AND g.customer_id = sqlc.arg(customer_id)::uuid
       AND g.product_id = sqlc.arg(product_id)::uuid
-      AND g.kind = 'access' AND g.event = 'grant'
+      AND g.event = 'grant'
       AND g.source_type = sqlc.arg(source_type)::text
       AND g.source_id = sqlc.arg(source_id)::text
-      AND g.starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
+      AND (sqlc.narg(starts_at)::timestamptz IS NULL OR g.starts_at = sqlc.narg(starts_at)::timestamptz)
       AND g.ends_at IS NOT DISTINCT FROM sqlc.narg(ends_at)::timestamptz
 ) AS exists;
 
@@ -383,14 +316,13 @@ WHERE g.merchant_id=sqlc.arg(merchant_id)::uuid AND g.source_type='subscription'
           (i.payload->'renewal'->>'period_start')::timestamptz +
           (i.payload->'renewal'->>'access_duration_hours')::int * interval '1 hour');
 
-
 -- name: ListAccessGrantsAt :many
 -- The access grant of one source period, read back after a concurrent replay.
 SELECT * FROM billing.grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND product_id = sqlc.arg(product_id)::uuid AND kind = 'access' AND event = 'grant'
+  AND product_id = sqlc.arg(product_id)::uuid AND event = 'grant'
   AND source_type = sqlc.arg(source_type)::text AND source_id = sqlc.arg(source_id)::text
-  AND starts_at IS NOT DISTINCT FROM sqlc.narg(starts_at)::timestamptz
+  AND starts_at = sqlc.arg(starts_at)::timestamptz
 ORDER BY id;
 
 -- name: GetSubscriptionPeriodBill :one
@@ -403,3 +335,11 @@ WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.a
   AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
 ORDER BY b.period_starts_at DESC
 LIMIT 1;
+
+-- Every grant event of the customer, live or terminated.
+-- name: ListGrantsByCustomer :many
+SELECT * FROM billing.grants
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND event = 'grant'
+ORDER BY created_at;

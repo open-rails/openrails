@@ -63,6 +63,19 @@ func (s *InvoiceAttemptService) NoteCardAttempt(ctx context.Context, user *Custo
 	s.cardFailures.Record(ctx, id.UUID(), abuse.CustomerSubject(user.ID), abuse.AddressSubject(user.ClientIP), abuse.MerchantSubject)
 }
 
+// clientNetwork is the keyed hash of the network the customer pays from,
+// which their attempt records; empty when unknown.
+func (s *InvoiceAttemptService) clientNetwork(ctx context.Context, user *CustomerIdentity) string {
+	if s == nil || s.cardFailures == nil || user == nil {
+		return ""
+	}
+	id, ok := merchant.FromContext(ctx)
+	if !ok || id.IsZero() {
+		return ""
+	}
+	return s.cardFailures.Network(ctx, id.UUID(), user.ClientIP)
+}
+
 // cardAttemptFailed reports a provider refusal, never a transport ambiguity.
 func cardAttemptFailed(err error) bool {
 	var pmErr *paymentmethods.PaymentMethodError

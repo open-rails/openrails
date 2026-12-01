@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -28,7 +29,7 @@ import (
 // now). A failed read opens a stale episode: the overdue detector and the
 // passes that infer from absence skip the PSP's subscriptions, which keep
 // their last known state, until a catch-up reads its gap. The evidence is
-// psp_freshness, webhook_health and the imports; nothing is configured.
+// psp_sync_state; nothing is configured.
 
 // PSPFailure is why a PSP's reads fail.
 type PSPFailure string
@@ -72,8 +73,8 @@ func RenewalDeadline(rail string) time.Duration {
 const KindPSPCatchUp = "openrails.psp_catch_up"
 
 // CatchUpArgs asks whether a PSP can be read and, if it is stale and can,
-// reads its gap. Queued by an import, by a read that succeeds while the PSP
-// is stale, and every hour for each stale PSP.
+// reads its gap. Queued by a read that succeeds while the PSP is stale, and
+// every hour for each stale PSP.
 type CatchUpArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
 	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
@@ -117,17 +118,6 @@ func recordPSPReads(ctx context.Context, database *db.DB, mid uuid.UUID, psp uui
 	if err := RecordPSPRead(ctx, database, mid, psp, at, readErr); err != nil {
 		database.Log.WarnContext(ctx, "known-through: could not record the PSP read", logx.Err(err), "psp_id", psp)
 	}
-}
-
-// RecordPSPImported records that a declared book landed psp's data as of
-// asOf, in the book's transaction, and queues a look at whether the PSP can
-// be read.
-func RecordPSPImported(ctx context.Context, txdb *db.DB, mid, psp uuid.UUID, asOf time.Time) error {
-	if err := txdb.Gen(ctx).RecordPSPImported(ctx, gen.RecordPSPImportedParams{MerchantID: mid, PspID: psp, ImportedThrough: asOf.UTC()}); err != nil {
-		return err
-	}
-	_, err := txdb.InsertRiverJob(ctx, CatchUpArgs{MerchantID: mid, PSPID: psp}, nil)
-	return err
 }
 
 // PSPFreshness reads the known-through of the merchant's PSPs at now (one,
@@ -203,7 +193,7 @@ func latestEvidence(row gen.ListPSPFreshnessRow) (*time.Time, billing.PSPKnownTh
 	for _, e := range []struct {
 		at     *time.Time
 		source billing.PSPKnownThroughSource
-	}{{row.ImportedThrough, importSource(row.ImportedFrom)}, {row.LastAcceptedAt, billing.KnownThroughWebhook},
+	}{{row.LastWebhookAt, billing.KnownThroughWebhook},
 		{row.LastPullAt, billing.KnownThroughRead}, {row.ReadAt, billing.KnownThroughRead}} {
 		if e.at != nil && (at == nil || e.at.After(*at)) {
 			v := e.at.UTC()
@@ -211,15 +201,6 @@ func latestEvidence(row gen.ListPSPFreshnessRow) (*time.Time, billing.PSPKnownTh
 		}
 	}
 	return at, source
-}
-
-// importSource is the source an import's evidence instant is: its as_of, or
-// its records' latest instant when it recorded none.
-func importSource(from *string) billing.PSPKnownThroughSource {
-	if from != nil && *from == "latest_record" {
-		return billing.KnownThroughImportRecords
-	}
-	return billing.KnownThroughImport
 }
 
 // staleCause is why a stale PSP is, from its evidence.
@@ -234,9 +215,6 @@ func staleCause(row gen.ListPSPFreshnessRow) billing.PSPStaleCause {
 	case PSPUnreachable:
 		return billing.PSPUnreachable
 	case PSPNotConfigured:
-		if row.ReadAt == nil && row.LastPullAt == nil && row.ImportedThrough != nil {
-			return billing.PSPImported
-		}
 		return billing.PSPNotConfigured
 	}
 	return billing.PSPCatchingUp
@@ -244,8 +222,8 @@ func staleCause(row gen.ListPSPFreshnessRow) billing.PSPStaleCause {
 
 // staleSeverity follows impact: critical when the provider refuses the
 // credentials; a warning once a PSP with live subscriptions has been
-// unreadable past its rail's renewal deadline; information otherwise (an
-// import being onboarded, a gap inside the deadline, a catch-up).
+// unreadable past its rail's renewal deadline; information otherwise (a gap
+// inside the deadline, a catch-up).
 func staleSeverity(row gen.ListPSPFreshnessRow, cause billing.PSPStaleCause, now time.Time) billing.PSPStaleSeverity {
 	switch cause {
 	case billing.PSPCredentialsRefused:
@@ -289,7 +267,7 @@ func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.Lis
 	if err != nil {
 		return err
 	}
-	if err := txdb.Gen(ctx).EnqueuePSPHostEvent(ctx, gen.EnqueuePSPHostEventParams{MerchantID: mid, EventType: string(kind), PspID: row.PspID,
+	if _, err := hostevents.Record(ctx, txdb.Gen(ctx), gen.RecordHostOutboxParams{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
 		OccurredAt: at.UTC(), Data: data, DedupeKey: string(kind) + ":" + row.PspID.String() + ":" + event.StaleSince.Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}

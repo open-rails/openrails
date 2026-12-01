@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -182,8 +181,8 @@ func TestBackgroundJobs(t *testing.T) {
 			require.NoError(t, err)
 		}
 		insert("openrails.usage_invoices", "state='running', attempted_at=now()-interval '11 minutes', attempted_by=ARRAY['stuck']")
-		insert("openrails.balance_look", "state='discarded', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute', "+
-			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: the look failed', 'trace', '')]")
+		insert(balanceDeadlineKind, "state='discarded', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute', "+
+			"errors=ARRAY[jsonb_build_object('at', now(), 'attempt', 1, 'error', 'critical: the balance deadline failed', 'trace', '')]")
 		insert("openrails.billing_pass", "state='completed', attempted_at=now()-interval '2 minutes', finalized_at=now()-interval '1 minute'")
 
 		var kinds []billing.WorkerHealth
@@ -194,15 +193,15 @@ func TestBackgroundJobs(t *testing.T) {
 		}
 		require.EqualValues(t, 1, health["openrails.usage_invoices"].Overrunning)
 		require.EqualValues(t, 600, health["openrails.usage_invoices"].TimeoutSeconds)
-		require.EqualValues(t, 1, health["openrails.balance_look"].Discarded)
-		require.NotNil(t, health["openrails.balance_look"].LastError)
-		require.Equal(t, "critical: the look failed", *health["openrails.balance_look"].LastError)
+		require.EqualValues(t, 1, health[balanceDeadlineKind].Discarded)
+		require.NotNil(t, health[balanceDeadlineKind].LastError)
+		require.Equal(t, "critical: the balance deadline failed", *health[balanceDeadlineKind].LastError)
 		require.NotNil(t, health["openrails.billing_pass"].LastCompletedAt)
 		require.NotNil(t, health["openrails.billing_pass"].PeriodSeconds)
 		require.EqualValues(t, 3600, *health["openrails.billing_pass"].PeriodSeconds)
 		require.NotContains(t, health, "openrails.customer_messages_dispatch", "a fact queues its message's job; no pass dispatches")
 		require.NotContains(t, health, "openrails.nmi_history", "NMI's own history is no job")
-		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.balance_watch", "openrails.delinquency", "openrails.invoice_expiry",
+		for _, scan := range []string{"openrails.usage_posting", "openrails.dunning", "openrails.credit_expiry", "openrails.delinquency", "openrails.invoice_expiry",
 			"openrails.revenue_recognition", "openrails.stored_card_refresh_due"} {
 			require.NotContains(t, health, scan, "a scan runs in the billing pass; it is no job kind")
 		}
@@ -432,8 +431,8 @@ func TestBackgroundJobs(t *testing.T) {
 		// past its retention.
 		_, err := w.pool.Exec(t.Context(), `WITH m AS (INSERT INTO `+pgx.Identifier{w.schema, "merchants"}.Sanitize()+` (slug, status)
 			SELECT 'retention-' || g, 'active' FROM generate_series(1, 201) g RETURNING id)
-			INSERT INTO `+findings+` (merchant_id, finding_type, subject_key, severity, status, resolution, resolved_at, last_seen_at)
-			SELECT id, 'consistency.retention_fixture', 'old', 'low', 'ignored', 'ignored', now() - interval '400 days', now() - interval '400 days' FROM m`)
+			INSERT INTO `+findings+` (merchant_id, finding_type, cause_key, severity, status, resolution, resolved_at, last_seen_at)
+			SELECT id, 'consistency.retention_fixture', 'old', 'low', 'fixed', 'admin_fixed', now() - interval '400 days', now() - interval '400 days' FROM m`)
 		require.NoError(t, err)
 		expired := func() int {
 			var n int
@@ -464,59 +463,6 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Zero(t, missed(), "a Solana renewal is pulled by its scheduled operation, not the due pass")
 		s.clock.Advance(due.Add(3*time.Hour + time.Minute).Sub(s.clock.Now()))
 		require.Zero(t, missed(), "the period's pull operation, still owed, decides its cycle")
-	})
-	t.Run("OR-J21-S05", func(t *testing.T) {
-		t.Run("attribution-no-pull-reads-becomes-a-finding", func(t *testing.T) {
-			w := newWorld(t, func(w *world) { declareCCBill(w, "") })
-			customer := importCCBillAttribution(t, w)
-			startFleet(t, w)
-			require.Eventually(t, func() bool { return len(unverifiedTransactions(t, w)) > 0 }, 20*time.Second, 20*time.Millisecond)
-			findings := unverifiedTransactions(t, w)
-			require.Len(t, findings, 1, "a charge nothing reads is evidence for review, not a perpetual wait")
-			require.Equal(t, "0112233446", findings[0].Evidence["transaction_id"])
-			require.Len(t, ccbillPayments(t, w, customer), 1, "only the declared initial sale is a payment")
-		})
-		t.Run("attribution-the-pull-records-raises-no-finding", func(t *testing.T) {
-			var feed *httptest.Server
-			w := newWorld(t, func(w *world) {
-				feed = dataLinkFeed(t, w.clock.Now().Truncate(time.Second).Add(-24*time.Hour))
-				declareCCBill(w, feed.URL)
-			})
-			customer := importCCBillAttribution(t, w)
-			fleet := hostFleet(t, w)
-			fleet.PeriodicJobs().Clear()
-			require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-			require.NoError(t, fleet.Start(t.Context()))
-			require.Eventually(t, func() bool {
-				return len(attributionJobs(t, fleet, rivertype.JobStateScheduled)) == 1
-			}, 20*time.Second, 20*time.Millisecond, "the import's read waits for the pull")
-			require.Empty(t, unverifiedTransactions(t, w), "the DataLink pull has not read the charge yet")
-			refreshMerchant(t, fleet, w.alpha.MerchantID().UUID())
-			payments := ccbillPayments(t, w, customer)
-			require.Contains(t, payments, "0112233446", "the pull records the attributed rebill")
-			require.EqualValues(t, 10_000_000, payments["0112233446"])
-			wakeJobs(t, fleet, "openrails.charge_attributions")
-			require.Eventually(t, func() bool {
-				return len(attributionJobs(t, fleet, rivertype.JobStateCompleted)) == 1
-			}, 20*time.Second, 20*time.Millisecond, "nothing the import declared is pending: its read ends")
-			require.Empty(t, unverifiedTransactions(t, w))
-		})
-	})
-	t.Run("OR-J21-S60/an-import-queues-the-read-of-the-charges-it-attributed", func(t *testing.T) {
-		w := newWorld(t, func(w *world) { declareCCBill(w, "") })
-		fleet := hostFleet(t, w)
-		fleet.PeriodicJobs().Clear()
-		customer := importCCBillAttribution(t, w)
-		require.Len(t, attributionJobs(t, fleet), 1, "the import queues one read of what it attributed, with its own commit")
-		require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
-		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
-			return len(attributionJobs(t, fleet, rivertype.JobStateCompleted)) == 1
-		}, 20*time.Second, 20*time.Millisecond, "no periodic pass: the import's own job reads its charges")
-		findings := unverifiedTransactions(t, w)
-		require.Len(t, findings, 1, "a CCBill charge no pull reads is a finding at once")
-		require.Equal(t, "0112233446", findings[0].Evidence["transaction_id"])
-		require.Len(t, ccbillPayments(t, w, customer), 1)
 	})
 	t.Run("OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
@@ -564,7 +510,7 @@ func TestBackgroundJobs(t *testing.T) {
 		a, _ := newNMIWorld(t)
 		// A bound producer that is never started: the pull job is queued, not run.
 		fleet := hostFleet(t, a.world)
-		restore := storageFault(t, a.world, a.world.schema+"_river", "river_job", "NEW.kind = 'openrails.psp_import'")
+		restore := storageFault(t, a.world, a.world.schema+"_river", "river_job", "NEW.kind = 'openrails.import'")
 		_, err := a.alpha.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.Error(t, err)
 		imports, err := a.alpha.ListPSPImports(t.Context(), billing.PSPImportListParams{})
@@ -574,7 +520,7 @@ func TestBackgroundJobs(t *testing.T) {
 		created, err := a.alpha.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.NoError(t, err)
 		require.Equal(t, billing.PSPImportPulling, created.Status)
-		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_import"))
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import"))
 		require.NoError(t, err)
 		var queued int
 		for _, job := range jobs.Jobs {
@@ -603,8 +549,8 @@ func declareCCBillAccount(w *world, accnum, dataLink string) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// importCCBillAttribution imports a CCBill membership whose initial sale has
-// an amount and whose rebill a day ago is declared without one.
+// importCCBillAttribution lands a CCBill membership as a host's book: it
+// awaits CCBill's read.
 func importCCBillAttribution(t *testing.T, w *world) billing.CustomerID {
 	t.Helper()
 	product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
@@ -613,38 +559,12 @@ func importCCBillAttribution(t *testing.T, w *world) billing.CustomerID {
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
-	rebill := w.clock.Now().Truncate(time.Second).Add(-24 * time.Hour)
-	start := rebill.Add(-720 * time.Hour)
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
-		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: "0112233445", StartedAt: start, PaidThrough: &rebill,
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: "0112233445", Amount: 10_000_000, Currency: "USD", IntervalHours: 720, FirstDueAt: rebill}}},
-		Transactions: []billing.DeclaredTransaction{
-			{RailSubscriptionID: "0112233445", TransactionID: "0112233440", Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: start},
-			{RailSubscriptionID: "0112233445", TransactionID: "0112233446", Type: "sale", Success: true, Currency: "USD", OccurredAt: rebill},
-		}}
+		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: "0112233445"}}}
 	result, err := w.alpha.ImportBilling(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, result.Blocked, "%+v", result.Reasons)
 	return customer
-}
-
-// dataLinkFeed is CCBill's DataLink as the pull reads it: the membership is
-// active, and its rebill is in the export of any window holding it.
-func dataLinkFeed(t *testing.T, rebill time.Time) *httptest.Server {
-	t.Helper()
-	return dataLinkFeedFor(t, "0112233445", "0112233446", rebill)
-}
-
-// attributionJobs are the charge attribution reads imports queued, in states.
-func attributionJobs(t *testing.T, fleet *river.Client[pgx.Tx], states ...rivertype.JobState) []*rivertype.JobRow {
-	t.Helper()
-	params := river.NewJobListParams().Kinds("openrails.charge_attributions")
-	if len(states) > 0 {
-		params = params.States(states...)
-	}
-	jobs, err := fleet.JobList(t.Context(), params)
-	require.NoError(t, err)
-	return jobs.Jobs
 }
 
 // wakeJobs makes kind's jobs River scheduled on business time available now;
@@ -698,19 +618,6 @@ func refreshAttempt(t *testing.T, fleet *river.Client[pgx.Tx], merchant uuid.UUI
 			t.Fatal("provider refresh did not finish its windows")
 		}
 	}
-}
-
-func unverifiedTransactions(t *testing.T, w *world) []billing.Finding {
-	t.Helper()
-	findings, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.import.transaction_unverified"})
-	require.NoError(t, err)
-	var open []billing.Finding
-	for _, finding := range findings.Items {
-		if finding.Status == "requires_review" || finding.Status == "reconcile_required" {
-			open = append(open, finding)
-		}
-	}
-	return open
 }
 
 func ccbillPayments(t *testing.T, w *world, customer billing.CustomerID) map[string]int64 {

@@ -224,26 +224,22 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 			return
 		}
-		platform, platformErr := registry.PlatformCardCustodian(r.Request.Context(), mid)
-		if platformErr != nil {
-			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
-			return
-		}
-		// The same verified token-intent flow supports a merchant-owned BT
-		// tenant. Preserve its actual custody kind; it is not a platform vault.
-		if platform == nil && found && psp.CustodianID != nil {
+		// A PSP storing its cards in Basis Theory, the merchant's tenant or the
+		// hosted vault, saves them through one verified token-intent flow.
+		var tokenVault *merchants.CustodianScope
+		if found && psp.CustodianID != nil {
 			custodian, ok, err := registry.CustodianScopeByID(r.Request.Context(), mid, *psp.CustodianID)
 			if err != nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 				return
 			}
-			if ok && !custodian.Archived && custodian.Kind == models.CustodianBasisTheory {
-				platform = &custodian
+			if ok && !custodian.Archived && (custodian.Kind == models.CustodianBasisTheory || custodian.Kind == models.CustodianPlatform) {
+				tokenVault = &custodian
 			}
 		}
-		if platform != nil {
+		if tokenVault != nil {
 			if !found || psp.Archived || psp.Rail != string(models.RailNMI) {
-				r.APIError(api.Coded(billing.CodeInvalidParam, "platform card setup requires an available NMI PSP").WithParam("psp_id"))
+				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
 				return
 			}
 			if r.State.PurchaseService == nil {
@@ -255,7 +251,7 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, platform.ID), req, user)
+			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, tokenVault.ID), req, user)
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
@@ -323,6 +319,9 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 		Phone:        details.Phone,
 		Email:        details.Email,
 		Metadata:     details.metadata(),
+	}
+	if ledger, merchantID, ok := cardAttemptLedger(r); ok {
+		create.ClientNetwork = ledger.Network(ctx, merchantID, r.ClientIP())
 	}
 
 	pm, err := r.State.RailPaymentMethodService.CreatePaymentMethod(ctx, user.ID, create)
@@ -535,8 +534,19 @@ func respondPaymentMethodDeleteError(r *httprequest.Request, pm *models.PaymentM
 	fields := []any{"payment_method_id", pm.ID, "user_id", userID, "rail", pm.Rail}
 	switch {
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
-		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed; explicit retry required", logx.Err(err))
-		r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+		r.Log.With(fields...).InfoContext(r.Request.Context(), "Payment method deletion was not confirmed", logx.Err(err))
+		var processing *paymentmethods.PaymentMethodDeleteProcessingError
+		if !errors.As(err, &processing) {
+			r.ErrorCode(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
+			return
+		}
+		removal := billing.PaymentMethodRemoval{Status: billing.PaymentMethodRemovalPending, Reference: billing.ProviderIntentID(processing.Reference)}
+		message := "Card removal is pending. You can retry this removal."
+		if processing.NeedsSupport {
+			removal.Status = billing.PaymentMethodRemovalNeedsSupport
+			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
+		}
+		r.APIError(api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{"removal": removal}))
 	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
 		r.ErrorCode(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
 	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):

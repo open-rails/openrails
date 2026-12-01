@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -94,14 +95,7 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	}
 	out := make([]*models.ProductAccess, 0, len(rows))
 	for _, r := range rows {
-		a := models.ProductAccessFromGen(gen.BillingProductAccess{
-			ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
-			SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
-			RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-			DestructiveRunID: r.DestructiveRunID, DestructiveRunClass: r.DestructiveRunClass, Quantity: r.Quantity,
-		})
-		a.StartUnknown = r.GrantStartsAt == nil
-		out = append(out, a)
+		out = append(out, models.ProductAccessFromGen(r))
 	}
 	return out, nil
 }
@@ -117,13 +111,11 @@ func (s *EntitlementService) FirstLiveAccess(ctx context.Context, customer uuid.
 		return nil, err
 	}
 	r := rows[0]
-	a := models.ProductAccessFromGen(gen.BillingProductAccess{
+	return models.ProductAccessFromGen(gen.BillingProductAccess{
 		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
 		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
 		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	})
-	a.StartUnknown = r.GrantStartsAt == nil
-	return a, nil
+	}), nil
 }
 
 // AccessExistsBySource reports whether a source already gave the product. A
@@ -158,7 +150,7 @@ type PushAccessParams struct {
 	// now; fixed-end and indefinite windows start at NotBefore when supplied.
 	NotBefore *time.Time
 	// StartUnknown is a subscription window whose start no source recorded:
-	// its grant is held from when it is recorded, never from NotBefore.
+	// it starts when it is recorded, never at NotBefore.
 	StartUnknown bool
 
 	// Exactly one of Indefinite, Duration and EndsAt.
@@ -345,7 +337,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		}
 		product := p.ProductID
 		input := grants.GrantInput{
-			Customer: p.CustomerID, Product: &product, Kind: grants.Access,
+			Customer: p.CustomerID, Product: product,
 			Source: grants.SourceType(p.SourceType), SourceID: p.SourceID, Payment: p.PaymentID,
 			StartsAt: start, EndsAt: endAt, Reason: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
 			Quantity: p.Quantity,
@@ -396,14 +388,19 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err := q.SoftDeleteFutureProductAccessBySubscription(ctx, gen.SoftDeleteFutureProductAccessBySubscriptionParams{
-			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
-		}); err != nil {
-			return err
-		}
-		return q.EndActiveProductAccessBySubscription(ctx, gen.EndActiveProductAccessBySubscriptionParams{
+		removed, err := q.SoftDeleteFutureProductAccessBySubscription(ctx, gen.SoftDeleteFutureProductAccessBySubscriptionParams{
 			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
 		})
+		if err != nil {
+			return err
+		}
+		ended, err := q.EndActiveProductAccessBySubscription(ctx, gen.EndActiveProductAccessBySubscriptionParams{
+			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
+		})
+		if err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, ended...))
 	})
 }
 
@@ -427,14 +424,19 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
+		removed, err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
 			MerchantID: mid.UUID(), PaymentID: paymentID, Now: now, EndsAt: now,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		return q.RevokeActiveProductAccessByPayment(ctx, gen.RevokeActiveProductAccessByPaymentParams{
+		revoked, err := q.RevokeActiveProductAccessByPayment(ctx, gen.RevokeActiveProductAccessByPaymentParams{
 			MerchantID: mid.UUID(), PaymentID: paymentID, EndsAt: now, Now: now, RevokeReason: string(reason),
 		})
+		if err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, q, mid.UUID(), append(removed, revoked...))
 	})
 }
 
@@ -485,7 +487,7 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 				}
 			}
 		}
-		return s.ledger(q, mid.UUID()).RevokeBySourceAsOf(ctx, customer, grants.Access, sources, sid, "subscription source revoked", at)
+		return s.ledger(q, mid.UUID()).RevokeBySourceAsOf(ctx, customer, sources, sid, "subscription source revoked", at)
 	})
 }
 
@@ -547,14 +549,17 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		if p.SourceType != nil && row.SourceType != string(*p.SourceType) || p.SourceID != nil && row.SourceID != *p.SourceID {
 			return nil
 		}
-		if row.StartsAt.After(now) {
-			return q.SoftDeleteProductAccessByID(ctx, gen.SoftDeleteProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now})
+		var changed []uuid.UUID
+		switch {
+		case row.StartsAt.After(now):
+			changed, err = q.SoftDeleteProductAccessByID(ctx, gen.SoftDeleteProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now})
+		case row.EndsAt == nil || row.EndsAt.After(now):
+			changed, err = q.RevokeProductAccessByID(ctx, gen.RevokeProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now, RevokeReason: string(p.Reason)})
 		}
-		if row.EndsAt == nil || row.EndsAt.After(now) {
-			_, err := q.RevokeProductAccessByID(ctx, gen.RevokeProductAccessByIDParams{MerchantID: mid.UUID(), ID: row.ID, Now: now, RevokeReason: string(p.Reason)})
+		if err != nil {
 			return err
 		}
-		return nil
+		return accesslog.Changed(ctx, q, mid.UUID(), changed)
 	}
 	if err := LockAccessTimeline(ctx, tx, p.UserID, p.ProductID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -571,16 +576,21 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		v := string(*p.SourceType)
 		st = &v
 	}
-	if err := q.RevokeActiveProductTimeline(ctx, gen.RevokeActiveProductTimelineParams{
+	revoked, err := q.RevokeActiveProductTimeline(ctx, gen.RevokeActiveProductTimelineParams{
 		MerchantID: mid.UUID(), CustomerID: customer, ProductID: p.ProductID, Now: now,
 		RevokeReason: string(p.Reason), SourceType: st, SourceID: p.SourceID,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	return q.SoftDeleteFutureProductTimeline(ctx, gen.SoftDeleteFutureProductTimelineParams{
+	removed, err := q.SoftDeleteFutureProductTimeline(ctx, gen.SoftDeleteFutureProductTimelineParams{
 		MerchantID: mid.UUID(), CustomerID: customer, ProductID: p.ProductID, Now: now,
 		SourceType: st, SourceID: p.SourceID,
 	})
+	if err != nil {
+		return err
+	}
+	return accesslog.Changed(ctx, q, mid.UUID(), append(revoked, removed...))
 }
 
 // RevokeGrantedAccess revokes one window, as of asOf (nil: now). A free
@@ -622,7 +632,11 @@ func (s *EntitlementService) RevokeGrantedAccess(ctx context.Context, access *mo
 		}
 		if asOf != nil {
 			// The window ends when the revocation takes effect, not now.
-			if _, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: *asOf, RevokeReason: "grant_revoked"}); err != nil {
+			revoked, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: *asOf, RevokeReason: "grant_revoked"})
+			if err != nil {
+				return err
+			}
+			if err := accesslog.Changed(ctx, q, mid.UUID(), revoked); err != nil {
 				return err
 			}
 		}

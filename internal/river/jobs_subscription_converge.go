@@ -32,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/wakejobs"
 )
 
@@ -111,8 +110,6 @@ type SubscriptionConvergeWorker struct {
 	Objects func() *providerobjects.Observer
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
-	// Findings notifies an operator of the finding a park raises.
-	Findings reconcile.FindingNotifier
 	Log      *slog.Logger
 }
 
@@ -186,7 +183,6 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			RailCustomerService:   w.RailCustomerService,
 			InvoiceAttemptService: w.InvoiceAttemptService,
 			Objects:               w.objects(),
-			Findings:              w.Findings,
 			Log:                   w.Log,
 		}
 		return svc.Converge(ctx, args.SubscriptionReference)
@@ -213,7 +209,6 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,
 			Objects:                      w.objects(),
-			Findings:                     w.Findings,
 			Log:                          w.Log,
 		}
 		if w.Importer != nil {

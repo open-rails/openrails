@@ -227,3 +227,46 @@ test("one-merchant-switcher-and-the-profile-menu", async ({ page }, info) => {
   await page.getByRole("menuitem", { name: "Sign out" }).click()
   await expect(page).toHaveURL(/\/admin\/login/)
 })
+
+test("the-team-is-the-merchants-and-server-operators-are-apart", async ({
+  page,
+}, info) => {
+  await firstRun(page, info)
+  await expect(page.locator('[data-setup="psp"]')).toBeVisible()
+
+  // 1. The Team is the merchant's people and keys: no role editor, no
+  // operators.
+  const link = (name: string) => page.getByRole("link", { name, exact: true })
+  for (const name of ["People", "API keys", "Signing keys"])
+    await expect(link(name)).toBeVisible()
+  for (const name of ["Roles", "Operators"])
+    await expect(link(name)).toHaveCount(0)
+
+  // 2. A person is invited with one preset role.
+  await page.goto("/admin/access/members/invitations")
+  const role = page.getByLabel("Role", { exact: true })
+  await expect(role).toBeVisible()
+  const options = await role.locator("option").allTextContents()
+  expect(
+    options.map((o) => o.toLowerCase().replace("-", " ")).sort()
+  ).toEqual([
+    "admin",
+    "analyst",
+    "billing manager",
+    "developer",
+    "owner",
+    "support",
+  ])
+  await page.screenshot({ path: info.outputPath("invite-roles.png") })
+
+  // 3. The server's own people are under Server, said plainly.
+  await link("Server operators").click()
+  await expect(page).toHaveURL(/\/admin\/server\/operators/)
+  await expect(
+    page.getByRole("heading", { name: "Server operators" })
+  ).toBeVisible()
+  await expect(page.locator(".console-section")).toContainText(
+    "People who run this OpenRails server. They can open every merchant. A merchant's own team is under Team › People."
+  )
+  await expect(link("Add a merchant")).toBeVisible()
+})

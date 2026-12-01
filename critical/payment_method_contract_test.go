@@ -47,8 +47,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 			AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers: []billing.DeclaredCustomer{{Customer: customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{
-				Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: journal.core.Vault(vaultID).BillingID,
-				CreatedAt: a.clock.Now(), Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")},
+				SourceID: "card-" + vaultID, Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: journal.core.Vault(vaultID).BillingID,
 			}},
 		})
 		require.NoError(t, err)
@@ -140,7 +139,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		}
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "shared-address", DisplayName: "Shared address"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 10_000_000, Currency: "USD"})
+		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
 		pay := func(bearer string, method billing.PaymentMethodID, key string) (int, []byte) {
 			return a.request(t, http.MethodPost, "/v1/me/invoices", bearer, billing.CreateMyInvoiceParams{
@@ -308,7 +307,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		product, err := nmi.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "removed-card", DisplayName: "Removed card purchase"})
 		require.NoError(t, err)
-		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, UnitAmount: 30_000_000, Currency: "USD"})
+		price, err := nmi.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 		require.NoError(t, err)
 		input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Payment: &billing.InvoicePaymentParams{PaymentMethodID: &old.ID}}
 		status, raw = nmi.request(t, http.MethodPost, "/v1/me/invoices", nmi.aliceToken, input, map[string]string{"Idempotency-Key": "removed-card-purchase"})

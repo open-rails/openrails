@@ -19,13 +19,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/scim"
 	"github.com/open-rails/openrails/internal/vaultconn"
@@ -188,7 +188,7 @@ func (r *Runtime) readyMerchantConfig(ctx context.Context) error {
 
 // announceMerchantConfig tells every replica to reload a merchant.
 func (r *Runtime) announceMerchantConfig(ctx context.Context, id billing.MerchantID) error {
-	return gen.New(r.DB.Pool()).NotifyMerchantConfig(ctx, gen.NotifyMerchantConfigParams{
+	return gen.New(r.DB.Pool()).Notify(ctx, gen.NotifyParams{
 		Channel: merchantdocs.Channel(r.DB.DataPool().Schema()), Payload: id.UUID().String(),
 	})
 }
@@ -288,7 +288,7 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 	}
 	if known {
 		configNoted.Clear(configNote{id, "accounting.timezone"})
-		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone"})
+		_, err := findings.ResolveConfig(ctx, q, id.UUID(), AccountingZoneFindingType, "accounting.timezone")
 		return true, err
 	}
 	action := fmt.Sprintf("accounting.timezone %q is not in PostgreSQL's time zone database, so the merchant's metrics group days and months in UTC. Update the database server's time zone data, or name a zone it has.", zone)
@@ -296,9 +296,9 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 	if err != nil {
 		return false, err
 	}
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone",
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	if err == nil && configNoted.Changed(configNote{id, "accounting.timezone"}, zone) {
 		logger.WarnContext(ctx, "merchant config: PostgreSQL lacks the accounting timezone; dating the books in UTC", "merchant_id", id.String(), "timezone", zone)
@@ -347,16 +347,14 @@ type configFinding struct {
 }
 
 // recordRefusedDocuments keeps one finding open per configuration problem,
-// naming why, alerts the merchant's operator through the finding channels
-// (alert webhooks, alert email) once per episode, and closes the findings of
-// problems that are gone. A failure is logged: the state itself is served
+// naming why (its episode alerts once, through the finding sweep), and closes
+// the findings of problems that are gone. A failure is logged: the state itself is served
 // from memory.
 func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.MerchantID, previous, set merchantdocs.Set) {
 	if maps.Equal(previous.Rejected, set.Rejected) && maps.Equal(previous.Undeclared, set.Undeclared) && len(previous.Revisions()) > 0 {
 		return
 	}
 	ctx = merchant.WithID(ctx, id)
-	var opened []gen.BillingReconciliationFinding
 	err := r.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		q := r.DB.Gen(ctx)
 		for _, kind := range configFindings(set) {
@@ -367,14 +365,12 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 				if err != nil {
 					return err
 				}
-				row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+				if _, err := findings.Raise(ctx, q, findings.Observation{
 					MerchantID: id.UUID(), FindingType: kind.findingType, SubjectKey: subject,
-					Severity: "high", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-				})
-				if err != nil {
+					Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+				}); err != nil {
 					return err
 				}
-				opened = append(opened, row)
 			}
 			findingType := kind.findingType
 			listed, err := q.ListReconciliationFindings(ctx, gen.ListReconciliationFindingsParams{MerchantID: id.UUID(), FindingType: &findingType, PageLimit: 1000})
@@ -382,10 +378,10 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 				return err
 			}
 			for _, f := range listed {
-				if _, open := kind.open[f.SubjectKey]; open || f.ResolvedAt != nil {
+				if _, open := kind.open[f.CauseKey]; open || f.ResolvedAt != nil {
 					continue
 				}
-				if _, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: kind.findingType, SubjectKey: f.SubjectKey}); err != nil {
+				if _, err := findings.ResolveConfig(ctx, q, id.UUID(), kind.findingType, f.CauseKey); err != nil {
 					return err
 				}
 			}
@@ -397,23 +393,6 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 			r.Log.WarnContext(ctx, "merchant config: recording what is not served failed", logx.Err(err), "merchant_id", id.String())
 		}
 		return
-	}
-	if len(opened) > 0 {
-		// Each alert's claim is its own transaction, after the load's.
-		r.Go("configuration alerts", func(bg context.Context) { r.alertConfigFindings(merchant.WithID(bg, id), opened) })
-	}
-}
-
-// alertConfigFindings notifies the merchant's operator of each finding not
-// yet notified in its episode.
-func (r *Runtime) alertConfigFindings(ctx context.Context, findings []gen.BillingReconciliationFinding) {
-	if r.AlertService == nil {
-		return
-	}
-	for _, f := range findings {
-		if err := r.AlertService.NotifyFinding(ctx, reconcile.FindingRecordFromRow(f)); err != nil && ctx.Err() == nil {
-			r.Log.WarnContext(ctx, "merchant config: alerting the operator failed; the finding stays in the console", logx.Err(err), "finding_id", f.ID.String())
-		}
 	}
 }
 
@@ -441,16 +420,16 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 	missing, err := q.FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: id.UUID(), Names: names})
 	if errors.Is(err, pgx.ErrNoRows) {
 		configNoted.Clear(configNote{id, "billing_policies"})
-		_, err := q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies"})
+		_, err := findings.ResolveConfig(ctx, q, id.UUID(), DanglingPolicyFindingType, "billing_policies")
 		return err
 	}
 	if err != nil {
 		return err
 	}
 	action := fmt.Sprintf("Customers are assigned the billing policy %q, which the merchant's settings no longer declare; they follow their tier's policy, then the default. Declare the policy again, or reassign those customers.", missing)
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies",
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing)),
+		Status: "requires_review", RecommendedAction: &action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing)),
 	})
 	if err == nil && configNoted.Changed(configNote{id, "billing_policies"}, missing) {
 		logger.WarnContext(ctx, "merchant config: customers are assigned an undeclared billing policy", "merchant_id", id.String(), "policy", missing)

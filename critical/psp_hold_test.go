@@ -44,7 +44,7 @@ func newHeldWorld(t *testing.T) *heldWorld {
 		w.deps.Logger = slog.New(slog.NewJSONHandler(h.logs, nil))
 		w.cfg.Vault, w.deps.Vault = h.vault.Config(), h.vault.Client()
 		merchant := cfgMerchant(w.cfg, "alpha")
-		merchant.DisplayName, merchant.PSPs, merchant.CardVault = "", nil, ""
+		merchant.DisplayName, merchant.PSPs = "", nil
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		beta := cfgMerchant(w.cfg, "beta")
 		beta.DisplayName = ""
@@ -103,7 +103,7 @@ func (h *heldWorld) keyConfigured(t *testing.T) int {
 
 func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow {
 	t.Helper()
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery"))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
 	require.NoError(t, err)
 	return jobs.Jobs
 }
@@ -112,7 +112,7 @@ func recoveryJobs(t *testing.T, fleet *river.Client[pgx.Tx]) []*rivertype.JobRow
 // snoozes parks (a configuration reload may wake it once more); it never
 // fails the test itself, so it can poll.
 func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
-	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import_recovery"))
+	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
 	if err != nil || len(jobs.Jobs) != 1 {
 		return false
 	}
@@ -160,8 +160,7 @@ func TestPSPHolds(t *testing.T) {
 		c := h.claimWorld
 		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
 		require.NoError(t, err)
-		start := c.now.Add(-20 * claimDay)
-		m := c.schedule(t, start, c.now.Add(claimDay))
+		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
 		vault := c.p.core.Vault(m.vault)
 		require.NoError(t, c.p.persist(t.Context()))
 
@@ -171,20 +170,16 @@ func TestPSPHolds(t *testing.T) {
 		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 
 		// The import lands the member without its price and queues the read.
-		res, err := c.a.alpha.ImportBilling(t.Context(), declaredBook(t, map[string]any{
-			"as_of": c.now, "default_psp": map[string]any{"key": "nmi"},
-			"customers": []any{map[string]any{"customer": m.customer}},
-			"payment_methods": []any{map[string]any{"customer": m.customer, "rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID,
-				"created_at": start}},
-			"subscriptions": []any{map[string]any{"source_id": "unpriced", "customer": m.customer, "product": price.ProductID, "rail": "nmi", "rail_subscription_id": m.schedule,
-				"started_at": start, "paid_through": c.now.Add(claimDay),
-				"payment_method": map[string]any{"rail": "nmi", "rail_customer_ref": m.vault, "rail_method_ref": vault.BillingID}}},
-		}))
+		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "unpriced", Customer: m.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: m.schedule}},
+		})
 		require.NoError(t, err)
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		fleet := quietFleet(t, c.a.world)
-		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one recovery read")
+		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
 
 		// The read waits a day for the key: no error, no retry, no attempt.
 		require.Eventually(t, func() bool { return parked(t, fleet, 1) || len(recoveryJobs(t, fleet)[0].Errors) > 0 }, 20*time.Second, 50*time.Millisecond, "the recovery parks or fails")
@@ -192,7 +187,7 @@ func TestPSPHolds(t *testing.T) {
 		waitParked(t, h, fleet, 1, "the recovery parks a day")
 		// Woken before the key, it parks again; it logs nothing more.
 		before := snoozes(t, fleet)
-		wakeJobs(t, fleet, "openrails.import_recovery")
+		wakeJobs(t, fleet, "openrails.psp_reads")
 		waitParked(t, h, fleet, before+1, "woken early, it parks again")
 		time.Sleep(2 * time.Second)
 		require.LessOrEqual(t, snoozes(t, fleet), before+2, "nothing keeps waking it")
@@ -212,7 +207,9 @@ func TestPSPHolds(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id) == 1
 		}, 30*time.Second, 50*time.Millisecond, "the key wakes the read, which takes the price from NMI's plan")
-		require.Equal(t, string(c.price), wire(t, onlySubscription(t, c.a.alpha, m.customer), "price_id"))
+		read := onlySubscription(t, c.a.alpha, m.customer)
+		require.NotNil(t, read.PriceID)
+		require.Equal(t, c.price, *read.PriceID)
 		require.Len(t, logged(t, h.logs, heldMessage), 1)
 		require.Len(t, logged(t, h.logs, "PSP no longer held"), 1)
 	})

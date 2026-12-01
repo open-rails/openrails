@@ -1,7 +1,6 @@
 // Package fees posts the processor fees a PSP charged to the general ledger.
 // Stripe reports each fee on a balance transaction of the charge, refund,
-// dispute or payout it belongs to; NMI and CCBill fees are left to the bank
-// feed.
+// or dispute it belongs to.
 package fees
 
 import (
@@ -23,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -152,9 +152,9 @@ func unread(ctx context.Context, q *gen.Queries, row gen.ListDueStripeFeeReadsRo
 		return err
 	}
 	action := "OpenRails cannot read this Stripe object's balance transactions, so its processor fees are not in the general ledger. It has stopped trying: check the PSP's credentials and that the object exists, then approve this finding to read it again."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
+	_, err = findings.Raise(ctx, q, findings.Observation{
 		MerchantID: row.MerchantID, FindingType: UnreadFindingType, SubjectKey: row.PspID.String() + "/" + row.Ref,
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
+		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})
 	return err
 }

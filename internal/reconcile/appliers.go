@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // PGLocalWriter applies enforce writes via the sqlc layer on a merchant-pinned
@@ -58,7 +59,7 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if a.AmountMicros != nil {
 			return errors.New("historical amount-only import requires explicit accepted bill evidence")
 		}
-		count, err := backfillSubscriptionPayments(ctx, d, sub, []RemoteTransaction{txn}, w.now(), declaredImportLookback)
+		count, err := backfillSubscriptionPayments(ctx, d, sub, []RemoteTransaction{txn}, w.now(), historyLookback)
 		if err != nil {
 			return err
 		}
@@ -179,7 +180,15 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 	if err != nil {
 		return 0, err
 	}
-	return w.DB.Gen(ctx).RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	q := w.DB.Gen(ctx)
+	ids, err := q.ListPSPSubscriptionsToRespell(ctx, gen.ListPSPSubscriptionsToRespellParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs})
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	rows, err := subscriptionlog.Write(ctx, q, mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Ids: ids})
+	})
+	return int64(len(rows)), err
 }
 
 // MaterializeSubscription creates the local subscription for a resolved
@@ -195,22 +204,24 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if err != nil {
 		return MaterializeResult{}, err
 	}
-	if a.StartedAt == nil && a.FirstSeenAt == nil {
-		return MaterializeResult{}, errors.New("a subscription of unknown start needs the evidence that bounds it: read it again")
+	if a.StartedAt.IsZero() {
+		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
 	}
-	rows, err := w.DB.Gen(ctx).ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
-		MerchantID:         tid.UUID(),
-		Status:             string(a.Status),
-		Rail:               a.Rail,
-		RailSubscriptionID: a.RailSubscriptionID,
-		PeriodStartsAt:     a.PeriodStartsAt,
-		PeriodEndsAt:       a.PeriodEndsAt,
-		StartedAt:          a.StartedAt,
-		FirstSeenAt:        a.FirstSeenAt,
-		CustomerID:         a.CustomerID,
-		PriceID:            a.PriceID,
-		Rails:              localRailNames(a.Provider),
-		PspID:              a.PspID,
+	rows, err := subscriptionlog.Write(ctx, w.DB.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
+			MerchantID:         tid.UUID(),
+			Status:             string(a.Status),
+			Rail:               a.Rail,
+			RailSubscriptionID: a.RailSubscriptionID,
+			PeriodStartsAt:     a.PeriodStartsAt,
+			PeriodEndsAt:       a.PeriodEndsAt,
+			StartedAt:          a.StartedAt,
+			CustomerID:         a.CustomerID,
+			PriceID:            a.PriceID,
+			Rails:              localRailNames(a.Provider),
+			PspID:              a.PspID,
+			CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+		})
 	})
 	if err != nil {
 		return MaterializeResult{}, err
@@ -222,9 +233,14 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 
 	// Explicit access is independent of billing; a provider DEFAULT requires
 	// this observed service period's verified end and never means indefinite.
-	// A period of unknown start is held from now, its end the provider's.
+	// A period of unknown start is held from now, its end the provider's; an
+	// evidence start opens no window.
 	now := w.now()
-	start, accessEnd, ok := grants.SubscriptionWindow(a.StartedAt, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+	var stated *time.Time
+	if a.StartStated {
+		stated = &a.StartedAt
+	}
+	start, accessEnd, ok := grants.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
 	if ok && (accessEnd == nil || accessEnd.After(now)) {
 		granted, err := w.GrantAccess(ctx, GrantAccessAction{
 			SubscriptionID: res.SubscriptionID,

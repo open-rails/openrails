@@ -107,7 +107,7 @@ func TestPublicEntitlements(t *testing.T) {
 		start := a.clock.Now()
 		a.clock.Advance(12 * time.Hour)
 		grant := publicGrant(t, a, "overlapping-comp", 24)
-		require.Equal(t, start.Add(12*time.Hour), *grant.StartsAt)
+		require.Equal(t, start.Add(12*time.Hour), grant.StartsAt)
 		require.Equal(t, start.Add(36*time.Hour), *grant.EndsAt)
 		for _, hours := range []int{0, 12, 24, 35} {
 			publicAccess(t, a, start.Add(time.Duration(hours)*time.Hour), true)
@@ -116,7 +116,7 @@ func TestPublicEntitlements(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		tenure, err := a.alphaRemote.GetAccessTenure(t.Context(), invoice.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}})
 		require.NoError(t, err)
-		require.EqualValues(t, 129600, *tenure.Seconds["library:read"], "36 hours, not the sum of two overlapping 24-hour sources")
+		require.EqualValues(t, 129600, tenure.Seconds["library:read"], "36 hours, not the sum of two overlapping 24-hour sources")
 	})
 	t.Run("OR-J27-S02/revoking-one-source-preserves-the-other", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { publicPastClock(w, 72*time.Hour) })
@@ -197,7 +197,7 @@ func TestPublicEntitlements(t *testing.T) {
 		}
 		window(wide.ID, wide.StartsAt.Add(-24*time.Hour), wide.EndsAt.Add(30*24*time.Hour))
 		window(outside.ID, outside.EndsAt.Add(24*time.Hour), outside.EndsAt.Add(48*time.Hour))
-		window(narrowed.ID, *narrowed.StartsAt, narrowed.EndsAt.Add(-12*time.Hour))
+		window(narrowed.ID, narrowed.StartsAt, narrowed.EndsAt.Add(-12*time.Hour))
 		publicAccess(t, a, wide.EndsAt.Add(time.Hour), true)
 
 		database, err := producerDB(a.pool, a.schema)
@@ -208,13 +208,17 @@ func TestPublicEntitlements(t *testing.T) {
 			t.Helper()
 			_, err := converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
+			// One finding of the cause; each window a record of it, with the
+			// status it was last seen with.
+			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
+			require.NoError(t, err)
+			require.Len(t, findings.Items, 1)
+			records, err := a.alpha.ListFindingSubjects(t.Context(), findings.Items[0].ID, billing.FindingSubjectListParams{IncludeCleared: true})
+			require.NoError(t, err)
 			statuses := map[string]billing.FindingStatus{}
-			for _, status := range []billing.FindingStatus{"reconcile_required", "requires_review", "auto_fixed"} {
-				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch", Status: status})
-				require.NoError(t, err)
-				for _, f := range findings.Items {
-					statuses[f.SubjectKey] = f.Status
-				}
+			for _, r := range records.Items {
+				status, _ := r.Evidence["status"].(string)
+				statuses[r.SubjectKey] = billing.FindingStatus(status)
 			}
 			return statuses
 		}
@@ -232,7 +236,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, row := range rows.Items {
 			require.Nil(t, row.RevokedAt)
 			if row.ID == wide.ID {
-				require.True(t, row.StartsAt.Equal(*wide.StartsAt), "starts at the grant's start: %s", row.StartsAt)
+				require.True(t, row.StartsAt.Equal(wide.StartsAt), "starts at the grant's start: %s", row.StartsAt)
 				require.True(t, row.EndsAt.Equal(*wide.EndsAt), "ends at the grant's end: %s", row.EndsAt)
 			} else {
 				require.True(t, row.StartsAt.Equal(outside.EndsAt.Add(24*time.Hour)), "an operator's window is left as found: %s", row.StartsAt)
@@ -247,18 +251,18 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, sample := range []struct {
 			at      time.Time
 			allowed bool
-		}{{grant.StartsAt.Add(-time.Microsecond), false}, {*grant.StartsAt, true}, {grant.EndsAt.Add(-time.Microsecond), true}, {*grant.EndsAt, false}} {
+		}{{grant.StartsAt.Add(-time.Microsecond), false}, {grant.StartsAt, true}, {grant.EndsAt.Add(-time.Microsecond), true}, {*grant.EndsAt, false}} {
 			publicAccess(t, a, sample.at, sample.allowed)
 		}
 		exactCheckCacheMetadata(t, a, grant)
 		for _, sample := range []struct {
 			at      time.Time
 			seconds int64
-		}{{*grant.StartsAt, 0}, {grant.StartsAt.Add(3 * time.Hour), 10800}, {*grant.EndsAt, 21600}} {
+		}{{grant.StartsAt, 0}, {grant.StartsAt.Add(3 * time.Hour), 10800}, {*grant.EndsAt, 21600}} {
 			tenure, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read", "never:granted"}, At: sample.at})
 			require.NoError(t, err)
-			require.Equal(t, sample.seconds, *tenure.Seconds["library:read"])
-			require.Zero(t, *tenure.Seconds["never:granted"])
+			require.Equal(t, sample.seconds, tenure.Seconds["library:read"])
+			require.Zero(t, tenure.Seconds["never:granted"])
 		}
 		_, err := a.alphaRemote.GetAccessTenure(t.Context(), grant.CustomerID, billing.GetAccessTenureParams{Entitlements: []string{"library:read"}, At: a.clock.Now().Add(time.Hour)})
 		require.ErrorIs(t, err, billing.ErrInvalid)
@@ -368,7 +372,7 @@ func exactCheckCacheMetadata(t *testing.T, a *authorityWorld, grant billing.Prod
 	ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 	movie, err := a.alphaRemote.CreateProduct(ctx, billing.CreateProductParams{Key: "scheduled-movie", DisplayName: "Scheduled movie", Entitlements: []string{"movie:rental"}})
 	require.NoError(t, err)
-	start := *grant.StartsAt
+	start := grant.StartsAt
 	_, err = service.PushAccess(ctx, entitlements.PushAccessParams{
 		UserID: a.alice.ID, CustomerID: grant.CustomerID.UUID(), ProductID: movie.ID.UUID(),
 		SourceType: models.AccessSourceGrant, SourceID: "scheduled-movie", Actor: a.alice.ID, GrantReason: grants.ReasonComp,
@@ -637,7 +641,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				a.clock.Advance(bound.Sub(a.clock.Now()))
 				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
 				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, cancel_type='user', canceled_at=$2, ended_at=$2, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, unverified_reason=CASE WHEN $1='unverified' THEN 'awaiting_provider' END, cancel_type='user', canceled_at=$2, ended_at=$2, lifecycle_rev=lifecycle_rev+1 WHERE merchant_id=$3 AND id=$4", status, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" SET deleted_at=$1 WHERE merchant_id=$2 AND id=$3", bound, a.alpha.MerchantID().UUID(), window.ID)
 				require.NoError(t, err)
@@ -731,87 +735,88 @@ func TestImportedAdminGrants(t *testing.T) {
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT jsonb_build_object('grants', (SELECT jsonb_agg(g ORDER BY id) FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()+" g), 'access', (SELECT jsonb_agg(a ORDER BY id) FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+" a))::text").Scan(&state))
 			return state
 		}
-		apply := func(asOf time.Time, decl billing.DeclaredAdminGrant, changed bool) {
+		// Each book is posted at the world's now; a replay changes nothing.
+		apply := func(decl billing.DeclaredAdminGrant, outcome func(*billing.BillingImportResult) []string) {
 			t.Helper()
-			book := billing.DeclaredBilling{AsOf: asOf, AdminGrants: []billing.DeclaredAdminGrant{decl}}
+			book := billing.DeclaredBilling{AsOf: w.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{decl}}
 			result, err := w.alpha.ImportBilling(t.Context(), book)
 			require.NoError(t, err)
-			if changed {
-				require.Equal(t, []string{decl.SourceID}, result.Imported)
-			} else {
-				require.Equal(t, []string{decl.SourceID}, result.Skipped)
-			}
+			require.Empty(t, result.Blocked, "%v", result.Reasons)
+			require.Equal(t, []string{decl.SourceID}, outcome(result))
 			before := history()
 			replay, err := w.alpha.ImportBilling(t.Context(), book)
 			require.NoError(t, err)
 			require.Empty(t, replay.Imported)
-			require.Equal(t, []string{decl.SourceID}, replay.Skipped)
 			require.Equal(t, before, history(), "replay changes neither the ledger nor its projection")
 		}
+		imported := func(r *billing.BillingImportResult) []string { return r.Imported }
+		updated := func(r *billing.BillingImportResult) []string { return r.Updated }
 		check := func(at time.Time, allowed bool) {
 			t.Helper()
 			got, err := w.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"comp:read"}, At: at})
 			require.NoError(t, err)
 			require.Equal(t, allowed, got.Entitlements["comp:read"], at.String())
 		}
-		apply(start, grant, true)
+		apply(grant, imported)
+		check(start.Add(time.Hour), true)
+		check(start.Add(24*time.Hour), false)
+		// A later book's window replaces it from when it lands.
+		w.clock.Advance(time.Hour)
 		grant.EndsAt = ptr(start.Add(48 * time.Hour))
-		apply(start.Add(time.Hour), grant, true)
+		apply(grant, updated)
 		check(start.Add(36*time.Hour), true)
+		check(start.Add(48*time.Hour), false)
+		w.clock.Advance(time.Hour)
 		grant.EndsAt = ptr(start.Add(4 * time.Hour))
-		apply(start.Add(2*time.Hour), grant, true)
+		apply(grant, updated)
 		check(start.Add(3*time.Hour), true)
 		check(start.Add(4*time.Hour), false)
-		// The expired interval is revived by a later end.
+		check(start.Add(36*time.Hour), false)
+		// An ended window is extended by a later end.
+		w.clock.Advance(3 * time.Hour)
 		grant.EndsAt = ptr(start.Add(72 * time.Hour))
-		apply(start.Add(5*time.Hour), grant, true)
-		check(start.Add(4*time.Hour), false)
+		apply(grant, updated)
 		check(start.Add(5*time.Hour), true)
-		removed := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: grant.SourceID, Removed: true}
-		apply(start.Add(6*time.Hour), removed, true)
-		check(start.Add(6*time.Hour-time.Microsecond), true)
-		check(start.Add(6*time.Hour), false)
-		apply(start.Add(7*time.Hour), grant, true)
-		check(start.Add(6*time.Hour), false)
-		check(start.Add(7*time.Hour), true)
-		grant.StartsAt = start.Add(9 * time.Hour)
-		grant.EndsAt = nil
-		apply(start.Add(8*time.Hour), grant, true)
-		check(start.Add(8*time.Hour), false)
-		check(start.Add(9*time.Hour), true)
-		apply(start.Add(10*time.Hour), grant, false)
-		// Omission leaves the source's state alone.
-		_, err = w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(11 * time.Hour)})
+		check(start.Add(71*time.Hour), true)
+		// Naming only its source and an end ends it.
+		w.clock.Advance(time.Hour)
+		ended := w.clock.Now().UTC().Truncate(time.Microsecond)
+		apply(billing.DeclaredAdminGrant{SourceID: grant.SourceID, EndsAt: &ended}, updated)
+		check(ended.Add(-time.Microsecond), true)
+		check(ended, false)
+		// An end of a comp no book landed is skipped and grants nothing.
+		result, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now(), AdminGrants: []billing.DeclaredAdminGrant{{SourceID: "never-landed", EndsAt: &ended}}})
 		require.NoError(t, err)
-		check(start.Add(12*time.Hour), true)
-		// Shortening to an end before AsOf grants no replacement interval.
-		grant.EndsAt = ptr(start.Add(9*time.Hour + 30*time.Minute))
-		apply(start.Add(12*time.Hour), grant, true)
-		check(start.Add(12*time.Hour), false)
-		check(start.Add(11*time.Hour), true)
-		check(start.Add(30*time.Minute), true)
+		require.Equal(t, []string{"never-landed"}, result.Skipped)
+		// Comped again, open-ended.
+		w.clock.Advance(time.Hour)
+		grant.StartsAt, grant.EndsAt = w.clock.Now().UTC().Truncate(time.Microsecond), nil
+		again := grant.StartsAt
+		apply(grant, updated)
+		check(again, true)
+		check(again.Add(1000*time.Hour), true)
+		// Omission leaves the source's state alone.
 		before := history()
-		stale := grant
-		stale.EndsAt = nil
-		for _, horizon := range []time.Time{start.Add(11 * time.Hour), start.Add(12 * time.Hour)} {
-			result, err := w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: horizon, AdminGrants: []billing.DeclaredAdminGrant{stale}})
-			require.NoError(t, err)
-			require.Equal(t, []string{stale.SourceID}, result.Blocked)
-			require.Contains(t, result.Reasons[stale.SourceID], "as_of later than its last change")
-			require.Empty(t, result.Imported)
-			require.Empty(t, result.Skipped)
-			require.Equal(t, before, history())
-		}
+		_, err = w.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: w.clock.Now()})
+		require.NoError(t, err)
+		require.Equal(t, before, history())
+		// A window that ends by its start ends the comp from when it lands.
+		w.clock.Advance(2 * time.Hour)
+		gone := w.clock.Now().UTC().Truncate(time.Microsecond)
+		apply(billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: grant.SourceID, StartsAt: gone, EndsAt: &gone}, updated)
+		check(gone.Add(-time.Microsecond), true)
+		check(gone, false)
 		var events, roots, supersedes, revokes int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*), count(*) FILTER (WHERE event='grant'), count(*) FILTER (WHERE event='supersede'), count(*) FILTER (WHERE event='revoke') FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()).Scan(&events, &roots, &supersedes, &revokes))
-		require.Equal(t, 13, events)
-		require.Equal(t, 7, roots)
-		require.Equal(t, 5, supersedes)
-		require.Equal(t, 1, revokes)
+		require.Equal(t, 10, events)
+		require.Equal(t, 5, roots, "one grant a window that grants")
+		require.Equal(t, 3, supersedes, "each replaced window")
+		require.Equal(t, 2, revokes, "each window ended by when it lands")
 		// The ordinary module projection can replay every stored grant twice.
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		before = history()
 		for range 2 {
 			require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				q := database.NewWithPgxTx(tx).Gen(ctx)
@@ -835,123 +840,5 @@ func TestImportedAdminGrants(t *testing.T) {
 			}))
 			require.Equal(t, before, history())
 		}
-
-	})
-
-	t.Run("OR-J27-S18/a-grant-of-unknown-start-runs-from-its-record-and-reads-unknown", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "legacy-member", DisplayName: "Legacy member", Entitlements: []string{"member:read"}})
-		require.NoError(t, err)
-		// The catalog predates the import, as a host applies it first: tenure
-		// counts a key only from when its product gained it.
-		a.clock.Advance(72 * time.Hour)
-		comped, longtime := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		recorded := a.clock.Now().UTC().Truncate(time.Microsecond)
-		grant := func(customer billing.CustomerID, source string, fields map[string]any) map[string]any {
-			g := map[string]any{"customer": customer, "product": product.ID, "source_id": source}
-			for k, v := range fields {
-				g[k] = v
-			}
-			return g
-		}
-		// The wire book omits starts_at: the source recorded none.
-		book := func(asOf time.Time, declared ...map[string]any) billing.BillingImportResult {
-			t.Helper()
-			status, raw := a.request(t, http.MethodPost, "/v1/merchant/billing-import", a.alphaKey.Secret, map[string]any{"as_of": asOf, "admin_grants": declared})
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var result billing.BillingImportResult
-			require.NoError(t, json.Unmarshal(raw, &result))
-			return result
-		}
-		allowed := func(customer billing.CustomerID, at time.Time) bool {
-			t.Helper()
-			got, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"member:read"}, At: at})
-			require.NoError(t, err)
-			return got.Entitlements["member:read"]
-		}
-		windows := func(customer billing.CustomerID) []map[string]any {
-			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/admin/product-access?customer_id="+customer.String(), a.alphaKey.Secret, nil)
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var page struct {
-				Data []map[string]any `json:"data"`
-			}
-			require.NoError(t, json.Unmarshal(raw, &page))
-			return page.Data
-		}
-		tenure := func(customer billing.CustomerID) map[string]any {
-			t.Helper()
-			status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String()+"/access-tenure?entitlement=member:read", a.alphaKey.Secret, nil)
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var out struct {
-				Seconds map[string]any `json:"seconds"`
-			}
-			require.NoError(t, json.Unmarshal(raw, &out))
-			return out.Seconds
-		}
-		count := func(where string, args ...any) (n int) {
-			t.Helper()
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "grants"}.Sanitize()+" WHERE merchant_id=$1 AND "+where, append([]any{a.alpha.MerchantID().UUID()}, args...)...).Scan(&n))
-			return n
-		}
-		comp := grant(comped, "legacy-member-comp", nil)
-		staff := grant(longtime, "longtime-staff", map[string]any{"starts_at": recorded.Add(-48 * time.Hour)})
-		first := book(recorded, comp, grant(longtime, "longtime-comp", nil), staff)
-		require.Equal(t, []string{"legacy-member-comp", "longtime-comp", "longtime-staff"}, first.Imported, first.Reasons)
-		require.Equal(t, 2, count("event='grant' AND starts_at IS NULL AND first_seen_at=$2", recorded), "stored unknown, its bound the instant it was recorded")
-		require.Equal(t, 1, count("source_id='longtime-staff' AND starts_at=$2 AND first_seen_at IS NULL", recorded.Add(-48*time.Hour)))
-		var held int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-			" WHERE merchant_id=$1 AND customer_id=$2 AND starts_at=$3 AND deleted_at IS NULL", a.alpha.MerchantID().UUID(), comped.UUID(), recorded).Scan(&held))
-		require.Equal(t, 1, held, "its window is held from the bound")
-
-		require.False(t, allowed(comped, recorded.Add(-time.Microsecond)), "no access is invented before the record")
-		require.True(t, allowed(comped, recorded))
-		require.True(t, allowed(comped, recorded.Add(1000*time.Hour)), "open-ended")
-		live := windows(comped)
-		require.Len(t, live, 1)
-		require.Contains(t, live[0], "starts_at")
-		require.Nil(t, live[0]["starts_at"], "the API shows no start, never a guess")
-		require.Equal(t, "active", live[0]["status"])
-		var unknownStarts, knownStarts int
-		for _, w := range windows(longtime) {
-			if w["starts_at"] == nil {
-				unknownStarts++
-			} else {
-				knownStarts++
-				at, err := time.Parse(time.RFC3339Nano, w["starts_at"].(string))
-				require.NoError(t, err)
-				require.True(t, at.Equal(recorded.Add(-48*time.Hour)), "a declared start reads as declared: %s", at)
-			}
-		}
-		require.Equal(t, [2]int{1, 1}, [2]int{unknownStarts, knownStarts})
-
-		a.clock.Advance(3 * time.Hour)
-		require.Equal(t, map[string]any{"member:read": nil}, tenure(comped), "tenure through an unrecorded start is unknown, not three hours")
-		require.Equal(t, map[string]any{"member:read": float64(51 * 3600)}, tenure(longtime), "a known window over the comp's record keeps tenure known")
-
-		events := count("true")
-		replay := book(recorded.Add(time.Hour), comp, grant(longtime, "longtime-comp", nil), staff)
-		require.Equal(t, []string{"legacy-member-comp", "longtime-comp", "longtime-staff"}, replay.Skipped, replay.Reasons)
-		require.Equal(t, events, count("true"), "a re-declared unknown start is the same window, never filled by a later as_of")
-
-		comp["ends_at"] = recorded.Add(5 * time.Hour)
-		changed := book(recorded.Add(2*time.Hour), comp)
-		require.Equal(t, []string{"legacy-member-comp"}, changed.Imported, changed.Reasons)
-		require.True(t, allowed(comped, recorded.Add(4*time.Hour)))
-		require.False(t, allowed(comped, recorded.Add(5*time.Hour)))
-		require.Equal(t, 2, count("source_id='legacy-member-comp' AND event='grant' AND starts_at IS NULL AND first_seen_at=$2", recorded), "the replacement keeps the unknown start")
-		for _, w := range windows(comped) {
-			require.Nil(t, w["starts_at"])
-		}
-		require.Equal(t, map[string]any{"member:read": nil}, tenure(comped))
-
-		// An unknown start cannot end by the time OpenRails first recorded it.
-		refused := book(recorded.Add(3*time.Hour), grant(comped, "legacy-member-comp", map[string]any{"ends_at": recorded}), grant(comped, "legacy-member-late", map[string]any{"ends_at": recorded.Add(3 * time.Hour)}))
-		require.Equal(t, []string{"legacy-member-comp", "legacy-member-late"}, refused.Blocked)
-		for _, source := range refused.Blocked {
-			require.Contains(t, refused.Reasons[source], "first recorded")
-		}
-		require.True(t, allowed(comped, recorded.Add(4*time.Hour)), "a refused declaration changes nothing")
 	})
 }

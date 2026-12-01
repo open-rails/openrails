@@ -13,14 +13,14 @@ import (
 )
 
 const fleetMRRByCurrency = `-- name: FleetMRRByCurrency :many
-SELECT pr.currency::text AS currency, count(*)::bigint AS subscriptions,
-       COALESCE(sum(billing.price_mrr(pr, s.quantity)), 0)::bigint AS monthly_amount
-FROM billing.subscriptions s
+SELECT m.currency, count(*)::bigint AS subscriptions, COALESCE(sum(m.mrr), 0)::bigint AS monthly_amount
+FROM billing.subscription_mrr m
+JOIN billing.subscriptions s ON s.merchant_id = m.merchant_id AND s.id = m.subscription_id
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 WHERE s.status = 'active' AND s.deleted_at IS NULL AND (pr.billing_interval_hours > 0 OR pr.billing_interval_months > 0)
   AND ($1::uuid IS NULL OR s.merchant_id <> $1::uuid)
-GROUP BY pr.currency
-ORDER BY pr.currency
+GROUP BY 1
+ORDER BY 1
 `
 
 type FleetMRRByCurrencyRow struct {
@@ -29,7 +29,7 @@ type FleetMRRByCurrencyRow struct {
 	MonthlyAmount int64
 }
 
-// Fleet MRR per currency: billing.price_mrr, as subscriptions count it.
+// Fleet MRR per currency, as the MRR facts count it.
 func (q *Queries) FleetMRRByCurrency(ctx context.Context, excludeMerchantID *uuid.UUID) ([]FleetMRRByCurrencyRow, error) {
 	rows, err := q.db.Query(ctx, fleetMRRByCurrency, excludeMerchantID)
 	if err != nil {

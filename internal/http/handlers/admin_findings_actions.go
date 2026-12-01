@@ -155,6 +155,7 @@ var FindingActionRoutes = map[string][]string{
 	recommend.ActionRevokeProductAccess: {"POST /v1/admin/product-access/{id}/revoke"},
 	recommend.ActionGrantProduct:        {"POST /v1/admin/product-access"},
 	recommend.ActionCancelAndRefund:     {"POST /v1/admin/subscriptions/{id}/cancel", "POST /v1/admin/payments/{id}/refunds"},
+	recommend.ActionCancelDuplicate:     {"POST /v1/admin/subscriptions/{id}/cancel", "POST /v1/admin/payments/{id}/refunds"},
 }
 
 // executeFindingAction dispatches one approved recommendation. The returned
@@ -173,6 +174,8 @@ func executeFindingAction(r *httprequest.Request, finding reconcile.FindingRecor
 		return result, executeGrantProduct(r, finding, params, result)
 	case recommend.ActionCancelAndRefund:
 		return result, executeCancelAndRefund(r, finding, params, notes, result)
+	case recommend.ActionCancelDuplicate:
+		return result, executeCancelDuplicate(r, finding, params, notes, result)
 	default:
 		return result, paramErrorf("unknown recommendation action %q", action)
 	}
@@ -296,7 +299,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 			return err
 		}
 		if sub.Status != models.StatusCanceled {
-			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false)
+			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false, false)
 			if err != nil {
 				return err
 			}

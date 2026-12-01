@@ -47,6 +47,23 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
+// MRRCause is the MRR cause of a cancel of this type (mrrhistory.CancelCause).
+func (c CancelType) MRRCause() string {
+	switch c {
+	case CancelTypeUser:
+		return "canceled"
+	case CancelTypeMerchant:
+		return "merchant_canceled"
+	case CancelTypeChargeback:
+		return "chargeback"
+	case CancelTypeUpgrade:
+		return "upgrade"
+	case CancelTypeExpired, CancelTypeAbandoned:
+		return "expired"
+	}
+	return "unknown"
+}
+
 // CancelFinal reports a canceled subscription no resume undoes: a merchant's
 // cancel (account deletion included), a chargeback's, one its provider
 // confirmed, a start that never paid, or one OpenRails ended at its provider.
@@ -111,15 +128,13 @@ type Subscription struct {
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
 	Status SubscriptionStatus `json:"status"`
-	// StartedAt is when it began; nil when no source recorded it, and
-	// FirstSeenAt, the earliest evidence that it had begun, bounds it.
-	StartedAt   *time.Time `json:"started_at"`
-	FirstSeenAt *time.Time `json:"first_seen_at,omitempty"`
-	// EndedAt is when it ended; nil on a canceled row whose source recorded
-	// that it ended, not when: LastSeenAt, the latest evidence that it was
-	// live, bounds it.
-	EndedAt    *time.Time `json:"ended_at"`
-	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// StartedAt is when it began: as its provider states it, else the
+	// earliest evidence OpenRails holds. nil only until a read of its
+	// provider settles it (an import awaiting its first read).
+	StartedAt *time.Time `json:"started_at"`
+	// EndedAt is when it ended or ends: as stated, else the last evidence that
+	// it was live. nil on a canceled row only until a read settles it.
+	EndedAt *time.Time `json:"ended_at"`
 	// CurrentPeriodStartsAt is nil with CurrentPeriodEndsAt set when no source
 	// recorded when the period began: its cycle is its price's.
 	CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
@@ -165,6 +180,9 @@ type Subscription struct {
 	// ahead of its paid period's end: set, the cancel is final. Written only by
 	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
 	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
+	// ProviderTerms are what its provider states it charges, as a read
+	// recorded them; nil when no read stated terms. Read only here.
+	ProviderTerms *ProviderTerms `json:"-"`
 
 	// LifecycleRev is the lifecycle revision the row was read at; a lifecycle
 	// decision advances it by one against this value.
@@ -175,6 +193,10 @@ type Subscription struct {
 	// DunningPolicy is the merchant's policy recorded when the current
 	// dunning case opened; nil outside a case.
 	DunningPolicy []byte `json:"-"`
+	// ResumedAt marks a resumed dunning case (a renewal missed while
+	// OpenRails was not collecting): its window runs from here, the case's
+	// first own attempt once it is admitted. nil for a case opened on time.
+	ResumedAt *time.Time `json:"-"`
 	// loaded is the lifecycle state as read; decision names what changed it.
 	loaded          lifecycleFields
 	decision        string
@@ -232,6 +254,7 @@ func (s *Subscription) ClearRetrySchedule() {
 	s.NextRetryAt = nil
 	s.GraceEndsAt = nil
 	s.RetryAdvisedAt = nil
+	s.ResumedAt = nil
 }
 
 // AdviceDeferred reports a dunning case the network's advice deferred to the
@@ -301,6 +324,14 @@ func (s *Subscription) RememberLifecycle() {
 	s.loaded, s.decision, s.historyDecision = s.lifecycle(), "", ""
 }
 
+// StoppedBilling reports whether the lifecycle being saved ends a
+// subscription that was live and not canceling when read: it left the live
+// statuses or began canceling.
+func (s *Subscription) StoppedBilling() bool {
+	billing := func(f lifecycleFields) bool { return f.status.Live() && f.canceledAt.IsZero() }
+	return billing(s.loaded) && !billing(s.lifecycle())
+}
+
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 
@@ -325,14 +356,12 @@ func (s *Subscription) HistoryDecision() string {
 	return s.historyDecision
 }
 
-// KnownFrom is when the subscription is known to exist from: its start, else
-// the earliest evidence that it had begun. It is never its start.
-func (s *Subscription) KnownFrom() time.Time {
-	if s.StartedAt != nil {
-		return *s.StartedAt
-	}
-	if s.FirstSeenAt != nil {
-		return *s.FirstSeenAt
-	}
-	return time.Time{}
+// ProviderTerms are what a provider charges each cycle for all a
+// subscription's seats: Amount in Currency's native units, over exactly one
+// of IntervalMonths and IntervalHours.
+type ProviderTerms struct {
+	Amount         int64
+	Currency       string
+	IntervalMonths *int
+	IntervalHours  *int
 }

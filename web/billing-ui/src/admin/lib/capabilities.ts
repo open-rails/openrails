@@ -73,7 +73,7 @@ export function useCatalogSells():
     return { credit: true, usage: served }
   if (!products.data || !meters.data) return undefined
   const usage =
-    served && meters.data.data.some((meter) => meter.rate_card !== null)
+    served && meters.data.data.some((meter) => meter.price_id !== null)
   return {
     credit: products.data.data.some((product) => product.credit_grant) || usage,
     usage,
@@ -163,24 +163,16 @@ export function useDashboardLayout(): boolean {
 // configTabs are the settings tabs that are the merchant's configuration.
 const configTabs = ["merchant", "notifications", "psps"]
 
-// adminTabs are the settings tabs that are customer support's.
-const adminTabs = ["customer-controls"]
-
 // settingsTab is the settings tab shown for the requested one: the first tab
 // when none is requested, the requested one is not shown, or the tabs are not
-// the caller's: the configuration tabs need MerchantConfig, customer controls
-// customer support. others are the host's additional settings tabs.
+// the caller's: the configuration tabs need MerchantConfig. others are the
+// host's additional settings tabs.
 export function settingsTab(
   requested: string | null,
   config: boolean,
-  admin: boolean,
   others: string[] = []
 ) {
-  const shown = [
-    ...(config ? configTabs : []),
-    ...(admin ? adminTabs : []),
-    ...others,
-  ]
+  const shown = [...(config ? configTabs : []), ...others]
   const first = shown[0] ?? "merchant"
   if (!requested || !shown.includes(requested)) return first
   return requested

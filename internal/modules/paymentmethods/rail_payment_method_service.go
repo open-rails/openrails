@@ -120,6 +120,9 @@ type CreatePaymentMethodRequest struct {
 	// purchase (#1110): the price being bought, or attempts.CardSave.
 	AttemptTarget string
 	AttemptOwner  attempts.Owner
+	// ClientNetwork is the keyed hash of the network the customer entered
+	// the card from, which its verification records.
+	ClientNetwork string
 
 	// Card is the card itself, for a PSP whose card_entry is server (#1129);
 	// never beside PaymentToken. It is wiped before CreatePaymentMethod returns.
@@ -620,6 +623,18 @@ var (
 	ErrPaymentMethodCustodianUnsupported = errors.New("this custodian-held payment method operation is not supported")
 )
 
+// PaymentMethodDeleteProcessingError gives callers the accepted removal status.
+type PaymentMethodDeleteProcessingError struct {
+	Reference    uuid.UUID
+	NeedsSupport bool
+}
+
+func (*PaymentMethodDeleteProcessingError) Error() string {
+	return ErrPaymentMethodDeleteProcessing.Error()
+}
+
+func (*PaymentMethodDeleteProcessingError) Unwrap() error { return ErrPaymentMethodDeleteProcessing }
+
 // PaymentMethodDeleteFailedError means the durable delete reached a terminal
 // provider outcome. Reason is for operator logs; HTTP callers must return a
 // stable, non-leaky message instead of exposing it to the customer.
@@ -643,8 +658,9 @@ type PaymentMethodDeleteOutcome struct {
 	// InUse: the delete was superseded because a live subscription uses it.
 	InUse bool
 	// Terminal: the delete failed permanently; Reason says why.
-	Terminal bool
-	Reason   string
+	Terminal   bool
+	Reason     string
+	Processing *PaymentMethodDeleteProcessingError
 }
 
 // PaymentMethodDeleteExecutor records and executes a manual removal for the
@@ -692,6 +708,8 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 		return ErrPaymentMethodInUse
 	case out.Terminal:
 		return &PaymentMethodDeleteFailedError{Reason: out.Reason}
+	case out.Processing != nil:
+		return out.Processing
 	default:
 		return ErrPaymentMethodDeleteProcessing
 	}
@@ -875,6 +893,7 @@ func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userI
 	}
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = merchantID.UUID(), identity.CustomerIDFromString(userID).UUID(), *pspID, string(models.RailNMI)
 	a.Kind, a.Owner, a.NewCard, a.At, a.Target = attempts.Verify, req.AttemptOwner, true, s.now(), req.AttemptTarget
+	a.ClientNetwork = req.ClientNetwork
 	if a.Target == "" {
 		a.Target = attempts.CardSave
 	}

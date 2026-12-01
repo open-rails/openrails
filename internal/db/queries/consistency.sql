@@ -42,7 +42,7 @@ WITH live_ownership AS (
            pay.purchased_at
     FROM billing.grants g
     LEFT JOIN billing.payments pay ON pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.id = g.payment_id AND pay.deleted_at IS NULL
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant' AND g.kind = 'access'
+    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
       AND g.source_type = 'purchase'
       AND (g.source_id IS NULL OR g.source_id NOT LIKE 'include:%')
       AND g.starts_at <= sqlc.arg(now)::timestamptz
@@ -78,15 +78,17 @@ ORDER BY lo.customer_id, lo.product_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ConDuplicateChargesSamePeriod :many
--- A subscription invoice may have multiple genuine partial payments. Report
--- excess net captured money against its frozen total, never infer duplicate
--- periods from current price cadence or receipt-time proximity.
+-- A subscription bill whose captured money, less what its refunds gave back
+-- (settled or pending), exceeds its frozen total: its period was charged
+-- twice. Genuine partial payments are not duplicates, so each charge carries
+-- its net and the caller names only those past the total. Charges oldest
+-- first.
 WITH charges AS (
-    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at,
+    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at, p.transaction_id, p.rail,
            o.total,
            p.amount + COALESCE((SELECT SUM(r.amount) FROM billing.payments r
              WHERE r.merchant_id=p.merchant_id AND r.refunded_payment_id=p.id
-               AND r.status='succeeded' AND r.deleted_at IS NULL),0) AS net_amount
+               AND r.status IN ('succeeded','pending') AND r.deleted_at IS NULL),0) AS net_amount
     FROM billing.payments p
     JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id
     WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
@@ -94,18 +96,79 @@ WITH charges AS (
       AND p.money_movement='rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
       AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id=sqlc.narg(customer_id)::uuid)
 ), excess AS (
-    SELECT subscription_id, invoice_id, MIN(customer_id::text)::text AS user_id,
-           COUNT(*)::int AS count, ARRAY_AGG(id ORDER BY purchased_at DESC)::uuid[] AS payment_ids,
-           SUM(net_amount)::bigint AS total_amount, MIN(currency)::text AS currency,
-           MIN(purchased_at)::timestamptz AS first_date, MAX(purchased_at)::timestamptz AS last_date
+    SELECT subscription_id, invoice_id, MIN(customer_id::text)::text AS user_id, MAX(total)::bigint AS total,
+           MIN(currency)::text AS currency,
+           jsonb_agg(jsonb_build_object('id', id, 'amount', amount, 'net', net_amount, 'purchased_at', purchased_at,
+               'transaction_id', transaction_id, 'rail', rail) ORDER BY purchased_at, id) AS charges
     FROM charges GROUP BY subscription_id, invoice_id HAVING SUM(net_amount)>MAX(total)
 )
-SELECT e.subscription_id, e.invoice_id::text AS period_key, e.user_id,
-       l.product_id, l.product_key, e.count, e.payment_ids, e.total_amount, e.currency, e.first_date, e.last_date
+SELECT e.subscription_id, e.invoice_id::text AS period_key, e.user_id, s.psp_id,
+       l.product_id, l.product_key, e.total, e.currency, e.charges
 FROM excess e
+JOIN billing.subscriptions s ON s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.id=e.subscription_id
 JOIN LATERAL (SELECT line.product_id, prod.key::text AS product_key
     FROM billing.invoice_lines line JOIN billing.products prod ON prod.merchant_id=line.merchant_id AND prod.id=line.product_id
     WHERE line.merchant_id=sqlc.arg(merchant_id)::uuid AND line.invoice_id=e.invoice_id
     ORDER BY line.position LIMIT 1) l ON true
-ORDER BY e.first_date, e.invoice_id
+ORDER BY e.invoice_id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- consistency.subscription.duplicate: subscriptions a read confirmed live
+-- (active, past_due or awaiting_method; neither unverified nor pending) and
+-- not canceling, each beside another that gives one account the same thing:
+-- the same product, the same tier group or a live entitlement in common, on
+-- one customer or on customers sharing an email (lowercased). A customer's run
+-- reads it and the customers sharing its email ("" when it has none).
+-- Earliest begun first; a subscription never charged has the zero instant as
+-- its last charge.
+-- name: ConDuplicateSubscriptions :many
+WITH scope AS (
+    SELECT c.id AS customer_id FROM billing.customers c
+    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND (sqlc.narg(customer_id)::uuid IS NULL OR c.id = sqlc.narg(customer_id)::uuid)
+    UNION
+    SELECT o.customer_id FROM billing.customer_contacts me
+    JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
+    WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.narg(customer_id)::uuid AND me.email IS NOT NULL
+), live AS (
+    SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
+           s.provider_amount, s.provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
+           ARRAY(SELECT pe.entitlement::text FROM billing.product_entitlements pe
+                 WHERE pe.merchant_id = s.merchant_id AND pe.product_id = s.product_id AND pe.removed_at IS NULL)::text[] AS entitlements
+    FROM billing.subscriptions s
+    JOIN scope ON scope.customer_id = s.customer_id
+    LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
+      AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.canceled_at IS NULL
+)
+SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
+       l.provider_amount, l.provider_currency, l.started_at::timestamptz AS started_at, l.email, l.entitlements, p.key AS product_key,
+       COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
+FROM live l
+JOIN billing.products p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = l.product_id
+LEFT JOIN LATERAL (
+    SELECT pay.purchased_at AS last_charge_at FROM billing.payments pay
+    WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = l.id AND pay.amount > 0
+      AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+    ORDER BY pay.purchased_at DESC LIMIT 1
+) lc ON true
+WHERE EXISTS (
+    SELECT 1 FROM live o
+    WHERE o.id <> l.id AND (o.customer_id = l.customer_id OR (l.email <> '' AND o.email = l.email))
+      AND (o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements))
+ORDER BY l.started_at, l.id
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: DuplicateSubscriptionCharges :many
+-- A duplicate subscription's charges from since, when the subscription it
+-- duplicates had begun: what its customer paid twice. Returned is what its
+-- refunds and chargebacks already gave back, settled or pending.
+SELECT pay.id, pay.amount, pay.currency, pay.purchased_at, pay.rail, pay.transaction_id,
+       COALESCE((SELECT -sum(r.amount) FROM billing.payments r
+                 WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
+                   AND r.status IN ('succeeded', 'pending') AND r.deleted_at IS NULL), 0)::bigint AS returned
+FROM billing.payments pay
+WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.status IN ('succeeded', 'refunded') AND pay.deleted_at IS NULL
+  AND pay.purchased_at >= sqlc.arg(since)::timestamptz
+ORDER BY pay.purchased_at, pay.id;

@@ -59,7 +59,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   Vault is refused (`config.RefuseDeclarationBesideVault`).
 - **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
   access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an
-  edit (`NotifyMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
+  edit (`announceMerchantConfig`, `Cache.Listen`). A failed reload keeps serving; with
   Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`).
 - **Reconciliation.** Each load runs `merchants.Service.SyncConfig` in one merchant
   transaction: validate each document, refuse another merchant's account
@@ -67,7 +67,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   one, and fingerprint credentials (`CredentialFingerprinter`) to catch one gateway
   account declared twice. A refused document keeps its previous version serving
   (`keepServed`) and opens `consistency.merchant_config.not_served`.
-- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices, credit grants and rate cards take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). The units book records each unit, with the scale its document in the file or Vault declares then, when a catalog write first names it or a deposit first holds it, under the lock every catalog write and settings edit takes, taken before any customer lock (`ledger_units`, `Ledger.CountUnits`, `ledger.UnitsLock`). An edit that removes or rescales a unit something counts (`UnitsInUse`) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its recorded scale, or else its previous declaration, with a finding (`KeepCountedUnits`). Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: the ledger supplies it, and a unit the document dropped keeps serving at it, named by its code.
+- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, lease syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). The units book records each unit, with the scale its document in the file or Vault declares then, when a catalog write first names it or a deposit first holds it, under the lock every catalog write and settings edit takes, taken before any customer lock (`ledger_units`, `Ledger.CountUnits`, `ledger.UnitsLock`). An edit that removes or rescales a unit something counts (`UnitsInUse`) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its recorded scale, or else its previous declaration, with a finding (`KeepCountedUnits`). Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: the ledger supplies it, and a unit the document dropped keeps serving at it, named by its code.
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`)
   and applies `secrets.scim_token` (`scim.Declare`); `followPSPPosture`,
   `followStripeWebhooks` and others react to the change.
@@ -90,11 +90,8 @@ Every change to a merchant, messages, PSP or custodian document is appended to `
   (`probePaymentProviderCredentials`, bounded by `providerCredentialProbeTimeout`).
   `UpdatePSP` changes settings, rotates or archives against `expected_revision`;
   archiving a rail's last active PSP is `409 psp_last_active` unless `allow_last`.
-- `settings.card_vault` is a card PSP's key or `platform`; `charge_psps` lists at most
-  `MaxChargePSPs` (20). `CardVaultRefusal` refuses a charge PSP that cannot charge the
-  vault's cards (`charge_psp_incompatible`), unknown keys and an unusable platform
-  vault (`platform_vault_unavailable` and its siblings). Custody:
-  [payment methods](payment-methods.md).
+- A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. Custody: [payment methods](payment-methods.md).
+- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `CreatePSP` writes it off, so a PSP added at runtime takes nothing until `UpdatePSP` turns it on.
 
 ### Webhook routing
 
@@ -118,7 +115,7 @@ answers `503`, so the provider retries.
 - **Restore** (`merchantarchive.Restore`). The header's merchant and tenant must be the
   target's. In one merchant transaction: `destructiveArchiveBarrier`, a
   `billing_restore` receipt (`BeginBillingRestore`), the rows, `validateReferences`,
-  due work rebuilt for this merchant (`RebuildBalanceWatches`, `RebuildDelinquencyDue`,
+  due work rebuilt for this merchant (credit expiry and running-charge deadlines, `RebuildDelinquencyDue`,
   `RebuildUsageDue`), live operations queued for their due time (`queueWakes`), the
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
@@ -203,7 +200,7 @@ The directory, alias, controls, book, PSP and custodian tables are `State`;
 `maintenance_runs` (inventories, purges, restore receipts) is `Permanent`. The
 archive refuses an OpenRails table or column without a reviewed decision.
 
-`change_log` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). It is not in the restore guard: the destination records history as soon as its configuration loads.
+`change_log` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). A restore does not require it empty (`merchantarchive.freshTables`): the destination records history as soon as its configuration loads.
 
 Checks:
 - `internal/retention/tables.go` classifies `merchants`, `merchant_slug_aliases`,

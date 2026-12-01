@@ -13,17 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db/gen"
-)
-
-// Kind is what a grant confers.
-type Kind string
-
-const (
-	Access Kind = "access"
-	// Entitlement and Ownership grants are history from before product access.
-	Entitlement Kind = "entitlement"
-	Ownership   Kind = "ownership"
 )
 
 // SourceType is the origin of a grant.
@@ -81,17 +72,13 @@ func (l *Ledger) SetClock(now func() time.Time) {
 // GrantInput describes a new grant to append.
 type GrantInput struct {
 	Customer uuid.UUID
-	Product  *uuid.UUID
-	Kind     Kind
+	Product  uuid.UUID
 	Source   SourceType
 	SourceID string
 	Payment  *uuid.UUID
-	StartsAt time.Time // zero => now, unless FirstSeenAt is set
-	// FirstSeenAt, set with a zero StartsAt, records a start no source
-	// recorded: the earliest evidence the access was held bounds it.
-	FirstSeenAt time.Time
-	EndsAt      *time.Time
-	Reason      *string // free-text provenance
+	StartsAt time.Time // zero => now: a start no source states is when it is recorded
+	EndsAt   *time.Time
+	Reason   *string // free-text provenance
 	// Actor and GrantReason attribute a free product grant (Source Granted).
 	Actor       string
 	GrantReason GrantReason
@@ -112,36 +99,18 @@ func seats(quantity *int) (*int32, error) {
 	return &q, nil
 }
 
-// start is a grant's start, or nil with its bound when no source recorded
-// it; a zero start without a bound means now.
-func (l *Ledger) start(in GrantInput) (starts, firstSeen *time.Time) {
-	if in.StartsAt.IsZero() && !in.FirstSeenAt.IsZero() {
-		seen := in.FirstSeenAt.UTC()
-		return nil, &seen
+// start is a grant's start: when it is recorded where none is given.
+func (l *Ledger) start(in GrantInput) time.Time {
+	if in.StartsAt.IsZero() {
+		return l.now()
 	}
-	at := in.StartsAt
-	if at.IsZero() {
-		at = l.now()
-	}
-	return &at, nil
-}
-
-// HeldFrom is when a grant is known held from: its start, else the earliest
-// evidence it was held. It is never the start.
-func HeldFrom(g gen.BillingGrant) time.Time {
-	if g.StartsAt != nil {
-		return *g.StartsAt
-	}
-	if g.FirstSeenAt != nil {
-		return *g.FirstSeenAt
-	}
-	return time.Time{}
+	return in.StartsAt
 }
 
 // Grant appends a 'grant' event (derive-1) and projects it (derive-2) on the
 // same queries, so the caller's transaction commits both or neither.
 func (l *Ledger) Grant(ctx context.Context, in GrantInput) (gen.BillingGrant, error) {
-	starts, firstSeen := l.start(in)
+	starts := l.start(in)
 	var actor, reason *string
 	if in.Actor != "" {
 		actor = &in.Actor
@@ -157,9 +126,9 @@ func (l *Ledger) Grant(ctx context.Context, in GrantInput) (gen.BillingGrant, er
 	g, err := l.q.InsertGrant(ctx, gen.InsertGrantParams{
 		Quantity:   quantity,
 		MerchantID: l.merchant, CustomerID: in.Customer, ProductID: in.Product,
-		Kind: string(in.Kind), SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
+		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
 		Event: "grant", SupersedesID: nil,
-		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
+		StartsAt: starts, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
 	})
 	if err != nil {
 		return g, err
@@ -171,10 +140,10 @@ func (l *Ledger) Grant(ctx context.Context, in GrantInput) (gen.BillingGrant, er
 // period start, an idempotency key). A replay returns the recorded grant and
 // created=false.
 func (l *Ledger) GrantAccessOnce(ctx context.Context, in GrantInput) (g gen.BillingGrant, created bool, err error) {
-	if in.Product == nil {
+	if in.Product == uuid.Nil {
 		return g, false, fmt.Errorf("grants: an access grant needs its product")
 	}
-	starts, firstSeen := l.start(in)
+	starts := l.start(in)
 	var actor, reason *string
 	if in.Actor != "" {
 		actor = &in.Actor
@@ -189,9 +158,9 @@ func (l *Ledger) GrantAccessOnce(ctx context.Context, in GrantInput) (g gen.Bill
 	}
 	g, err = l.q.InsertAccessGrantOnce(ctx, gen.InsertAccessGrantOnceParams{
 		Quantity:   quantity,
-		MerchantID: l.merchant, CustomerID: in.Customer, ProductID: *in.Product,
+		MerchantID: l.merchant, CustomerID: in.Customer, ProductID: in.Product,
 		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
-		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
+		StartsAt: starts, EndsAt: in.EndsAt, Reason: in.Reason, Actor: actor, GrantReason: reason,
 	})
 	if err == nil {
 		return g, true, nil
@@ -203,11 +172,11 @@ func (l *Ledger) GrantAccessOnce(ctx context.Context, in GrantInput) (g gen.Bill
 	case in.Source == Granted:
 		g, err = l.q.GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: l.merchant, IdempotencyKey: in.SourceID})
 	case in.Source == Purchase && in.Payment != nil:
-		g, err = l.q.GetAccessGrantByPurchase(ctx, gen.GetAccessGrantByPurchaseParams{MerchantID: l.merchant, PaymentID: *in.Payment, ProductID: *in.Product})
+		g, err = l.q.GetAccessGrantByPurchase(ctx, gen.GetAccessGrantByPurchaseParams{MerchantID: l.merchant, PaymentID: *in.Payment, ProductID: in.Product})
 	default:
 		var found []gen.BillingGrant
 		found, err = l.q.ListAccessGrantsAt(ctx, gen.ListAccessGrantsAtParams{
-			MerchantID: l.merchant, CustomerID: in.Customer, ProductID: *in.Product,
+			MerchantID: l.merchant, CustomerID: in.Customer, ProductID: in.Product,
 			SourceType: string(in.Source), SourceID: in.SourceID, StartsAt: starts,
 		})
 		if err == nil && len(found) == 0 {
@@ -261,15 +230,14 @@ func (l *Ledger) terminate(ctx context.Context, grantID uuid.UUID, event, reason
 	return l.q.InsertGrant(ctx, gen.InsertGrantParams{
 		Quantity:   g.Quantity,
 		MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: g.ProductID,
-		Kind: g.Kind, SourceType: g.SourceType, SourceID: sourceIDOf(g), PaymentID: g.PaymentID,
-		Event: event, SupersedesID: &sup, SpecSnapshot: g.SpecSnapshot,
-		StartsAt: &effective, EndsAt: nil, Reason: &r, Actor: by,
+		SourceType: g.SourceType, SourceID: g.SourceID, PaymentID: g.PaymentID,
+		Event: event, SupersedesID: &sup,
+		StartsAt: effective, EndsAt: nil, Reason: &r, Actor: by,
 	})
 }
 
 // MaterializeGrant projects a single grant event (derive-2): the access window
 // of an access grant. Terminated grants have their window retracted.
-// Historical entitlement and ownership grants have no projection.
 func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error {
 	if g.Event != "grant" {
 		return fmt.Errorf("grants: MaterializeGrant needs a grant event, got %q", g.Event)
@@ -279,84 +247,83 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		return fmt.Errorf("grants: termination check: %w", err)
 	}
 
-	switch Kind(g.Kind) {
-	case Access:
-		start := HeldFrom(g)
-		if g.ImportRootID != nil && g.ImportAsOf != nil && g.ImportAsOf.After(start) {
-			start = *g.ImportAsOf
-		}
-		if g.EndsAt != nil && !g.EndsAt.After(start) {
-			return nil // A correction can end before its own effective instant.
-		}
-		var importTermination *gen.BillingGrant
-		if terminated && g.Actor != nil && *g.Actor == "import" && g.GrantReason != nil && *g.GrantReason == string(ReasonImport) {
-			t, err := l.q.GetGrantTermination(ctx, gen.GetGrantTerminationParams{MerchantID: l.merchant, GrantID: g.ID})
-			if err != nil {
-				return err
-			}
-			if t.Actor != nil && *t.Actor == "import" && (t.Event == "revoke" || t.Event == "supersede") {
-				importTermination = &t
-			}
-		}
-		if importTermination != nil && !HeldFrom(*importTermination).After(start) {
-			return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
-			})
-		}
-		if terminated && importTermination == nil {
-			_, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "grant_revoked",
-			})
+	start := g.StartsAt
+	if g.EndsAt != nil && !g.EndsAt.After(start) {
+		return nil // A correction can end before its own effective instant.
+	}
+	var importTermination *gen.BillingGrant
+	if terminated && g.Actor != nil && *g.Actor == "import" && g.GrantReason != nil && *g.GrantReason == string(ReasonImport) {
+		t, err := l.q.GetGrantTermination(ctx, gen.GetGrantTerminationParams{MerchantID: l.merchant, GrantID: g.ID})
+		if err != nil {
 			return err
 		}
-		if g.ProductID == nil || g.SourceID == nil {
-			return fmt.Errorf("grants: access grant %s lacks its product or source", g.ID)
+		if t.Actor != nil && *t.Actor == "import" && (t.Event == "revoke" || t.Event == "supersede") {
+			importTermination = &t
 		}
-		revoked, err := l.q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
-			MerchantID: l.merchant, CustomerID: g.CustomerID, SourceID: *g.SourceID, PaymentID: g.PaymentID,
-			ProductID: *g.ProductID, SourceType: g.SourceType, StartsAt: g.StartsAt, EndsAt: g.EndsAt,
+	}
+	if importTermination != nil && !importTermination.StartsAt.After(start) {
+		access, err := l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
+			MerchantID: l.merchant, GrantID: g.ID, AsOf: importTermination.StartsAt,
 		})
 		if err != nil {
 			return err
 		}
-		if revoked {
-			if _, err := l.Revoke(ctx, g.ID, "refund", ""); err != nil {
-				return err
-			}
-			_, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "refund",
-			})
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
+	}
+	if terminated && importTermination == nil {
+		access, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
+			MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "grant_revoked",
+		})
+		if err != nil {
 			return err
 		}
-		if err := l.q.MaterializeProductAccess(ctx, gen.MaterializeProductAccessParams{
-			MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: *g.ProductID, GrantID: g.ID,
-			SourceType: g.SourceType, SourceID: *g.SourceID, PaymentID: g.PaymentID,
-			StartsAt: start, EndsAt: g.EndsAt, Quantity: g.Quantity,
-		}); err != nil {
-			return fmt.Errorf("grants: materialize product access: %w", err)
-		}
-		if importTermination != nil {
-			return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
-				MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
-			})
-		}
-		return nil
-
-	case Entitlement, Ownership:
-		return nil
-
-	default:
-		return fmt.Errorf("grants: unknown kind %q", g.Kind)
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
 	}
+	revoked, err := l.q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
+		MerchantID: l.merchant, CustomerID: g.CustomerID, SourceID: g.SourceID, PaymentID: g.PaymentID,
+		ProductID: g.ProductID, SourceType: g.SourceType, StartsAt: &g.StartsAt, EndsAt: g.EndsAt,
+	})
+	if err != nil {
+		return err
+	}
+	if revoked {
+		if _, err := l.Revoke(ctx, g.ID, "refund", ""); err != nil {
+			return err
+		}
+		access, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
+			MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "refund",
+		})
+		if err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
+	}
+	if err := l.q.MaterializeProductAccess(ctx, gen.MaterializeProductAccessParams{
+		MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: g.ProductID, GrantID: g.ID,
+		SourceType: g.SourceType, SourceID: g.SourceID, PaymentID: g.PaymentID,
+		StartsAt: start, EndsAt: g.EndsAt, Quantity: g.Quantity,
+	}); err != nil {
+		return fmt.Errorf("grants: materialize product access: %w", err)
+	}
+	if importTermination != nil {
+		access, err := l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
+			MerchantID: l.merchant, GrantID: g.ID, AsOf: importTermination.StartsAt,
+		})
+		if err != nil {
+			return err
+		}
+		return accesslog.Changed(ctx, l.q, l.merchant, access)
+	}
+	return nil
 }
 
 // RevokeBySourceAsOf appends a revoke event to every live grant of the customer
-// that matches kind, one of sourceTypes and sourceID (a subscription or
+// that matches one of sourceTypes and sourceID (a subscription or
 // payment id string): the ledger side of a source-keyed retraction, so derive
 // sees a terminated grant beside its retracted window. Already-terminated
 // and ended grants are skipped. asOf is the effective instant (valid time);
 // zero is now.
-func (l *Ledger) RevokeBySourceAsOf(ctx context.Context, customer uuid.UUID, kind Kind, sourceTypes []SourceType, sourceID, reason string, asOf time.Time) error {
+func (l *Ledger) RevokeBySourceAsOf(ctx context.Context, customer uuid.UUID, sourceTypes []SourceType, sourceID, reason string, asOf time.Time) error {
 	if asOf.IsZero() {
 		asOf = l.now()
 	}
@@ -365,7 +332,7 @@ func (l *Ledger) RevokeBySourceAsOf(ctx context.Context, customer uuid.UUID, kin
 		types[i] = string(st)
 	}
 	live, err := l.q.ListLiveGrantsBySource(ctx, gen.ListLiveGrantsBySourceParams{
-		MerchantID: l.merchant, CustomerID: customer, Kind: string(kind), SourceTypes: types, SourceID: sourceID,
+		MerchantID: l.merchant, CustomerID: customer, SourceTypes: types, SourceID: sourceID,
 	})
 	if err != nil {
 		return fmt.Errorf("grants: list grants for revoke-by-source: %w", err)
@@ -445,11 +412,15 @@ func (l *Ledger) UngrantedWalletPayments(ctx context.Context, customer *uuid.UUI
 
 // DeriveSubscriptionGrant creates the access grant and window for a
 // subscription that has none (derive-1): the subscription's product for
-// [COALESCE(period_start, started_at), + accepted access duration), or to the
-// paid period end for a provider default; access state gating already happened
-// in the detection query. Re-runnable: once a grant exists the detection
-// excludes the subscription.
+// [period start, + accepted access duration), or to the paid period end for a
+// provider default; access state gating already happened in the detection
+// query. A subscription with no paid period derives nothing, whatever dates
+// its start: it holds what its landing or its read gave. Re-runnable: once a
+// grant exists the detection excludes the subscription.
 func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngrantedSubscriptionsRow) error {
+	if sub.CurrentPeriodEndsAt == nil {
+		return nil
+	}
 	start, end, ok := SubscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot)
 	if !ok {
 		return nil
@@ -460,7 +431,6 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 		w.Start = *start
 	case end == nil || end.After(now):
 		// No source recorded when the period began: held from its record.
-		w.FirstSeen = now
 	default:
 		// A period that ended before its record was held only where a paid
 		// bill of it says so, from that bill's start; else it grants nothing.
@@ -479,14 +449,13 @@ func (l *Ledger) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngran
 
 // GrantSubscriptionWindow records a subscription's access grant for one
 // window of its product and projects it, skipping a window already on the
-// ledger. A nil start is one no source recorded: the window is held from when
-// it is recorded. It reports whether it materialized one.
+// ledger. A nil start is one no source recorded: the window starts when it is
+// recorded, and is its source's window of the same end. It reports whether it
+// materialized one.
 func (l *Ledger) GrantSubscriptionWindow(ctx context.Context, customer, subscription, product uuid.UUID, source SourceType, start, end *time.Time, quantity *int) (bool, error) {
 	w := customerWindow{Customer: customer, Product: product, Source: source, SourceID: subscription.String(), End: end, Quantity: quantity}
 	if start != nil {
 		w.Start = start.UTC()
-	} else {
-		w.FirstSeen = l.now()
 	}
 	return l.deriveAccessWindow(ctx, w)
 }
@@ -509,7 +478,7 @@ func (l *Ledger) DeriveWalletGrant(ctx context.Context, pay gen.ListUngrantedWal
 // created=false. end nil is indefinite.
 func (l *Ledger) GrantProduct(ctx context.Context, customer, product uuid.UUID, idempotencyKey string, start time.Time, end *time.Time, actor string, reason GrantReason, note *string) (gen.BillingGrant, bool, error) {
 	g, created, err := l.GrantAccessOnce(ctx, GrantInput{
-		Customer: customer, Product: &product, Kind: Access, Source: Granted, SourceID: idempotencyKey,
+		Customer: customer, Product: product, Source: Granted, SourceID: idempotencyKey,
 		StartsAt: start.UTC(), EndsAt: end, Reason: note, Actor: actor, GrantReason: reason,
 	})
 	if err != nil {
@@ -523,101 +492,18 @@ func (l *Ledger) GrantProduct(ctx context.Context, customer, product uuid.UUID, 
 	return g, created, nil
 }
 
-// ReconcileImportedProduct applies one source's declared comp inside an open
-// transaction. The original root permanently owns the key; corrections append
-// a termination and a replacement, preserving every declared window. A nil
-// start is one the source did not record: the grant starts when OpenRails
-// first recorded the source, marked unknown. A refusal returns a reason
-// without changing the source; errors abort the transaction.
-func (l *Ledger) ReconcileImportedProduct(ctx context.Context, customer, product uuid.UUID, source string, start *time.Time, end *time.Time, removed bool, asOf time.Time) (changed bool, blockedReason string, err error) {
-	if err := l.q.LockImportedGrantSource(ctx, gen.LockImportedGrantSourceParams{MerchantID: l.merchant, SourceID: source}); err != nil {
-		return false, "", err
-	}
-	root, err := l.q.GetAccessGrantByIdempotencyKey(ctx, gen.GetAccessGrantByIdempotencyKeyParams{MerchantID: l.merchant, IdempotencyKey: source})
-	var rootID *uuid.UUID
-	recorded := asOf
-	if err == nil && root.ImportAsOf != nil {
-		recorded = *root.ImportAsOf
-	}
-	// A start the source did not record stays NULL; when OpenRails first
-	// recorded the source bounds it.
-	var starts, firstSeen *time.Time
-	if start != nil {
-		at := start.UTC()
-		starts = &at
-	} else {
-		firstSeen = &recorded
-	}
-	const endsUnrecorded = "admin grant without starts_at must end after it was first recorded"
-	unrecordedEnd := !removed && starts == nil && end != nil && !end.After(recorded)
-	if err == nil {
-		if root.Actor == nil || *root.Actor != "import" || root.GrantReason == nil || *root.GrantReason != string(ReasonImport) {
-			return false, "admin grant source_id is already owned by a non-import grant", nil
-		}
-		if root.CustomerID != customer || root.ProductID == nil || *root.ProductID != product {
-			return false, "admin grant source_id cannot change customer or product", nil
-		}
-		current, err := l.q.GetLatestImportedGrant(ctx, gen.GetLatestImportedGrantParams{MerchantID: l.merchant, SourceID: source})
-		if err != nil {
-			return false, "", err
-		}
-		termination, err := l.q.GetGrantTermination(ctx, gen.GetGrantTerminationParams{MerchantID: l.merchant, GrantID: current.ID})
-		terminated := err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return false, "", err
-		}
-		sameStart := (current.StartsAt == nil) == (starts == nil) && (starts == nil || current.StartsAt.Equal(*starts))
-		sameWindow := sameStart && ((current.EndsAt == nil && end == nil) || (current.EndsAt != nil && end != nil && current.EndsAt.Equal(*end)))
-		if (removed && terminated) || (!removed && !terminated && sameWindow) {
-			return false, "", nil
-		}
-		horizon := current.ImportAsOf
-		if terminated && (horizon == nil || HeldFrom(termination).After(*horizon)) {
-			horizon = termination.StartsAt
-		}
-		if horizon != nil && !asOf.After(*horizon) {
-			return false, "changed admin grant requires as_of later than its last change", nil
-		}
-		if unrecordedEnd {
-			return false, endsUnrecorded, nil
-		}
-		if !terminated {
-			event, reason := "supersede", "import window changed"
-			if removed {
-				event, reason = "revoke", "import removed"
-			}
-			if _, err := l.terminate(ctx, current.ID, event, reason, "import", asOf); err != nil {
-				return false, "", err
-			}
-			if err := l.MaterializeGrant(ctx, current); err != nil {
-				return false, "", err
-			}
-		}
-		if removed {
-			return true, "", nil
-		}
-		rootID = &root.ID
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return false, "", err
-	} else if removed {
-		return false, "", nil
-	} else if unrecordedEnd {
-		return false, endsUnrecorded, nil
-	}
-	g, err := l.q.InsertImportedGrant(ctx, gen.InsertImportedGrantParams{
-		MerchantID: l.merchant, CustomerID: customer, ProductID: product, SourceID: source,
-		StartsAt: starts, FirstSeenAt: firstSeen, EndsAt: end, ImportAsOf: asOf, ImportRootID: rootID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) && rootID == nil {
-		return false, "admin grant source_id is already in use", nil
-	}
+// SupersedeAsOf ends grant at asOf as replaced by another, by actor: an
+// import's comp whose window changed.
+func (l *Ledger) SupersedeAsOf(ctx context.Context, grantID uuid.UUID, reason, actor string, asOf time.Time) (gen.BillingGrant, error) {
+	t, err := l.terminate(ctx, grantID, "supersede", reason, actor, asOf)
 	if err != nil {
-		return false, "", err
+		return t, err
 	}
-	if err := l.MaterializeGrant(ctx, g); err != nil {
-		return false, "", err
+	g, err := l.q.GetGrant(ctx, gen.GetGrantParams{MerchantID: l.merchant, ID: grantID})
+	if err != nil {
+		return t, err
 	}
-	return true, "", nil
+	return t, l.MaterializeGrant(ctx, g)
 }
 
 // customerWindow is one source's access window: the product for
@@ -628,11 +514,11 @@ type customerWindow struct {
 	Source   SourceType
 	SourceID string
 	Payment  *uuid.UUID
+	// Start zero is one no source recorded: the window starts when it is
+	// recorded, and any of its source's windows of the same end replays it.
 	Start    time.Time
-	// FirstSeen, with a zero Start, bounds a start no source recorded.
-	FirstSeen time.Time
-	End       *time.Time
-	Quantity  *int
+	End      *time.Time
+	Quantity *int
 }
 
 // deriveAccessWindow records the source's access grant and asks derive-2 to
@@ -656,8 +542,8 @@ func (l *Ledger) deriveAccessWindow(ctx context.Context, w customerWindow) (bool
 	}
 	product := w.Product
 	g, created, err := l.GrantAccessOnce(ctx, GrantInput{
-		Customer: w.Customer, Product: &product, Kind: Access, Source: w.Source, SourceID: w.SourceID, Payment: w.Payment,
-		StartsAt: w.Start, FirstSeenAt: w.FirstSeen, EndsAt: w.End, Quantity: w.Quantity,
+		Customer: w.Customer, Product: product, Source: w.Source, SourceID: w.SourceID, Payment: w.Payment,
+		StartsAt: w.Start, EndsAt: w.End, Quantity: w.Quantity,
 	})
 	if err != nil {
 		return false, fmt.Errorf("grants: derive-1 grant %s: %w", w.SourceID, err)
@@ -712,12 +598,4 @@ func SubscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int
 	}
 	at := start.Add(time.Duration(*hours) * time.Hour)
 	return start, &at, true
-}
-
-// sourceIDOf is a grant's source id; "" when it has none (NULL).
-func sourceIDOf(g gen.BillingGrant) string {
-	if g.SourceID == nil {
-		return ""
-	}
-	return *g.SourceID
 }

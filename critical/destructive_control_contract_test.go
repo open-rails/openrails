@@ -4,10 +4,10 @@ package critical_test
 
 import (
 	"encoding/json"
-	"fmt"
-	"github.com/open-rails/openrails/internal/destructive"
 	"net/http"
 	"testing"
+
+	"github.com/open-rails/openrails/internal/destructive"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,28 +20,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func hostHeldCredits(t *testing.T) (*authorityWorld, []billing.CreditGrant, billing.DestructiveHold) {
+func destructiveAccesses(t *testing.T, a *authorityWorld, count int, source string) []billing.ProductAccessGrant {
+	t.Helper()
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: source, DisplayName: source})
+	require.NoError(t, err)
+	items := make([]billing.CreateProductAccessParams, count)
+	for i := range items {
+		items[i] = billing.CreateProductAccessParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
+	}
+	grants, err := a.alpha.CreateProductAccess(t.Context(), "destructive-"+source, items)
+	require.NoError(t, err)
+	require.Len(t, grants, count)
+	return grants
+}
+
+func destructiveAccess(t *testing.T, a *authorityWorld, id billing.ProductAccessID) billing.ProductAccessGrant {
+	t.Helper()
+	page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	return page.Items[0]
+}
+
+func hostHeldAccess(t *testing.T) (*authorityWorld, []billing.ProductAccessGrant, billing.DestructiveHold) {
 	t.Helper()
 	a := newAuthorityWorld(t)
-	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	var in []billing.CreateCreditGrantParams
-	for i := range 7 {
-		in = append(in, billing.CreateCreditGrantParams{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: fmt.Sprintf("hold-%d", i)})
-	}
-	grants, err := a.alpha.CreateCreditGrants(t.Context(), in)
-	require.NoError(t, err)
-	require.Len(t, grants, 7)
+	grants := destructiveAccesses(t, a, 7, "hold-access")
 	for i := range 5 {
-		revoked, err := a.alphaRemote.RevokeCreditGrant(t.Context(), "", grants[i].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
-		require.NoError(t, err)
-		require.Equal(t, billing.CreditGrantRevoked, revoked.State)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		require.NotNil(t, destructiveAccess(t, a, grants[i].ID).RevokedAt)
 	}
-	_, err = a.alphaRemote.RevokeCreditGrant(t.Context(), "", grants[5].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
+	err := a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 	require.Error(t, err)
 	holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 	require.NoError(t, err)
 	require.Len(t, holds.Items, 1)
-	balance(t, a.alpha, customer, 200, 0, 200)
 	return a, grants, holds.Items[0]
 }
 
@@ -63,9 +76,9 @@ var holdReviewer = auth.Invoker{Issuer: "https://operator.critical.invalid", ID:
 
 func TestDestructiveControls(t *testing.T) {
 	t.Run("OR-J34-S01/ceiling-persists-original-actor-target-and-denied-effect", func(t *testing.T) {
-		a, grants, hold := hostHeldCredits(t)
+		a, grants, hold := hostHeldAccess(t)
 		require.Equal(t, "actor", hold.Scope)
-		require.Equal(t, "revoke_credit", hold.Action)
+		require.Equal(t, "revoke_access", hold.Action)
 		require.Equal(t, "hour", hold.Window)
 		require.EqualValues(t, 5, hold.Observed)
 		require.EqualValues(t, 1, hold.Requested)
@@ -76,19 +89,13 @@ func TestDestructiveControls(t *testing.T) {
 		require.NotEmpty(t, trigger.Issuer)
 		require.Equal(t, grants[5].ID.UUID().String(), target)
 		require.Nil(t, clearedBy)
-		var revoker *string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT actor FROM "+pgx.Identifier{a.schema, "credit_grant_events"}.Sanitize()+" WHERE merchant_id = $1 AND credit_grant_id = $2 AND event = 'revoke'",
-			a.alpha.MerchantID().UUID(), grants[0].ID.UUID()).Scan(&revoker))
-		require.NotNil(t, revoker, "a credit grant's revoke names the staff member who made it")
-		require.NotEmpty(t, *revoker)
+		revoked := destructiveAccess(t, a, grants[0].ID)
+		require.NotNil(t, revoked.RevokedAt, "the earlier access correction took effect")
 		for range 2 {
-			_, err := a.alphaRemote.RevokeCreditGrant(t.Context(), "", grants[5].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
+			err := a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 			require.Error(t, err)
 		}
-		current, err := a.alpha.GetCreditGrant(t.Context(), grants[5].ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.CreditGrantActive, current.State)
-		require.EqualValues(t, 100, current.RemainingAmount)
+		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
@@ -104,17 +111,11 @@ func TestDestructiveControls(t *testing.T) {
 		low := newAuthorityWorld(t, func(w *world) {
 			w.limits = func(l *destructive.Limits) { l.ActorPerHour = 2 }
 		})
-		var few []billing.CreateCreditGrantParams
-		for i := range 3 {
-			few = append(few, billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.MustParse(low.alice.ID)), Currency: "USD", Amount: 100, Source: "critical", SourceID: fmt.Sprintf("low-%d", i)})
-		}
-		lowGrants, err := low.alpha.CreateCreditGrants(t.Context(), few)
-		require.NoError(t, err)
+		lowGrants := destructiveAccesses(t, low, 3, "low-access")
 		for i := range 2 {
-			_, err := low.alphaRemote.RevokeCreditGrant(t.Context(), "", lowGrants[i].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
-			require.NoError(t, err)
+			require.NoError(t, low.alphaRemote.RevokeProductAccess(t.Context(), lowGrants[i].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
-		_, err = low.alphaRemote.RevokeCreditGrant(t.Context(), "", lowGrants[2].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
+		err = low.alphaRemote.RevokeProductAccess(t.Context(), lowGrants[2].ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 		require.Error(t, err)
 		lowHolds, err := low.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
@@ -123,7 +124,7 @@ func TestDestructiveControls(t *testing.T) {
 		require.EqualValues(t, 2, lowHolds.Items[0].Ceiling)
 	})
 	t.Run("OR-J34-S02/noninteractive-and-foreign-authority-cannot-clear-or-forge-actor", func(t *testing.T) {
-		a, grants, hold := hostHeldCredits(t)
+		a, grants, hold := hostHeldAccess(t)
 		// The host's own handle names no person, and the person whose action
 		// opened the hold cannot clear it, however the host names them.
 		trigger, _, _ := holdEvidence(t, a, hold)
@@ -156,14 +157,14 @@ func TestDestructiveControls(t *testing.T) {
 		status, raw = undeclared.request(t, "POST", clear, undeclared.aliceToken, billing.ClearDestructiveHoldParams{Reason: "untrusted clear"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		path := "/v1/admin/credit-grants/" + grants[5].ID.String() + "/revoke"
-		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeCreditGrantParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
+		path := "/v1/admin/product-access/" + grants[5].ID.String() + "/revoke"
+		status, raw = a.request(t, "POST", path, a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "operator correction"}, map[string]string{"X-Actor-ID": a.bob.ID, "X-Invoker-ID": a.bob.ID})
 		require.Equal(t, 429, status, string(raw))
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.Len(t, stored.Items, 1)
 		require.Nil(t, stored.Items[0].ClearedAt)
-		balance(t, a.alpha, grants[5].CustomerID, 200, 0, 200)
+		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 		// A different person holding root's permissions clears it over HTTP.
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 		cleared, err := a.remote(t, a.alpha.MerchantID(), a.aliceToken).ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
@@ -171,7 +172,7 @@ func TestDestructiveControls(t *testing.T) {
 		require.NotNil(t, cleared.ClearedAt)
 	})
 	t.Run("OR-J34-S03/reviewed-clear-resumes-action-without-replaying-prior-effects", func(t *testing.T) {
-		a, grants, hold := hostHeldCredits(t)
+		a, grants, hold := hostHeldAccess(t)
 		reviewer, err := a.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
 		cleared, err := reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed seven independent corrections"})
@@ -180,15 +181,12 @@ func TestDestructiveControls(t *testing.T) {
 		require.Equal(t, hold.ID, cleared.ID)
 		_, _, clearedBy := holdEvidence(t, a, hold)
 		require.Equal(t, &holdReviewer, clearedBy, "the clear records the person the host named")
-		for range 2 {
-			result, err := a.alphaRemote.RevokeCreditGrant(t.Context(), "", grants[5].ID, billing.RevokeCreditGrantParams{Reason: "operator correction"})
-			require.NoError(t, err)
-			require.EqualValues(t, 100, result.RevokedAmount)
-		}
-		balance(t, a.alpha, grants[5].CustomerID, 100, 0, 100)
-		untouched, err := a.alpha.GetCreditGrant(t.Context(), grants[6].ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.CreditGrantActive, untouched.State)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		revoked := destructiveAccess(t, a, grants[5].ID)
+		require.NotNil(t, revoked.RevokedAt)
+		require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		require.Equal(t, revoked.RevokedAt, destructiveAccess(t, a, grants[5].ID).RevokedAt)
+		require.Nil(t, destructiveAccess(t, a, grants[6].ID).RevokedAt)
 		events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventDestructiveHoldCleared)}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, events.Events, 1)
@@ -198,26 +196,26 @@ func TestDestructiveControls(t *testing.T) {
 		require.NotNil(t, stored.Items[0].ClearedAt)
 	})
 	t.Run("OR-J34-S04/finding-resolution-cannot-bypass-destructive-hold", func(t *testing.T) {
-		a, grants, hold := hostHeldCredits(t)
+		a, grants, hold := hostHeldAccess(t)
 		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.destructive.hold"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "attempt bypass"})
 		require.Error(t, err)
-		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingIgnore, Notes: "hide incident"})
+		_, err = a.alphaRemote.ResolveFinding(t.Context(), findings.Items[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "hide incident"})
 		require.Error(t, err)
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, billing.CodePermissionRequired, refusal.Code)
 		// Finding presentation operations cannot clear financial authority.
-		_, err = a.alphaRemote.RevokeCreditGrant(t.Context(), "", grants[6].ID, billing.RevokeCreditGrantParams{Reason: "another correction"})
+		err = a.alphaRemote.RevokeProductAccess(t.Context(), grants[6].ID, billing.RevokeProductAccessParams{Reason: "another correction"})
 		require.Error(t, err)
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, stored.Items, 1)
 		require.Equal(t, hold.ID, stored.Items[0].ID)
 		require.Nil(t, stored.Items[0].ClearedAt)
-		balance(t, a.alpha, grants[5].CustomerID, 200, 0, 200)
+		require.Nil(t, destructiveAccess(t, a, grants[5].ID).RevokedAt)
 	})
 	t.Run("OR-J34-S31/a-remote-handle-refuses-acting-for", func(t *testing.T) {
 		a := newAuthorityWorld(t)

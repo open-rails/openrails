@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -351,9 +352,6 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		if e := books.New(q, mid.UUID()).Receive(ctx, books.Receipt{Payment: id, Customer: invoice.CustomerID, Invoice: &in.InvoiceID, Amount: in.Amount, Currency: invoice.Currency, At: paidAt}); e != nil {
 			return e
 		}
-		if e := books.Started(ctx, q, mid.UUID(), invoice.Currency, now); e != nil {
-			return e
-		}
 		coord := ledger.Coord{Operation: ledger.OpManualInvoicePayment, Source: "manual_invoice_payment", SourceID: in.TransactionID}
 		tr, e := s.moneyLedger(q, mid.UUID()).PayOwed(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), in.Amount, coord, &in.InvoiceID)
 		if e != nil {
@@ -371,6 +369,9 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			if db.IsUniqueViolation(e) {
 				return billing.ErrIdempotencyKeyReused
 			}
+			return e
+		}
+		if e := paymentlog.Inserted(ctx, q, mid.UUID(), id); e != nil {
 			return e
 		}
 		if _, e := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, in.Amount, &id, nil, now); e != nil {

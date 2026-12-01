@@ -170,6 +170,25 @@ type UpdatePaymentMethodParams struct {
 	Reusable       *bool           `json:"reusable,omitempty"`
 }
 
+// PaymentMethodRemoval is a card removal OpenRails accepted but its provider
+// has not confirmed: error.metadata.removal of a 503 service_unavailable
+// answer to a payment-method DELETE. The card stays listed and unusable.
+// Reference is the operation, the id support resolves.
+type PaymentMethodRemoval struct {
+	Status    PaymentMethodRemovalStatus `json:"status"`
+	Reference ProviderIntentID           `json:"reference"`
+}
+
+// PaymentMethodRemovalStatus is who finishes an unconfirmed card removal.
+type PaymentMethodRemovalStatus string
+
+const (
+	// PaymentMethodRemovalPending: retrying the removal may confirm it.
+	PaymentMethodRemovalPending PaymentMethodRemovalStatus = "pending"
+	// PaymentMethodRemovalNeedsSupport: a retry cannot; support finishes it.
+	PaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = "needs_support"
+)
+
 // Default payment method codes.
 const (
 	// CodeDefaultPaymentMethodRequired: the customer has no default card for

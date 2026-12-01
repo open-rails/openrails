@@ -17,6 +17,7 @@ export type {
   MetricsMeasure,
   MetricsPage,
   MetricsPageAnswer,
+  MetricsPageProduct,
   MetricsSchema,
   MetricsThreshold,
   PSPKnownThrough,
@@ -65,10 +66,6 @@ export interface MetricsColumn {
   // period is what a measure's rates read when not the result's range: the
   // expected rates read the three months before it.
   period?: { from: string; to: string }
-  // reported is, on a measure that reads renewal outcomes, how many of its
-  // renewals rest on attempts a host reported (legacy records) that no
-  // provider read confirmed, of all it reads.
-  reported?: { renewals: number; all: number }
 }
 
 export type MetricsCell = string | number | null
@@ -92,8 +89,9 @@ export interface MetricsResult {
 // A kpi is a tile's value, its change and a sparkline; a forecast is a
 // figure over its range and the money of the query's other measures that
 // reaches it; a breakdown is a count's total and its count at each value of
-// one dimension; a heading is a section title and programs the dispute
-// program standings, both with no query.
+// one dimension; a matrix a measure by two dimensions, rows then columns; a
+// heading is a section title and programs the dispute program standings,
+// both with no query.
 export type WidgetViz =
   | "kpi"
   | "forecast"
@@ -105,6 +103,7 @@ export type WidgetViz =
   | "donut"
   | "table"
   | "cohort"
+  | "matrix"
   | "funnel"
   | "heading"
   | "programs"
@@ -125,6 +124,7 @@ export const CHART_VIZ: WidgetViz[] = [
   "donut",
   "table",
   "cohort",
+  "matrix",
   "funnel",
 ]
 
@@ -135,11 +135,25 @@ export interface WidgetGrid {
   h: number
 }
 
+// WidgetChart is what a kpi draws each day of its range when that is not
+// its own figure by day: a count beside a rate.
+export interface WidgetChart {
+  measures: string[]
+  // by are the dimensions it draws apart, besides time.
+  by: string[] | null
+  filters: Record<string, string[]> | null
+  // label says what it draws.
+  label: string
+}
+
 export interface Widget {
   id: string
   title: string
   viz: WidgetViz
   query: QueryMetricsParams
+  // chart, on a kpi, replaces its figure by day in the sparkline and the
+  // tile opened large.
+  chart?: WidgetChart | null
   grid: WidgetGrid
   // fixed_range keeps the query's own range; other widgets follow the
   // dashboard's range picker.
