@@ -87,7 +87,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		})
 		require.EqualValues(t, 2, revision)
 		// This stands for an API write whose ownership check lost a race.
-		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "change_log"}.Sanitize()+
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{a.schema, "merchant_config_changes"}.Sanitize()+
 			" (merchant_id, actor, source, object_type, object_id, action, changes) VALUES ($1, 'staff:fixture', 'api', 'psp', 'stripe', 'update', $2)",
 			a.alpha.MerchantID().UUID(), `{"version":1,"revision":2,"fields":{"account_id":{"before":"acct_e2e","after":"acct_beta"},"secrets.secret_key":"changed","secrets.webhook_signing_secret":"changed"}}`)
 		require.NoError(t, err)

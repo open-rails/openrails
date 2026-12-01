@@ -27,7 +27,7 @@ ORDER BY occurred_at, id;
 
 -- name: CountRecentConfigurationEdits :one
 SELECT count(*) AS edits, COALESCE(min(occurred_at), sqlc.arg(now)::timestamptz)::timestamptz AS oldest_at
-FROM billing.change_log
+FROM billing.merchant_config_changes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
   AND source IN ('api', 'console')
