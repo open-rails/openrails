@@ -91,7 +91,7 @@ func TestBulkReadsYieldToLiveReads(t *testing.T) {
 		mu.Unlock()
 	}
 	var wg sync.WaitGroup
-	for range 6 {
+	for range 12 {
 		wg.Go(func() { finish("bulk", client.ProbeCredentials(nmi.Bulk(t.Context()))) })
 	}
 	time.Sleep(450 * time.Millisecond)
@@ -108,7 +108,63 @@ func TestBulkReadsYieldToLiveReads(t *testing.T) {
 		after++
 	}
 	if after < 3 {
-		t.Fatalf("bulk reads sent after the live read: %d of 6 (%v)", after, done)
+		t.Fatalf("bulk reads sent after the live read: %d of 12 (%v)", after, done)
+	}
+}
+
+// A bootstrap's bulk reads go ten a second, up to four at once, until NMI
+// first refuses the account for its rate limit; from then on they go at the
+// steady read pace, one at a time.
+func TestBulkReadsSlowAfterARefusal(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	gateway.Intercept(func(r *http.Request) bool { return true }, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+		time.Sleep(250 * time.Millisecond)
+		return serve(), nil
+	})
+	client := pacedClient(t, gateway, uuid.New())
+	burst := func(n int) []nmimock.Arrival {
+		mark := len(gateway.Arrivals())
+		var wg sync.WaitGroup
+		for range n {
+			wg.Go(func() {
+				if err := client.ProbeCredentials(nmi.Bulk(t.Context())); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		return gateway.Arrivals()[mark:]
+	}
+
+	fast := burst(8)
+	most := 0
+	for i, a := range fast {
+		most = max(most, a.InFlight)
+		if i > 0 && a.At.Sub(fast[i-1].At) < time.Second/10-20*time.Millisecond {
+			t.Fatalf("bulk read %d arrived %s after the last", i, a.At.Sub(fast[i-1].At))
+		}
+	}
+	if most < 2 || most > 4 {
+		t.Fatalf("bulk reads in flight at most %d, not two to four", most)
+	}
+	if span := fast[len(fast)-1].At.Sub(fast[0].At); span >= 7*time.Second/3 {
+		t.Fatalf("eight bulk reads took %s: not faster than the steady pace", span)
+	}
+
+	gateway.TooManyRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, 1, time.Second)
+	refused := burst(1)
+	if len(refused) != 2 || !refused[0].Fault {
+		t.Fatalf("the refused read and its retry: %+v", refused)
+	}
+
+	slow := burst(5)
+	for i, a := range slow {
+		if a.InFlight > 1 {
+			t.Fatalf("bulk read %d arrived with %d in flight after the refusal", i, a.InFlight)
+		}
+		if i > 0 && a.At.Sub(slow[i-1].At) < time.Second/3-20*time.Millisecond {
+			t.Fatalf("bulk read %d arrived %s after the last, after the refusal", i, a.At.Sub(slow[i-1].At))
+		}
 	}
 }
 
