@@ -12,17 +12,15 @@ import (
 )
 
 const listCatalogMeterRevisions = `-- name: ListCatalogMeterRevisions :many
-SELECT m.key, m.revision,
-  EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key) AS referenced_by_price
+SELECT m.key, m.revision
 FROM billing.catalog_meters m
 WHERE m.merchant_id = $1::uuid
 ORDER BY m.key
 `
 
 type ListCatalogMeterRevisionsRow struct {
-	Key               string
-	Revision          int64
-	ReferencedByPrice bool
+	Key      string
+	Revision int64
 }
 
 func (q *Queries) ListCatalogMeterRevisions(ctx context.Context, merchantID uuid.UUID) ([]ListCatalogMeterRevisionsRow, error) {
@@ -34,7 +32,7 @@ func (q *Queries) ListCatalogMeterRevisions(ctx context.Context, merchantID uuid
 	var items []ListCatalogMeterRevisionsRow
 	for rows.Next() {
 		var i ListCatalogMeterRevisionsRow
-		if err := rows.Scan(&i.Key, &i.Revision, &i.ReferencedByPrice); err != nil {
+		if err := rows.Scan(&i.Key, &i.Revision); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -12,40 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const archiveDormantMeteredPrices = `-- name: ArchiveDormantMeteredPrices :many
-
-UPDATE billing.prices SET archived = true, updated_at = now()
-WHERE merchant_id = $1::uuid AND kind = 'metered' AND NOT archived AND deleted_at IS NULL
-RETURNING product_id, key
-`
-
-type ArchiveDormantMeteredPricesRow struct {
-	ProductID uuid.UUID
-	Key       string
-}
-
-// Without an event store, applying a document that declares no usage removes
-// the merchant's dormant usage catalog, dependents first.
-func (q *Queries) ArchiveDormantMeteredPrices(ctx context.Context, merchantID uuid.UUID) ([]ArchiveDormantMeteredPricesRow, error) {
-	rows, err := q.db.Query(ctx, archiveDormantMeteredPrices, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ArchiveDormantMeteredPricesRow
-	for rows.Next() {
-		var i ArchiveDormantMeteredPricesRow
-		if err := rows.Scan(&i.ProductID, &i.Key); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const attachEventStore = `-- name: AttachEventStore :one
 
 WITH recorded AS (
@@ -90,9 +56,8 @@ const listUsageCatalogObjects = `-- name: ListUsageCatalogObjects :many
 SELECT o.merchant_id, o.kind, count(*)::bigint AS objects
 FROM (
     SELECT merchant_id, 'meters'::text AS kind FROM billing.catalog_meters
-    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_limits
-    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived
-    UNION ALL SELECT merchant_id, 'product_limits'::text FROM billing.catalog_product_limits
+    UNION ALL SELECT merchant_id, 'limits'::text FROM billing.catalog_product_limits
+    UNION ALL SELECT merchant_id, 'metered_prices'::text FROM billing.prices WHERE kind = 'metered' AND NOT archived AND deleted_at IS NULL
 ) o
 GROUP BY o.merchant_id, o.kind
 ORDER BY o.merchant_id, o.kind
@@ -104,7 +69,7 @@ type ListUsageCatalogObjectsRow struct {
 	Objects    int64
 }
 
-// The meters, limits, active metered prices and product limits each merchant keeps,
+// The meters, product limits and active metered prices each merchant keeps,
 // dormant on a deployment without an event store.
 func (q *Queries) ListUsageCatalogObjects(ctx context.Context) ([]ListUsageCatalogObjectsRow, error) {
 	rows, err := q.db.Query(ctx, listUsageCatalogObjects)

@@ -1586,15 +1586,8 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog applies a catalog document as the apply manager. Each product, price key and meter in it applies whole, unless a field it names was set differently by an edit: that object is skipped and listed in the receipt's Conflicts, the rest applies, and the document is not recorded as applied, so applying it again retries the skipped objects. params.Force overwrites those fields instead. The receipt lists deleted objects in Changes with Deleted true, empty Fields and their last Revision before deletion. A document that applied whole and changed the catalog or its ownership is remembered by its canonical content hash: applying it again returns the original receipt even after later catalog edits. It is an operator action, never a side effect of starting: run it from a command (openrails catalog apply, or the host's own) or the console.",
+        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Completed changes replay by their content hash. Applying a catalog is an operator action.",
         "parameters": [
-          {
-            "name": "force",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
           {
             "name": "OpenRails-Expected-Merchant",
             "in": "header",
@@ -1667,7 +1660,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Without the event store it leaves out meters, limits and metered prices.",
+        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. Without the event store it leaves out meters, limits and metered prices.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7463,7 +7456,7 @@
           "catalog"
         ],
         "operationId": "GetLimit",
-        "description": "GetLimit reads one limit with the products that give it capacity.",
+        "description": "GetLimit reads one product allowance.",
         "parameters": [
           {
             "name": "key",
@@ -7520,7 +7513,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its unit (billing.ErrConflict).",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its product, measurement and window (billing.ErrConflict).",
         "parameters": [
           {
             "name": "key",
@@ -7823,6 +7816,82 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AdjustCustomerLimitParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerLimit"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-operation-limit": "grant",
+        "x-openrails-errors": [
+          "idempotency_key_reused",
+          "invalid_customer_id",
+          "invalid_param",
+          "limit_not_found",
+          "service_credential_customer_scope_denied"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request",
+          "event_store"
+        ]
+      }
+    },
+    "/v1/admin/customers/{customer_id}/limit-resets": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ResetCustomerLimit",
+        "description": "ResetCustomerLimit starts a new counting boundary for the rest of the customer's calendar week or month. Live holds remain. A repeated SourceID returns the current standing without resetting again.",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetCustomerLimitParams"
               }
             }
           }
@@ -15402,8 +15471,8 @@
           "schema_version": {
             "type": "integer"
           },
-          "prune": {
-            "type": "boolean"
+          "expected_catalog_revision": {
+            "type": "integer"
           },
           "entitlement_replacements": {
             "type": "array",
@@ -15539,7 +15608,40 @@
       "ApplyLimit": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
+          "product": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capacity": {
             "oneOf": [
               {
                 "type": "string"
@@ -15572,25 +15674,15 @@
                 "type": "null"
               }
             ]
-          },
-          "counts": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/LimitCount"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
       "ApplyMeter": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "event_type": {
             "oneOf": [
               {
@@ -15657,6 +15749,9 @@
       "ApplyPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -15842,6 +15937,9 @@
       "ApplyProduct": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "display_name": {
             "oneOf": [
               {
@@ -15940,25 +16038,15 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ApplyProviderPrice"
             }
-          },
-          "limits": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
       "ApplyProviderPrice": {
         "type": "object",
         "properties": {
+          "expected_revision": {
+            "type": "integer"
+          },
           "psp": {
             "type": "string"
           },
@@ -16942,6 +17030,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -16969,9 +17058,6 @@
           },
           "revision": {
             "type": "integer"
-          },
-          "deleted": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -16979,8 +17065,7 @@
           "key",
           "product_key",
           "fields",
-          "revision",
-          "deleted"
+          "revision"
         ]
       },
       "CatalogConflict": {
@@ -16989,6 +17074,7 @@
           "object": {
             "type": "string",
             "enum": [
+              "entitlement_replacements",
               "limit",
               "meter",
               "price",
@@ -17008,67 +17094,33 @@
               }
             ]
           },
-          "currency": {
+          "expected_revision": {
             "oneOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CatalogFieldConflict"
-            }
+          "current_revision": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "object",
           "key",
           "product_key",
-          "currency",
-          "fields"
-        ]
-      },
-      "CatalogFieldConflict": {
-        "type": "object",
-        "properties": {
-          "field": {
-            "type": "string"
-          },
-          "file_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "live_value": {
-            "oneOf": [
-              {},
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "set_by": {
-            "type": "string"
-          },
-          "set_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "field",
-          "file_value",
-          "live_value",
-          "set_by",
-          "set_at"
+          "expected_revision",
+          "current_revision"
         ]
       },
       "CatalogWarning": {
@@ -22608,8 +22660,28 @@
           "key": {
             "type": "string"
           },
+          "product_id": {
+            "type": "string"
+          },
+          "product": {
+            "type": "string"
+          },
+          "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit": {
             "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "reset": {
             "$ref": "#/components/schemas/LimitReset"
@@ -22620,18 +22692,6 @@
               "admit_while_positive",
               "require_estimate"
             ]
-          },
-          "counts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCount"
-            }
-          },
-          "products": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitProduct"
-            }
           },
           "revision": {
             "type": "integer"
@@ -22647,11 +22707,13 @@
         },
         "required": [
           "key",
+          "product_id",
+          "product",
+          "meter",
           "unit",
+          "capacity",
           "reset",
           "overrun",
-          "counts",
-          "products",
           "revision",
           "created_at",
           "updated_at"
@@ -22673,32 +22735,6 @@
           "capacity"
         ]
       },
-      "LimitCount": {
-        "type": "object",
-        "properties": {
-          "meter": {
-            "type": "string"
-          },
-          "weight": {
-            "type": "integer"
-          },
-          "per": {
-            "type": "integer"
-          },
-          "filter": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          }
-        },
-        "required": [
-          "meter"
-        ]
-      },
       "LimitOverride": {
         "type": "object",
         "properties": {
@@ -22718,26 +22754,6 @@
           "capacity"
         ]
       },
-      "LimitProduct": {
-        "type": "object",
-        "properties": {
-          "product_id": {
-            "type": "string"
-          },
-          "product_key": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "product_id",
-          "product_key",
-          "capacity"
-        ]
-      },
       "LimitReset": {
         "type": "object",
         "properties": {
@@ -22747,9 +22763,11 @@
               "billing_period",
               "fixed",
               "lifetime",
+              "month",
               "rate",
               "rolling",
-              "session"
+              "session",
+              "week"
             ]
           },
           "window_seconds": {
@@ -28805,6 +28823,17 @@
           "attempts"
         ]
       },
+      "ResetCustomerLimitParams": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        }
+      },
       "ResolveFindingParams": {
         "type": "object",
         "properties": {
@@ -29152,8 +29181,18 @@
       "SetLimitParams": {
         "type": "object",
         "properties": {
+          "product": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "reset": {
             "$ref": "#/components/schemas/LimitReset"
@@ -29164,12 +29203,6 @@
               "admit_while_positive",
               "require_estimate"
             ]
-          },
-          "counts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCount"
-            }
           },
           "expected_revision": {
             "type": "integer"
@@ -31767,41 +31800,6 @@
               "sum",
               "unique_count"
             ]
-          },
-          "group_by": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "filter": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "weight": {
-            "type": "integer"
-          },
-          "per": {
-            "type": "integer"
           }
         },
         "required": [
@@ -31809,11 +31807,7 @@
           "meter",
           "event_type",
           "value_property",
-          "aggregation",
-          "group_by",
-          "filter",
-          "weight",
-          "per"
+          "aggregation"
         ]
       },
       "ViewLimit": {

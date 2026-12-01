@@ -672,7 +672,7 @@ func (c *Client) ListLimits(ctx context.Context, params billing.PageRequest) (*b
 	return &out, nil
 }
 
-// GetLimit reads one limit with the products that give it capacity.
+// GetLimit reads one product allowance.
 func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error) {
 	var out billing.Limit
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/limits/{key}", args: []string{key}, cache: billing.ReadMeters}, &out); err != nil {
@@ -682,7 +682,8 @@ func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, erro
 }
 
 // SetLimit declares the limit under key whole, creating it or changing it. A
-// limit with windows keeps its unit (billing.ErrConflict).
+// limit with windows keeps its product, measurement and window
+// (billing.ErrConflict).
 func (c *Client) SetLimit(ctx context.Context, key string, params billing.SetLimitParams) (*billing.Limit, error) {
 	var out billing.Limit
 	if err := c.send(ctx, routeCall{method: http.MethodPut, path: "/v1/catalog/limits/{key}", args: []string{key}, body: params}, &out); err != nil {
@@ -727,6 +728,17 @@ func (c *Client) SyncLeases(ctx context.Context, params billing.SyncLeasesParams
 func (c *Client) AdjustCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error) {
 	var out billing.CustomerLimit
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-adjustments", args: []string{customerID.String()}, body: params}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResetCustomerLimit starts a new counting boundary for the rest of the
+// customer's calendar week or month. Live holds remain. A repeated SourceID
+// returns the current standing without resetting again.
+func (c *Client) ResetCustomerLimit(ctx context.Context, customerID billing.CustomerID, params billing.ResetCustomerLimitParams) (*billing.CustomerLimit, error) {
+	var out billing.CustomerLimit
+	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/customers/{customer_id}/limit-resets", args: []string{customerID.String()}, body: params}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

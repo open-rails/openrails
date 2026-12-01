@@ -350,6 +350,45 @@ func (q *Queries) LatestCalendarLimitReset(ctx context.Context, arg LatestCalend
 	return window_starts_at, err
 }
 
+const listCalendarLimitResets = `-- name: ListCalendarLimitResets :many
+SELECT customer_id, limit_key, window_starts_at FROM billing.limit_adjustments
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND kind = 'reset' AND window_starts_at >= $3::timestamptz
+ORDER BY window_starts_at DESC
+`
+
+type ListCalendarLimitResetsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Since       time.Time
+}
+
+type ListCalendarLimitResetsRow struct {
+	CustomerID     uuid.UUID
+	LimitKey       string
+	WindowStartsAt time.Time
+}
+
+func (q *Queries) ListCalendarLimitResets(ctx context.Context, arg ListCalendarLimitResetsParams) ([]ListCalendarLimitResetsRow, error) {
+	rows, err := q.db.Query(ctx, listCalendarLimitResets, arg.MerchantID, arg.CustomerIds, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCalendarLimitResetsRow
+	for rows.Next() {
+		var i ListCalendarLimitResetsRow
+		if err := rows.Scan(&i.CustomerID, &i.LimitKey, &i.WindowStartsAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCatalogLimits = `-- name: ListCatalogLimits :many
 SELECT l.key, l.product_id, p.key AS product_key, l.meter_key, l.capacity, l.unit, l.reset_kind, l.window_seconds, l.reset_anchor, l.overrun, l.revision, l.created_at, l.updated_at
 FROM billing.catalog_product_limits l
