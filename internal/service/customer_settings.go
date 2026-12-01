@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -77,7 +77,16 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: change.customer, MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		if err := change.apply(ctx, q, mid.UUID(), s.rt.Clock.Now().UTC()); err != nil {
+		now := s.rt.Clock.Now().UTC()
+		apply := func() error { return change.apply(ctx, q, mid.UUID(), now) }
+		if len(change.trustLevels) > 0 || change.setPolicy {
+			// The customer's delinquency policy follows its billing policy.
+			settle := apply
+			apply = func() error {
+				return delinquency.CustomerChange(ctx, s.rt.DB.NewWithPgxTx(tx), change.customer, now, settle)
+			}
+		}
+		if err := apply(); err != nil {
 			return err
 		}
 		if err := setLimitOverrides(ctx, q, mid.UUID(), change.customer, change.limits); err != nil {
@@ -95,12 +104,6 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 				if err := s.moneyService().WithDatabase(s.rt.DB.NewWithPgxTx(tx)).WakeUsageBillingTx(ctx, q, change.customer, account.Currency); err != nil {
 					return err
 				}
-			}
-		}
-		if len(change.trustLevels) > 0 || change.setPolicy {
-			// The customer's delinquency policy follows its billing policy.
-			if err := evaluateDelinquency(ctx, s.rt.DB.NewWithPgxTx(tx), mid.UUID(), change.customer, s.rt.Clock.Now().UTC()); err != nil {
-				return err
 			}
 		}
 		settings, err := customerSettings(ctx, q, mid.UUID(), []uuid.UUID{change.customer})
@@ -338,9 +341,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 		// A credit line moves what an arrears customer may spend, and may
 		// make it one: its watch follows, re-armed as by a funding.
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{
-			MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), Funded: true, Now: now,
-		}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(limit.Currency), true, false); err != nil {
 			return err
 		}
 	}
@@ -388,7 +389,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 	}
 	if c.setProfile {
-		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile, now); err != nil {
+		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
 		}
 	}
@@ -481,8 +482,12 @@ func invoiceProfileView(p *money.CustomerInvoiceProfile) *billing.InvoiceProfile
 	for _, c := range p.BillingContacts {
 		contacts = append(contacts, billing.InvoiceContact{Name: c.Name, Email: c.Email})
 	}
+	tax := p.Tax
+	if tax == nil {
+		tax = map[string]any{}
+	}
 	return &billing.InvoiceProfile{
 		NetTermsDays: p.NetTermsDays, CollectionMethod: billing.InvoiceCollectionMethod(p.CollectionMethod), PONumber: p.PONumber,
-		Tax: p.Tax, BillingContacts: contacts, Memo: p.Memo,
+		Tax: tax, BillingContacts: contacts, Memo: p.Memo,
 	}
 }

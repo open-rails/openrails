@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,6 +66,21 @@ func (w *world) applyLimits() {
 	embedded.Graph(w.engine).Runtime.DestructiveAdmissions.SetLimits(l)
 }
 
+// setLimits applies destructive-action limits now, after setup they must not
+// refuse.
+func (w *world) setLimits(limits func(*destructive.Limits)) {
+	w.limits = limits
+	w.applyLimits()
+}
+
+// flat is a quota of n whatever the scope's active customers.
+func flat(n int64) destructive.Quota { return destructive.Quota{Floor: n, Per: 1 << 30} }
+
+// merchantHourly limits each merchant to n destructive actions an hour.
+func merchantHourly(n int64) func(*world) {
+	return func(w *world) { w.limits = func(l *destructive.Limits) { l.Merchant.Hour = flat(n) } }
+}
+
 func newWorld(t *testing.T, configure ...func(*world)) *world {
 	t.Helper()
 	dsn := os.Getenv("OPENRAILS_CRITICAL_DSN")
@@ -111,6 +127,15 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	if w.posture != "" {
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
+	}
+	// A mailbox reading what was sent first sends the alerts due, as the
+	// sweep does after its digest window.
+	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		mailbox.sweepWith(func() {
+			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
+		})
 	}
 	return w
 }

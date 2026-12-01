@@ -83,19 +83,6 @@ WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid
   AND purch.transaction_id = sqlc.arg(transaction_id)::text
   AND purch.deleted_at IS NULL;
 
--- name: ListPaymentCustomersByPSPTransactionIDs :many
--- The customers of the PSP's payments among these provider transactions
--- (GetPaymentByPSPTransactionID for many).
-SELECT purch.transaction_id, purch.customer_id FROM billing.payments purch
-WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.psp_id = sqlc.arg(psp_id)::uuid
-  AND purch.channel = sqlc.arg(channel)::text AND purch.rail = sqlc.arg(rail)::text
-  AND purch.transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
-  AND purch.deleted_at IS NULL;
-
--- name: DeletePayment :execrows
-DELETE FROM billing.payments WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
-  AND deleted_at IS NULL;
-
 -- name: ListRefundRowsForTotal :many
 SELECT amount, status FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = $1
@@ -324,9 +311,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND card_last4 IS NULL
   AND deleted_at IS NULL;
 
--- name: SnapshotPaymentCards :exec
+-- name: SnapshotPaymentCards :many
 -- Fill a card snapshot onto Stripe payments, and the refunds of them, that
--- still lack one.
+-- still lack one; each row filled, with the brand it had.
 UPDATE billing.payments
 SET card_brand = sqlc.arg(card_brand)::text,
     card_last4 = sqlc.arg(card_last4)::text
@@ -340,7 +327,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
         AND charge.transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
         AND charge.deleted_at IS NULL))
   AND card_last4 IS NULL
-  AND deleted_at IS NULL;
+  AND deleted_at IS NULL
+RETURNING id, old.card_brand AS old_card_brand;
 
 -- name: MergeStripePaymentMetadata :exec
 UPDATE billing.payments

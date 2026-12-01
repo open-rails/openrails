@@ -63,10 +63,10 @@ type UndoPlan struct {
 	// Restorable is the per-table count of rows the apply would bring back or
 	// re-assert. Its sum is what `--expect-rows` must match.
 	Restorable map[string]int64 `json:"restorable"`
-	// AccessToInvalidate are Class D rows the reverse will soft-delete so
-	// Converge REBUILDS them from the grant log. Not restorations, so not part
-	// of the expected count — but the operator is told.
-	AccessToInvalidate int64 `json:"access_to_invalidate"`
+	// AccessToRestore are access windows the run bounded whose end the
+	// reverse gives back, with their subscription. Not part of the expected
+	// count, but the operator is told.
+	AccessToRestore int64 `json:"access_to_restore"`
 	// SubscriptionsChanged are before-images whose row a renewal, cancel or
 	// payment moved after the run; the reverse leaves that newer state.
 	SubscriptionsChanged int64 `json:"subscriptions_changed"`
@@ -107,11 +107,10 @@ type UndoResult struct {
 	Plan UndoPlan `json:"plan"`
 	// Restored is the actual per-table count.
 	Restored            map[string]int64   `json:"restored"`
-	AccessInvalidated   int64              `json:"access_invalidated"`
+	AccessRestored      int64              `json:"access_restored"`
 	IntentsSuperseded   int                `json:"intents_superseded"`
 	IntentsIrreversible []IntentDivergence `json:"intents_irreversible,omitempty"`
 	IntentsAmbiguous    []IntentDivergence `json:"intents_ambiguous,omitempty"`
-	ProvenDomainsReset  int64              `json:"proven_domains_reset"`
 	EnforcementDisarmed bool               `json:"enforcement_disarmed"`
 	Recomputed          bool               `json:"recomputed"`
 }
@@ -179,7 +178,7 @@ func PlanUndoRun(ctx context.Context, database *db.DB, runID uuid.UUID) (UndoPla
 			return plan, fmt.Errorf("count converge-restorable rows: %w", err)
 		}
 		plan.Restorable["subscriptions"] = c.Subscriptions
-		plan.AccessToInvalidate = c.AccessToInvalidate
+		plan.AccessToRestore = c.AccessToRestore
 		plan.SubscriptionsTombstoned, plan.SubscriptionsChanged = c.SubscriptionsTombstoned, c.SubscriptionsChanged
 	}
 	for table := range plan.Restorable {
@@ -255,11 +254,10 @@ func UndoRun(ctx context.Context, database *db.DB, runID uuid.UUID, actor string
 			return res, err
 		}
 		res.Restored["subscriptions"] = r.SubscriptionsRestored
-		res.AccessInvalidated = r.AccessInvalidated
+		res.AccessRestored = r.AccessRestored
 		res.IntentsSuperseded = r.IntentsSuperseded
 		res.IntentsIrreversible = r.IntentsIrreversible
 		res.IntentsAmbiguous = r.IntentsAmbiguous
-		res.ProvenDomainsReset = r.ProvenDomainsReset
 		res.EnforcementDisarmed = r.EnforcementDisarmed
 		res.Recomputed = r.Recomputed
 	}

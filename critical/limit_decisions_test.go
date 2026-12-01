@@ -11,35 +11,40 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/stretchr/testify/require"
 )
 
-// tokenPlan is a Claude-style plan in weighted tokens: a five-hour session
-// and a weekly cap, both admitting the request that crosses them. Usage is
-// money too, at a host-stated (dynamic) price.
+// tokenPlan has session and weekly allowances for one token meter.
 const tokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   five_hour:
+    product: pro
+    capacity: '1000'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: session, window_seconds: 18000}
     overrun: admit_while_positive
-    counts:
-    - {meter: input-tokens, per: 1000, filter: {model: [small]}}
-    - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
   weekly:
+    product: pro
+    capacity: '1500'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
-    counts:
-    - {meter: input-tokens, per: 1000, filter: {model: [small]}}
-    - {meter: input-tokens, weight: 5, per: 1000, filter: {model: [large]}}
 products:
-  pro: {display_name: Pro, limits: {five_hour: "1000", weekly: "1500"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  pro: {display_name: Pro}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 // unitPlan counts work units toward a daily quota that admits only whole
@@ -49,31 +54,47 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "100"}}
-  metered: {display_name: Metered, rate_cards: [{meter: work, price: {model: dynamic, currency: USD}}]}
+  plan: {display_name: Plan}
+  metered:
+    display_name: Metered
+    prices:
+      work:
+        kind: metered
+        currency: USD
+        metered:
+          meter: work
+          pricing: {model: dynamic}
 `
 
-// weightedPlan counts input and output tokens toward one cap: output weighs
-// four times input, and a large model's output six more.
-const weightedPlan = `schema_version: 1
+// sharedTokenPlan counts only the selected input-token meter.
+const sharedTokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
   output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   tokens:
+    product: pro
+    capacity: '100'
+    meter: input-tokens
     unit: usage_units
     reset: {kind: lifetime}
-    counts:
-    - {meter: input-tokens, per: 1000}
-    - {meter: output-tokens, weight: 4, per: 1000}
-    - {meter: output-tokens, weight: 6, per: 1000, filter: {model: [large]}}
 products:
-  pro: {display_name: Pro, limits: {tokens: "100"}}
-  chat: {display_name: Chat, rate_cards: [{meter: input-tokens, price: {model: dynamic, currency: USD}}]}
+  pro: {display_name: Pro}
+  chat:
+    display_name: Chat
+    prices:
+      input-tokens:
+        kind: metered
+        currency: USD
+        metered:
+          meter: input-tokens
+          pricing: {model: dynamic}
 `
 
 func usageAdmission(customer billing.CustomerID, id, eventType string, dims map[string]int64, meta map[string]any) billing.AdmitParams {
@@ -193,9 +214,9 @@ func TestLimitDecisions(t *testing.T) {
 		grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
 		require.Nil(t, customerLimit(t, w.alpha, customer, "five_hour").WindowStartsAt, "no use, no session")
 
-		first := admitOne(t, w.alpha, chatAdmission(customer, "first", "large", 100_000))
-		require.True(t, first.Allowed(), "100k large tokens weigh 500 units")
-		first.capture(t, chatUsage("large", 100_000))
+		first := admitOne(t, w.alpha, chatAdmission(customer, "first", "large", 500))
+		require.True(t, first.Allowed(), "the initial 500 tokens fit")
+		first.capture(t, chatUsage("large", 500))
 		five := customerLimit(t, w.alpha, customer, "five_hour")
 		require.NotNil(t, five.WindowStartsAt, "first use opens the session")
 		require.True(t, five.WindowStartsAt.Add(5*time.Hour).Equal(*five.ResetsAt))
@@ -205,22 +226,22 @@ func TestLimitDecisions(t *testing.T) {
 		require.NotNil(t, weekly.WindowStartsAt, "the weekly window is anchored at the first use")
 		require.EqualValues(t, 1000, weekly.Remaining)
 
-		second := admitOne(t, w.alpha, chatAdmission(customer, "second", "small", 400_000))
+		second := admitOne(t, w.alpha, chatAdmission(customer, "second", "small", 400))
 		require.True(t, second.Allowed())
-		second.capture(t, chatUsage("small", 400_000))
+		second.capture(t, chatUsage("small", 400))
 		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "five_hour").Remaining)
 
 		// The session has 100 left: the crossing request is admitted while
 		// any capacity remains and settles in full.
-		crossing := admitOne(t, w.alpha, chatAdmission(customer, "crossing", "large", 100_000))
+		crossing := admitOne(t, w.alpha, chatAdmission(customer, "crossing", "large", 500))
 		require.True(t, crossing.Allowed(), "admit_while_positive admits while any capacity remains")
-		crossing.capture(t, chatUsage("large", 100_000))
+		crossing.capture(t, chatUsage("large", 500))
 		five = customerLimit(t, w.alpha, customer, "five_hour")
 		require.EqualValues(t, 1400, five.Used, "never clamped")
 		require.EqualValues(t, -400, five.Remaining)
 		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "weekly").Remaining)
 
-		next := admitOne(t, w.alpha, chatAdmission(customer, "next", "small", 10_000))
+		next := admitOne(t, w.alpha, chatAdmission(customer, "next", "small", 10))
 		refusal := requireLimitReached(t, next, "five_hour")
 		require.NotNil(t, refusal.ResetsAt)
 		require.True(t, five.ResetsAt.Equal(*refusal.ResetsAt), "the session resets five hours after its first use")
@@ -229,66 +250,34 @@ func TestLimitDecisions(t *testing.T) {
 		require.EqualValues(t, 1400, customerLimit(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
 	})
 
-	t.Run("OR-J23-S35/a-limit-counting-two-meters-by-weight-admits-and-refuses-at-their-weighted-total", func(t *testing.T) {
+	t.Run("OR-J23-S35/a-product-limit-counts-only-its-selected-meter", func(t *testing.T) {
 		w := newAuthorityWorld(t).world
-		applyLimits(t, w.alpha, weightedPlan)
+		applyLimits(t, w.alpha, sharedTokenPlan)
 		declared, err := w.alpha.GetLimit(t.Context(), "tokens")
 		require.NoError(t, err)
-		require.Equal(t, []catalog.LimitCount{
-			{Meter: "input-tokens", Weight: 1, Per: 1000},
-			{Meter: "output-tokens", Weight: 4, Per: 1000},
-			{Meter: "output-tokens", Weight: 6, Per: 1000, Filter: map[string][]string{"model": {"large"}}},
-		}, declared.Counts, "weight and per default to 1")
-
+		require.Equal(t, ptr("input-tokens"), declared.Meter)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "pro", 48)
-		tokens := func(id, model string, in, out int64) billing.AdmitParams {
-			return usageAdmission(customer, id, "chat", map[string]int64{"input_tokens": in, "output_tokens": out}, map[string]any{"model": model})
-		}
-		used := func(model string, in, out int64) billing.CaptureUsage {
-			return billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": in, "output_tokens": out}, Metadata: map[string]any{"model": model}}
-		}
-		small := admitOne(t, w.alpha, tokens("small", "small", 20_000, 5_000))
-		require.True(t, small.Allowed(), "20 + 20 units")
-		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "tokens").Held, "what a gate admits it reports in flight")
-		large := admitOne(t, w.alpha, tokens("large", "large", 1_000, 5_000))
-		require.True(t, large.Allowed(), "1 + 20 + 30 units")
-		require.EqualValues(t, 9, customerLimit(t, w.alpha, customer, "tokens").Remaining)
-		requireLimitReached(t, admitOne(t, w.alpha, tokens("ten-in", "small", 10_000, 0)), "tokens")
-		requireLimitReached(t, admitOne(t, w.alpha, tokens("ten-out", "small", 0, 2_500)), "tokens")
-		require.True(t, admitOne(t, w.alpha, tokens("nine", "small", 9_000, 0)).Allowed(), "an estimate that fits exactly")
-		require.Zero(t, customerLimit(t, w.alpha, customer, "tokens").Remaining)
-
-		// Each count rounds half up: 20.5 + 20.5 settle as 42, 1.499 + 20 + 30
-		// as 51, past what was estimated.
-		small.capture(t, used("small", 20_500, 5_125))
-		large.capture(t, used("large", 1_499, 5_000))
-		line := customerLimit(t, w.alpha, customer, "tokens")
-		require.EqualValues(t, 93, line.Used)
-		require.EqualValues(t, 9, line.Held)
-		require.EqualValues(t, -2, line.Remaining)
-
-		// One gate costs its requests by the same counts.
-		other := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, other, "pro", 48)
 		g := newGate(t, w.alpha, openrails.GateDeps{})
-		gateTokens := func(id, model string, in, out int64) billing.AdmitParams {
-			p := usageAdmission(other, id, "chat", map[string]int64{"input_tokens": in, "output_tokens": out}, map[string]any{"model": model})
+		request := func(id string, input, output int64) billing.AdmitParams {
+			p := usageAdmission(customer, id, "chat", map[string]int64{"input_tokens": input, "output_tokens": output}, nil)
 			p.Usage.Amount = ptr(int64(0))
 			return p
 		}
-		eighty := gateAdmit(t, g, gateTokens("eighty", "small", 40_000, 10_000))
-		require.NoError(t, eighty.Capture(t.Context(), used("small", 10_000, 5_000)), "30 units of the 80 estimated")
+		first := gateAdmit(t, g, request("first", 60, 1000))
+		require.NoError(t, first.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 60, "output_tokens": 1000}}))
 		gateFlush(t, g)
-		sixty := gateAdmit(t, g, gateTokens("sixty", "large", 10_000, 5_000))
-		refused, err := g.Admit(t.Context(), gateTokens("past", "large", 1_000, 2_500))
+		line := customerLimit(t, w.alpha, customer, "tokens")
+		require.EqualValues(t, 60, line.Used)
+		require.EqualValues(t, 40, line.Remaining)
+		refused, err := g.Admit(t.Context(), request("too-many", 41, 0))
 		require.NoError(t, err)
-		require.False(t, refused.Allowed(), "26 units do not fit the 10 left")
+		require.False(t, refused.Allowed())
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
-		require.Equal(t, "tokens", *refused.Refusal().Limit)
-		require.NoError(t, sixty.Capture(t.Context(), used("large", 10_000, 5_000)))
+		second := gateAdmit(t, g, request("exact", 40, 500))
+		require.NoError(t, second.Capture(t.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": 40, "output_tokens": 500}}))
 		gateFlush(t, g)
-		require.EqualValues(t, 90, customerLimit(t, w.alpha, other, "tokens").Used)
+		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "tokens").Used)
 	})
 
 	t.Run("OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither", func(t *testing.T) {

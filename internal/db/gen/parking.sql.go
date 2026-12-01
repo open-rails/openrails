@@ -12,35 +12,47 @@ import (
 	"github.com/google/uuid"
 )
 
-const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :execrows
+const autoResolveProviderFinding = `-- name: AutoResolveProviderFinding :many
 UPDATE billing.reconciliation_findings
-SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(),
-    notified_at = NULL, notified_severity = NULL, updated_at = now()
+SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id = $3::uuid AND subject_key = $4::text
+  AND psp_id = $3::uuid AND cause_key = $4::text
   AND status IN ('reconcile_required', 'requires_review')
+RETURNING id
 `
 
 type AutoResolveProviderFindingParams struct {
 	MerchantID  uuid.UUID
 	FindingType string
 	PspID       uuid.UUID
-	SubjectKey  string
+	CauseKey    string
 }
 
-// AutoResolveFindingBySubject for a PSP-scoped finding: the same subject on
-// another PSP is another finding.
-func (q *Queries) AutoResolveProviderFinding(ctx context.Context, arg AutoResolveProviderFindingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, autoResolveProviderFinding,
+// ResolveFindingCause for a PSP-scoped cause: the same cause on another PSP
+// is another finding.
+func (q *Queries) AutoResolveProviderFinding(ctx context.Context, arg AutoResolveProviderFindingParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, autoResolveProviderFinding,
 		arg.MerchantID,
 		arg.FindingType,
 		arg.PspID,
-		arg.SubjectKey,
+		arg.CauseKey,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const closeOpenPark = `-- name: CloseOpenPark :one
@@ -142,10 +154,10 @@ func (q *Queries) GetOpenPark(ctx context.Context, arg GetOpenParkParams) (Billi
 
 const getParkBacklog = `-- name: GetParkBacklog :one
 SELECT i.id AS import_id, i.status, COALESCE(r.state, '')::text AS staged_state
-FROM billing.psp_imports i
-LEFT JOIN billing.psp_import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
-    AND r.kind = 'subscription' AND r.ref = $1::text
-WHERE i.merchant_id = $2::uuid AND i.psp_id = $3::uuid
+FROM billing.imports i
+LEFT JOIN billing.import_records r ON r.merchant_id = i.merchant_id AND r.import_id = i.id
+    AND r.kind = 'subscription' AND r.source_id = i.psp_id::text || ':' || $1::text
+WHERE i.merchant_id = $2::uuid AND i.psp_id = $3::uuid AND i.kind = 'roster'
   AND i.status <> 'failed'
 ORDER BY i.created_at DESC, i.id DESC
 LIMIT 1
@@ -175,16 +187,16 @@ func (q *Queries) GetParkBacklog(ctx context.Context, arg GetParkBacklogParams) 
 }
 
 const getProviderFinding = `-- name: GetProviderFinding :one
-SELECT id, merchant_id, finding_type, rail, psp_id, subject_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, pull_id, dismissed_at FROM billing.reconciliation_findings
+SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id = $3::uuid AND subject_key = $4::text
+  AND psp_id = $3::uuid AND cause_key = $4::text
 `
 
 type GetProviderFindingParams struct {
 	MerchantID  uuid.UUID
 	FindingType string
 	PspID       uuid.UUID
-	SubjectKey  string
+	CauseKey    string
 }
 
 func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFindingParams) (BillingReconciliationFinding, error) {
@@ -192,7 +204,7 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		arg.MerchantID,
 		arg.FindingType,
 		arg.PspID,
-		arg.SubjectKey,
+		arg.CauseKey,
 	)
 	var i BillingReconciliationFinding
 	err := row.Scan(
@@ -201,7 +213,7 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.FindingType,
 		&i.Rail,
 		&i.PspID,
-		&i.SubjectKey,
+		&i.CauseKey,
 		&i.Severity,
 		&i.Status,
 		&i.RecommendedAction,
@@ -221,8 +233,22 @@ func (q *Queries) GetProviderFinding(ctx context.Context, arg GetProviderFinding
 		&i.Source,
 		&i.EvidenceDigest,
 		&i.ApprovalRunID,
-		&i.PullID,
+		&i.ImportID,
 		&i.DismissedAt,
+		&i.Episode,
+		&i.OpenedAt,
+		&i.PreviousResolvedAt,
+		&i.SubjectCount,
+		&i.AlertPendingAt,
+		&i.NotifiedEpisode,
+		&i.AcknowledgedEpisode,
+		&i.AcknowledgedAt,
+		&i.AcknowledgedBy,
+		&i.SnoozedUntil,
+		&i.SnoozedEpisode,
+		&i.SnoozedSeverity,
+		&i.SnoozedBy,
+		&i.LastSubjectKey,
 	)
 	return i, err
 }
@@ -379,16 +405,18 @@ LEFT JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id 
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.psp_id = $2::uuid)
   AND ($3::text IS NULL OR p.reason = $3::text)
-  AND (p.released_at IS NOT NULL) = $4::boolean
-  AND ($5::timestamptz IS NULL OR (p.parked_at, p.id) < ($5::timestamptz, $6::uuid))
+  AND ($4::text IS NULL OR p.price_ref = $4::text)
+  AND (p.released_at IS NOT NULL) = $5::boolean
+  AND ($6::timestamptz IS NULL OR (p.parked_at, p.id) < ($6::timestamptz, $7::uuid))
 ORDER BY p.parked_at DESC, p.id DESC
-LIMIT $7::int
+LIMIT $8::int
 `
 
 type ListParkedSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	PspID      *uuid.UUID
 	Reason     *string
+	PriceRef   *string
 	Released   bool
 	AfterAt    *time.Time
 	AfterID    *uuid.UUID
@@ -418,6 +446,7 @@ func (q *Queries) ListParkedSubscriptions(ctx context.Context, arg ListParkedSub
 		arg.MerchantID,
 		arg.PspID,
 		arg.Reason,
+		arg.PriceRef,
 		arg.Released,
 		arg.AfterAt,
 		arg.AfterID,

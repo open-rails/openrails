@@ -32,6 +32,7 @@ func TestReporting(t *testing.T) {
 	t.Run("OR-J53-S05/a-day-chart-across-a-midnight-clock-change-has-one-row-per-local-day", midnightTransition)
 	t.Run("OR-J53-S08/a-sort-term-the-query-cannot-order-by-is-refused-on-its-order-param", orderRefusals)
 	t.Run("OR-J53-S09/nmis-own-history-is-no-measure-authorizations-are-measured-on-attempts", noNMIHistory)
+	t.Run("OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown", noImportOnlyMetrics)
 }
 
 // NMI's own transaction history is no measure: the schema names no
@@ -56,6 +57,44 @@ func noNMIHistory(t *testing.T) {
 	}
 	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"nmi_history_authorizations"}, Range: &billing.MetricsRange{Last: "90d"}})
 	require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
+}
+
+// Metrics read what providers recorded: the schema names no measure,
+// dimension or value that stood for what an import did not know (undated
+// renewals, unpriced subscriptions and sales, a host's reported outcomes,
+// an opening, a renewal a host reported declined), and a query naming one is
+// refused.
+func noImportOnlyMetrics(t *testing.T) {
+	w := newWorld(t)
+	schema, err := w.alpha.GetMetricsSchema(t.Context())
+	require.NoError(t, err)
+	measures, values := []string{}, map[string][]string{}
+	for _, m := range schema.Measures {
+		measures = append(measures, m.Name)
+	}
+	for _, d := range schema.Dimensions {
+		values[d.Name] = d.Values
+	}
+	require.Contains(t, measures, "renewals_due")
+	for _, gone := range []string{"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "unpriced_subscriptions", "unpriced_purchases"} {
+		require.NotContains(t, measures, gone)
+		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{gone}, Range: &billing.MetricsRange{Last: "30d"}})
+		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"], gone)
+	}
+	require.NotContains(t, values, "evidence")
+	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"evidence"}, Range: &billing.MetricsRange{Last: "30d"}})
+	require.Equal(t, "unknown_dimension", metricRefusals(t, err)["by[0]"]["code"])
+	require.Contains(t, values["movement"], "new")
+	require.NotContains(t, values["movement"], "opening")
+	require.Contains(t, values["risk_reason"], "past_due")
+	require.NotContains(t, values["risk_reason"], "renewal_declined")
+	require.NotContains(t, billing.MRRRiskReasons(), billing.MRRRiskReason("renewal_declined"))
+	for dim, value := range map[string]string{"movement": "opening", "risk_reason": "renewal_declined"} {
+		measure := map[string]string{"movement": "mrr_movements", "risk_reason": "mrr_at_risk"}[dim]
+		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"},
+			Filters: map[string][]string{dim: {value}}})
+		require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters."+dim]["code"], dim)
+	}
 }
 
 // Each order term the query cannot sort by is refused on its own order[i]
@@ -388,6 +427,21 @@ func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.D
 			spark.By, spark.Grain, spark.Compare = append([]string{"time"}, q.By...), "auto", ""
 			metricTable(t, client, spark)
 		}
+		if w.Chart != nil {
+			chart := billing.QueryMetricsParams{Measures: w.Chart.Measures, By: append([]string{"time"}, w.Chart.By...), Grain: "auto",
+				Filters: maps.Clone(w.Chart.Filters), Range: q.Range}
+			takes := currency != ""
+			for _, measure := range chart.Measures {
+				takes = takes && slices.Contains(dims[measure], "currency")
+			}
+			if takes {
+				if chart.Filters == nil {
+					chart.Filters = map[string][]string{}
+				}
+				chart.Filters["currency"] = []string{currency}
+			}
+			out[w.ID+":chart"] = metricTable(t, client, chart)
+		}
 	}
 	return out
 }
@@ -397,7 +451,7 @@ func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, cu
 	t.Helper()
 	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, UnitAmount: amount, Currency: currency})
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
 	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
 		Payment: &billing.InvoicePaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}

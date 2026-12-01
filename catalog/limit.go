@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
 	"strconv"
 
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
@@ -19,6 +17,11 @@ const BalanceLimit = "balance"
 type ResetKind string
 
 const (
+	// ResetWeek starts a new window each Monday at UTC midnight.
+	ResetWeek ResetKind = "week"
+	// ResetMonth starts a new window on the first day of each UTC month.
+	ResetMonth ResetKind = "month"
+
 	// ResetFixed tiles windows of WindowSeconds from its Anchor.
 	ResetFixed ResetKind = "fixed"
 	// ResetBillingPeriod follows the customer's pricing period.
@@ -67,6 +70,9 @@ type LimitReset struct {
 }
 
 // Windowed reports whether the reset kind takes window_seconds.
+// Calendar reports whether the window follows the UTC calendar.
+func (k ResetKind) Calendar() bool { return k == ResetWeek || k == ResetMonth }
+
 func (k ResetKind) Windowed() bool {
 	return k == ResetFixed || k == ResetSession || k == ResetRolling || k == ResetRate
 }
@@ -74,9 +80,9 @@ func (k ResetKind) Windowed() bool {
 // Validate refuses an unknown kind, or a window or anchor it does not take.
 func (r LimitReset) Validate() error {
 	switch r.Kind {
-	case ResetFixed, ResetBillingPeriod, ResetSession, ResetRolling, ResetRate, ResetLifetime:
+	case ResetWeek, ResetMonth, ResetFixed, ResetBillingPeriod, ResetSession, ResetRolling, ResetRate, ResetLifetime:
 	default:
-		return fmt.Errorf("reset.kind must be fixed, billing_period, session, rolling, rate or lifetime")
+		return fmt.Errorf("reset.kind must be week, month, fixed, billing_period, session, rolling, rate or lifetime")
 	}
 	if r.Kind.Windowed() != (r.WindowSeconds != 0) {
 		if r.Kind.Windowed() {
@@ -104,24 +110,16 @@ func (o Overrun) Validate() error {
 	return nil
 }
 
-// LimitCount counts a meter's usage toward a limit: each event the filter
-// admits adds its quantity × Weight ÷ Per, rounded half up as a per-unit
-// price rounds. Weight and Per default to 1.
-type LimitCount struct {
-	Meter  string              `json:"meter"`
-	Weight int64               `json:"weight,omitempty"`
-	Per    int64               `json:"per,omitempty"`
-	Filter map[string][]string `json:"filter,omitempty"`
-}
-
-// ApplyLimit declares the limit its map key names; omitted fields keep their
-// values. A new limit needs unit and reset; its overrun defaults to
-// require_estimate.
+// ApplyLimit declares one product's allowance under its catalog key. A named
+// unit counts one meter. A currency unit counts the rated amount.
 type ApplyLimit struct {
-	Unit    Field[string]       `json:"unit,omitzero"`
-	Reset   Field[LimitReset]   `json:"reset,omitzero"`
-	Overrun Field[Overrun]      `json:"overrun,omitzero"`
-	Counts  Field[[]LimitCount] `json:"counts,omitzero"`
+	ExpectedRevision *int64            `json:"expected_revision,omitempty"`
+	Product          Field[string]     `json:"product,omitzero"`
+	Meter            Field[string]     `json:"meter,omitzero"`
+	Unit             Field[string]     `json:"unit,omitzero"`
+	Capacity         Field[Capacity]   `json:"capacity,omitzero"`
+	Reset            Field[LimitReset] `json:"reset,omitzero"`
+	Overrun          Field[Overrun]    `json:"overrun,omitzero"`
 }
 
 // Capacity is a limit's units in one window, in the limit's unit (native
@@ -155,7 +153,7 @@ func (l ApplyLimit) validate() error {
 	if err := validateApplicationFields(l); err != nil {
 		return err
 	}
-	if l.Unit.Null || l.Reset.Null || l.Overrun.Null || l.Counts.Null {
+	if l.Product.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
 		return fmt.Errorf("nonnullable field is null")
 	}
 	if l.Unit.Set {
@@ -173,42 +171,14 @@ func (l ApplyLimit) validate() error {
 			return err
 		}
 	}
-	if l.Unit.Set && syntax.LimitUnitCurrency(l.Unit.Value) && len(l.Counts.Value) > 0 {
-		return fmt.Errorf("a currency limit counts the rated amount and has no counts")
+	if l.Product.Set && l.Product.Value == "" {
+		return fmt.Errorf("product is required")
 	}
-	for i, c := range l.Counts.Value {
-		if err := c.validate(); err != nil {
-			return fmt.Errorf("count #%d: %w", i+1, err)
-		}
+	if l.Capacity.Set && l.Capacity.Value < 0 {
+		return fmt.Errorf("capacity cannot be negative")
 	}
-	return nil
-}
-
-func (c LimitCount) validate() error {
-	if c.Meter == "" {
-		return fmt.Errorf("meter is required")
-	}
-	if c.Weight < 0 || c.Per < 0 {
-		return fmt.Errorf("weight and per must be positive")
-	}
-	return nil
-}
-
-// validateProductLimits checks a product's capacities.
-func validateProductLimits(limits Field[map[string]Capacity]) error {
-	if !limits.Set {
-		return nil
-	}
-	if limits.Null || limits.Value == nil {
-		return fmt.Errorf("limits must be a map of capacities, not null; use {} for none")
-	}
-	for _, key := range slices.Sorted(maps.Keys(limits.Value)) {
-		if err := syntax.ValidateLimitKey(key); err != nil {
-			return err
-		}
-		if limits.Value[key] < 0 {
-			return fmt.Errorf("limit %q: capacity cannot be negative", key)
-		}
+	if l.Unit.Set && syntax.LimitUnitCurrency(l.Unit.Value) && l.Meter.Value != "" {
+		return fmt.Errorf("a currency limit counts the rated amount and takes no meter")
 	}
 	return nil
 }

@@ -19,7 +19,10 @@ type stmt struct {
 	leaves   []*Measure // measure columns, in select order
 	hasTime  bool
 	snapshot bool // snapshot/depletion: bucket column is the edge; balance: cumulative
-	balance  bool
+	// atEnd: a snapshot series read at each bucket's end (snapshotEdges),
+	// its rows labelled back to the bucket's start.
+	atEnd   bool
+	balance bool
 	// unknownNull: a NULL leaf is unknown, not zero.
 	unknownNull bool
 }
@@ -35,7 +38,7 @@ type Statement struct {
 // Statements are the plan's statements for merchantID, the depletion
 // family's prior read aside: what a plan reads, for EXPLAIN.
 func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
-	stmts, err := compile(plan, merchantID, nil)
+	stmts, err := compile(plan, merchantID, nil, delinquentSet{})
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +52,12 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 // compile builds one parameterized statement per source family involved.
 // Every SQL fragment comes from the registry; client values ride in args.
 // Usage families are the event store's (usage.go) and compile to none;
-// burns are the usage the depletion measure reads.
-func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
+// burns are the usage the depletion measure reads, del the customers
+// delinquent at the plan's instant that at-risk MRR and members read.
+func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
-	// denominator) get their own statement in the non-time case.
+	// denominator) get their own statement.
 	type famKey struct {
 		fam                Family
 		periodStart, prior bool
@@ -67,7 +71,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 				continue
 			}
 			seen[leaf.Name] = true
-			k := famKey{fam: leaf.Family, periodStart: !plan.HasTime && leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
+			k := famKey{fam: leaf.Family, periodStart: leaf.SnapshotAtPeriodStart, prior: leaf.Prior}
 			if _, ok := famLeaves[k]; !ok {
 				famOrder = append(famOrder, k)
 			}
@@ -97,7 +101,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "snapshot":
 			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
 		case "risk":
-			st, err = compileRisk(plan, merchantID, leaves)
+			st, err = compileRisk(plan, merchantID, leaves, del)
 		case "risk_moves":
 			// A case's episode of reason any counts its subscription once; by
 			// reason, each status reason's episodes (they exclude each other).
@@ -111,6 +115,9 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			if merr != nil {
 				return nil, merr
 			}
+			for i := range mrr {
+				mrr[i].atEnd = plan.HasTime && !k.periodStart
+			}
 			stmts = append(stmts, mrr...)
 			continue
 		case "mrr_base":
@@ -119,6 +126,10 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileExpansion(plan, merchantID, leaves)
 		case "plan_moves":
 			st, err = compilePlanMoves(plan, merchantID, leaves)
+		case "entries":
+			st, err = compileEntries(plan, merchantID, leaves)
+		case "first_upgrade":
+			st, err = compileFirstUpgrade(plan, merchantID, leaves)
 		case "scheduled":
 			st, err = compileScheduled(plan, merchantID, leaves)
 		case "cohort":
@@ -129,10 +140,16 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 			st, err = compileCommitted(plan, merchantID, leaves)
 		case "unconfirmed":
 			st, err = compileUnconfirmed(plan, merchantID, leaves)
+		case "first_payments":
+			st, err = compileFirstPayments(plan, merchantID, leaves)
+		case "buyers":
+			st, err = compileBuyers(plan, merchantID, leaves)
+		case "card_testing":
+			st, err = compileCardTesting(plan, merchantID, leaves)
 		case "members":
-			st, err = compileMembers(plan, merchantID, leaves)
+			st, err = compileMembers(plan, merchantID, leaves, del)
 		case "member_moves":
-			st, err = compileMemberMoves(plan, merchantID, leaves)
+			st, err = compileMemberMoves(plan, merchantID, leaves, del)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":
@@ -143,10 +160,15 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		st.atEnd = plan.HasTime && !k.periodStart && edgeKinds[spec.Kind]
 		stmts = append(stmts, st)
 	}
 	return stmts, nil
 }
+
+// edgeKinds are the family kinds read at snapshotEdges, their rows dated by
+// the edge.
+var edgeKinds = map[string]bool{"snapshot": true, "depletion": true, "mrr": true, "committed": true, "unconfirmed": true, "risk": true, "members": true}
 
 // merchantCols: explicit merchant predicate per family (the merchant scope,
 // and it anchors the (merchant_id, time) indexes).
@@ -163,6 +185,9 @@ var merchantCols = map[Family]string{
 	FamWebhookDaily:   "whd.merchant_id",
 	FamAttempts:       "a.merchant_id",
 	FamPurchases:      "ck.merchant_id",
+	FamFirstPayments:  "a.merchant_id",
+	FamBuyers:         "a.merchant_id",
+	FamCardTesting:    "a.merchant_id",
 	FamRebillCycles:   "cy.merchant_id",
 	FamFindings:       "f.merchant_id",
 	FamCheckouts:      "o.merchant_id",
@@ -180,6 +205,8 @@ var merchantCols = map[Family]string{
 	FamMRRBase:        "m.merchant_id",
 	FamExpansion:      "m.merchant_id",
 	FamPlanMoves:      "l.merchant_id",
+	FamEntries:        "m.merchant_id",
+	FamFirstUpgrade:   "l.merchant_id",
 	FamScheduled:      "m.merchant_id",
 	FamCommitted:      "l.merchant_id",
 	FamUnconfirmed:    "t.merchant_id",
@@ -189,8 +216,6 @@ var merchantCols = map[Family]string{
 	FamCancellations:  "sc.merchant_id",
 	FamRenewalsDue:    "s.merchant_id",
 	FamForecast:       "s.merchant_id",
-	FamUndated:        "s.merchant_id",
-	FamUnpriced:       "up.merchant_id",
 }
 
 func compileFlow(plan *Plan, merchantID uuid.UUID, fam Family, spec familySpec, leaves []*Measure) (stmt, error) {
@@ -300,8 +325,10 @@ func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySp
 
 	edges := snapshotEdges(plan, leaves)
 
-	sel := []string{"edge.bucket AS bucket"}
-	group := []string{"1"}
+	// Each edge is read no later than the query's instant (an age, what is
+	// overdue); the row keeps the edge it names.
+	sel := []string{"edge.at AS bucket"}
+	group := []string{"1", "edge.bucket"}
 	joins := map[string]bool{}
 	on := []string{merchantCols[fam] + " = " + arg(merchantID)}
 	if spec.BaseWhere != "" {
@@ -339,7 +366,7 @@ func compileSnapshot(plan *Plan, merchantID uuid.UUID, fam Family, spec familySp
 		joined = "(" + joined + ")"
 	}
 	sql := "SELECT " + strings.Join(sel, ",\n       ") +
-		"\nFROM unnest(" + arg(edges) + "::timestamptz[]) AS edge(bucket)" +
+		"\nFROM (SELECT u.at, least(u.at, " + arg(plan.AsOf) + "::timestamptz) AS bucket FROM unnest(" + arg(edges) + "::timestamptz[]) AS u(at)) AS edge" +
 		"\nLEFT JOIN " + joined + " ON " + strings.Join(on, "\n  AND ") +
 		"\nGROUP BY " + strings.Join(group, ", ")
 	return stmt{family: fam, sql: sql, args: args, leaves: leaves, hasTime: true, snapshot: true}, nil
@@ -439,23 +466,31 @@ GROUP BY edge.bucket`, depletionRiskDays)
 	}, nil
 }
 
-// snapshotEdges: with a time grouping, snapshots evaluate at every bucket START
-// label; without one, at the range end (or range start for period-start
-// components like churn's denominator).
+// snapshotEdges are the instants a snapshot is read at, each no later than
+// the query's instant. A level's series point is its bucket's end (the
+// range's end for the last), so the last point is the figure; a
+// period-start component (churn's base) reads each bucket's start. Without
+// a time grouping, the range's end (its start for a period-start component).
 func snapshotEdges(plan *Plan, leaves []*Measure) []time.Time {
-	if plan.HasTime {
+	atStart := slices.ContainsFunc(leaves, func(m *Measure) bool { return m.SnapshotAtPeriodStart })
+	switch {
+	case plan.HasTime && atStart:
 		return plan.Buckets
-	}
-	atStart := false
-	for _, m := range leaves {
-		if m.SnapshotAtPeriodStart {
-			atStart = true
-		}
-	}
-	if atStart {
+	case plan.HasTime:
+		return bucketEnds(plan)
+	case atStart:
 		return []time.Time{plan.From}
 	}
 	return []time.Time{plan.To}
+}
+
+// bucketEnds is where each bucket ends: the next one's start, the range's
+// end for the last.
+func bucketEnds(plan *Plan) []time.Time {
+	if len(plan.Buckets) == 0 {
+		return nil
+	}
+	return append(slices.Clone(plan.Buckets[1:]), plan.To)
 }
 
 func joinClauses(spec familySpec, joins map[string]bool) string {

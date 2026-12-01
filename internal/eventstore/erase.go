@@ -28,7 +28,13 @@ func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) 
 		return err
 	}
 	who := fmt.Sprintf("merchant_id = %s AND customer_id = %s", mid, uuidLiteral(uuid.UUID(customer)))
-	return s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', metadata = '' WHERE "+who+" AND (invoker != '' OR metadata != '')")
+	personal := who + " AND (invoker != '' OR metadata != '')"
+	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS metadata, toUInt8(1) AS redacted) " +
+		"FROM (SELECT * FROM {database}.usage_events FINAL WHERE " + personal + ")"
+	if err := s.conn.Exec(ctx, s.resolve(stmt)); err != nil {
+		return fail("record usage erasure", err)
+	}
+	return s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', metadata = '' WHERE "+personal)
 }
 
 // DeleteMerchant deletes every usage row of the context's merchant.

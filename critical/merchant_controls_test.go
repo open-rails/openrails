@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 // operator runs one controls command for the merchant (or --all-merchants)
@@ -106,18 +105,7 @@ func canceledNMIMemberships(t *testing.T, a *authorityWorld, p *nmiJournal) (tim
 	t.Helper()
 	bob := customerOf(a.bob)
 	sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
-		started, due, price := book.AsOf, *book.Subscriptions[0].PaidThrough, book.Subscriptions[0].Price
-		vaultID := p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-		vault := p.core.Vault(vaultID)
-		schedule := p.core.AddSchedule(nmimock.Schedule{Vault: vaultID, Plan: "weekly", Amount: "10.00", Days: 7, Created: started, NextBilling: due, Order: "bob-nmi-membership"})
-		initial := p.core.AddScheduleSale(schedule, started)
-		method := billing.PaymentMethodRef{Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID}
-		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: bob})
-		book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{Customer: bob, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: vault.BillingID, RecurringTransactionID: initial.TransactionID, CreatedAt: started, Card: &billing.CardDetails{Brand: ptr("visa"), Last4: ptr("4242")}})
-		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "bob-nmi-membership", Customer: bob, Price: price, Rail: "nmi", RailSubscriptionID: schedule, StartedAt: started, PaidThrough: &due, PaymentMethod: &method,
-			AcceptedSchedule: &billing.DeclaredProviderSchedule{SourceReference: schedule, Amount: 10_000_000, Currency: "USD", IntervalHours: 168, FirstDueAt: due}})
-		book.Transactions = append(book.Transactions, billing.DeclaredTransaction{SourceID: "bob-nmi-receipt", RailSubscriptionID: schedule, TransactionID: initial.TransactionID, Type: "sale", Success: true, Amount: 10_000_000, Currency: "USD", OccurredAt: started, NextBillingAt: &due})
-		require.NoError(t, p.persist(t.Context()))
+		nmiMember(t, p, book, book.Subscriptions[0].Price, bob, "bob-nmi-membership")
 	})
 	bobs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: bob})
 	require.NoError(t, err)

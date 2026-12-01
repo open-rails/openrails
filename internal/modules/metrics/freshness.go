@@ -33,11 +33,12 @@ type known struct {
 }
 
 // heldSQL is the PSPs among $2 holding a subscription live in [$3, $4) or a
-// payment in it.
+// payment in it. One whose start no read has stated may have been live in any
+// range: unknown, never absent.
 const heldSQL = `SELECT p.id FROM billing.psps p
 WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[]) AND (
     EXISTS (SELECT 1 FROM billing.subscriptions s
-             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND COALESCE(s.started_at, s.first_seen_at) < $4
+             WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL AND (s.started_at IS NULL OR s.started_at < $4)
                AND (s.status <> 'canceled' OR COALESCE(s.ended_at, s.canceled_at) > $3))
     OR EXISTS (SELECT 1 FROM billing.payments y
                 WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL
@@ -175,13 +176,14 @@ func (k *known) markSeries(plan *Plan, rows [][]any) {
 }
 
 // heldBuckets reads the bucket a held PSP's known-through falls in as far
-// as that PSP is known: its flows through the known-through, as a figure of
-// the range reads them, never in full while the figure holds them back.
-// Earlier buckets are whole; later ones markSeries left unknown.
+// as that PSP is known: its flows through the known-through and its levels
+// at it, as a figure of the range reads them, never in full while the figure
+// holds them back. Earlier buckets are whole; later ones markSeries left
+// unknown.
 func (s *Service) heldBuckets(ctx context.Context, plan *Plan, k *known, rows [][]any) error {
 	var flows []int
 	for i, m := range plan.Measures {
-		if fromPSPs(m) && !snapshot(m) {
+		if fromPSPs(m) {
 			flows = append(flows, 1+len(plan.Dims)+i)
 		}
 	}
@@ -385,7 +387,7 @@ func fromPSPs(m *Measure) bool {
 		}
 		switch leaf.Family {
 		case FamUsage, FamUsageCharged, FamLimitsReached, FamFindings, FamWebhookHealth, FamWebhookDaily, FamDepletion,
-			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamUndated, FamMembers, FamMemberMoves, FamUnconfirmed:
+			FamScheduled, FamRunoff, FamCohort, FamCheckouts, FamRenewalsDue, FamForecast, FamMembers, FamMemberMoves, FamUnconfirmed:
 		default:
 			return true
 		}
@@ -397,8 +399,7 @@ func fromPSPs(m *Measure) bool {
 // known-through of its PSP, stale: what OpenRails could not see. Its evidence
 // is reconcile.KnownThroughs'.
 func pastKnownThrough(merchant, psp, at string) string {
-	return `EXISTS (SELECT 1 FROM billing.psp_freshness kt
-		LEFT JOIN billing.webhook_health kw ON kw.merchant_id = kt.merchant_id AND kw.psp_id = kt.psp_id
+	return `EXISTS (SELECT 1 FROM billing.psp_sync_state kt
 		WHERE kt.merchant_id = ` + merchant + ` AND kt.psp_id = ` + psp + ` AND kt.stale_since IS NOT NULL
-		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.imported_through, kw.last_accepted_at, kw.last_pull_at), '-infinity'::timestamptz))`
+		AND ` + at + ` > COALESCE(greatest(kt.read_at, kt.last_webhook_at, kt.last_pull_at), '-infinity'::timestamptz))`
 }

@@ -7,10 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 )
 
@@ -19,23 +15,6 @@ func (s *Service) delinquencyService() *delinquency.Service {
 		return nil
 	}
 	return delinquency.NewService(s.rt.DB, s.rt.Clock)
-}
-
-// evaluateDelinquency evaluates a customer in every currency it has a
-// delinquency state in, in the caller's transaction (d is bound to it).
-func evaluateDelinquency(ctx context.Context, d *db.DB, merchantID, customer uuid.UUID, now time.Time) error {
-	rows, err := d.Gen(ctx).ListCustomersDelinquency(ctx, gen.ListCustomersDelinquencyParams{
-		MerchantID: merchantID, CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies())), // #nosec G115 -- the currency registry
-	})
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		if _, _, err := delinquency.EvaluateTx(ctx, d, customer, row.Currency, now); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // overdue is a usage invoice still owed past its due date.
@@ -58,29 +37,13 @@ func (s *Service) markDelinquent(ctx context.Context, views ...*billing.Invoice)
 	if len(customers) == 0 {
 		return nil
 	}
-	mid, err := merchant.Require(ctx)
+	statuses, err := delinquency.Read(ctx, s.rt.DB, customers, now)
 	if err != nil {
 		return err
-	}
-	rows, err := s.rt.DB.Gen(ctx).ListCustomersDelinquency(ctx, gen.ListCustomersDelinquencyParams{
-		MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: int32(len(customers) * len(catalog.Currencies())), // #nosec G115 -- customers is at most one page (MaxPageLimit), times the currency registry
-	})
-	if err != nil {
-		return err
-	}
-	type key struct {
-		customer uuid.UUID
-		currency string
-	}
-	delinquent := map[key]bool{}
-	for _, row := range rows {
-		if delinquency.State(row.State) == delinquency.StateDelinquent {
-			delinquent[key{row.CustomerID, row.Currency}] = true
-		}
 	}
 	for _, o := range views {
 		if o != nil && overdue(o, now) {
-			o.Usage.Delinquent = delinquent[key{o.CustomerID.UUID(), string(o.Currency)}]
+			o.Usage.Delinquent = statuses[delinquency.Key{CustomerID: o.CustomerID.UUID(), Currency: string(o.Currency)}].State == delinquency.StateDelinquent
 		}
 	}
 	return nil

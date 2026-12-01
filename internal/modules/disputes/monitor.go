@@ -65,33 +65,10 @@ func (s *Service) Evaluate(ctx context.Context, psp uuid.UUID) error {
 				}
 				continue
 			}
-			rec, err := store.RaiseFinding(ctx, thresholdFinding(subject, st))
-			if err != nil {
+			if _, err := store.RaiseFinding(ctx, thresholdFinding(subject, st)); err != nil {
 				return fmt.Errorf("raise dispute threshold %s: %w", subject, err)
 			}
-			if err := s.notify(ctx, rec); err != nil {
-				return err
-			}
 		}
-	}
-	reviews, err := s.DB.Gen(ctx).ListUnnotifiedFindings(ctx, gen.ListUnnotifiedFindingsParams{MerchantID: mid.UUID(), FindingType: string(FindingCustomerReview)})
-	if err != nil {
-		return fmt.Errorf("list customer reviews: %w", err)
-	}
-	for _, row := range reviews {
-		if err := s.notify(ctx, reconcile.FindingRecordFromRow(row)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Service) notify(ctx context.Context, rec reconcile.FindingRecord) error {
-	if s.Notifier == nil {
-		return nil
-	}
-	if err := s.Notifier.NotifyFinding(ctx, rec); err != nil {
-		return fmt.Errorf("alert finding %s: %w", rec.SubjectKey, err)
 	}
 	return nil
 }

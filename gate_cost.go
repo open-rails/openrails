@@ -17,7 +17,7 @@ type boundKey struct{ meter, cell string }
 
 type moneyCard struct {
 	meter limits.Meter
-	card  catalog.RateCard
+	card  catalog.MeteredPrice
 }
 
 // pricing is how a gate costs requests of one event type in one currency:
@@ -50,16 +50,13 @@ func newPricing(v billing.ViewPricing) *pricing {
 		return m
 	}
 	for _, c := range v.Counts {
-		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, c.GroupBy)
-		def := p.units[c.Limit]
-		def.Key = c.Limit
-		def.Counts = append(def.Counts, catalog.LimitCount{Meter: c.Meter, Weight: c.Weight, Per: c.Per, Filter: c.Filter})
-		p.units[c.Limit] = def
+		meter(c.Meter, c.EventType, c.ValueProperty, c.Aggregation, nil)
+		p.units[c.Limit] = limits.Definition{Key: c.Limit, Meter: c.Meter}
 	}
-	for _, rc := range v.RateCards {
+	for _, rc := range v.MeteredPrices {
 		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.GroupBy)
-		if c := normalizeCurrency(string(rc.Price.Currency)); c == "" || c == p.currency {
-			p.money = append(p.money, moneyCard{meter: m, card: catalog.RateCard{Meter: rc.Meter, Filter: rc.Filter, Price: rc.Price}})
+		if c := normalizeCurrency(string(rc.Currency)); c == "" || c == p.currency {
+			p.money = append(p.money, moneyCard{meter: m, card: catalog.MeteredPrice{Meter: rc.Meter, MeteredTerms: catalog.MeteredTerms{Filter: rc.Filter, Pricing: rc.Price}}})
 		}
 	}
 	for _, b := range v.PriceBounds {
@@ -148,7 +145,7 @@ func (p *pricing) moneyCost(r request) (int64, error) {
 			continue
 		}
 		var c int64
-		if mc.card.Price.Model == catalog.ModelDynamic {
+		if mc.card.Pricing.Model == catalog.ModelDynamic {
 			if r.stated != nil {
 				c = *r.stated
 			}

@@ -31,13 +31,18 @@ func TestDailyPosting(t *testing.T) {
 }
 
 // calendarMonthsAtMonthEnd prices usage by calendar month and starts at noon
-// on a month's last day.
+// on the first month's last day a day or more ahead: within a lease's replay
+// horizon of the real clock its lease ids are minted by.
 func calendarMonthsAtMonthEnd(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.BillingPeriodBoundary = "calendar_month"
 	setCfgMerchant(&w.cfg, "alpha", m)
 	now := w.clock.Now().UTC()
-	advanceTo(w, time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-12*time.Hour))
+	end := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC).Add(-12 * time.Hour)
+	if end.Before(now.Add(24 * time.Hour)) {
+		end = time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-12 * time.Hour)
+	}
+	advanceTo(w, end)
 }
 
 // priceMeter prices an event type's property in a currency.
@@ -45,9 +50,7 @@ func priceMeter(t *testing.T, client *openrails.Client, key, eventType, property
 	t.Helper()
 	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
-	price.Currency = currency
-	_, err = client.SetMeter(t.Context(), key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum,
-		RateCard: catalog.Value(billing.MeterRateCardParams{ProductID: product.ID, Price: price})})
+	_, err = setMeterAndPrice(t.Context(), client, key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: price}}, Currency: currency})
 	require.NoError(t, err)
 }
 

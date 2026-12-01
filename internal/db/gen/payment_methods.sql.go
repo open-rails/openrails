@@ -532,40 +532,6 @@ func (q *Queries) GetPaymentMethodByID(ctx context.Context, arg GetPaymentMethod
 	return i, err
 }
 
-const getPaymentMethodByPSPRailRefs = `-- name: GetPaymentMethodByPSPRailRefs :one
-SELECT id, customer_id FROM billing.payment_methods
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL AND rail = $3::text
-  AND (rail_customer_ref = NULLIF($4::text, '') OR (rail_customer_ref IS NULL AND $4::text = ''))
-  AND (rail_method_ref = NULLIF($5::text, '') OR (rail_method_ref IS NULL AND $5::text = ''))
-`
-
-type GetPaymentMethodByPSPRailRefsParams struct {
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	Rail            string
-	RailCustomerRef string
-	RailMethodRef   string
-}
-
-type GetPaymentMethodByPSPRailRefsRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-}
-
-// GetPaymentMethodByPSPRefs on one rail.
-func (q *Queries) GetPaymentMethodByPSPRailRefs(ctx context.Context, arg GetPaymentMethodByPSPRailRefsParams) (GetPaymentMethodByPSPRailRefsRow, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodByPSPRailRefs,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Rail,
-		arg.RailCustomerRef,
-		arg.RailMethodRef,
-	)
-	var i GetPaymentMethodByPSPRailRefsRow
-	err := row.Scan(&i.ID, &i.CustomerID)
-	return i, err
-}
-
 const getPaymentMethodByPSPRefs = `-- name: GetPaymentMethodByPSPRefs :one
 SELECT id, customer_id, rail FROM billing.payment_methods
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND custodian_id IS NULL
@@ -598,74 +564,6 @@ func (q *Queries) GetPaymentMethodByPSPRefs(ctx context.Context, arg GetPaymentM
 	)
 	var i GetPaymentMethodByPSPRefsRow
 	err := row.Scan(&i.ID, &i.CustomerID, &i.Rail)
-	return i, err
-}
-
-const getPaymentMethodByRailInstrument = `-- name: GetPaymentMethodByRailInstrument :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, metadata, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, park_reason, parked_at, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture FROM billing.payment_methods pm
-WHERE pm.merchant_id = $1 AND pm.psp_id = $2::uuid
-  AND pm.rail = $3
-  AND pm.rail_customer_ref = $4::text
-  AND (pm.rail_method_ref = $5::text
-       OR $5::text = ''
-       OR pm.rail_method_ref IS NULL)
-ORDER BY pm.created_at
-LIMIT 1
-`
-
-type GetPaymentMethodByRailInstrumentParams struct {
-	MerchantID      uuid.UUID
-	PspID           uuid.UUID
-	Rail            string
-	RailCustomerRef string
-	RailMethodRef   string
-}
-
-// #297: resolve the stored instrument for a charge that only knows the rail
-// handles (purchase intents carry vault/billing ids, not the local row id).
-// One-vault-per-card minting (#682) makes rail_customer_ref alone decisive for
-// NMI; the method-ref predicate narrows within shared (imported) vaults and is
-// skipped when either side has no billing id.
-func (q *Queries) GetPaymentMethodByRailInstrument(ctx context.Context, arg GetPaymentMethodByRailInstrumentParams) (BillingPaymentMethod, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodByRailInstrument,
-		arg.MerchantID,
-		arg.PspID,
-		arg.Rail,
-		arg.RailCustomerRef,
-		arg.RailMethodRef,
-	)
-	var i BillingPaymentMethod
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Rail,
-		&i.PspID,
-		&i.Custodian,
-		&i.CustodianID,
-		&i.RailCustomerRef,
-		&i.RailMethodRef,
-		&i.CardBrand,
-		&i.CardLast4,
-		&i.CardExpMonth,
-		&i.CardExpYear,
-		&i.Metadata,
-		&i.Fingerprint,
-		&i.NetworkTokenID,
-		&i.NetworkTokenStatus,
-		&i.NetworkTokenPar,
-		&i.ChargeVia,
-		&i.ParkReason,
-		&i.ParkedAt,
-		&i.AccountUpdaterCheckedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Status,
-		&i.ReplacedByID,
-		&i.ContactCardholderAt,
-		&i.SetupRef,
-		&i.Capture,
-	)
 	return i, err
 }
 
@@ -1208,64 +1106,6 @@ func (q *Queries) ListPaymentMethodsByIDs(ctx context.Context, arg ListPaymentMe
 			&i.ContactCardholderAt,
 			&i.SetupRef,
 			&i.Capture,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPaymentMethodsByPSPRailRefs = `-- name: ListPaymentMethodsByPSPRailRefs :many
-SELECT r.rail::text AS asked_rail, r.customer_ref::text AS asked_customer_ref, r.method_ref::text AS asked_method_ref, pm.id, pm.customer_id
-FROM unnest($1::text[], $2::text[], $3::text[]) AS r(rail, customer_ref, method_ref)
-JOIN billing.payment_methods pm ON pm.merchant_id = $4::uuid AND pm.psp_id = $5::uuid AND pm.custodian_id IS NULL AND pm.rail = r.rail
-  AND (pm.rail_customer_ref = NULLIF(r.customer_ref, '') OR (pm.rail_customer_ref IS NULL AND r.customer_ref = ''))
-  AND (pm.rail_method_ref = NULLIF(r.method_ref, '') OR (pm.rail_method_ref IS NULL AND r.method_ref = ''))
-`
-
-type ListPaymentMethodsByPSPRailRefsParams struct {
-	Rails        []string
-	CustomerRefs []string
-	MethodRefs   []string
-	MerchantID   uuid.UUID
-	PspID        uuid.UUID
-}
-
-type ListPaymentMethodsByPSPRailRefsRow struct {
-	AskedRail        string
-	AskedCustomerRef string
-	AskedMethodRef   string
-	ID               uuid.UUID
-	CustomerID       uuid.UUID
-}
-
-// GetPaymentMethodByPSPRailRefs for many instruments of one PSP, each with
-// the refs it was asked by.
-func (q *Queries) ListPaymentMethodsByPSPRailRefs(ctx context.Context, arg ListPaymentMethodsByPSPRailRefsParams) ([]ListPaymentMethodsByPSPRailRefsRow, error) {
-	rows, err := q.db.Query(ctx, listPaymentMethodsByPSPRailRefs,
-		arg.Rails,
-		arg.CustomerRefs,
-		arg.MethodRefs,
-		arg.MerchantID,
-		arg.PspID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListPaymentMethodsByPSPRailRefsRow
-	for rows.Next() {
-		var i ListPaymentMethodsByPSPRailRefsRow
-		if err := rows.Scan(
-			&i.AskedRail,
-			&i.AskedCustomerRef,
-			&i.AskedMethodRef,
-			&i.ID,
-			&i.CustomerID,
 		); err != nil {
 			return nil, err
 		}

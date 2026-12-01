@@ -101,7 +101,7 @@ total, no recurring line, replayed by `transaction_id`.
 - `language`: the first in-person request's `Accept-Language`, as language[-region] (`request.PreferredLanguage`): its first tag by weight that names one language, skipping `*`, `mul` and entries that do not parse.
 - Attribution (`billing.InvoiceAttribution`): source, medium, campaign, term, content, referrer and affiliate, set on creation (`invoices.CheckAttribution`): percent-decoded and NFKC-normalized (a value over 4,096 bytes is left out before either); the referrer keeps only its lowercase ASCII host. A field over 100 bytes, unprintable, or carrying an email address or card number is left out and counted (`checkout.attribution_dropped`); attribution never refuses a sale. Reopening the open invoice of the same lines keeps the first. Term and content often carry a recipient's id: they are kept for the merchant's own reads and are no metrics dimension. A customer's erasure (`scim.RunErasure`) clears every attribution field of its checkouts (`EraseCustomerInvoiceAttribution`).
 
-A zero-total checkout completes when it is created, with neither `opened_at` nor `submitted_at`; conversion counts leave it out. Settling a checkout, or a provider's first bill bound to one, names it on the subscription it creates (`subscriptions.checkout_invoice_id`); a membership that replaces another (an upgrade, a Solana tier change) keeps the one it replaces. Every bill of the subscription copies it (`invoices.checkout_invoice_id`, the `assign_checkout_invoice` trigger, one row read; `Invoice.renewal.checkout_invoice_id`). Staff and application reads show the facts as `Invoice.checkout`; the customer's own reads never do. The checkout measures read them ([reporting](reporting.md)).
+A zero-total checkout completes when it is created, with neither `opened_at` nor `submitted_at`; conversion counts leave it out. Settling a checkout, or a provider's first bill bound to one, names it on the subscription it creates (`subscriptions.checkout_invoice_id`); a membership that replaces another (an upgrade, a Solana tier change) keeps the one it replaces. Every bill of the subscription copies it (`invoices.checkout_invoice_id`, read from the subscription by the statement that inserts the bill; `Invoice.renewal.checkout_invoice_id`). Staff and application reads show the facts as `Invoice.checkout`; the customer's own reads never do. The checkout measures read them ([reporting](reporting.md)).
 
 **Payment page** (`internal/paymentpage`). `Attach` stores the secret's sha256 on a
 merchant invoice, with a creation receipt (`idempotency_keys`, `pay_url_creation`)
@@ -167,14 +167,17 @@ verification and cannot accept a receipt resolution; later money requires
 operator reconciliation and refund of an unhonored charge at NMI. A partial
 approval settles at NMI only in full (`nmi.SettleOnlyInFull`) and never pays the
 invoice. Stripe Checkout settles from `checkout.session.*` webhooks or confirm
-(`confirmInvoiceHosted`). `settle` treats a replayed payment as done and refuses a
-different one on a complete invoice (`errLateApprovalDup`).
+(`confirmInvoiceHosted`). `settle` treats a replayed payment as done; a different
+one on an invoice another payment holds (a card challenge answered after its
+invoice closed and a lapsed CCBill page's sale completed it or was held on it) is
+recorded and held for refund beside it (`holdBeside`).
 
 Checks:
 - OR-J09-S05 (lost NMI answer), OR-J09-S06 (partial approval), OR-J09-S81 (one-hour release and repayment), and OR-J09-S82 (approved answer pays through a Query outage and its later check reports disagreement).
 - OR-J28-S04 and OR-J28-S08: duplicate, old and thin Stripe events settle once.
-- OR-J38-S43 (a second payment of a paid invoice) and OR-J37-S70 (a transfer after
-  expiry): money the invoice no longer takes is held for refund or review.
+- OR-J38-S43 (a second payment of a paid invoice), OR-J38-S51 and OR-J38-S52 (a
+  second late payment) and OR-J37-S70 (a transfer after expiry): money the invoice
+  no longer takes is held for refund or review.
 
 An approved new-card sale whose card cannot be read still pays the invoice and
 grants access. The intent retains its receipt and retries storage without charging
@@ -281,7 +284,7 @@ Journeys:
 - OR-J48-S04: an invoice in a unit is paid from the balance and grants its keys; a short balance creates nothing.
 - Also: OR-J05-S05, OR-J10-S01 to S05, OR-J21-S01 to S03, OR-J28-S04, OR-J28-S08,
   OR-J04-S04, OR-J04-S37, OR-J04-S46, OR-J29-S02, OR-J29-S08, OR-J31-S09,
-  OR-J37-S70, OR-J38-S43.
+  OR-J37-S70, OR-J38-S43, OR-J38-S51, OR-J38-S52.
 
 Other tests: `invoices.CheckAttribution` and `request.PreferredLanguage` have unit tests; the payment and payment-page packages have none.
 
@@ -291,5 +294,5 @@ Gaps:
   registration, or cart expiry.
 - No scenario for `pay_url_attempts_exhausted`, the pay URL rate limits, or
   `card_attempts_blocked` on an invoice.
-- No scenario covers the refund `RefundLateInvoicePayment` queues for a late NMI or
-  Stripe payment; OR-J38-S43 covers only CCBill's, held for a person.
+- No scenario covers the refund `RefundLateInvoicePayment` queues for a late NMI
+  payment; OR-J38-S52 covers Stripe's, OR-J38-S43 CCBill's, held for a person.

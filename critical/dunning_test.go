@@ -187,7 +187,6 @@ func TestDunning(t *testing.T) {
 		a, provider, stuck := purchasedMembershipWith(t, 24, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
 			beta.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e_beta", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_beta", PublishableKey: "pk_test_critical"}.PSPConfig()}
-			beta.CardVault = "stripe"
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
 		a.clock.Advance(time.Hour)
@@ -197,7 +196,7 @@ func TestDunning(t *testing.T) {
 		// Alpha's member can be neither renewed nor recorded as refused, so
 		// every pass that reaches it fails.
 		storageFault(t, a.world, a.schema, "provider_intents", fmt.Sprintf("NEW.subscription_id = '%s'", stuck.ID.UUID()))
-		storageFault(t, a.world, a.schema, "reconciliation_findings", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
+		storageFault(t, a.world, a.schema, "finding_subjects", fmt.Sprintf("NEW.subject_key = '%s'", stuck.ID.UUID()))
 		a.clock.Advance(stuckDue.Sub(a.clock.Now()))
 		// The fleet's own periodic schedule queues the billing pass on start;
 		// the next hour's is its retry.
@@ -286,7 +285,7 @@ func TestDunning(t *testing.T) {
 			}
 		}
 		// The decline's notice is read; the dunning writer fails once it is.
-		restore := storageFault(t, a.world, a.schema, "notification_events", "NEW.event_type IN ('payment_method_failed', 'payment_method_update_required')")
+		restore := storageFault(t, a.world, a.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type IN ('payment_method_failed', 'payment_method_update_required')")
 		job, err := fleet.Insert(t.Context(), subscriptionConvergeJob{PSPID: uuid.UUID(sub.PSPID), MerchantID: a.alpha.MerchantID().UUID(), Rail: "nmi", SubscriptionReference: *sub.RailSubscriptionID}, &river.InsertOpts{Queue: openrails.QueueBilling})
 		require.NoError(t, err)
 		require.Equal(t, river.EventKindJobFailed, finished(job.Job.ID))

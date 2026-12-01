@@ -32,9 +32,11 @@ func TestProductPicker(t *testing.T) {
 // comics alone: she keeps MRR) and upgrades basic to premium: within plans no
 // churn, between the two products churn on basic and new on premium.
 func twoProducts(t *testing.T) {
-	a, p := newPaymentWorld(t)
+	// A week back: the scenario's hours ahead stay before the database's now,
+	// which a payment may not pass.
+	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
 	monthly := func(amount int64) billing.CreatePriceParams {
-		return billing.CreatePriceParams{UnitAmount: amount, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}
+		return billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	}
 	tier := func(key string, rank int, amount int64) billing.PriceID {
 		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, TierGroup: ptr("s30-plans"), TierRank: rank, Entitlements: []string{"s30-plans:paid"}})
@@ -111,14 +113,27 @@ func twoProducts(t *testing.T) {
 	require.Equal(t, mrr[basic]+mrr[premium], narrowed.cell(t, "mrr", nil, "mrr"))
 	require.EqualValues(t, 2, narrowed.cell(t, "members", map[string]string{"product_group": plans}, "members"))
 	require.Len(t, narrowed.Answers["members"].Result.Rows, 1, "members of the plans alone")
-	require.Nil(t, narrowed.Answers["attempts"].Products, "attempts take no product")
+	require.Empty(t, narrowed.Answers["attempts"].Products, "attempts take no product")
 
 	_, err = a.alpha.CancelSubscription(t.Context(), aliceComics.ID, billing.CancelSubscriptionParams{Reason: "Alice leaves comics", RevokeAccess: true})
 	require.NoError(t, err)
 	a.clock.Advance(time.Hour)
-	changed, err := a.alpha.ChangeSubscription(t.Context(), "s30-alice-upgrade", aliceBasic.ID, billing.ChangeSubscriptionParams{PriceID: &premiumPrice, Reason: "Alice upgrades"})
-	require.NoError(t, err)
-	require.Equal(t, "succeeded", changed.Status)
+	// Her own upgrade applies now; a staff change waits for the renewal. While
+	// its provider confirms it (202), the same key reads the result.
+	upgrade := func() (int, []byte) {
+		return a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceBasic.ID.String()+"/change", a.aliceToken,
+			map[string]any{"price_id": premiumPrice}, map[string]string{"Idempotency-Key": "s30-alice-upgrade"})
+	}
+	status, raw := upgrade()
+	for tries := 0; status == http.StatusAccepted && tries < 10; tries++ {
+		a.clock.Advance(time.Second)
+		status, raw = upgrade()
+	}
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var changed billing.SubscriptionChange
+	require.NoError(t, json.Unmarshal(raw, &changed))
+	require.Equal(t, "succeeded", changed.Status, string(raw))
+	require.Equal(t, "now", changed.Effective, string(raw))
 	a.clock.Advance(time.Hour)
 
 	require.EqualValues(t, 2, total("members"), "Alice still holds plans")

@@ -157,6 +157,10 @@ func (v *viewing) answer() error {
 			continue
 		}
 		k := viewKey{vp.CustomerID.UUID(), money.NormalizeCurrency(string(vp.Currency))}
+		if v.usage.pending[k.customer] {
+			// Keep the previous view's age while its quota is incomplete.
+			continue
+		}
 		if err := failed[k]; err != nil {
 			refuse(i, err)
 			continue
@@ -367,16 +371,14 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, RateCards: cards, PriceBounds: bounds}
+	out := billing.ViewPricing{Currency: catalog.Currency(currency), EventType: eventType, Counts: []billing.ViewCount{}, MeteredPrices: cards, PriceBounds: bounds}
 	for _, def := range v.defs {
 		if syntax.LimitUnitCurrency(def.Unit) || !limits.Counts(def, v.meters, eventType) {
 			continue
 		}
-		for _, c := range def.Counts {
-			m := v.meters[c.Meter]
-			out.Counts = append(out.Counts, billing.ViewCount{Limit: def.Key, Meter: c.Meter, EventType: m.EventType, ValueProperty: m.ValueProperty,
-				Aggregation: m.Aggregation, GroupBy: m.GroupBy, Filter: c.Filter, Weight: c.Weight, Per: c.Per})
-		}
+		m := v.meters[def.Meter]
+		out.Counts = append(out.Counts, billing.ViewCount{Limit: def.Key, Meter: def.Meter, EventType: m.EventType,
+			ValueProperty: m.ValueProperty, Aggregation: m.Aggregation})
 	}
 	return out, nil
 }

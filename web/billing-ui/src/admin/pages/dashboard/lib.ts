@@ -180,6 +180,32 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       color: "var(--chart-3)",
     },
   ],
+  checkout_outcome: [
+    {
+      value: "paid_first_try",
+      label: "Paid at first try",
+      tip: "Their first attempt went through.",
+      color: "var(--settled)",
+    },
+    {
+      value: "paid_after_failure",
+      label: "Paid after a failure",
+      tip: "A card was refused, then one went through within 7 days.",
+      color: "var(--held)",
+    },
+    {
+      value: "lost",
+      label: "Lost",
+      tip: "A card was refused and nothing went through within 7 days: they gave up.",
+      color: "var(--failed)",
+    },
+    {
+      value: "pending",
+      label: "Pending",
+      tip: "A card was refused under 7 days ago and nothing has gone through yet.",
+      color: "var(--inactive)",
+    },
+  ],
 }
 
 // dimValue is a dimension value's own words, when it has them.
@@ -332,60 +358,6 @@ export function collectedRevenue(collected: MetricsResult): string | null {
   if (!measure) return null
   const row = collected.rows[0]
   return row ? String(row[measure.index] ?? 0) : "0"
-}
-
-// Undated is the renewals no one has dated yet: how many, their MRR, what
-// the forecast counts of them from that MRR, and the PSPs whose read would
-// date them.
-export interface Undated {
-  count: number
-  mrr: string
-  estimated: string
-  psps: string[]
-}
-
-// undatedOf sums an undated renewals read by psp; keyOf names a PSP.
-export function undatedOf(
-  result: MetricsResult | undefined,
-  keyOf: (id: string) => string
-): Undated | null {
-  if (!result) return null
-  const idx = indexColumns(result.columns)
-  const count = idx.measures.find((m) => m.name === "undated_renewals")
-  const mrr = idx.measures.find((m) => m.name === "undated_renewal_mrr")
-  const due = idx.measures.find((m) => m.name === "estimated_renewals_due")
-  const psp = idx.dims.find((d) => d.name === "psp")
-  if (!count || !mrr) return null
-  let n = 0
-  let money = 0
-  let estimated = 0
-  const psps: string[] = []
-  for (const row of result.rows) {
-    const c = Number(row[count.index] ?? 0)
-    if (c <= 0) continue
-    n += c
-    money += Number(row[mrr.index] ?? 0)
-    if (due) estimated += Number(row[due.index] ?? 0)
-    const id = psp ? String(row[psp.index] ?? "") : ""
-    if (id && !psps.includes(keyOf(id))) psps.push(keyOf(id))
-  }
-  return n > 0
-    ? { count: n, mrr: String(money), estimated: String(estimated), psps }
-    : null
-}
-
-// undatedText says what the forecast estimated from MRR and what would
-// date it: "2,836 renewals estimated from MRR ($62,924), no confirmed date
-// until mobius is read".
-export function undatedText(
-  undated: Undated,
-  mrr: string,
-  text: (s: string) => string
-): string {
-  const who = undated.psps.length
-    ? undated.psps.join(", ")
-    : text("its provider")
-  return `${undated.count.toLocaleString()} ${text(undated.count === 1 ? "renewal" : "renewals")} ${text("estimated from MRR")} (${mrr}), ${text("no confirmed date until")} ${who} ${text(undated.psps.length > 1 ? "are read" : "is read")}`
 }
 
 // One axis (or donut total) may only combine the same measurement unit and
@@ -632,6 +604,13 @@ const HEALTH_MEASURES = new Set([
   "rebill_rate",
   "first_try_rebill_approval_rate",
   "dunning_recovery_rate",
+  "failed_first_payments",
+  "buyers",
+  "checkout_loss_rate",
+  "card_testers",
+  "card_test_attempts",
+  "card_trying_customers",
+  "card_trying_attempts",
 ])
 
 // deepLinkFor maps a widget to the admin page carrying the same filter: health
@@ -651,7 +630,7 @@ export function deepLinkFor(
     return "/subscriptions?view=recently_canceled"
   if (has("cash", "payments", "refund_rate", "chargeback_rate"))
     return "/payments"
-  if (has("entitled_customers", "members")) return "/customers"
+  if (has("entitled_customers", "members")) return "/customers?members=true"
   return null
 }
 

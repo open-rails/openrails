@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,48 +65,30 @@ func TestCustomerMessages(t *testing.T) {
 		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
 		require.Nil(t, log[0].LastError)
 	})
-	t.Run("OR-J39-S02/a-fact-a-billing-restore-writes-queues-no-message", func(t *testing.T) {
+	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
-		target, _ := archiveTarget(t, source)
 		merchantID := source.alpha.MerchantID()
-		// A readonly merchant's messages end readonly with no job: this one writes.
-		setWritePosture(t, target, "limited", merchantID)
-		database := embedded.Graph(target.engine).Runtime.DB
-		jobs := pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()
-		// written records a fact about a new customer in one transaction,
-		// inside a billing restore as an import begins one when restoring,
-		// and counts the messages and send jobs it queued.
-		written := func(restoring bool) (messages, sends int) {
-			rolledBack := errors.New("rolled back")
-			err := database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
-				if restoring {
-					if _, err := tx.Exec(ctx, "SELECT billing.begin_billing_restore($1)", merchantID.UUID()); err != nil {
-						return err
-					}
-				}
-				customer := uuid.New()
-				if err := subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &models.NotificationEvent{
-					ID: uuid.New(), CustomerID: customer, EventType: receiptEvent,
-				}); err != nil {
-					return err
-				}
-				if err := tx.QueryRow(ctx, "SELECT count(*) FROM billing.customer_messages WHERE merchant_id = $1", merchantID.UUID()).Scan(&messages); err != nil {
-					return err
-				}
-				if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+jobs+" WHERE kind = 'openrails.customer_message'").Scan(&sends); err != nil {
-					return err
-				}
-				return rolledBack
+		database := embedded.Graph(source.engine).Runtime.DB
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), merchantID), func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &models.NotificationEvent{
+				ID: uuid.New(), CustomerID: uuid.New(), EventType: receiptEvent,
 			})
-			require.ErrorIs(t, err, rolledBack)
-			return messages, sends
+		}))
+		count := func(w *world, query string) int {
+			var n int
+			require.NoError(t, w.pool.QueryRow(t.Context(), query, merchantID.UUID()).Scan(&n))
+			return n
 		}
-		messages, sends := written(true)
-		require.Zero(t, messages, "a fact a restore writes queues no message")
-		require.Zero(t, sends, "and no send job")
-		messages, sends = written(false)
-		require.Equal(t, 1, messages, "the same fact outside a restore queues one")
-		require.Equal(t, 1, sends, "with its send job")
+		messages := "SELECT count(*) FROM " + pgx.Identifier{source.schema, "customer_messages"}.Sanitize() + " WHERE merchant_id = $1"
+		require.Equal(t, 1, count(source, messages), "the source logged the fact's message")
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customer_messages"}.Sanitize()+" WHERE merchant_id = $1"),
+			"the restore logs no message")
+		require.Zero(t, count(target, "SELECT count(*) FROM "+pgx.Identifier{target.schema + "_river", "river_job"}.Sanitize()+
+			" WHERE kind = 'openrails.customer_message' AND args->>'merchant_id' = $1::text"), "and queues no send job")
 	})
 	t.Run("OR-J39-S03/a-customer-without-an-address-is-no-contact-and-the-fact-is-emitted", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -293,7 +276,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S10/a-scheduled-price-change-sends-its-notice", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", UnitAmount: 12_000_000, Currency: "USD", BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)})
+		target, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-week-repriced", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 		migration, err := a.alpha.CreatePriceMigration(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, EffectiveAt: *sub.CurrentPeriodEndsAt, AcknowledgeShortNotice: true})
 		require.NoError(t, err)
@@ -333,7 +316,7 @@ func TestCustomerMessages(t *testing.T) {
 			price := ccbillMemberPrice(t, a.alpha)
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			const ref, sale = "556677889900112244", "0812233445566778822"
-			importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+			importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 			for range 2 {
 				status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
 					"amount": "3.00", "currencyCode": "840", "reason": "customer request", "timestamp": now.Add(-time.Hour).Format(time.DateTime)})
@@ -761,7 +744,7 @@ func TestCustomerMessages(t *testing.T) {
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		const ref, sale = "556677889900112255", "0812233445566778833"
-		importLegacyCCBill(t, a.alpha, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(customerOf(a.alice), price, ref, sale, now.Add(5*24*time.Hour)))
 		for range 2 {
 			status, body := ccbillNotice(t, a, "Void", map[string]any{"subscriptionId": ref, "transactionId": sale, "amount": "10.00", "currencyCode": "840", "reason": "voided"})
 			require.Equal(t, http.StatusOK, status, body)
@@ -856,6 +839,48 @@ func TestCustomerMessages(t *testing.T) {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message"))
 		require.NoError(t, err)
 		require.Len(t, jobs.Jobs, 1, "one send job, queued in the fact's transaction")
+	})
+	t.Run("OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.deps.Email = &alertMailbox{}
+		})
+		provisioner, err := a.alphaRemote.CreateProvisioningToken(t.Context(), billing.CreateProvisioningTokenParams{Name: "owned directory"})
+		require.NoError(t, err)
+		id := uuid.NewString()
+		user := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "erased-facts", "displayName": "Erased Facts",
+			"emails": []any{map[string]any{"value": "erased-facts@directory.invalid", "primary": true}}, "active": true}
+		status, raw := a.request(t, http.MethodPost, "/v1/app/scim/v2/Users", provisioner.Token, user)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		erased, alice := billing.CustomerID(uuid.MustParse(id)), customerOf(a.alice)
+		paidExternally(t, a, erased, messageSale(t, a), "erased-facts")
+		paidExternally(t, a, alice, messageSale(t, a), "kept-facts")
+		receipts := billing.EventListParams{Types: []string{receiptEvent}, Limit: 1}
+		page, err := a.alpha.ListEvents(t.Context(), receipts)
+		require.NoError(t, err)
+		require.Len(t, page.Events, 1)
+		require.Equal(t, erased.String(), page.Events[0].Subject.ID)
+		require.True(t, page.HasMore, "the reader's cursor rests on the erased customer's fact")
+		require.True(t, invoiceCompletedFor(t, a.alpha, erased))
+		status, raw = a.request(t, http.MethodDelete, "/v1/app/scim/v2/Users/"+id, provisioner.Token, nil)
+		require.Equal(t, http.StatusNoContent, status, string(raw))
+		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "erasure clears the customer's notification facts from the log")
+		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice), "another customer's facts stay")
+		require.True(t, invoiceCompletedFor(t, a.alpha, erased), "its billing facts stay")
+		receipts.After = page.NextCursor
+		next, err := a.alpha.ListEvents(t.Context(), receipts)
+		require.NoError(t, err, "a cursor resting on an erased fact reads on")
+		require.Len(t, next.Events, 1)
+		require.Equal(t, alice.String(), next.Events[0].Subject.ID)
+		database := embedded.Graph(a.engine).Runtime.DB
+		replay := models.NotificationEvent{ID: uuid.MustParse(strings.TrimPrefix(page.Events[0].ID, "ntf_")), CustomerID: erased.UUID(), EventType: receiptEvent}
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.NewNotificationService(database.NewWithPgxTx(tx)).CreateIfAbsent(ctx, &replay)
+		}))
+		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "a replay of an erased fact publishes nothing")
+		log, err := customerMessages(t, a.alpha, erased)
+		require.NoError(t, err)
+		require.Empty(t, log, "and queues no message")
 	})
 }
 
@@ -1062,6 +1087,24 @@ func factEmitted(t *testing.T, client *openrails.Client, eventType string, custo
 	require.NoError(t, err)
 	for _, e := range page.Events {
 		if e.Subject.ID == customer.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// invoiceCompletedFor is whether client's log holds an invoice.completed
+// fact naming customer.
+func invoiceCompletedFor(t *testing.T, client *openrails.Client, customer billing.CustomerID) bool {
+	t.Helper()
+	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(billing.HostEventInvoiceCompleted)}, Limit: 100})
+	require.NoError(t, err)
+	for _, e := range page.Events {
+		var data struct {
+			CustomerID string `json:"customer_id"`
+		}
+		require.NoError(t, json.Unmarshal(e.Data, &data))
+		if data.CustomerID == customer.String() {
 			return true
 		}
 	}

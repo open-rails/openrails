@@ -1,12 +1,12 @@
 package merchantconfig
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/mail"
 	"net/url"
 	"strings"
 	"time"
+
 	// Zone names validate the same wherever the binary runs.
 	_ "time/tzdata"
 
@@ -186,10 +186,10 @@ func Normalize(displayName string, in billing.MerchantSettings) (Settings, error
 		}
 		cfg.DunningPolicy = in.DunningPolicy
 	}
-	if err := validateCardVault(in); err != nil {
-		return Settings{}, err
+	if v := in.ResumedAttemptsPerDay; v != nil && (*v < 0 || *v > collection.MaxResumedAttemptsPerDay) {
+		return Settings{}, fmt.Errorf("resumed_attempts_per_day must be between 0 and %d", collection.MaxResumedAttemptsPerDay)
 	}
-	cfg.ChargePSPs = ChargePSPs(in)
+	cfg.ResumedAttemptsPerDay = in.ResumedAttemptsPerDay
 	cfg.BillingFields = DefaultBillingFields
 	if in.Checkout != nil {
 		if _, err := NormalizeEmbedOrigins(in.Checkout.EmbedOrigins); err != nil {
@@ -303,47 +303,6 @@ func (s Settings) Policy(assigned, tier string) (name string, body models.Billin
 		}
 	}
 	return "", models.BillingPolicy{}, false, dangling
-}
-
-// PoliciesParam is the settings' policies as the per-merchant SQL reads them:
-// {policies: {name: body}, tiers: {tier: name}, default: name, trust}, trust
-// being TrustParam's.
-func (s Settings) PoliciesParam() []byte {
-	body, _ := json.Marshal(struct {
-		Policies map[string]models.BillingPolicy `json:"policies"`
-		Tiers    map[string]string               `json:"tiers"`
-		Default  *string                         `json:"default"`
-		Trust    trustParam                      `json:"trust"`
-	}{s.Policies, s.Tiers, nonEmpty(s.Default), s.trust()})
-	return body
-}
-
-// TrustParam is the settings' trust tier rules as billing.trust_tier reads
-// them: {default: tier, rules: {currency: [{tier, net_paid_amount, days}]}},
-// each currency's highest tier first.
-func (s Settings) TrustParam() []byte {
-	body, _ := json.Marshal(s.trust())
-	return body
-}
-
-type trustParam struct {
-	Default string                 `json:"default"`
-	Rules   map[string][]TrustRule `json:"rules"`
-}
-
-func (s Settings) trust() trustParam {
-	rules := s.TrustRules
-	if rules == nil {
-		rules = map[string][]TrustRule{}
-	}
-	return trustParam{Default: DefaultTrustLevel, Rules: rules}
-}
-
-func nonEmpty(v string) *string {
-	if v == "" {
-		return nil
-	}
-	return &v
 }
 
 // NormalizeBalanceNotices validates a merchant's default low-balance lines.

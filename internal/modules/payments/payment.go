@@ -661,7 +661,7 @@ func (s *PaymentService) ApplyRefundAccessPolicy(ctx context.Context, paymentID 
 		if EndRefundedMembership == nil {
 			return errors.New("refund membership handler is not registered")
 		}
-		if err := entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID, ""); err != nil {
+		if err := entitlements.NewEntitlementService(txDB, s.clock).RevokeRefundedPaymentAccess(ctx, paymentID); err != nil {
 			return err
 		}
 		original, err = scoped.GetByID(ctx, paymentID)

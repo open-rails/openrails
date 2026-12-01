@@ -17,11 +17,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 // TestProcessorFees is the general ledger's processor fees: Stripe's, read
 // from the balance transactions of the charges, refunds and disputes recorded.
 func TestProcessorFees(t *testing.T) {
+	t.Run("OR-J40-S66/a-payout-notice-needs-no-read-and-keeps-the-payment-fee", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		w, mid := m.a.world, m.a.alpha.MerchantID().UUID()
+		m.notice(t, "evt_payout_ignored", "payout.paid", stripemock.Object{"id": "po_ignored", "object": "payout", "status": "paid"})
+		require.False(t, runPass(t, quietFleet(t, w)))
+		require.Zero(t, m.p.core.Reads("/v1/payouts/po_ignored"))
+		require.Equal(t, 1, feeTransfers(t, w, mid, "processor_fee"))
+		require.Equal(t, [2]int64{590_000, 10_000_000}, feeTotal(t, w, mid, "cash_clearing", "USD"))
+		var removed bool
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_regclass($1) IS NULL AND to_regclass($2) IS NULL",
+			booksTable(w, "bank_accounts"), booksTable(w, "stripe_payout_reads")).Scan(&removed))
+		require.True(t, removed, "a fresh schema has no payout queue or bank accounts")
+	})
+
 	t.Run("OR-J40-S40/a-stripe-charge-fee-and-a-dispute-fee-post-once-exactly", func(t *testing.T) {
 		m := newDisputedMembership(t)
 		w, mid := m.a.world, m.a.alpha.MerchantID().UUID()
@@ -83,7 +98,7 @@ func TestProcessorFees(t *testing.T) {
 		// + 30p is 76p), and the euro books take none. A read Stripe fails
 		// waits, and the pass and the charge stand.
 		m.p.core.SetSettlement("gbp", 0.8)
-		price := mrrPlan(t, m.a.alpha, "fees-eur", billing.CreatePriceParams{UnitAmount: 20_000_000, Currency: "EUR", BillingIntervalMonths: ptr(1)})
+		price := mrrPlan(t, m.a.alpha, "fees-eur", billing.CreatePriceParams{Currency: "EUR", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalMonths: ptr(1)}})
 		buyMRRPlan(t, m.a, m.p, price, 20_000_000, "fees-eur")
 		m.p.core.Intercept(func(r *http.Request) bool {
 			return r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "balance_transaction")

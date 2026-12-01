@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, now time.Time) (gen.BillingInvoice, bool, error) {
@@ -68,7 +69,9 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		// A subscription a checkout bought names it, whichever path
 		// recorded its first bill.
 		if b.Kind == "initial" && b.SubscriptionID != nil {
-			if _, err := q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: merchantID, ID: *b.SubscriptionID, InvoiceID: invoice.ID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{*b.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: merchantID, ID: *b.SubscriptionID, InvoiceID: invoice.ID})
+			}); err != nil {
 				return invoice, false, err
 			}
 		}

@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -282,7 +281,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			return err
 		}
 		// It now spends only its balance, which is watched as a prepaid one.
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, Now: now}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false); err != nil {
 			return err
 		}
 		open, err := q.ListOpenUsageInvoicesOfCurrency(ctx, gen.ListOpenUsageInvoicesOfCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, RowLimit: openUsageInvoiceLimit})
@@ -351,7 +350,8 @@ func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, curren
 		if err != nil {
 			return err
 		}
-		if err := q.EnqueueMandateRevoked(ctx, gen.EnqueueMandateRevokedParams{MerchantID: m.MerchantID, MandateID: m.ID, OccurredAt: now, Data: raw}); err != nil {
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: m.MerchantID, EventType: "mandate.revoked", SubjectType: "mandate", SubjectID: m.ID,
+			OccurredAt: now, Data: raw, DedupeKey: "mandate.revoked:" + m.ID.String()}); err != nil {
 			return err
 		}
 		if also != nil {
@@ -393,24 +393,13 @@ func (s *Service) CancelSubscriptionForCustomer(ctx context.Context, customer bi
 	return s.cancelForCustomer(ctx, customer, sub, reason)
 }
 
-// cancelForCustomer records the cancel at once. A provider-billed schedule is
-// stopped by a durable provider intent committed with it, scheduled before
-// expiry when the rail supports a cancellation undo window.
+// cancelForCustomer records the cancel at once, admitted against the
+// destructive-action breaker. A provider-billed schedule is stopped by a
+// durable provider intent committed with it, scheduled before expiry when the
+// rail supports a cancellation undo window.
 func (s *Service) cancelForCustomer(ctx context.Context, customer billing.CustomerID, sub *models.Subscription, reason string) error {
-	if sub.CollectionPolicy != models.CollectionPolicyEngine {
-		if s.rt.CustomerSubscriptionService == nil {
-			return fmt.Errorf("user subscription service unavailable")
-		}
-		return s.rt.CustomerSubscriptionService.CancelCustomerSubscription(ctx, customer.String(), sub.ID, reason)
+	if s.rt.CustomerSubscriptionService == nil {
+		return fmt.Errorf("user subscription service unavailable")
 	}
-	if s.rt.SubscriptionLifecycleService == nil {
-		return fmt.Errorf("subscription lifecycle service unavailable")
-	}
-	return s.rt.SubscriptionLifecycleService.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
-		SubscriptionID:     &sub.ID,
-		CancelType:         models.CancelTypeUser,
-		CancelFeedback:     &reason,
-		RefuseOwnedRenewal: true,
-		Requested:          true,
-	})
+	return s.rt.CustomerSubscriptionService.CancelCustomerSubscription(ctx, customer.String(), sub.ID, reason)
 }

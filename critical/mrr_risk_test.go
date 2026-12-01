@@ -456,14 +456,16 @@ func TestMRRRisk(t *testing.T) {
 		require.NotNil(t, risk, "the subscription charges its customer's new default")
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskCardExpiring}, risk.Reasons)
 
-		// An NMI schedule charges the card NMI holds for it; one naming none
-		// is never at risk on the default, though it renews after the default
+		// An NMI schedule charges the card NMI holds for it; one the book
+		// names none for takes its vault's card from NMI's read, never the
+		// default, and is not at risk though it renews after the default
 		// expires. (A default held outside NMI cannot be set while an NMI
 		// schedule follows it, so the schedule comes after the default.)
 		schedule, _ := importNMISchedule(t, v.authorityWorld, v.journal, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
-			book.Subscriptions[0].PaymentMethod = nil
+			book.PaymentMethods = nil
 		})
-		require.Nil(t, schedule.PaymentMethodID)
+		require.NotNil(t, schedule.PaymentMethodID, "NMI's read links the card its vault bills")
+		require.NotEqual(t, expiring.ID, *schedule.PaymentMethodID, "never the default")
 		require.True(t, schedule.CurrentPeriodEndsAt.After(boundary))
 		require.Nil(t, mrrRiskOf(t, v.alpha, schedule.ID), "no evidence ties the default to the card NMI charges")
 	})

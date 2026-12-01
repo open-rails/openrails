@@ -72,8 +72,6 @@ import {
   filteredCurrency,
   groupSeries,
   moved,
-  undatedText,
-  type Undated,
   rowCurrency,
   statChange,
   type StatChange,
@@ -110,7 +108,6 @@ export function WidgetVizView({
   spark,
   collected,
   words,
-  undated,
   label,
   products,
   registry = emptyRegistry(),
@@ -125,8 +122,6 @@ export function WidgetVizView({
   products?: ShownProduct[]
   // words say the page's range and its comparison.
   words?: RangeWords
-  // undated is a forecast's renewals no one has dated.
-  undated?: Undated | null
   // label names a one-series chart's values in its tooltip.
   label?: string
   // collected is a forecast's comparison: what the same renewals brought
@@ -144,7 +139,6 @@ export function WidgetVizView({
         spark={spark}
         collected={collected}
         words={words}
-        undated={undated}
         label={label}
         products={products}
         registry={registry}
@@ -160,7 +154,6 @@ function WidgetVizBody({
   spark,
   collected,
   words,
-  undated,
   label,
   products,
   registry,
@@ -171,7 +164,6 @@ function WidgetVizBody({
   spark?: MetricsResult
   collected?: MetricsResult
   words?: RangeWords
-  undated?: Undated | null
   label?: string
   products?: ShownProduct[]
   registry: Registry
@@ -196,7 +188,6 @@ function WidgetVizBody({
           collected={collected}
           currency={currency}
           words={words}
-          undated={undated}
           registry={registry}
         />
       )
@@ -521,7 +512,12 @@ function KpiViz({
         {drawn ? <Sparkline data={drawn.data} series={sparkSeries} /> : null}
       </div>
     )
-  const value = figure(row, primary, currency, units)
+  const value = figure(
+    row,
+    { ...primary, class: registry.measure(primary.name)?.class },
+    currency,
+    units
+  )
   const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
@@ -636,13 +632,17 @@ function sparkLines(
 // with no currency and a rate unknown.
 function figure(
   row: MetricsResult["rows"][number] | undefined,
-  measure: { index: number; unit?: string },
+  measure: { index: number; unit?: string; class?: string },
   currency: string | undefined,
   units: ReturnType<typeof useUnits>
 ): string {
+  // A ratio or a median of nothing is unknown, whatever its unit.
   if (
     !row &&
-    ((measure.unit === "money" && !currency) || measure.unit === "ratio")
+    ((measure.unit === "money" && !currency) ||
+      measure.unit === "ratio" ||
+      measure.class === "ratio" ||
+      measure.class === "median")
   )
     return "—"
   return formatMeasure(
@@ -681,7 +681,12 @@ function ProductFigures({
         const change = row ? statChange(result, row, measure.index) : null
         return {
           product,
-          value: figure(row, measure, currency, units),
+          value: figure(
+            row,
+            { ...measure, class: registry.measure(measure.name)?.class },
+            currency,
+            units
+          ),
           change:
             change !== null ? (
               <Change
@@ -773,14 +778,12 @@ function ForecastViz({
   collected,
   currency: fallback,
   words,
-  undated,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
   words?: RangeWords
-  undated?: Undated | null
   registry: Registry
 }) {
   const { text: adminText } = useAdminUI()
@@ -825,21 +828,6 @@ function ForecastViz({
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
           {adminText(needs)}
-        </span>
-      ) : null}
-      {undated ? (
-        <span
-          className="truncate text-xs text-muted-foreground"
-          title={undatedText(
-            undated,
-            formatMeasure(undated.mrr, "money", currency, units),
-            adminText
-          )}
-          data-undated
-        >
-          {adminText("Includes")}{" "}
-          {formatMeasure(undated.estimated, "money", currency, units)}{" "}
-          {adminText("estimated from MRR: no confirmed date")}
         </span>
       ) : null}
     </div>
@@ -1445,8 +1433,9 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   if (nets.length)
     for (const n of nets)
       config[n.key] = { label: n.label, color: "var(--foreground)" }
+  // A series apart by a dimension is named by its value, even alone.
   const legend =
-    series.length > 1 ? (
+    series.length > 1 || series.some((s) => s.dimensions.length > 0) ? (
       <ChartLegend
         content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
       />

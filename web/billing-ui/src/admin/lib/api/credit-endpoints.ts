@@ -36,12 +36,6 @@ export function createCreditEndpoints(client: AdminClient) {
     return out.items[0]
   }
 
-  const revokeCreditGrant = (grant: string, reason: string) =>
-    api<CreditGrant>(
-      `/admin/credit-grants/${encodeURIComponent(grant)}/revoke`,
-      { method: "POST", body: { reason } }
-    )
-
   const listBalanceTransactions = (
     customer: string,
     currency: string,
@@ -59,7 +53,6 @@ export function createCreditEndpoints(client: AdminClient) {
   return {
     listCreditGrants,
     createCreditGrant,
-    revokeCreditGrant,
     listBalanceTransactions,
   }
 }

@@ -1,0 +1,237 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
+	"github.com/stretchr/testify/require"
+)
+
+// lowAt600 sets a merchant low-balance line of 600 USD units.
+func lowAt600(w *world) {
+	m := cfgMerchant(w.cfg, "alpha")
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 600}}}
+	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+func lowNotices(t *testing.T, w *world, customer billing.CustomerID) int {
+	t.Helper()
+	var count int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'balance_low'", customer.UUID().String()).Scan(&count))
+	return count
+}
+
+func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count int) {
+	t.Helper()
+	require.Len(t, balanceFacts(t, w, customer, "balance.low"), count)
+	require.Equal(t, count, lowNotices(t, w, customer))
+	events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"balance.low"}, Limit: 100})
+	require.NoError(t, err)
+	var published int
+	for _, event := range events.Events {
+		var data struct {
+			CustomerID string `json:"customer_id"`
+		}
+		require.NoError(t, json.Unmarshal(event.Data, &data))
+		if data.CustomerID == customer.String() {
+			published++
+		}
+	}
+	require.Equal(t, count, published)
+}
+
+func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.CreditGrantID) {
+	t.Helper()
+	customer := billing.CustomerID(uuid.New())
+	grants, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	require.NoError(t, err)
+	return customer, grants[0].ID
+}
+
+func requireDepletedNotice(t *testing.T, w *world, customer billing.CustomerID, reason string) {
+	t.Helper()
+	require.Len(t, balanceFacts(t, w, customer, "balance.depleted"), 1)
+	var notices, matching, low int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE event_type = 'balance_depleted'), count(*) FILTER (WHERE event_type = 'balance_depleted' AND coalesce(data->>'reason', '') = $2), count(*) FILTER (WHERE event_type = 'balance_low') FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type IN ('balance_depleted', 'balance_low')", customer.UUID().String(), reason).Scan(&notices, &matching, &low))
+	require.Equal(t, 1, notices)
+	require.Equal(t, 1, matching)
+	require.Zero(t, low)
+}
+
+func TestBalanceActions(t *testing.T) {
+	setup := func(t *testing.T) *world {
+		w := newWorld(t, lowAt600)
+		meterForCapture(t, w)
+		return w
+	}
+	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncLeasesParams {
+		item := usageInput(customer, key, 1)
+		item.Amount = ptr(amount)
+		return billing.SyncLeasesParams{LeaseID: newLease(), Usage: numbered(1, item)}
+	}
+	t.Run("OR-J25-S40", func(t *testing.T) {
+		t.Run("usage-and-its-alert-commit-together-before-clickhouse", func(t *testing.T) {
+			w := setup(t)
+			customer, _ := fundForBalance(t, w, 1000, nil)
+			request := usage(customer, "crossing-usage", 500)
+			failAfterCommit(t, request.LeaseID)
+			_, err := w.alpha.SyncLeases(t.Context(), request)
+			require.Error(t, err)
+			balance(t, w.alpha, customer, 500, 500, 1000)
+			checkLowActions(t, w, customer, 1)
+			pendingDelivery := func() bool {
+				var pending bool
+				require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+booksTable(w, "usage_deliveries")+
+					" WHERE merchant_id=$1 AND lease_id=$2)", w.alpha.MerchantID().UUID(), request.LeaseID.UUID()).Scan(&pending))
+				return pending
+			}
+			require.True(t, pendingDelivery(), "the delivery commits with settlement and the alert")
+			settleUsage(t, w.alpha, request.LeaseID, request.Usage...)
+			require.False(t, pendingDelivery(), "retry delivers the original envelope")
+			balance(t, w.alpha, customer, 500, 500, 1000)
+			checkLowActions(t, w, customer, 1)
+		})
+		t.Run("refund-commits-its-alert", func(t *testing.T) {
+			m := newMixedSale(t, lowAt600)
+			payment := m.buy(t, "pack-low-refund")
+			fund(t, m.a.alpha, m.customer, "kept", 300)
+			_, err := m.a.alpha.RefundPayment(t.Context(), "pack-low-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+			require.NoError(t, err)
+			balance(t, m.a.alpha, m.customer, 300, 0, 300)
+			checkLowActions(t, m.a.world, m.customer, 1)
+		})
+		t.Run("expiry-commits-its-alert-at-the-lot-deadline", func(t *testing.T) {
+			w := newWorld(t, futureNoon, lowAt600)
+			fleet := quietFleet(t, w)
+			lapse := w.clock.Now().Add(time.Hour)
+			customer, lot := fundForBalance(t, w, 1000, &lapse)
+			fund(t, w.alpha, customer, "kept", 300)
+			job := balanceDeadline(t, fleet, customer, lapse)
+			require.True(t, lapse.Equal(job.ScheduledAt))
+			advanceTo(w, lapse)
+			runBalanceDeadline(t, fleet, job)
+			require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
+			checkLowActions(t, w, customer, 1)
+		})
+		t.Run("a-deduction-before-the-expiry-post-does-not-tell-an-unposted-balance", func(t *testing.T) {
+			w := newWorld(t, futureNoon, lowAt600)
+			meterForCapture(t, w)
+			fleet := quietFleet(t, w)
+			lapse := w.clock.Now().Add(time.Hour)
+			customer, _ := fundForBalance(t, w, 1000, &lapse)
+			fund(t, w.alpha, customer, "kept", 300)
+			job := balanceDeadline(t, fleet, customer, lapse)
+			advanceTo(w, lapse.Add(time.Second))
+			spend(t, w.alpha, customer, "while-expiry-is-pending", 10)
+			for _, event := range balanceFacts(t, w, customer, "balance.low") {
+				require.Equal(t, "290", event["available_amount"], "a low event reflects the settled available amount")
+			}
+			runBalanceDeadline(t, fleet, job)
+			checkLowActions(t, w, customer, 1)
+			out := balanceFacts(t, w, customer, "balance.low")
+			require.Equal(t, "290", out[0]["available_amount"])
+		})
+	})
+	t.Run("OR-J25-S41/a-debit-that-crosses-no-line-enqueues-no-alert", func(t *testing.T) {
+		w := setup(t)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		spend(t, w.alpha, customer, "above-the-line", 399)
+		balance(t, w.alpha, customer, 601, 399, 1000)
+		checkLowActions(t, w, customer, 0)
+	})
+	t.Run("OR-J25-S42/an-alert-write-failure-rolls-back-the-deduction", func(t *testing.T) {
+		w := setup(t)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		restore := storageFault(t, w, w.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type = 'balance_low'")
+		request := usage(customer, "crossing-while-failing", 500)
+		_, err := w.alpha.SyncLeases(t.Context(), request)
+		require.Error(t, err)
+		balance(t, w.alpha, customer, 1000, 0, 1000)
+		checkLowActions(t, w, customer, 0)
+		restore()
+		settleUsage(t, w.alpha, request.LeaseID, request.Usage...)
+		balance(t, w.alpha, customer, 500, 500, 1000)
+		checkLowActions(t, w, customer, 1)
+	})
+	t.Run("OR-J25-S43/expiry-without-pending-usage-needs-no-event-store", func(t *testing.T) {
+		var conn *downConn
+		w := newWorld(t, lowAt600, func(w *world) {
+			conn = &downConn{Conn: w.deps.ClickHouse}
+			w.deps.ClickHouse = conn
+		})
+		fleet := quietFleet(t, w)
+		lapse := w.clock.Now().Add(time.Hour)
+		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		fund(t, w.alpha, customer, "kept", 300)
+		conn.down.Store(true)
+		advanceTo(w, lapse.Add(time.Minute))
+		require.False(t, runPass(t, fleet))
+		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lot))
+		balance(t, w.alpha, customer, 300, 0, 300)
+	})
+	t.Run("OR-J25-S44/depletion-tells-the-host-and-the-customer-and-expiry-has-a-reason", func(t *testing.T) {
+		w := setup(t)
+		fleet := quietFleet(t, w)
+		lapse := w.clock.Now().Add(time.Hour)
+		customer, _ := fundForBalance(t, w, 1000, &lapse)
+		advanceTo(w, lapse.Add(time.Second))
+		require.False(t, runPass(t, fleet))
+		requireDepletedNotice(t, w, customer, "expired")
+
+		m := newMixedSale(t, lowAt600)
+		payment := m.buy(t, "pack-refund")
+		balance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		_, err := m.a.alpha.RefundPayment(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
+		require.NoError(t, err)
+		balance(t, m.a.alpha, m.customer, 0, 0, 0)
+		requireDepletedNotice(t, m.a.world, m.customer, "")
+	})
+	t.Run("OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host", func(t *testing.T) {
+		w := newWorld(t, futureNoon)
+		fleet := quietFleet(t, w)
+		lapse := w.clock.Now().Add(100 * time.Second)
+		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err)
+		advanceTo(w, lapse.Add(time.Second))
+		require.False(t, runPass(t, fleet))
+		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
+		requireDepletedNotice(t, w, customer, "expired")
+	})
+	t.Run("concurrent-debits-send-one-alert-and-funding-rearms-it", func(t *testing.T) {
+		w := setup(t)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		start := make(chan struct{})
+		settled := make(chan error, 2)
+		for _, key := range []string{"one", "two"} {
+			request := usage(customer, key, 300)
+			go func() {
+				<-start
+				_, err := w.alpha.SyncLeases(t.Context(), request)
+				settled <- err
+			}()
+		}
+		close(start)
+		for range 2 {
+			require.NoError(t, <-settled)
+		}
+		balance(t, w.alpha, customer, 400, 600, 1000)
+		checkLowActions(t, w, customer, 1)
+		w.clock.Advance(time.Second)
+		spend(t, w.alpha, customer, "still-low", 10)
+		checkLowActions(t, w, customer, 1)
+		fund(t, w.alpha, customer, "recover", 600)
+		w.clock.Advance(time.Second)
+		spend(t, w.alpha, customer, "next-crossing", 400)
+		balance(t, w.alpha, customer, 590, 1010, 1600)
+		checkLowActions(t, w, customer, 2)
+	})
+}

@@ -97,19 +97,23 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 	byKey := map[string]*job{}
 	for _, q := range queries {
 		query := q.Query
-		applied, products := "", []string(nil)
+		applied, products, split := "", []string(nil), false
 		if currency != "" && takesCurrency(&query) {
 			query.Filters = withFilter(query.Filters, "currency", currency)
 			applied = currency
 		}
 		if inView > 1 && splitsProducts(&query) {
-			query.By = append(slices.Clone(query.By), "product_group")
+			query.By, split = append(slices.Clone(query.By), "product_group"), true
 		}
 		if productIDs != nil && takesProducts(&query) {
 			query.Filters = withFilter(query.Filters, "product_id", productIDs...)
 			products = picked
 		}
 		plan, invalid := ValidateIn(&query, now, zone)
+		if invalid == nil && split {
+			// Its rows are each product's: the cap is each product's.
+			plan.Limit *= inView
+		}
 		if invalid == nil {
 			if err := allow(plan); err != nil {
 				answer(BatchAnswer{ID: q.ID, Currency: applied, Products: products, Err: err})

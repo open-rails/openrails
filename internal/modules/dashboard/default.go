@@ -34,14 +34,16 @@ const (
 // Unconfirmed MRR is a widget to add, not a default: it reads stale or
 // imported records, not the business. Then sections, each its tiles then its
 // charts: Members (who holds access, in which state, today and each day of
-// the range, and who joined or came back each day), Revenue (led by MRR over
-// the range), Retention, Plans (more than one recurring plan), Payment health
-// and what else the profile shows it sells. Sections without data are left out; an empty merchant gets the
-// tiles of a subscription business and no charts. A widget follows the range
-// the viewer picks (its saved range, the last 30 days, is the default) at a
-// grain that fits it, but those that say now or a window of their own. basis
-// picks which view of revenue leads the Revenue charts: recognised revenue
-// (accrual) or cash collected; the section shows both.
+// the range, and who joined or came back each day), Revenue (a subscription
+// business's churn and contraction already scheduled; any other's revenue and
+// cash), Retention, Plans (more than one recurring plan), Payment health and
+// what else the profile shows it sells. Sections without data are left out;
+// an empty merchant gets the tiles of a subscription business and no charts.
+// A widget follows the range the viewer picks (its saved range, the last 30
+// days, is the default) at a grain that fits it, but those that say now or a
+// window of their own. basis picks which view of revenue leads a business
+// without subscriptions' Revenue charts: recognised revenue (accrual) or cash
+// collected; the section shows both.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	empty := Empty(p)
 	revenue := []string{"recognized_revenue", "cash"}
@@ -60,7 +62,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
 			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
-			kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}),
+			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
 			kpi("kpi-members-at-risk", "Members at risk", "members", map[string][]string{"member_state": {"at_risk"}}))
 		var members []Widget
 		if !empty {
@@ -74,7 +76,12 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	}
 
 	var charts []Widget
-	if !empty {
+	switch {
+	case empty:
+	case p.Subscriptions:
+		charts = append(charts, fixed("scheduled-mrr", "Scheduled cancels and downgrades by week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
+			By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}))
+	default:
 		accrual := []Widget{
 			chart("revenue-by-account", "Recognised revenue by account", "area", series([]string{"recognized_revenue"}, "account")),
 			chart("deferred-revenue", "Deferred revenue", "line", metrics.Query{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "auto",
@@ -87,18 +94,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		if revenue[0] == "cash" {
 			accrual, cash = cash, accrual
 		}
-		if p.Subscriptions {
-			charts = append(charts, wide(chart("mrr", "MRR over time", "line", series([]string{"mrr"}))))
-		}
 		charts = append(append(append(charts, wide(fixed("revenue-vs-cash", "Recognised revenue against cash by month", "line", monthly(revenue)))), accrual...), cash...)
-		if p.Subscriptions {
-			charts = append(charts,
-				fixed("mrr-movements", "MRR movements by month", "bar", monthly([]string{"mrr_movements"}, "movement")),
-				fixed("scheduled-mrr", "Scheduled churn and contraction by effective week", "bar", metrics.Query{Measures: []string{"scheduled_mrr"},
-					By: []string{"time", "movement"}, Grain: "week", Range: &metrics.QueryRange{Next: "12w"}}),
-				chart("at-risk-by-reason", "At-risk MRR by reason", "area", series([]string{"mrr_at_risk"}, "risk_reason")),
-			)
-		}
 	}
 	l.section("revenue", "Revenue", nil, charts...)
 
@@ -107,8 +103,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 			l.section("retention", "Retention", nil,
 				wide(fixed("cohort-retention", "Retention by cohort", Cohort, metrics.Query{Measures: []string{"cohort_retention"},
 					By: []string{"cohort", "months_since_start", "basis"}, Range: &metrics.QueryRange{Last: "12m"}})),
-				fixed("revenue-retention", "Net and gross revenue retention by month", "line", monthly([]string{"nrr", "grr"})),
-				fixed("rebill-rate", "Rebill rate by month", "line", monthly([]string{"rebill_rate"})),
+				fixed("revenue-retention", "Net revenue retention by month", "line", monthly([]string{"nrr"})),
 			)
 		}
 	}
@@ -120,21 +115,25 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 	var tiles []Widget
 	charts = nil
 	if subscriptions {
-		tiles = append(tiles, kpi("kpi-first-try-rebill", "First-try rebill approval", "first_try_rebill_approval_rate", nil))
+		tiles = append(tiles, charted(kpi("kpi-first-try-rebill", "Renewals paid at the first try", "first_try_rebill_approval_rate", nil), RenewalsPaid))
 	}
 	if cards {
 		tiles = append(tiles,
+			kpi("kpi-failed-first-payments", "Failed first payments", "failed_first_payments", nil),
+			kpi("kpi-customers-lost", "Customers lost at checkout", "buyers", map[string][]string{"checkout_outcome": {"lost"}}),
+			kpi("kpi-checkout-loss-rate", "Checkout loss rate", "checkout_loss_rate", nil),
+			kpi("kpi-card-testers", "Suspected card testers", "card_testers", nil),
 			kpi("kpi-authorization-rate", "Authorization rate", "authorization_rate", nil),
-			kpi("kpi-issuer-discretion", "Issuer-discretion decline rate", "issuer_discretion_decline_rate", nil),
+			kpi("kpi-issuer-discretion", "Declines by the card's bank", "issuer_discretion_decline_rate", nil),
 			kpi("kpi-chargeback-ratio", "Visa chargeback ratio (VAMP)", "vamp_ratio", nil),
 			kpi("kpi-refund-rate", "Refund rate", "refund_rate", nil))
 	}
 	if p.Subscriptions {
 		charts = append(charts,
 			chart("rebills-by-outcome", "Renewals by outcome", "bar", series([]string{"rebills"}, "outcome")),
-			chart("dunning-recovery", "Dunning recovery rate", "line", series([]string{"dunning_recovery_rate"})),
+			chart("dunning-recovery", "Failed renewals recovered", "line", series([]string{"dunning_recovery_rate"})),
 			chart("at-risk-recovery", "At-risk MRR recovered, by the reason it entered with", "line", series([]string{"at_risk_recovery_rate"}, "risk_reason")),
-			fixed("first-try-rebill", "First-try rebill approval by month", "line", monthly([]string{"first_try_rebill_approval_rate"})),
+			fixed("renewals-paid", "Renewals paid by month: first try and after retries", "line", monthly(RenewalsPaid.Measures)),
 		)
 	}
 	if p.CardPayments {
@@ -144,15 +143,17 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 				Order: []metrics.OrderTerm{{Measure: "attempts", Dir: "desc"}}, Limit: intp(10)})
 		}
 		charts = append(charts,
+			chart("failed-first-payments", "Failed first payments by cause", "bar", series([]string{"failed_first_payments"}, "decline_cause")),
+			chart("checkout-outcomes", "Checkouts by outcome", "bar", series([]string{"buyers"}, "checkout_outcome")),
+			chart("card-testing", "Card attempts: customers and suspected testers", "bar", series([]string{"card_trying_attempts", "card_test_attempts"})),
+			chart("card-testers", "Customers trying cards and suspected testers", "line", series([]string{"card_trying_customers", "card_testers"})),
 			chart("vamp-ratio", "Visa VAMP ratio against its levels", "line", metrics.Query{Measures: []string{"vamp_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("ecm-ratio", "Mastercard ECM ratio against its levels", "line", metrics.Query{Measures: []string{"ecm_ratio"}, By: []string{"time"}, Grain: "month"}),
 			chart("chargeback-rate", "Chargeback rate", "line", series([]string{"chargeback_rate"})),
 			chart("refund-rate", "Refund rate", "line", series([]string{"refund_rate"})),
 			Widget{ID: "dispute-programs", Title: "Dispute programs by PSP and network", Viz: Programs},
 			chart("attempts-by-psp", "Attempts by PSP and outcome", "table", metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "outcome"}}),
-			chart("authorization-rates", "Authorization and issuer-discretion decline rate", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
-			chart("declines-by-cause", "Declines by cause", "bar", metrics.Query{Measures: []string{"attempts"}, By: []string{"time", "decline_cause"}, Grain: "auto",
-				Filters: map[string][]string{"outcome": {"declined"}}}),
+			chart("authorization-rates", "Authorization rate and declines by the card's bank", "line", series([]string{"authorization_rate", "issuer_discretion_decline_rate"})),
 			by("authorization-by-psp", "Authorization by PSP", "psp"),
 			by("authorization-by-brand", "Authorization by card brand", "card_brand"),
 			by("authorization-by-bin", "Authorization by BIN", "card_bin"),
@@ -208,7 +209,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 		charts = append(charts,
 			chart("outstanding-credit", "Outstanding credit, in money and in units", "line", metrics.Query{Measures: []string{"balance"}, By: []string{"time", "account"}, Grain: "auto",
 				Filters: map[string][]string{"account": {"deferred_revenue_credit", "customer_units"}}}),
-			fixed("breakage", "Breakage by month: credit lapsed and revoked", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time", "transfer_type"},
+			fixed("breakage", "Breakage from expired credit by month", "bar", metrics.Query{Measures: []string{"recognized_revenue"}, By: []string{"time", "transfer_type"},
 				Grain: "month", Range: &metrics.QueryRange{Last: "12m"}, Filters: map[string][]string{"account": {"breakage_revenue"}}}),
 			chart("depletion-risk", "Customers at depletion risk", "line", series([]string{"customers_at_depletion_risk"})),
 		)
@@ -219,21 +220,26 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis) []Widget {
 
 // PlanTiles are the Plans section's tiles, for a merchant with more than one
 // recurring plan: what customers already paying as the range began added or
-// gave up by changing plans, seats or products, without leaving.
+// gave up by changing plans, seats or products, without leaving; what new
+// customers began with; and how long customers took to first upgrade.
 func PlanTiles() []Widget {
 	return []Widget{
-		kpi("kpi-net-expansion", "Net expansion MRR", "net_expansion_mrr", nil),
-		kpi("kpi-net-expansion-rate", "Net expansion rate", "net_expansion_rate", nil),
+		kpi("kpi-net-expansion", "Upgrades less downgrades", "net_expansion_mrr", nil),
+		kpi("kpi-net-expansion-rate", "Growth from existing customers", "net_expansion_rate", nil),
+		kpi("kpi-entry-arpa", "New customers' average MRR", "entry_arpa", nil),
+		kpi("kpi-first-upgrade", "Time to first upgrade", "first_upgrade_days", nil),
 	}
 }
 
 // PlanCharts are the Plans section's charts: the plan movement matrix over
 // the range (of the subscriptions on each plan as it began, the share that
-// moved to each other), and each month's expansion and contraction of the
-// customers paying as it began, their net drawn across.
+// moved to each other), the plans new customers began on, and each month's
+// expansion and contraction of the customers paying as it began, their net
+// drawn across.
 func PlanCharts() []Widget {
 	return []Widget{
-		PlanMoves(),
+		wide(PlanMoves()),
+		chart("entry-plans", "Plans new customers began on", "donut", metrics.Query{Measures: []string{"entries"}, By: []string{"plan"}}),
 		fixed("net-expansion", "Net expansion by month", "bar", monthly([]string{"net_expansion_mrr"}, "movement")),
 	}
 }
@@ -246,10 +252,10 @@ func PlanMoves() Widget {
 		By: []string{"from_plan", "to_plan"}})
 }
 
-// AtRiskReasons are the reasons the overview counts MRR at risk: dunning, a
-// renewal legacy records report declined, and a card expiring before its
-// renewal. Unverified is unconfirmed, not risk.
-var AtRiskReasons = []string{"past_due", "needs_payment_method", "renewal_declined", "delinquent", "card_expiring"}
+// AtRiskReasons are the reasons the overview counts MRR at risk: dunning,
+// delinquency and a card expiring before its renewal. Unverified is
+// unconfirmed, not risk.
+var AtRiskReasons = []string{"past_due", "needs_payment_method", "delinquent", "card_expiring"}
 
 // ExpectedRenewals is the forecast tile: the renewals expected over as long
 // ahead as the page's range (30 days by default), what they are due, what
@@ -287,10 +293,20 @@ var FailedPaymentEnds = billing.DashboardChart{Measures: []string{"subscribers_l
 
 // charted is w drawing chart by day in place of its figure.
 func charted(w Widget, chart billing.DashboardChart) Widget {
-	chart.Measures, chart.Filters = slices.Clone(chart.Measures), maps.Clone(chart.Filters)
+	chart.Measures, chart.By, chart.Filters = slices.Clone(chart.Measures), slices.Clone(chart.By), maps.Clone(chart.Filters)
 	w.Chart = &chart
 	return w
 }
+
+// AtRiskByReason is the at-risk tile's chart: its MRR apart by why it is at
+// risk (a subscription under each of its reasons).
+var AtRiskByReason = billing.DashboardChart{Measures: []string{"mrr_at_risk"}, By: []string{"risk_reason"},
+	Filters: map[string][]string{"risk_reason": AtRiskReasons}, Label: "At-risk MRR by reason"}
+
+// RenewalsPaid is the first-try tile's chart: the renewals paid on their first
+// attempt beside those paid by the end of their retries.
+var RenewalsPaid = billing.DashboardChart{Measures: []string{"first_try_rebill_approval_rate", "rebill_rate"},
+	Label: "Renewals paid: first try and after retries"}
 
 // kpi is a tile following the page's range, compared with the period
 // before: a flow's total or rate over it, a level at its end.

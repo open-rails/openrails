@@ -20,6 +20,7 @@ import (
 // null access is indefinite, while explicit hours override the native boundary. A declaration states
 // the provider price whole; omitted Archived keeps its current value.
 type ApplyProviderPrice struct {
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 	// PSP is the merchant's PSP key that owns the price.
 	PSP string `json:"psp"`
 	// PlanID is an NMI recurring plan.
@@ -136,6 +137,9 @@ func (p *ApplyProviderPrice) UnmarshalJSON(raw []byte) error {
 // Validate checks the declaration's syntax; which references and terms its
 // PSP's rail takes is checked against the merchant's PSPs at apply.
 func (p ApplyProviderPrice) Validate() error {
+	if err := validateExpectedRevision(p.ExpectedRevision); err != nil {
+		return err
+	}
 	if strings.TrimSpace(p.PSP) == "" || strings.TrimSpace(p.PSP) != p.PSP {
 		return fmt.Errorf("psp must name the PSP that owns the price")
 	}

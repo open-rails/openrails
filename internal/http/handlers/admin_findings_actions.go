@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -155,6 +154,7 @@ var FindingActionRoutes = map[string][]string{
 	recommend.ActionRevokeProductAccess: {"POST /v1/admin/product-access/{id}/revoke"},
 	recommend.ActionGrantProduct:        {"POST /v1/admin/product-access"},
 	recommend.ActionCancelAndRefund:     {"POST /v1/admin/subscriptions/{id}/cancel", "POST /v1/admin/payments/{id}/refunds"},
+	recommend.ActionCancelDuplicate:     {"POST /v1/admin/subscriptions/{id}/cancel", "POST /v1/admin/payments/{id}/refunds"},
 }
 
 // executeFindingAction dispatches one approved recommendation. The returned
@@ -164,8 +164,8 @@ func executeFindingAction(r *httprequest.Request, finding reconcile.FindingRecor
 	result := map[string]any{"action": action}
 	switch action {
 	case recommend.ActionAckResume:
-		// Plain resolution: machinery keyed off the finding status (e.g. the
-		// volume breaker) re-arms once the finding leaves the open states.
+		// Plain resolution: machinery keyed off the finding status re-arms
+		// once the finding leaves the open states.
 		return result, nil
 	case recommend.ActionRevokeProductAccess:
 		return result, executeRevokeProductAccess(r, params, result)
@@ -173,6 +173,8 @@ func executeFindingAction(r *httprequest.Request, finding reconcile.FindingRecor
 		return result, executeGrantProduct(r, finding, params, result)
 	case recommend.ActionCancelAndRefund:
 		return result, executeCancelAndRefund(r, finding, params, notes, result)
+	case recommend.ActionCancelDuplicate:
+		return result, executeCancelDuplicate(r, finding, params, notes, result)
 	default:
 		return result, paramErrorf("unknown recommendation action %q", action)
 	}
@@ -206,11 +208,7 @@ func executeRevokeProductAccess(r *httprequest.Request, params map[string]any, r
 		result["revoke"] = "noop_already_revoked"
 		return nil
 	}
-	var actor string
-	if admin, ok := r.Staff(); ok {
-		actor = admin.Subject
-	}
-	if _, err := svc.RevokeProductAccessAsOf(ctx, accessID, models.AccessRevokeAdmin, asOf, actor); err != nil {
+	if _, err := svc.RevokeProductAccessAsOf(ctx, accessID, models.AccessRevokeAdmin, asOf); err != nil {
 		return fmt.Errorf("revoke product access %s: %w", accessID, err)
 	}
 	result["revoke"] = "revoked"
@@ -238,7 +236,7 @@ func executeGrantProduct(r *httprequest.Request, finding reconcile.FindingRecord
 	if !ok {
 		return errors.New("missing admin identity")
 	}
-	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: grants.ReasonStaff, Actor: admin.Subject, IdempotencyKey: "finding:" + finding.ID.String()}
+	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: "finding:" + finding.ID.String()}
 	if reason := paramString(params, "reason"); reason != "" {
 		grant.Note = &reason
 		result["reason"] = reason
@@ -296,7 +294,7 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 			return err
 		}
 		if sub.Status != models.StatusCanceled {
-			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false)
+			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false, false)
 			if err != nil {
 				return err
 			}

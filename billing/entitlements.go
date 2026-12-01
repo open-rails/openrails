@@ -132,8 +132,8 @@ const (
 // the product's current keys while it is live. SourceID is the source's own
 // wire id (pay_ for a purchase, sub_ for a subscription period or grace, the
 // idempotency key of a free grant). GrantReason, GrantedBy and Note are set
-// for a free grant. StartsAt is null for an imported grant whose start its
-// source did not record: it is live from when OpenRails recorded it.
+// for a free grant. A window no source dated starts when OpenRails recorded
+// it.
 type ProductAccessGrant struct {
 	ID          ProductAccessID         `json:"id"`
 	CustomerID  CustomerID              `json:"customer_id"`
@@ -150,7 +150,7 @@ type ProductAccessGrant struct {
 	GrantedBy    *string      `json:"granted_by"`
 	Note         *string      `json:"note"`
 	Status       string       `json:"status"`
-	StartsAt     *time.Time   `json:"starts_at"`
+	StartsAt     time.Time    `json:"starts_at"`
 	EndsAt       *time.Time   `json:"ends_at"`
 	RevokedAt    *time.Time   `json:"revoked_at"`
 	RevokeReason *string      `json:"revoke_reason"`

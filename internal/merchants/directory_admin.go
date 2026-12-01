@@ -100,7 +100,15 @@ func (s *Service) SoftDelete(ctx context.Context, id billing.MerchantID) (*billi
 // nothing. A retired merchant is billing.ErrConflict, and a name another
 // merchant took meanwhile billing.ErrMerchantNameTaken.
 func (s *Service) Restore(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
-	row, err := s.database.GenDirectory().RestorePlatformMerchant(ctx, id.UUID())
+	q := s.database.GenDirectory()
+	row, err := q.RestorePlatformMerchant(ctx, id.UUID())
+	if errors.Is(err, pgx.ErrNoRows) {
+		if exists, xerr := q.MerchantExists(ctx, id.UUID()); xerr != nil {
+			return nil, xerr
+		} else if exists {
+			return nil, fmt.Errorf("%w: a retired or purged merchant cannot be restored", billing.ErrConflict)
+		}
+	}
 	if err != nil {
 		return nil, directoryError(id, err)
 	}
@@ -149,8 +157,6 @@ func directoryError(id billing.MerchantID, err error) error {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return fmt.Errorf("%w: %s (%w)", billing.ErrMerchantNotFound, id, billing.ErrNotFound)
-	case errors.As(err, &pg) && pg.Code == "23514":
-		return fmt.Errorf("%w: a retired or purged merchant cannot be restored", billing.ErrConflict)
 	case errors.As(err, &pg) && pg.Code == "23505":
 		return fmt.Errorf("%w: %w", billing.ErrMerchantNameTaken, err)
 	}

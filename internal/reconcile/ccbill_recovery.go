@@ -2,7 +2,6 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,21 +14,24 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // What an import did not know of a CCBill subscription, CCBill's own records
 // state, and nothing else does. A charge or a signup states the terms it
 // billed: the one provider price of the subscription's product on its PSP
-// billing them is its price. A status read states its signup, and its cancel
-// where CCBill's record says whose it was. Every fact fills only what is
-// unknown, never a recorded one; none ends a subscription or its access.
-// What no record states stays unknown, its finding saying why.
+// billing them is its price. DataLink's rows state its signup, and its
+// cancel where CCBill's record says whose it was. Every fact fills only what
+// is unknown, never a recorded one; none ends a subscription or its access.
+// What no record states stays unknown.
 
 // The CCBill records terms are read from.
 const (
@@ -165,26 +167,18 @@ func BindCCBillPrice(ctx context.Context, d *db.DB, sub *models.Subscription, t 
 	if err != nil {
 		return false, err
 	}
-	if price != nil {
-		if reason, err = FillSubscriptionUnknowns(ctx, d, sub.ID, price, nil, nil, now, nil); err != nil {
-			return false, err
-		}
-	}
 	if price == nil || reason != "" {
-		return false, upsertUnknownFinding(ctx, q, sub, FindingPriceUnknown, map[string]any{"product_id": billing.ProductID(sub.ProductID).String(), "provider": reason, "record": t},
-			"Its source did not record this subscription's price, and CCBill's record did not name one ("+reason+"): it adds no MRR and is not decided until the price is known.")
+		// Terms CCBill states that name no one price: an operator picks it,
+		// once for every subscription billed on them.
+		if reason != "" && strings.TrimSpace(t.Amount) != "" {
+			return false, importUnreadable(ctx, q, sub.MerchantID, sub.ID, "terms:"+fmt.Sprint(t), reason)
+		}
+		return false, nil
 	}
-	fields := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
-		"rail": string(sub.Rail), "rail_subscription_id": sub.RailSubscriptionID, "price_id": price.PublicID.String(), "record": t}
-	evidence, err := json.Marshal(fields)
-	if err != nil {
+	if reason, err = FillSubscriptionUnknowns(ctx, d, sub.ID, price, nil, now, nil); err != nil || reason != "" {
 		return false, err
 	}
-	action := "CCBill's record named the price: " + price.PublicID.String() + "."
-	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: sub.MerchantID,
-		FindingType: FindingPriceUnknown, SubjectKey: unknownSubject(sub.ID), Severity: string(SeverityMedium), Status: string(FindingStatusAutoFixed),
-		RecommendedAction: &action, Evidence: evidence})
-	return err == nil, err
+	return true, nil
 }
 
 // ApplyCCBillRenewal is what a CCBill renewal states of its subscription,
@@ -209,11 +203,13 @@ func ApplyCCBillRenewal(ctx context.Context, d *db.DB, sub *models.Subscription,
 
 // acceptCCBillRenewalSchedule declares the schedule a CCBill subscription
 // with none bills by: its price, from the renewal's billing day, when the
-// renewal bills that price at its cycle. CCBill states the days; neither the
-// book nor the paid-through shapes them. A canceled one takes it too: the
-// renewal is then recorded on it and its cancel decides what it grants.
+// renewal bills that price (at its cycle, when it states one: a renewal
+// callback does, a DataLink REBILL row does not). Neither the book nor the
+// paid-through shapes it. A canceled one takes it too: the renewal is then
+// recorded on it and its cancel decides what it grants.
 func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subscription, t CCBillTerms, now time.Time) (bool, error) {
-	if sub.PriceID == uuid.Nil || t.Source != CCBillRenewal || t.RenewedOn.IsZero() || t.CycleDays <= 0 || t.TransactionID == "" {
+	if sub.PriceID == uuid.Nil || t.RenewedOn.IsZero() || t.TransactionID == "" ||
+		!(t.Source == CCBillRenewal && t.CycleDays > 0 || t.Source == CCBillRebill) {
 		return false, nil
 	}
 	q := d.Gen(ctx)
@@ -234,116 +230,43 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err != nil {
 		return false, err
 	}
-	if err := observed.DeclareSchedule(ctx, d, CCBillRenewal+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
+	if err := observed.DeclareSchedule(ctx, d, t.Source+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
-	if _, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: sub.MerchantID, FindingType: FindingScheduleUnresolved, SubjectKey: "subscription:" + sub.ID.String()}); err != nil {
+	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// CCBillStatusReader reads one PSP's CCBill subscription status.
-type CCBillStatusReader func(ctx context.Context, psp uuid.UUID) (*ccbill.DataLinkClient, error)
-
-// RecoverCCBillUnknowns reads the CCBill status of each named subscription
-// its source left with an unknown start, end or end reason, merchant-scoped,
-// and fills in what the read states (applyCCBillStatus). A read takes no
-// DataLink slot. It answers the PSPs whose subscriptions still wait for their
-// price or start, for the history backfill. A failed read is returned for a
-// retry; one CCBill answered with no record is passed.
-func RecoverCCBillUnknowns(ctx context.Context, database *db.DB, merchantID uuid.UUID, ids []uuid.UUID, reader CCBillStatusReader, now time.Time) ([]uuid.UUID, error) {
-	rows, err := database.Gen(ctx).ListCCBillUnknowns(ctx, gen.ListCCBillUnknownsParams{MerchantID: merchantID, Ids: ids})
-	if err != nil || len(rows) == 0 {
-		return nil, err
+// acceptCCBillRebillSchedule accepts, for a priced CCBill subscription with
+// no schedule, the one its price states from the earliest rebill the read
+// lists that bills that price: the read's rebills then pay its cycles.
+func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *models.Subscription, snap *RemoteSnapshot, now time.Time) error {
+	var first *RemoteTransaction
+	for i := range snap.Transactions {
+		t := &snap.Transactions[i]
+		if t.Type != TransactionTypeSale || !t.Success || t.TransactionID == "" || t.OccurredAt.IsZero() || t.Amount == "" ||
+			!rails.SameSubscription(string(models.RailCCBill), t.SubscriptionID, sub.RailSubscriptionID) {
+			continue
+		}
+		if first == nil || t.OccurredAt.Before(first.OccurredAt) {
+			first = t
+		}
 	}
-	clients := map[uuid.UUID]*ccbill.DataLinkClient{}
-	unarmed := map[uuid.UUID]bool{}
-	waiting := map[uuid.UUID]bool{}
-	var psps []uuid.UUID
-	var errs error
-	for _, r := range rows {
-		client, ok := clients[r.PspID]
-		if !ok && !unarmed[r.PspID] {
-			client, err = reader(ctx, r.PspID)
-			switch {
-			case errors.Is(err, ErrCCBillUnarmed):
-				unarmed[r.PspID] = true // its findings say what stays unknown
-			case err != nil:
-				errs = errors.Join(errs, err)
-				continue
-			default:
-				clients[r.PspID] = client
-			}
-		}
-		if unarmed[r.PspID] {
-			continue
-		}
-		if (r.PriceID == nil || r.StartedAt == nil) && !waiting[r.PspID] {
-			waiting[r.PspID] = true
-			psps = append(psps, r.PspID)
-		}
-		if r.StartedAt != nil && r.LastSeenAt == nil && !(r.Status == string(models.StatusCanceled) && models.DerefStr(r.CancelType) == string(models.CancelTypeUnknown)) {
-			continue // only the price is unknown: no status read states it
-		}
-		status, err := client.ViewSubscriptionStatus(ctx, *r.RailSubscriptionID)
-		if errors.Is(err, ccbill.ErrStatusUnanswered) {
-			continue
-		}
+	if first == nil || sub.PriceID == uuid.Nil {
+		return nil
+	}
+	terms := CCBillTerms{Source: CCBillRebill, TransactionID: first.TransactionID, At: first.OccurredAt, RenewedOn: first.OccurredAt.UTC(), Amount: first.Amount, Accounting: true}
+	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := w.DB.NewWithPgxTx(tx)
+		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("ccbill status of %s: %w", *r.RailSubscriptionID, err))
-			continue
-		}
-		err = database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return applyCCBillStatus(ctx, database.NewWithPgxTx(tx), r, status, now)
-		})
-		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("recover %s: %w", billing.SubscriptionID(r.ID), err))
-		}
-	}
-	return psps, errs
-}
-
-// applyCCBillStatus fills what one status read states.
-func applyCCBillStatus(ctx context.Context, d *db.DB, r gen.ListCCBillUnknownsRow, status ccbill.SubscriptionStatusResult, now time.Time) error {
-	var start, end *time.Time
-	if at, ok := status.SignedUpAt(); ok && r.StartedAt == nil {
-		start = &at
-	}
-	if day, ok := status.ExpiresOn(); ok && r.LastSeenAt != nil && status.RawStatus == "0" {
-		if at := ccbill.DayEnd(day); !at.After(now) {
-			end = &at
-		}
-	}
-	if start != nil || end != nil {
-		if _, err := FillSubscriptionUnknowns(ctx, d, r.ID, nil, start, end, now, nil); err != nil {
 			return err
 		}
-	}
-	if r.Status != string(models.StatusCanceled) || models.DerefStr(r.CancelType) != string(models.CancelTypeUnknown) {
-		return nil
-	}
-	kind, canceledOn, note, ok := ccbillStatusReason(status)
-	if !ok {
-		return nil
-	}
-	return recoverCCBillEndReason(ctx, d.Gen(ctx), r.ID, kind, canceledOn, note)
-}
-
-// ccbillStatusReason is the end reason a status read states: the member's
-// cancel as ccbillStatusMemberCancel reads it. Its chargeback count dates no
-// chargeback, so it states none: DataLink's dated row may. Anything else
-// states no reason.
-func ccbillStatusReason(status ccbill.SubscriptionStatusResult) (models.CancelType, *time.Time, string, bool) {
-	on, member := ccbillStatusMemberCancel(status)
-	if !member {
-		return "", nil, "", false
-	}
-	note := "CCBill's status read records the member's cancel"
-	if on != nil {
-		note += " on " + on.Format(time.DateOnly)
-	}
-	return models.CancelTypeUser, on, note, true
+		_, err = acceptCCBillRenewalSchedule(ctx, d, locked, terms, now)
+		return err
+	})
 }
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's
@@ -355,14 +278,16 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 		return err
 	}
 	mid := m.UUID()
-	n, err := q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
-	if err != nil || n == 0 {
+	n, err := subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, Note: note, MerchantID: mid, ID: id})
+	})
+	if err != nil || len(n) == 0 {
 		return err
 	}
 	if err := q.RecoverCancellationReason(ctx, gen.RecoverCancellationReasonParams{CancelType: string(kind), MerchantID: mid, SubscriptionID: id}); err != nil {
 		return err
 	}
-	return q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: mrrCancelCause(kind), MerchantID: mid, SubscriptionID: id})
+	return mrrhistory.RecoverCause(ctx, q, mid, id, kind.MRRCause())
 }
 
 // CCBillHistoryTypes are the DataLink rows the history backfill reads: one
@@ -376,7 +301,7 @@ var CCBillHistoryTypes = []ccbill.DataLinkTxnType{ccbill.DataLinkTxnNew, ccbill.
 // expiry, its end's reason.
 func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, rows []ccbill.DataLinkExportRow, now time.Time) error {
 	byKey := map[string][]ccbill.DataLinkExportRow{}
-	var keys []string
+	var keys, signed []string
 	for _, row := range rows {
 		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
 		if key == "" {
@@ -386,11 +311,14 @@ func ApplyCCBillHistory(ctx context.Context, database *db.DB, merchantID, psp uu
 			keys = append(keys, key)
 		}
 		byKey[key] = append(byKey[key], row)
+		if row.TransactionType == ccbill.DataLinkTxnNew {
+			signed = append(signed, key)
+		}
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys})
+	subs, err := database.Gen(ctx).ListCCBillUnknownsByKey(ctx, gen.ListCCBillUnknownsByKeyParams{MerchantID: merchantID, PspID: psp, Keys: keys, Signed: signed})
 	if err != nil {
 		return err
 	}
@@ -422,8 +350,9 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if err != nil {
 				continue
 			}
-			if sub.StartedAt == nil {
-				if _, err := FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, nil, now, nil); err != nil {
+			// A signup dates a start none recorded, or the evidence put later.
+			if sub.StartedAt == nil || at.Before(*sub.StartedAt) {
+				if _, err := FillSubscriptionUnknowns(ctx, d, sub.ID, nil, &at, now, nil); err != nil {
 					return err
 				}
 			}
@@ -486,7 +415,7 @@ func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 	if end == nil {
 		return false, nil
 	}
-	start := end.Add(-claimSlack)
+	start := end.Add(-boundarySlack)
 	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodStartsAt.Before(*end) {
 		start = *sub.CurrentPeriodStartsAt
 	} else if sub.PriceID != uuid.Nil {
@@ -498,7 +427,7 @@ func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 			start = addCycle(end.UTC(), -hours, -months)
 		}
 	}
-	return !at.Before(start) && !at.After(end.Add(claimSlack)), nil
+	return !at.Before(start) && !at.After(end.Add(boundarySlack)), nil
 }
 
 func endedUnknown(sub *models.Subscription) bool {

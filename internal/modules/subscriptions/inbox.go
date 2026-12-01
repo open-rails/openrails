@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/authkit/notify"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -80,7 +81,7 @@ func publishInbox(ctx context.Context, d *db.DB, tx pgx.Tx, n *models.Notificati
 	if err != nil {
 		return err
 	}
-	revision, err := issueRevision(ctx, tx, mid.UUID(), n.CustomerID, key, false, n.ID)
+	revision, err := issueRevision(ctx, tx, mid.UUID(), n.CustomerID, key, n.ID)
 	if err != nil {
 		return err
 	}
@@ -97,28 +98,14 @@ func withdrawRestoredSubscription(ctx context.Context, d *db.DB, customerID, sub
 	if err != nil {
 		return err
 	}
-	var active bool
-	err = d.Qx(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM billing.subscriptions
-WHERE merchant_id=$1 AND customer_id=$2 AND id=$3 AND status='active')`, mid.UUID(), customerID, subscriptionID).Scan(&active)
+	active, err := d.Gen(ctx).ActiveCustomerSubscriptionExists(ctx, gen.ActiveCustomerSubscriptionExistsParams{MerchantID: mid.UUID(), CustomerID: customerID, SubscriptionID: subscriptionID})
 	if err != nil || !active {
 		return err
 	}
 	if err := WithdrawSubscriptionPaymentNotices(ctx, d, customerID, subscriptionID); err != nil {
 		return err
 	}
-	rows, err := d.Qx(ctx).Query(ctx, `SELECT prior.id FROM billing.subscriptions prior
-JOIN billing.subscriptions current ON current.merchant_id=prior.merchant_id
- AND current.customer_id=prior.customer_id AND current.product_id=prior.product_id
-WHERE current.merchant_id=$1 AND current.customer_id=$2 AND current.id=$3
-AND EXISTS(SELECT 1 FROM billing.product_access access WHERE access.merchant_id=prior.merchant_id
- AND access.customer_id=prior.customer_id AND access.product_id=prior.product_id
- AND access.deleted_at IS NULL AND access.starts_at<=$4
- AND LEAST(COALESCE(access.ends_at,'infinity'),COALESCE(access.revoked_at,'infinity'))>$4)
-ORDER BY prior.id`, mid.UUID(), customerID, subscriptionID, at)
-	if err != nil {
-		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	ids, err := d.Gen(ctx).ListRestoredProductSubscriptions(ctx, gen.ListRestoredProductSubscriptionsParams{MerchantID: mid.UUID(), CustomerID: customerID, SubscriptionID: subscriptionID, AtTime: at})
 	if err != nil {
 		return err
 	}
@@ -132,7 +119,7 @@ ORDER BY prior.id`, mid.UUID(), customerID, subscriptionID, at)
 // issueRevision serializes all producers of one exact issue, even if their
 // domain transitions lock different source rows. Repeated withdrawals reuse the
 // same tombstone; new source facts advance the revision and may reopen it.
-func issueRevision(ctx context.Context, tx pgx.Tx, merchantID, customerID uuid.UUID, key string, withdrawn bool, sourceEvent uuid.UUID) (int64, error) {
+func issueRevision(ctx context.Context, tx pgx.Tx, merchantID, customerID uuid.UUID, key string, sourceEvent uuid.UUID) (int64, error) {
 	if err := notificationinbox.RequireOrdering(ctx, tx, merchantID); err != nil {
 		return 0, err
 	}
@@ -140,13 +127,7 @@ func issueRevision(ctx context.Context, tx pgx.Tx, merchantID, customerID uuid.U
 	if sourceEvent != uuid.Nil {
 		event = &sourceEvent
 	}
-	var revision int64
-	err := tx.QueryRow(ctx, `INSERT INTO billing.notification_issue_revisions AS current
-(merchant_id,customer_id,issue_key,revision,withdrawn,source_event) VALUES($1,$2,$3,1,$4,$5)
-ON CONFLICT(merchant_id,customer_id,issue_key) DO UPDATE SET
-revision=CASE WHEN current.withdrawn=EXCLUDED.withdrawn AND current.source_event IS NOT DISTINCT FROM EXCLUDED.source_event THEN current.revision ELSE current.revision+1 END,
-withdrawn=EXCLUDED.withdrawn,source_event=EXCLUDED.source_event RETURNING revision`, merchantID, customerID, key, withdrawn, event).Scan(&revision)
-	return revision, err
+	return gen.New(tx).PublishNotificationIssue(ctx, gen.PublishNotificationIssueParams{MerchantID: merchantID, CustomerID: customerID, IssueKey: key, SourceEvent: event})
 }
 
 // WithdrawSubscriptionPaymentNotices follows confirmed payment or reinstatement.

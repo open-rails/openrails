@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 PACKAGE = "github.com/open-rails/openrails/critical"
-SCENARIO = re.compile(r"(?:^|/)(OR-J\d{2}-S\d{2})(?:/|$)")
+SCENARIO = re.compile(r"(?:^|/)(OR-J\d{2}-S\d{2,})(?:/|$)")
 TEST_FUNC = re.compile(r"^func (Test\w+)\(\w+ \*testing\.T\)", re.M)
 ROOT = Path(__file__).resolve().parent.parent
 

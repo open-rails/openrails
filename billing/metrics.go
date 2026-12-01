@@ -106,7 +106,8 @@ type MetricsBatchAnswer struct {
 	ID   *string            `json:"id"`
 	// Currency is the page's currency when it was applied to the query.
 	Currency *catalog.Currency `json:"currency"`
-	// Products are the page's products applied to the query, null when none.
+	// Products are the page's products applied to the query, empty when none
+	// (every list is [] on the wire).
 	Products []string       `json:"products"`
 	Result   *MetricsResult `json:"result"`
 	Error    *ErrorDetails  `json:"error"`
@@ -152,22 +153,10 @@ type MetricsColumn struct {
 	Kind   string              `json:"kind"`
 	Unit   string              `json:"unit,omitempty"`
 	Period *MetricsResultRange `json:"period,omitempty"`
-	// Reported is, on a measure that reads renewal outcomes, how many of the
-	// renewals it reads (in its period, else the range, under the filters)
-	// rest on attempts a host reported that its provider has not confirmed:
-	// legacy records. Nil when none does.
-	Reported *MetricsReported `json:"reported,omitempty"`
-}
-
-// MetricsReported counts renewals by what their outcome rests on: Renewals
-// on host-reported attempts (evidence host_reported), of All.
-type MetricsReported struct {
-	Renewals int64 `json:"renewals"`
-	All      int64 `json:"all"`
 }
 
 // MetricsClass is how a measure aggregates: additive, distinct, ratio,
-// difference or snapshot.
+// difference, product, snapshot or median.
 type MetricsClass string
 
 // MetricsGroup is the view a measure belongs to: business (the health
@@ -293,13 +282,17 @@ type DashboardWidget struct {
 	FixedRange bool               `json:"fixed_range"`
 }
 
-// DashboardChart is what a kpi tile draws each day of its range, in its
-// sparkline and opened large, when that is not its own figure by day: a
-// count beside a rate (cancellations each day beside voluntary churn).
+// DashboardChart is what a kpi tile draws over its range, by day (a rate by
+// week), when that is not its own figure: a count beside a rate
+// (cancellations each day beside voluntary churn), its figure apart by a
+// dimension (at-risk MRR by reason) or beside a related measure. Opened
+// large the tile draws it; its sparkline draws it when it is one series.
 type DashboardChart struct {
-	Measures []string            `json:"measures"`
-	Filters  map[string][]string `json:"filters"`
-	// Label says what each day counts.
+	Measures []string `json:"measures"`
+	// By are the dimensions it draws apart, besides time.
+	By      []string            `json:"by"`
+	Filters map[string][]string `json:"filters"`
+	// Label says what it draws.
 	Label string `json:"label"`
 }
 

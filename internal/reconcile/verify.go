@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Verifier resolves unverified subscriptions from provider reads. The
@@ -59,9 +60,11 @@ type Verifier struct {
 	// are then read in batches.
 	bulking map[billing.MerchantID]map[uuid.UUID]struct{}
 	sem     chan struct{}
-	ctx     context.Context
-	stop    context.CancelFunc
-	Log     *slog.Logger
+	// vaults are providers' vault rosters a bootstrap read pages once.
+	vaults vaultRosters
+	ctx    context.Context
+	stop   context.CancelFunc
+	Log    *slog.Logger
 }
 
 const (
@@ -372,7 +375,7 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 		reader, _ := NMIReader(armed)
 		return resolveNMIBatch(ctx, database, lc, reader, psp, subs, now)
 	}
-	prober := armed.Probers[provider]
+	prober, fetcher := armed.Probers[provider], armed.Fetchers[provider]
 	if prober == nil {
 		return fmt.Errorf("verify: PSP %s has no %s prober; its rows stay unverified", psp, provider)
 	}
@@ -385,9 +388,50 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 			failed.Add(billing.SubscriptionID(sub.ID).String(), fmt.Errorf("%s probe: %w", provider, err))
 			continue
 		}
+		// A record a cycle or more past the row's period names only its
+		// latest bill: the subscription's history since is read with it, so
+		// every cycle it billed is recorded. A paced account is not read so.
+		if since, ok := missedCycles(sub, snap); ok && fetcher != nil && !Paced(fetcher) {
+			history, err := fetcher.Fetch(ctx, FetchParams{Since: since, Until: now, ObservedAt: now, SubscriptionID: sub.RailSubscriptionID,
+				CustomerID: snap.Subscriptions[0].CustomerID, PspID: psp.String(), SkipSolanaPlanDiscovery: true})
+			if err != nil {
+				failed.Add(billing.SubscriptionID(sub.ID).String(), fmt.Errorf("%s history read: %w", provider, err))
+				continue
+			}
+			snap = history
+		}
 		snaps[sub.ID] = snap
 	}
 	return errors.Join(failed.Err(), applyVerified(ctx, database, lc, provider, psp, subs, snaps, now, nil))
+}
+
+// missedCycles reports whether the provider's record of sub runs a cycle or
+// more past its period, and from when its history is read: two days before
+// its period ended. A row no source dated (an import's) holds none of its
+// cycles: one its provider began before its current period has its history
+// read from two days before that start.
+func missedCycles(sub *models.Subscription, snap *RemoteSnapshot) (time.Time, bool) {
+	if snap == nil || len(snap.Subscriptions) != 1 {
+		return time.Time{}, false
+	}
+	remote := snap.Subscriptions[0]
+	start := remote.PeriodStart
+	if start == nil {
+		start = remote.LastBilledAt
+	}
+	if start == nil {
+		return time.Time{}, false
+	}
+	if sub.CurrentPeriodEndsAt == nil {
+		if remote.StartedAt == nil || !start.After(*remote.StartedAt) {
+			return time.Time{}, false
+		}
+		return remote.StartedAt.Add(-48 * time.Hour), true
+	}
+	if !start.After(*sub.CurrentPeriodEndsAt) {
+		return time.Time{}, false
+	}
+	return sub.CurrentPeriodEndsAt.Add(-48 * time.Hour), true
 }
 
 // byPSP groups rows by the PSP that owns them, in first-seen order.
@@ -445,25 +489,27 @@ func recordReads(ctx context.Context, database *db.DB, mid billing.MerchantID, s
 	if readErr != nil {
 		return
 	}
-	if _, err := database.Gen(ctx).MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: ids, ReadAt: now}); err != nil {
+	if _, err := subscriptionlog.Write(ctx, database.Gen(ctx), mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: ids, ReadAt: now})
+	}); err != nil {
 		database.Log.WarnContext(ctx, "verify: could not mark the reads unconfirmed", logx.Err(err))
 	}
 }
 
-// Pass verifies the merchant's unverified NMI rows as part of a manual
-// refresh. Large PSPs use the bulk read. The other PSPs use scoped batches
-// and return read failures to the operator's job, a count per cause; a PSP
-// that cannot arm is held, not a failure. Must run merchant-scoped.
+// Pass verifies the merchant's unverified rows, every rail's, as part of a
+// refresh. A large NMI PSP uses the bulk read. The other PSPs use scoped
+// batches and return read failures to the operator's job, a count per cause;
+// a PSP that cannot arm is held, not a failure. Must run merchant-scoped.
 func (v *Verifier) Pass(ctx context.Context, mid billing.MerchantID) error {
 	v.init()
-	counts, err := v.DB.Gen(ctx).CountUnverifiedNMISubscriptionsByPSP(ctx, mid.UUID())
+	counts, err := v.DB.Gen(ctx).CountUnverifiedSubscriptionsByPSP(ctx, mid.UUID())
 	if err != nil {
 		return fmt.Errorf("verify pass: count unverified: %w", err)
 	}
 	failed := failures.New("verify batches")
 	bulk := false
 	for _, c := range counts {
-		if c.Rows > int64(v.BulkThreshold) {
+		if c.Rail == string(ProviderNMI) && c.Rows > int64(v.BulkThreshold) {
 			bulk = true
 			continue
 		}

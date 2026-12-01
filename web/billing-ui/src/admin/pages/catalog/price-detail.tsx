@@ -73,7 +73,10 @@ export function PriceDetailPage() {
   const { data: product } = useQuery(adminQueries.product(price?.product_id))
   const { data: history } = useQuery(adminQueries.priceHistory(price?.id))
   const { data: migrations } = useQuery(
-    adminQueries.priceMigrations(product?.key, price?.key)
+    adminQueries.priceMigrations(
+      price?.fixed ? product?.key : undefined,
+      price?.fixed ? price?.key : undefined
+    )
   )
   const latestBatch = migrations?.data?.[0]
 
@@ -120,7 +123,7 @@ export function PriceDetailPage() {
           </p>
         </div>
         <div className="ml-auto">
-          {writesAllowed && !price.provider && (
+          {writesAllowed && price.fixed && !price.provider && (
             <PriceChangeWizard
               price={price}
               productName={product?.display_name ?? "…"}
@@ -137,20 +140,34 @@ export function PriceDetailPage() {
           </Link>
         </Fact>
         <Fact label={adminText("Amount")}>{priceAmountLabel(price)}</Fact>
-        <Fact label={adminText("Renews")}>
-          {price.currency.toUpperCase()} · {priceIntervalLabel(price)}
-        </Fact>
+        {price.metered ? (
+          <Fact label={adminText("Meter")}>
+            <Link
+              className="underline-offset-2 hover:underline"
+              to={`/catalog/metering/${encodeURIComponent(price.metered.meter)}`}
+            >
+              {price.metered.meter}
+            </Link>
+          </Fact>
+        ) : (
+          <Fact label={adminText("Renews")}>
+            {price.currency?.toUpperCase()} · {priceIntervalLabel(price)}
+          </Fact>
+        )}
         <Fact label={adminText("Created")}>{formatDate(price.created_at)}</Fact>
       </div>
 
-      <PriceOwnerCard
-        price={price}
-        verifying={verify && isFetching}
-        verified={verify}
-        onVerify={() => (verify ? void reload() : setVerify(true))}
-      />
-
-      <PSPReadinessCard price={price} />
+      {price.fixed && (
+        <>
+          <PriceOwnerCard
+            price={price}
+            verifying={verify && isFetching}
+            verified={verify}
+            onVerify={() => (verify ? void reload() : setVerify(true))}
+          />
+          <PSPReadinessCard price={price} />
+        </>
+      )}
 
       <Card>
         <CardHeader>

@@ -77,7 +77,7 @@ func (d *DB) pgxBegin(ctx context.Context) (pgx.Tx, error) {
 		if err != nil {
 			return nil, err
 		}
-		return schemaTx{Tx: tx, rw: d.rw, river: d.river}, nil
+		return d.rw.ownedTx(tx, d.river), nil
 	}
 	return nil, fmt.Errorf("db: no pgx handle available to begin transaction")
 }

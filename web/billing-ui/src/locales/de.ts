@@ -228,6 +228,12 @@ export const de: BillingUiMessageBundle = {
       "Die Karte konnte nicht bestätigt entfernt werden. Bitte versuche es erneut.",
     inUse:
       "Diese Karte bezahlt ein aktives Abonnement. Stelle das Abonnement zuerst auf eine andere Karte um.",
+    removePending:
+      "Die Kartenentfernung steht noch aus. Die Karte kann nicht für Zahlungen verwendet werden.",
+    removeNeedsSupport:
+      "Der Support muss die Kartenentfernung abschließen. Wende dich mit der Referenz {reference} an den Support.",
+    retryRemoval: "Entfernen erneut versuchen",
+    contactSupport: "Support kontaktieren",
   },
   purchase: {
     renews: "Verlängert sich {period}",

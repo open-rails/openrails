@@ -39,20 +39,11 @@ type Engine struct {
 	// Decisions applies decider transitions (PS-2/PS-3). May be nil for
 	// advisory-only engines.
 	Decisions *LifecycleDecisionApplier
-	// History is the third dunning-forensics evidence source (failed payment
-	// attempts). May be nil or unconfigured: the forensics report then carries
-	// a note; an unavailable history source is never a run error.
-	History *PGHistorySource
 
 	// RecoverUsagePayment qualifies an observed NMI receipt of a usage invoice
 	// through its canonical financial writer before the generic subscription
 	// diff. Nil leaves those receipts as visible findings.
 	RecoverUsagePayment func(context.Context, uuid.UUID, string) error
-
-	// Notifier bridges persisted findings into the operator notification
-	// store. Optional; nil is a no-op. Best-effort: a notify failure is
-	// logged, never fails the run (the finding is already persisted).
-	Notifier FindingNotifier
 
 	// Disputes records the dispute cases each pull read, whatever their kind,
 	// so a missed webhook's case still counts. Nil records none.
@@ -169,26 +160,25 @@ type ProviderReport struct {
 	PspID    string   `json:"psp_id,omitempty"`
 	// DestructiveRunID is set when this provider's enforce pass overwrote
 	// subscription state: the handle `openrails undo-run --run <id>` reverses.
-	DestructiveRunID     string            `json:"destructive_run_id,omitempty"`
-	Aborted              bool              `json:"aborted,omitempty"`
-	Error                string            `json:"error,omitempty"`
-	Coverage             SnapshotCoverage  `json:"coverage"`
-	RemoteSubscriptions  int               `json:"remote_subscriptions"`
-	RemoteTransactions   int               `json:"remote_transactions"`
-	RemotePaymentMethods int               `json:"remote_vault_entries"`
-	LocalSubscriptions   int               `json:"local_subscriptions"`
-	FindingsByType       map[string]int    `json:"findings_by_type,omitempty"`
-	FindingsBySeverity   map[string]int    `json:"findings_by_severity,omitempty"`
-	NewFindings          int               `json:"new_findings"`
-	UpdatedFindings      int               `json:"updated_findings"`
-	RequiresReview       int               `json:"requires_review"`
-	AdminRequired        int               `json:"-"`
-	AutoResolved         int64             `json:"auto_resolved"`
-	AutoFixed            int               `json:"auto_fixed"`
-	ApplySkipped         int               `json:"apply_skipped,omitempty"`
-	WithheldChanges      int               `json:"withheld_changes,omitempty"`
-	ApplyErrors          []string          `json:"apply_errors,omitempty"`
-	Dunning              *DunningForensics `json:"dunning_forensics,omitempty"`
+	DestructiveRunID     string           `json:"destructive_run_id,omitempty"`
+	Aborted              bool             `json:"aborted,omitempty"`
+	Error                string           `json:"error,omitempty"`
+	Coverage             SnapshotCoverage `json:"coverage"`
+	RemoteSubscriptions  int              `json:"remote_subscriptions"`
+	RemoteTransactions   int              `json:"remote_transactions"`
+	RemotePaymentMethods int              `json:"remote_vault_entries"`
+	LocalSubscriptions   int              `json:"local_subscriptions"`
+	FindingsByType       map[string]int   `json:"findings_by_type,omitempty"`
+	FindingsBySeverity   map[string]int   `json:"findings_by_severity,omitempty"`
+	NewFindings          int              `json:"new_findings"`
+	UpdatedFindings      int              `json:"updated_findings"`
+	RequiresReview       int              `json:"requires_review"`
+	AdminRequired        int              `json:"-"`
+	AutoResolved         int64            `json:"auto_resolved"`
+	AutoFixed            int              `json:"auto_fixed"`
+	ApplySkipped         int              `json:"apply_skipped,omitempty"`
+	WithheldChanges      int              `json:"withheld_changes,omitempty"`
+	ApplyErrors          []string         `json:"apply_errors,omitempty"`
 }
 
 // RunSummary is the persisted summary jsonb of a run.
@@ -536,11 +526,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	if err != nil {
 		return rep, nil, nil, nil, fmt.Errorf("load local payments: %w", err)
 	}
-	if len(txnIDs) > 0 {
-		if local.Attributions, err = e.Local.ChargeAttributions(ctx, binding.ID, txnIDs); err != nil {
-			return rep, nil, nil, nil, fmt.Errorf("load charge attributions: %w", err)
-		}
-	}
 	recoveryErrors := map[string]error{}
 	if provider == ProviderNMI && params.Mode == ModeEnforce && params.Mutations.allowsInsert() && e.RecoverUsagePayment != nil && !params.Reversals {
 		known := make(map[string]bool, len(localPayments))
@@ -603,11 +588,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		findings = append(findings, unconfirmed...)
 	}
 
-	if snap.Capabilities.Transactions && !params.Reversals {
-		history, historyNote := e.fetchHistory(ctx, provider, params)
-		rep.Dunning = computeDunningForensics(provider, snap, local, history, historyNote, now)
-	}
-
 	// Cancellation cap, counted before anything is applied over the decider
 	// transitions this pass would perform (the local cancel + revoke, which no
 	// other guard sees). Over the cap the pass applies nothing (findings are
@@ -630,8 +610,8 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	applyByID := map[uuid.UUID]*Finding{}
 	for i := range findings {
 		f := &findings[i]
+		f.PSPID = binding.ID
 		if strings.HasPrefix(string(f.Type), "pull.") {
-			f.PSPID = binding.ID
 			f.Source = billing.ProposalSourcePull
 		}
 		rec, err := e.Store.UpsertFinding(ctx, runID, *f)
@@ -639,11 +619,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			return rep, records, planned, appliedChanges, fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
 		}
 		records = append(records, rec)
-		if e.Notifier != nil {
-			if nerr := e.Notifier.NotifyFinding(ctx, rec); nerr != nil {
-				e.Log.WarnContext(ctx, "reconcile: finding notification failed; continuing", logx.Err(nerr), "finding_id", rec.ID)
-			}
-		}
 		if f.Apply != nil {
 			planned = append(planned, mutationRecordsForFinding(provider, rec.ID, f, nil, "planned")...)
 		}
@@ -795,12 +770,12 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		default:
 			continue
 		}
-		if !observedTransactions[rec.SubjectKey] {
+		if !observedTransactions[rec.CauseKey] {
 			continue
 		}
 		// An executing operation has not yet supplied local payment
 		// evidence. Keep any earlier financial finding visible until it does.
-		if rec.Type == FindingChargeMissingLocal && deferredCharges[rec.SubjectKey] {
+		if rec.Type == FindingChargeMissingLocal && deferredCharges[rec.CauseKey] {
 			continue
 		}
 		if err := e.Store.MarkFindingVanished(ctx, rec.ID); err != nil {
@@ -889,21 +864,6 @@ func (e *Engine) openDestructiveRun(ctx context.Context, provider Provider, bind
 		PspID: pspID, Kind: DestructiveRunKindApproval, Actor: e.actor(),
 		Coverage: coverage, ExpectedRows: plannedOverwrites, Note: note,
 	})
-}
-
-// fetchHistory pulls the third dunning evidence source (failed payment
-// attempts). It never fails the run: unconfigured or unreachable degrades to a
-// note carried into the forensics report.
-func (e *Engine) fetchHistory(ctx context.Context, provider Provider, params RunParams) ([]HistoryEvent, string) {
-	if e.History == nil || !e.History.Configured() {
-		return nil, "not configured (no history source; provider + local evidence only)"
-	}
-	events, err := e.History.ListEvents(ctx, localRailNames(provider), params.Since, params.Until)
-	if err != nil {
-		e.Log.WarnContext(ctx, "reconcile: history source unavailable; forensics degrade to provider + local evidence", logx.Err(err), "provider", provider)
-		return nil, "unavailable: " + err.Error()
-	}
-	return events, fmt.Sprintf("ok: %d events", len(events))
 }
 
 // bindApplyActions stamps the pull's PSP onto every local write the pass will
