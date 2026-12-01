@@ -74,7 +74,7 @@ export type Allowance = {
 }
 
 export type Application = {
-  schema_version?: number
+  schema_version: number
   prune?: boolean
   entitlement_replacements?: EntitlementReplacement[]
   products?: Record<string, ApplyProduct>
@@ -133,7 +133,7 @@ export type ApplyProduct = {
 }
 
 export type ApplyProviderPrice = {
-  psp?: string
+  psp: string
   plan_id?: string
   price_id?: string
   flex_id?: string
@@ -264,6 +264,7 @@ export type CancelSubscriptionParams = {
   reason?: string
   revoke_access?: boolean
   account_deletion?: boolean
+  stop_dunning?: boolean
 }
 
 export type CanceledProviderIntent = {
@@ -961,6 +962,22 @@ export type DriftField = {
   remote_value: string
 }
 
+export type DunningPlan = {
+  attempts_per_day: number
+  cases: DunningPlanCase[]
+  truncated: boolean
+}
+
+export type DunningPlanCase = {
+  subscription_id: string
+  customer_id: string
+  status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  last_paid_at: string | null
+  day: number | null
+  awaiting_read: boolean
+  ends_unpaid: boolean
+}
+
 export type DunningPolicy = {
   tiers: DunningTier[]
   transient_retry_minutes?: number[]
@@ -1005,7 +1022,7 @@ export type EntitlementCheck = {
 }
 
 export type EntitlementReplacement = {
-  from?: string
+  from: string
   to?: string
 }
 
@@ -1524,6 +1541,7 @@ export type MerchantConfigurationState = {
   arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
+  resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings
@@ -2440,7 +2458,7 @@ export type RateCard = {
   filter?: Record<string, string[]>
   allowance?: Allowance
   payment_term?: "in_advance" | "in_arrears"
-  price?: RatePrice
+  price: RatePrice
 }
 
 export type RatePrice = {
@@ -2768,6 +2786,9 @@ export type SubscriptionDunning = {
   final_retry_at: string | null
   waiting_for_new_card: boolean
   last_failure_reason: "authentication_required" | "blocked_by_psp" | "brand_not_accepted" | "call_issuer" | "card_not_supported" | "communication_error" | "currency_not_supported" | "do_not_honor" | "duplicate_transaction" | "expired_card" | "fraudulent" | "gateway_rejected" | "generic_decline" | "incorrect_address" | "incorrect_cvc" | "incorrect_number" | "incorrect_zip" | "insufficient_funds" | "invalid_account" | "invalid_expiry" | "invalid_pin" | "invalid_request" | "issuer_unavailable" | "lost_card" | "merchant_config" | "no_such_issuer" | "over_limit" | "payment_page_expired" | "pickup_card" | "processing_error" | "restricted_card" | "retry_later" | "security_violation" | "stolen_card" | "stop_recurring" | "stored_credential_required" | "suspected_fraud" | "transaction_not_allowed" | "try_again_later" | "unknown" | "update_cardholder_data" | null
+  amount: string | null
+  currency: string | null
+  resumed: boolean
 }
 
 export type SubscriptionHistory = {
@@ -2948,6 +2969,7 @@ export type UpdateMerchantConfigurationParams = {
   arrears_grace_days?: number
   psp_routing?: PSPRoutingRule[]
   dunning_policy?: DunningPolicy
+  resumed_attempts_per_day?: number
   checkout?: MerchantCheckoutSettings
   balance_notices?: BalanceNoticeSettings
   accounting?: AccountingSettings

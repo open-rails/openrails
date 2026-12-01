@@ -294,6 +294,17 @@ func (c *Client) ListSubscriptions(ctx context.Context, params billing.Subscript
 	return &out, nil
 }
 
+// GetDunningPlan returns the resumed dunning backlog as the merchant's daily
+// budget will take it: resumed cases waiting for a first attempt, then
+// overdue NMI renewals no read has settled, each with its budget day.
+func (c *Client) GetDunningPlan(ctx context.Context) (*billing.DunningPlan, error) {
+	var out billing.DunningPlan
+	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/admin/subscriptions/dunning-plan"}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // GetSubscription reads one subscription.
 func (c *Client) GetSubscription(ctx context.Context, id billing.SubscriptionID) (*billing.Subscription, error) {
 	var out billing.Subscription
@@ -316,7 +327,8 @@ func (c *Client) GetSubscriptionHistory(ctx context.Context, id billing.Subscrip
 
 // CancelSubscription cancels at the end of the paid period or, with
 // RevokeAccess, immediately, and returns the subscription. Both stop
-// provider billing.
+// provider billing. StopDunning ends a subscription in dunning now as a
+// payment that failed.
 func (c *Client) CancelSubscription(ctx context.Context, id billing.SubscriptionID, params billing.CancelSubscriptionParams) (*billing.Subscription, error) {
 	var out billing.Subscription
 	if err := c.send(ctx, routeCall{method: http.MethodPost, path: "/v1/admin/subscriptions/{id}/cancel", args: []string{id.String()}, body: params}, &out); err != nil {
@@ -888,8 +900,9 @@ func (c *Client) ListPSPs(ctx context.Context, params billing.PSPListParams) (*b
 
 // ListConnections is each PSP still carrying work and its link to the
 // provider: the PSP with its status and how far its record is complete, when
-// its last webhook arrived and how many were refused or out of step since the
-// start of yesterday (UTC), and how many subscriptions wait for a read of it.
+// its last webhook arrived and how many were refused or out of step since
+// the start of yesterday (UTC), and how many subscriptions wait for a read
+// of it.
 func (c *Client) ListConnections(ctx context.Context) (*billing.ListPage[billing.Connection], error) {
 	var out billing.ListPage[billing.Connection]
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/merchant/connections"}, &out); err != nil {
