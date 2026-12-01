@@ -418,19 +418,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
   AND period_starts_at < sqlc.arg(due)::timestamptz;
 
 -- name: VoidEndedRenewalInvoices :many
--- A canceled or deleted subscription's open engine renewal invoices are void,
--- each told to the host once (renewals.VoidEnded): the facts recorded new.
-WITH voided AS (
-    UPDATE billing.invoices o
-    SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
-    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
-      AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
-    RETURNING o.id, o.customer_id, o.total, o.currency
-)
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-SELECT sqlc.arg(merchant_id)::uuid, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
-       jsonb_build_object('customer_id', v.customer_id, 'status', 'void', 'payment_status', 'requires_payment_method'),
-       'invoice.voided:' || v.id
-FROM voided v
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-RETURNING *;
+-- A canceled or deleted subscription's open engine renewal invoices are void
+-- (renewals.VoidEnded tells the host of each).
+UPDATE billing.invoices o
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at;

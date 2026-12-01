@@ -2074,20 +2074,11 @@ func (q *Queries) StartInvoiceAttempt(ctx context.Context, arg StartInvoiceAttem
 }
 
 const voidEndedRenewalInvoices = `-- name: VoidEndedRenewalInvoices :many
-WITH voided AS (
-    UPDATE billing.invoices o
-    SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
-    WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
-      AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
-    RETURNING o.id, o.customer_id, o.total, o.currency
-)
-INSERT INTO billing.host_outbox (merchant_id, event_type, subject_type, subject_id, amount, currency, occurred_at, data, dedupe_key)
-SELECT $1::uuid, 'invoice.voided', 'invoice', v.id, v.total, v.currency, now(),
-       jsonb_build_object('customer_id', v.customer_id, 'status', 'void', 'payment_status', 'requires_payment_method'),
-       'invoice.voided:' || v.id
-FROM voided v
-ON CONFLICT (merchant_id, dedupe_key) DO NOTHING
-RETURNING id, merchant_id, event_type, subject_type, payment_id, amount, subject_id, currency, occurred_at, data, dedupe_key, recorded_at
+UPDATE billing.invoices o
+SET status = 'void', payment_status = 'requires_payment_method', voided_at = now(), updated_at = now()
+WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
+  AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open'
+RETURNING o.id, o.customer_id, o.total, o.currency, o.voided_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -2095,30 +2086,31 @@ type VoidEndedRenewalInvoicesParams struct {
 	SubscriptionID uuid.UUID
 }
 
-// A canceled or deleted subscription's open engine renewal invoices are void,
-// each told to the host once (renewals.VoidEnded): the facts recorded new.
-func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]BillingHostOutbox, error) {
+type VoidEndedRenewalInvoicesRow struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Total      int64
+	Currency   string
+	VoidedAt   *time.Time
+}
+
+// A canceled or deleted subscription's open engine renewal invoices are void
+// (renewals.VoidEnded tells the host of each).
+func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRenewalInvoicesParams) ([]VoidEndedRenewalInvoicesRow, error) {
 	rows, err := q.db.Query(ctx, voidEndedRenewalInvoices, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingHostOutbox
+	var items []VoidEndedRenewalInvoicesRow
 	for rows.Next() {
-		var i BillingHostOutbox
+		var i VoidEndedRenewalInvoicesRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.MerchantID,
-			&i.EventType,
-			&i.SubjectType,
-			&i.PaymentID,
-			&i.Amount,
-			&i.SubjectID,
+			&i.CustomerID,
+			&i.Total,
 			&i.Currency,
-			&i.OccurredAt,
-			&i.Data,
-			&i.DedupeKey,
-			&i.RecordedAt,
+			&i.VoidedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -408,7 +408,7 @@ func enqueueBalanceEvent(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		return err
 	}
 	currency := string(event.Currency)
-	_, err = hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
+	err = hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID: merchantID, EventType: string(eventType), SubjectType: "customer", SubjectID: event.CustomerID.UUID(),
 		Currency: &currency, OccurredAt: event.AsOf, Data: data,
 		DedupeKey: fmt.Sprintf("%s:%s", eventType, id),

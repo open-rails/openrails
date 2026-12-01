@@ -5549,6 +5549,7 @@
       "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
+      "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "hostevents": "github.com/open-rails/openrails/internal/hostevents",
       "json": "encoding/json",

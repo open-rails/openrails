@@ -215,7 +215,7 @@ func EvaluateTx(ctx context.Context, d *db.DB, customerID uuid.UUID, currency st
 	// transition_seq makes racing evaluators of one transition collapse
 	// into one instruction to the host.
 	dedupe := fmt.Sprintf("delinquency:%s:%s:%d", customerID, currency, row.TransitionSeq)
-	if _, err := hostevents.Record(ctx, q, gen.RecordHostOutboxParams{
+	if err := hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID:  tid.UUID(),
 		EventType:   eventTypeFor(ParseState(row.State)),
 		SubjectType: subjectCustomer,

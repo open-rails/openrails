@@ -443,7 +443,7 @@ func TestRefundRecovery(t *testing.T) {
 				notifications := func() int {
 					t.Helper()
 					var count int
-					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notification_events"}.Sanitize()+" WHERE merchant_id=$1 AND customer_id=$2", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID()).Scan(&count))
+					require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "eventlog_events"}.Sanitize()+" WHERE merchant_id=$1 AND source='notification' AND subject_id=$2", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID().String()).Scan(&count))
 					return count
 				}
 				before := notifications()

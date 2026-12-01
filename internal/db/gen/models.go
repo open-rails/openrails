@@ -213,7 +213,7 @@ type BillingCustomerDelinquency struct {
 	EnteredAt        time.Time
 	OverdueAmount    int64
 	OverdueInvoices  int64
-	// Bumped on each state change; dedupes its host_outbox row.
+	// Bumped on each state change; dedupes its host fact.
 	TransitionSeq int64
 	EvaluatedAt   time.Time
 	CreatedAt     time.Time
@@ -270,7 +270,7 @@ type BillingCustomerMessage struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// The notification_events id of the fact; kept after the event is pruned.
+	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
 	EventID   uuid.UUID
 	EventType string
 	Channel   string
@@ -419,40 +419,33 @@ type BillingEventStore struct {
 	AttachedAt time.Time
 }
 
-// Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
+// Retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
 type BillingEventlogEvent struct {
-	Source      string
-	Scope       string
+	MerchantID  uuid.UUID
 	Position    int64
 	ID          string
-	Boundary    string
-	EventSource string
+	Source      string
 	EventType   string
 	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
-	SubjectID   string
+	SubjectID   *string
 	Data        []byte
-	MerchantID  *uuid.UUID
+	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
+	ErasedAt *time.Time
 }
 
-// Installed shared event-log schema versions.
-type BillingEventlogMigration struct {
-	Version int32
-}
-
-// Shared committed event positions and retention boundaries; merchant-owned state.
+// Each merchant's event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.
 type BillingEventlogStream struct {
-	Source        string
-	Scope         string
-	Epoch         string
+	MerchantID    uuid.UUID
+	Epoch         uuid.UUID
 	Position      int64
-	HeadID        string
+	HeadID        *string
 	PrunedThrough int64
-	PrunedID      string
-	RecordedAt    time.Time
-	MerchantID    *uuid.UUID
+	PrunedID      *string
+	// When its last fact was recorded; a later one is recorded no earlier.
+	RecordedAt *time.Time
 }
 
 // The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.
@@ -525,23 +518,6 @@ type BillingGrant struct {
 	GrantReason *string
 	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
-}
-
-// Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
-type BillingHostOutbox struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	EventType   string
-	SubjectType string
-	PaymentID   *uuid.UUID
-	Amount      *int64
-	SubjectID   uuid.UUID
-	Currency    *string
-	OccurredAt  time.Time
-	Data        []byte
-	// Deterministic per transition, so a re-run collapses into the first.
-	DedupeKey  string
-	RecordedAt time.Time
 }
 
 // One claim per (merchant, operation, key): processing until its lease expires, then its replayable result. Retention: rows are deleted at expires_at.
@@ -1011,6 +987,8 @@ type BillingMerchantControl struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
+	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
+	InboxRestoreRequired bool
 	ChangedBy            *string
 	Reason               *string
 	ChangedAt            *time.Time
@@ -1155,23 +1133,6 @@ type BillingNetworkActivityDaily struct {
 	FraudChargebackAmount int64
 	FraudReports          int64
 	FraudReportAmount     int64
-}
-
-// Whether a restore still blocks the merchant's inbox publication.
-type BillingNotificationChannelState struct {
-	MerchantID      uuid.UUID
-	RestoreRequired bool
-}
-
-// Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.
-type BillingNotificationEvent struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	EventType  string
-	Data       []byte
-	CreatedAt  time.Time
-	InsertedAt time.Time
 }
 
 // Producer ordering of account-notification issues.

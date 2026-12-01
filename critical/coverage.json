@@ -4953,6 +4953,11 @@
       "name": "A dunning case emails its member twice at most: its first failure, naming the amount and when it is retried, and its end, naming the renewal unpaid; no retry, and no later ask for a card in the same case, sends another"
     },
     {
+      "id": "OR-J39-S30",
+      "journey": "J39",
+      "name": "Erasing a customer over SCIM clears its notification facts from the event log and keeps its billing facts and other customers' facts; a reader's cursor resting on an erased fact reads on, and a replay of an erased fact publishes nothing and queues no message"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

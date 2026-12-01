@@ -12,12 +12,6 @@ FROM (
         AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT ho.merchant_id AS mid
-       FROM billing.host_outbox ho
-      WHERE (sqlc.narg(after)::uuid IS NULL OR ho.merchant_id > sqlc.narg(after)::uuid)
-        AND ho.recorded_at < sqlc.arg(outbox_cutoff)::timestamptz
-      ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
-    UNION
     (SELECT DISTINCT pa.merchant_id AS mid
        FROM billing.payment_attempts pa
       WHERE (sqlc.narg(after)::uuid IS NULL OR pa.merchant_id > sqlc.narg(after)::uuid)
@@ -242,18 +236,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     WHERE st.merchant_id = sqlc.arg(merchant_id)::uuid
       AND st.occurred_at < now() - make_interval(days => sqlc.arg(retention_days)::int)
     ORDER BY st.occurred_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
--- The host outbox is a dedupe journal with no delivery state: every event
--- goes at one cutoff.
--- name: DeleteHostOutboxBefore :execrows
-DELETE FROM billing.host_outbox
-WHERE ctid IN (
-    SELECT ho.ctid FROM billing.host_outbox ho
-    WHERE ho.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND ho.recorded_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY ho.recorded_at
     LIMIT sqlc.arg(row_limit)::int
 );
 

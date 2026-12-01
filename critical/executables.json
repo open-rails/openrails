@@ -3209,6 +3209,9 @@
       "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/retries-then-the-end",
       "TestDunningMessages/OR-J39-S29/a-dunning-case-sends-its-member-two-emails-at-most/a-retry-that-needs-a-new-card-sends-nothing-more"
     ],
+    "OR-J39-S30": [
+      "TestCustomerMessages/OR-J39-S30/erasing-a-customer-clears-its-notification-facts-from-the-event-log"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],

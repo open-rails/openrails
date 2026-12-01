@@ -4,16 +4,16 @@ OpenRails records each committed billing fact in an ordered, retained event log 
 
 ## Concepts
 
-- **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`).
+- **Fact**: one immutable row of the event log, id `hev_…` (source `host`) or `ntf_…` (source `notification`). A customer's erasure clears its notification facts' subject and data (`erased_at`); each keeps its position and id, and no read lists it.
 - **Host event**: a typed financial transition (`billing.HostEventType`): `payment.settled`, `invoice.*`, `delinquency.*`, `balance.low`, `balance.depleted`, `product.entitlements_changed`, `mandate.revoked`, `destructive.hold_opened`, `destructive.hold_cleared`, `psp.stale`, `psp.recovered` (`billing.PSPHostEvent`, once per crossing of a PSP's stale episode: [payment providers](payment-providers.md#staying-in-sync)).
 - **Notification fact**: a customer-facing fact (`models.NotificationEventType`), e.g. `payment_method_failed`, `premium_ended`, `usage_charged`, `balance_low`.
 - **Cursor**: an opaque position in one merchant's stream, bound to its epoch, merchant and type filter.
 
 ## How it works
 
-**Capture.** Producers write host facts through `hostevents.Record` (or `hostevents.With` for a statement that inserts them), idempotent on `host_outbox`'s `(merchant_id, dedupe_key)`, and customer facts through `billingfact.Record` into `notification_events`, in the domain transaction. Each fact recorded new is appended to the merchant's log by `eventlog.Append`, which refuses a fact whose merchant differs from the context's. A transaction OpenRails commits keeps its facts as the event-log commit stage (`db.StageEventLog`), which runs after every other lock it takes: it locks each touched `eventlog_streams` row in merchant order, numbers the facts into `eventlog_events` and notifies `<schema>.eventlog`. A host's own transaction (`LocalClient.StartRunningChargeTx`) numbers them at once and holds the stream until it commits. Positions are assigned under the stream lock, so no reader sees a later fact before an earlier one commits. `eventlog.PublicData` writes money fields as decimal strings and prefixes ids (`pay_`, `in_`, `sub_`). Facts are immutable (`eventlog_immutable`, `notification_event_immutable`); a different fact under an existing id is refused. A merchant's stream is created when it is registered. A billing archive restore writes rows directly and captures nothing.
+**Capture.** Producers write host facts through `hostevents.Record`, which holds each type to its shape (subject, payment, amount, currency) and appends it to the log under an id derived from its dedupe key (`hostevents.ID`), and customer facts through `billingfact.Record` with their message (`ntf_<id>`, the message's row its deduplication: [customer messages](customer-messages.md)), in the domain transaction. Each fact is appended to the merchant's log by `eventlog.Append`, which refuses a fact whose merchant differs from the context's. A transaction OpenRails commits keeps its facts as the event-log commit stage (`db.StageEventLog`), which runs after every other lock it takes: it locks each touched `eventlog_streams` row in merchant order, numbers the facts into `eventlog_events` and notifies `<schema>.eventlog`. A host's own transaction (`LocalClient.StartRunningChargeTx`) numbers them at once and holds the stream until it commits. Positions are assigned under the stream lock, so no reader sees a later fact before an earlier one commits. `eventlog.PublicData` writes money fields as decimal strings and prefixes ids (`pay_`, `in_`, `sub_`). Facts are immutable (`eventlog_immutable`). An id the log retains appends nothing: the first fact recorded under it stands, so a transition recorded again within the 90 days collapses into the first. A billing archive carries no facts, so a restored merchant's dedupe memory starts empty. A merchant's stream is created when it is registered. A billing archive restore writes rows directly and captures nothing.
 
-**Reading.** `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page), `PruneNotificationJournal` (past 90 days) and `DeleteHostOutboxBefore`.
+**Reading.** Both tables are keyed by `merchant_id`: a stream row per merchant, its facts by position and unique by id. `eventlog.List` reads the merchant's rows of `eventlog_events` and `eventlog_streams` in one read snapshot through the helpers module's `eventlog.Log`. OpenRails keeps no reader state. A cursor below the stream's floor is `410 event_cursor_expired`; a malformed one, or one from another merchant or filter, is `400 invalid_cursor`. `CleanupExpiredDataWorker` calls `eventlog.Prune` (bounded batches; `AdvanceEventLogFloor` records the floor, so expiry is told apart from an empty page).
 
 **Balance notices.** `MoneyService.ApplyBalanceAction` checks the live balance in the transaction that changed it. An alert episode opens once in `notification_issue_revisions` and records the host event and customer notice atomically. Crossing both thresholds in one transaction produces the two host events and one depleted customer notice. Funding above a line re-arms its alert. A credit expiration that depletes a balance records reason `expired`. Running accrual schedules its own future check. Balance facts are sent through the configured customer email path.
 
@@ -33,11 +33,11 @@ Does not apply: this system calls no payment provider.
 Does not apply: facts are written by the systems that agree with providers; this one only records them.
 
 ### 3. Exact money
-Amounts stay integers: `host_outbox.amount` is `bigint`, `billing.BalanceHostEvent` fields marshal `,string`, and `eventlog.PublicData` turns money fields into decimal strings before a fact is stored. Every money host event carries its currency; nothing here converts or sums across currencies.
+Amounts stay integers: `hostevents.Fact.Amount` is an `int64`, `billing.BalanceHostEvent` fields marshal `,string`, and `eventlog.PublicData` turns money fields into decimal strings before a fact is stored. Every money host event carries its currency; nothing here converts or sums across currencies.
 
 Checks:
 - `eventlog.PublicData` lists `amount`, `available_amount`, `owed_amount` and the other money keys it stringifies.
-- `host_outbox_currency_check` requires a currency on every money event type.
+- `hostevents.Record` refuses a money event type without its currency, and any other with one.
 - `BalanceHostEvent` money fields all carry the `,string` tag.
 
 ### 4. Access control and tenant isolation
@@ -45,7 +45,7 @@ Checks:
 
 Checks:
 - `eventlog.List` returns an error when `merchant.FromContext` differs from its merchant.
-- Every query in `event_log.sql` and `notification_events.sql` except the deployment-wide prune and discovery names `merchant_id`.
+- Every query in `event_log.sql` except the deployment-wide prune and discovery names `merchant_id`.
 
 ### 5. Contracts match the code
 `GET /v1/app/events` is one catalog entry (`internal/http/routes/ops.go`) that generates its `Client` method, OpenAPI and TypeScript types; the in-process and remote `Client` both send it through `Client.send`. `billing.Event`, `EventPage` and `EventListParams` are in `api/go.txt`. A fact carries a `version` for payload changes.
@@ -56,12 +56,12 @@ Checks:
 - `Client.EventReader` maps `invalid_cursor` and `event_cursor_expired` the same way for both clients.
 
 ### 6. Data lifecycle
-`internal/retention/tables.go` classes `eventlog_events`, `notification_events` and `host_outbox` as rows (event retention) and `eventlog_streams` and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's erasure deletes their facts, and a merchant purge all of the merchant's.
+`internal/retention/tables.go` classes `eventlog_events` as rows (event retention) and `eventlog_streams` and `notification_issue_revisions` as state; each table comment states its class. None is partitioned. A customer's SCIM erasure clears its notification facts in the log (`eventlog.EraseCustomer`, under the stream's lock, so a fact committing beside it is cleared too) and keeps its host facts, which are billing; a merchant purge deletes the merchant's notification facts (`PurgeMerchantNotificationFacts`).
 
 Checks:
-- `CleanupExpiredDataWorker.sweepDeployment` prunes the log and journal in bounded batches.
-- `PruneNotificationJournal`'s cutoff is `retention.EventLog`, 90 days.
-- `merchantarchive` excludes the event log and journal with reasons.
+- `CleanupExpiredDataWorker.sweepDeployment` prunes the log in bounded batches, at `retention.EventLog`, 90 days.
+- `merchantarchive` excludes the event log with reasons.
+- `eventlog_immutable` refuses every update but an erasure's.
 
 ### 7. Work scales with activity
 Facts are pushed at commit; readers poll their own cursor. Deductions record threshold crossings in their transaction. Scheduled deadlines settle expired lots and check crossings from accrual. The hourly scan retries due credit expiries. Prune finds expired merchants through `eventlog_expired_merchants`.
@@ -81,5 +81,6 @@ Checks:
 ## Tests
 
 - OR-J09-S01, OR-J09-S04, OR-J13-S01, OR-J14-S05 and OR-J22-S04 commit or roll back facts with their domain transaction; OR-J31-S01 restores into a new stream where source cursors answer `event_cursor_expired`.
+- OR-J39-S30: a customer's erasure clears its notification facts, keeps its billing facts and other customers', and a cursor resting on an erased fact reads on.
 - Balance notices: OR-J25-S04, OR-J25-S37, OR-J25-S40, OR-J25-S41, OR-J25-S42, OR-J25-S47, OR-J25-S48, OR-J25-S49.
 - Gaps: no test expires a cursor by retention (`eventlog.Prune`); `internal/eventlog` has no tests of its own.

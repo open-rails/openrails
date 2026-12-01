@@ -120,7 +120,7 @@ usage-invoice change (`usage.Changed`), and from `riverjobs.DelinquencyWorker` a
 policy and the customer's billing-policy overrides; `delinquency.Classify`
 decides the state. `UpsertCustomerDelinquency` returns the state before and
 after, and `transition_seq` advances only on a change. A change writes a
-`host_outbox` row deduplicated on `transition_seq` (`delinquency.grace`,
+host fact deduplicated on `transition_seq` (`delinquency.grace`,
 `.entered`, `.cleared`); entering or leaving `delinquent` also notifies the
 customer. Admission refuses `delinquent_unpaid_invoice` only if `IsDelinquent`'s
 live recompute agrees. Nothing is revoked or canceled.

@@ -192,6 +192,7 @@ CREATE TABLE billing.merchant_controls (
     rebills_held boolean NOT NULL,
     destructive_armed boolean NOT NULL,
     first_pull_completed_at timestamptz,
+    inbox_restore_required boolean NOT NULL DEFAULT false,
     changed_by text CHECK (changed_by <> ''),
     reason text CHECK (reason <> ''),
     changed_at timestamptz,
@@ -203,6 +204,7 @@ COMMENT ON COLUMN billing.merchant_controls.writes IS 'Provider writes: limited 
 COMMENT ON COLUMN billing.merchant_controls.rebills_held IS 'While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.';
 COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.';
 COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
+COMMENT ON COLUMN billing.merchant_controls.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
 -- Exclusive work holds a lease row its holder renews while it runs, not a
 -- session's advisory lock: no connection is held for it, and a holder that
@@ -914,7 +916,7 @@ CREATE TABLE billing.customer_delinquency (
 );
 COMMENT ON TABLE billing.customer_delinquency IS 'A customer''s arrears state per currency, derived from its overdue usage invoices.';
 COMMENT ON COLUMN billing.customer_delinquency.overdue_started_at IS 'The oldest overdue due_at; the grace window counts from it.';
-COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host_outbox row.';
+COMMENT ON COLUMN billing.customer_delinquency.transition_seq IS 'Bumped on each state change; dedupes its host fact.';
 COMMENT ON COLUMN billing.customer_delinquency.next_evaluation_at IS 'When time alone next changes the state (a usage invoice falling due or grace ending); NULL when only a change can.';
 
 CREATE INDEX customer_delinquency_customer_id_currency_idx ON billing.customer_delinquency (merchant_id, customer_id, currency)
@@ -4149,37 +4151,6 @@ CREATE INDEX usage_receipts_forgiven_idx ON billing.usage_receipts (merchant_id,
 -- Notifications and events
 -- ---------------------------------------------------------------------------
 
-CREATE TABLE billing.notification_events (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id),
-    id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    event_type text NOT NULL,
-    data jsonb NOT NULL DEFAULT '{}',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    inserted_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT notification_events_merchant_id_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.notification_events IS 'Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.';
-
-CREATE INDEX notification_events_customer_idx ON billing.notification_events (merchant_id, customer_id, created_at, id);
-CREATE INDEX notification_events_delivery_idx ON billing.notification_events (inserted_at, merchant_id, id);
-CREATE INDEX notification_events_ended_idx ON billing.notification_events (merchant_id, customer_id, created_at)
-    WHERE event_type = 'premium_ended';
-
-CREATE FUNCTION billing.guard_notification_event() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF to_jsonb(OLD) IS DISTINCT FROM to_jsonb(NEW) THEN
-        RAISE EXCEPTION 'notification events are immutable' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER notification_event_immutable BEFORE UPDATE ON billing.notification_events
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_notification_event();
-
 CREATE TABLE billing.customer_messages (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -4201,7 +4172,7 @@ CREATE TABLE billing.customer_messages (
     CONSTRAINT customer_messages_addressed_check CHECK (status NOT IN ('sending', 'sent') OR recipient IS NOT NULL)
 );
 COMMENT ON TABLE billing.customer_messages IS 'One message to a customer about one billing fact on one channel, and its delivery. Retention: rows are deleted two years (731 days) after created_at.';
-COMMENT ON COLUMN billing.customer_messages.event_id IS 'The notification_events id of the fact; kept after the event is pruned.';
+COMMENT ON COLUMN billing.customer_messages.event_id IS 'The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact''s deduplication.';
 COMMENT ON COLUMN billing.customer_messages.status IS 'Settled by the send job: sent, or why not; readonly is never sent later.';
 COMMENT ON COLUMN billing.customer_messages.sent_at IS 'When the sender accepted the message.';
 
@@ -4220,113 +4191,57 @@ CREATE TABLE billing.notification_issue_revisions (
 );
 COMMENT ON TABLE billing.notification_issue_revisions IS 'Producer ordering of account-notification issues.';
 
-CREATE TABLE billing.notification_channel_state (
+CREATE TABLE billing.eventlog_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    restore_required boolean NOT NULL DEFAULT false,
+    epoch uuid NOT NULL DEFAULT uuidv7(),
+    position bigint NOT NULL DEFAULT 0,
+    head_id text CHECK (head_id <> ''),
+    pruned_through bigint NOT NULL DEFAULT 0,
+    pruned_id text CHECK (pruned_id <> ''),
+    recorded_at timestamptz,
     PRIMARY KEY (merchant_id)
 );
-COMMENT ON TABLE billing.notification_channel_state IS 'Whether a restore still blocks the merchant''s inbox publication.';
-
-CREATE TABLE billing.host_outbox (
-    id uuid NOT NULL DEFAULT uuidv7(),
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    event_type text NOT NULL,
-    subject_type text NOT NULL,
-    payment_id uuid,
-    amount bigint,
-    subject_id uuid NOT NULL,
-    currency text,
-    occurred_at timestamptz NOT NULL DEFAULT now(),
-    data jsonb NOT NULL DEFAULT '{}',
-    dedupe_key text NOT NULL,
-    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (merchant_id, id),
-    CONSTRAINT host_outbox_payment_id_fkey FOREIGN KEY (merchant_id, payment_id) REFERENCES billing.payments (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT host_outbox_currency_check CHECK (
-        (currency IS NULL) = (event_type IN ('product.entitlements_changed', 'customer.network_linked', 'customer.network_unlinked', 'mandate.revoked', 'destructive.hold_opened', 'destructive.hold_cleared', 'psp.stale', 'psp.recovered'))
-        AND currency ~ '^[A-Z0-9]{3,12}$'
-    ),
-    CONSTRAINT host_outbox_payload_check CHECK (
-        (event_type = 'payment.settled' AND subject_type = 'payment' AND payment_id IS NOT NULL AND subject_id = payment_id AND amount IS NOT NULL AND amount > 0 AND data = '{}'::jsonb)
-        OR (event_type IN ('delinquency.grace', 'delinquency.entered', 'delinquency.cleared', 'balance.low', 'balance.depleted') AND subject_type = 'customer' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type = 'product.entitlements_changed' AND subject_type = 'product' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type IN ('invoice.completed', 'invoice.requires_action', 'invoice.payment_failed', 'invoice.canceled', 'invoice.expired', 'invoice.voided') AND subject_type = 'invoice' AND payment_id IS NULL AND amount IS NOT NULL AND amount >= 0 AND currency IS NOT NULL)
-        OR (event_type IN ('customer.network_linked', 'customer.network_unlinked') AND subject_type = 'customer' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type = 'mandate.revoked' AND subject_type = 'mandate' AND payment_id IS NULL AND amount IS NULL)
-        OR (event_type IN ('destructive.hold_opened', 'destructive.hold_cleared') AND subject_type = 'destructive_hold' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
-        OR (event_type IN ('psp.stale', 'psp.recovered') AND subject_type = 'psp' AND payment_id IS NULL AND amount IS NULL AND currency IS NULL AND jsonb_typeof(data) = 'object')
-    )
-);
-COMMENT ON TABLE billing.host_outbox IS 'Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.';
-COMMENT ON COLUMN billing.host_outbox.dedupe_key IS 'Deterministic per transition, so a re-run collapses into the first.';
-
-CREATE UNIQUE INDEX host_outbox_dedupe_key_key ON billing.host_outbox (merchant_id, dedupe_key);
-CREATE UNIQUE INDEX host_outbox_payment_id_key ON billing.host_outbox (merchant_id, payment_id)
-    WHERE payment_id IS NOT NULL;
-CREATE INDEX host_outbox_retention_idx ON billing.host_outbox (merchant_id, recorded_at, id);
-
-CREATE TABLE billing.eventlog_streams (
-    source text NOT NULL,
-    scope text NOT NULL,
-    epoch text NOT NULL DEFAULT gen_random_uuid()::text,
-    position bigint NOT NULL DEFAULT 0,
-    head_id text NOT NULL DEFAULT '',
-    pruned_through bigint NOT NULL DEFAULT 0,
-    pruned_id text NOT NULL DEFAULT '',
-    recorded_at timestamptz NOT NULL DEFAULT '-infinity',
-    merchant_id uuid GENERATED ALWAYS AS (CASE WHEN source = 'openrails' THEN scope::uuid ELSE NULL::uuid END) STORED REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    PRIMARY KEY (source, scope)
-);
-COMMENT ON TABLE billing.eventlog_streams IS 'Shared committed event positions and retention boundaries; merchant-owned state.';
-
-CREATE UNIQUE INDEX eventlog_merchant_stream ON billing.eventlog_streams (merchant_id)
-    WHERE source = 'openrails';
+COMMENT ON TABLE billing.eventlog_streams IS 'Each merchant''s event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.';
+COMMENT ON COLUMN billing.eventlog_streams.recorded_at IS 'When its last fact was recorded; a later one is recorded no earlier.';
 
 CREATE TABLE billing.eventlog_events (
-    source text NOT NULL,
-    scope text NOT NULL,
+    merchant_id uuid NOT NULL REFERENCES billing.eventlog_streams (merchant_id) ON DELETE CASCADE,
     position bigint NOT NULL,
     id text NOT NULL,
-    boundary text NOT NULL,
-    event_source text NOT NULL,
+    source text NOT NULL CHECK (source IN ('host', 'notification')),
     event_type text NOT NULL,
     version integer NOT NULL,
     occurred_at timestamptz NOT NULL,
     recorded_at timestamptz NOT NULL,
     subject_type text NOT NULL,
-    subject_id text NOT NULL,
+    subject_id text CHECK (subject_id <> ''),
     data jsonb NOT NULL,
-    merchant_id uuid GENERATED ALWAYS AS (CASE WHEN source = 'openrails' THEN scope::uuid ELSE NULL::uuid END) STORED,
-    PRIMARY KEY (source, scope, "position"),
-    CONSTRAINT eventlog_events_source_scope_id_key UNIQUE (source, scope, id),
-    CONSTRAINT eventlog_events_source_scope_fkey FOREIGN KEY (source, scope) REFERENCES billing.eventlog_streams (source, scope) ON DELETE CASCADE
+    erased_at timestamptz,
+    PRIMARY KEY (merchant_id, "position"),
+    CONSTRAINT eventlog_events_id_key UNIQUE (merchant_id, id),
+    CONSTRAINT eventlog_events_erased_check CHECK ((subject_id IS NULL) = (erased_at IS NOT NULL))
 );
-COMMENT ON TABLE billing.eventlog_events IS 'Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.';
+COMMENT ON TABLE billing.eventlog_events IS 'Retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.';
+COMMENT ON COLUMN billing.eventlog_events.erased_at IS 'When the customer''s erasure cleared the fact''s subject and data; its position and id stay for cursors and deduplication, and no read lists it.';
 
-CREATE INDEX eventlog_events_source_scope_event_type_position_idx ON billing.eventlog_events (source, scope, event_type, "position");
-CREATE INDEX eventlog_events_source_scope_recorded_at_position_idx ON billing.eventlog_events (source, scope, recorded_at, "position");
-CREATE INDEX eventlog_expired_merchants ON billing.eventlog_events (recorded_at, merchant_id, "position")
-    WHERE source = 'openrails';
-CREATE INDEX eventlog_merchant_position ON billing.eventlog_events (merchant_id, "position");
+CREATE INDEX eventlog_expired_merchants ON billing.eventlog_events (recorded_at, merchant_id, "position");
 CREATE INDEX eventlog_merchant_retention ON billing.eventlog_events (merchant_id, recorded_at, "position");
 CREATE INDEX eventlog_merchant_type_position ON billing.eventlog_events (merchant_id, event_type, "position");
+CREATE INDEX eventlog_merchant_subject ON billing.eventlog_events (merchant_id, subject_id, event_type);
 
+-- A fact changes once, by its erasure: subject and data cleared, the rest kept.
 CREATE FUNCTION billing.eventlog_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'pg_temp' AS $$
 BEGIN
- RAISE EXCEPTION 'retained event facts are immutable';
+    IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL AND NEW.subject_id IS NULL AND NEW.data = '{}'::jsonb
+       AND to_jsonb(NEW) - ARRAY['erased_at', 'subject_id', 'data'] = to_jsonb(OLD) - ARRAY['erased_at', 'subject_id', 'data'] THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'retained event facts are immutable';
 END $$;
 
 CREATE TRIGGER eventlog_immutable BEFORE UPDATE ON billing.eventlog_events
     FOR EACH ROW EXECUTE FUNCTION billing.eventlog_immutable();
-
-CREATE TABLE billing.eventlog_migrations (
-    version integer NOT NULL,
-    PRIMARY KEY (version)
-);
-COMMENT ON TABLE billing.eventlog_migrations IS 'Installed shared event-log schema versions.';
-
-INSERT INTO billing.eventlog_migrations (version) VALUES (1), (2);
 
 -- ---------------------------------------------------------------------------
 -- Reconciliation
