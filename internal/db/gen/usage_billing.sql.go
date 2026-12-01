@@ -292,11 +292,11 @@ WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.curr
         AND ar.debits_posted-ar.credits_posted >= s.effective_threshold
         AND ar.debits_posted-ar.credits_posted > 0
         AND ar.debits_posted-ar.credits_posted >= COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)
-        AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.status='pending' AND oi.invoice_id IS NULL
+        AND EXISTS (SELECT 1 FROM billing.owed_items oi WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency AND oi.invoice_id IS NULL
             HAVING COALESCE(SUM(oi.amount),0) >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)))) OR
     (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.owed_items oi
         WHERE oi.merchant_id=s.merchant_id AND oi.customer_id=s.customer_id AND oi.currency=s.currency
-        AND oi.status='pending' AND oi.invoice_id IS NULL)))
+        AND oi.invoice_id IS NULL)))
 `
 
 type MarkUsageAccountsDueParams struct {
@@ -329,7 +329,7 @@ UPDATE billing.money_settings s SET usage_due_at = CASE
 WHERE s.merchant_id = $2::uuid
   AND (s.usage_collection_due OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.owed_items oi
       WHERE oi.merchant_id = s.merchant_id AND oi.customer_id = s.customer_id AND oi.currency = s.currency
-        AND oi.status = 'pending' AND oi.invoice_id IS NULL))
+        AND oi.invoice_id IS NULL))
 `
 
 type RebuildUsageDueParams struct {

@@ -191,12 +191,12 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [imports.sql](../internal/db/queries/imports.sql) | 19 | `import_records`, `imports`, `subscriptions` |
 | [invoice_attempts.sql](../internal/db/queries/invoice_attempts.sql) | 4 | `invoice_attempts` |
 | [invoice_pay_url.sql](../internal/db/queries/invoice_pay_url.sql) | 3 | `idempotency_keys`, `invoices` |
-| [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 2 | `customers` |
+| [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
 | [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `host_outbox`, `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
 | [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_grants`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
 | [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
-| [low_balance_lines.sql](../internal/db/queries/low_balance_lines.sql) | 3 | `money_settings` |
+| [low_balance_lines.sql](../internal/db/queries/low_balance_lines.sql) | 1 | `money_settings` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
@@ -245,10 +245,10 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `finding_subjects`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 16 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 15 | `customer_messages`, `host_outbox`, `invoice_attempts`, `leases`, `limit_adjustments`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 5 | `reconciliation_findings`, `revenue_schedules` |
 | [reversals.sql](../internal/db/queries/reversals.sql) | 2 | `finding_subjects`, `revenue_schedules` |
-| [run_leases.sql](../internal/db/queries/run_leases.sql) | 3 | `run_leases` |
+| [run_leases.sql](../internal/db/queries/run_leases.sql) | 2 | `run_leases` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [scheduled_changes.sql](../internal/db/queries/scheduled_changes.sql) | 8 | `destructive_actions`, `provider_intents`, `scheduled_changes` |
 | [solana_crankers.sql](../internal/db/queries/solana_crankers.sql) | 1 | `solana_crankers` |
@@ -256,7 +256,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 4 | `solana_subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 4 | `payment_methods`, `reconciliation_findings`, `stored_card_checks` |
 | [stripe_fees.sql](../internal/db/queries/stripe_fees.sql) | 5 | `stripe_fee_reads` |
-| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 14 | `finding_subjects`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
+| [subscription_log.sql](../internal/db/queries/subscription_log.sql) | 13 | `finding_subjects`, `money_settings`, `ownership_claims`, `parked_provider_subscriptions`, `stored_card_checks`, `subscription_cancellations`, `subscription_changes`, `subscription_verifications` |
 | [subscriptions.sql](../internal/db/queries/subscriptions.sql) | 10 | `subscriptions` |
 | [usage_billing.sql](../internal/db/queries/usage_billing.sql) | 7 | `money_settings` |
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 15 | `invoice_lines`, `invoices`, `owed_items`, `payments` |

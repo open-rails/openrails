@@ -288,11 +288,11 @@ func (c Customer) standing(ctx context.Context, def Definition, base int64, gran
 		return line, nil
 	}
 	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun}
-	var row *gen.GetLimitWindowForUpdateRow
+	var row *gen.GetLimitWindowRow
 	if stored, err := c.stored(ctx, def.Key, w, newest); err != nil {
 		return line, err
 	} else if stored != nil {
-		row = &gen.GetLimitWindowForUpdateRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, Adjusted: stored.Adjusted, ReachedAt: stored.ReachedAt}
+		row = &gen.GetLimitWindowRow{LimitKey: def.Key, WindowStartsAt: stored.StartsAt, WindowEndsAt: stored.EndsAt, Adjusted: stored.Adjusted, ReachedAt: stored.ReachedAt}
 	}
 	h := c.holder()
 	s, err := h.standing(ctx, claim, row)

@@ -347,7 +347,7 @@ type BillingDestructiveRunBeforeImage struct {
 	// to_jsonb(row) captured inside the run; the restore reads typed columns from it.
 	Before     []byte
 	CapturedAt time.Time
-	// When the reverse replayed the image; entitlement and access images are evidence only and never replayed.
+	// When the reverse replayed the image; access images are evidence only and never replayed.
 	RestoredAt          *time.Time
 	DestructiveRunClass string
 	// The subscription's lifecycle_rev after the run's write; the reverse restores the row only while it still matches, never when NULL.
@@ -1180,7 +1180,7 @@ type BillingOperationLog struct {
 	SubscriptionID *uuid.UUID
 }
 
-// Owed charges awaiting their usage invoice. Retention: permanent, never pruned.
+// Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.
 type BillingOwedItem struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -1191,7 +1191,6 @@ type BillingOwedItem struct {
 	SourceID   string
 	AccruedAt  time.Time
 	Amount     int64
-	Status     string
 	Metadata   []byte
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
