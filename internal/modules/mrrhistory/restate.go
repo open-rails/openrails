@@ -35,12 +35,17 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 	if err != nil {
 		return fmt.Errorf("mrr history: read subscriptions: %w", err)
 	}
-	// What it adds now follows what the read recorded.
-	if err := refresh(ctx, q, merchant, subs, asOf); err != nil {
+	// What it adds now follows what the read recorded; its history counts
+	// it, and what that leaves (its risk) is settled after.
+	unsettled, err := refresh(ctx, q, merchant, subs, asOf)
+	if err != nil {
 		return fmt.Errorf("mrr history: refresh: %w", err)
 	}
 	if err := writeHistory(ctx, q, merchant, subs, asOf); err != nil {
 		return fmt.Errorf("mrr history: %w", err)
+	}
+	if err := settleLater(ctx, q, merchant, unsettled); err != nil {
+		return fmt.Errorf("mrr history: settle: %w", err)
 	}
 	if err := syncMismatches(ctx, q, merchant, subs); err != nil {
 		return fmt.Errorf("mrr history: price mismatch: %w", err)

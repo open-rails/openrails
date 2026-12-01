@@ -84,19 +84,30 @@ func TrackAll(ctx context.Context, q *gen.Queries, changes []Change) error {
 			work = append(work, levelWork{sub: c.New, at: c.New.UpdatedAt, cause: cause})
 		}
 	}
-	return writeLevels(ctx, q, work)
+	changed, err := writeLevels(ctx, q, work)
+	if err != nil {
+		return err
+	}
+	for _, merchant := range sortedKeys(changed) {
+		if err := settleLater(ctx, q, merchant, sortedKeys(changed[merchant])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refresh recomputes the named subscriptions' levels at at, as their own
-// writer would.
-func refresh(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs []gen.BillingSubscription, at time.Time) error {
+// writer would, and answers the customers whose rows its movements or
+// episodes have yet to count.
+func refresh(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs []gen.BillingSubscription, at time.Time) ([]uuid.UUID, error) {
 	work := make([]levelWork, 0, len(subs))
 	for i := range subs {
 		if subs[i].PriceID != nil && subs[i].MerchantID == merchant {
 			work = append(work, levelWork{sub: &subs[i], at: at, cause: CauseRenewed})
 		}
 	}
-	return writeLevels(ctx, q, work)
+	changed, err := writeLevels(ctx, q, work)
+	return sortedKeys(changed[merchant]), err
 }
 
 // changeCause is why c moves MRR, and whether it can: the subscription has a
@@ -205,27 +216,33 @@ func (r *mrrRow) levelDirty() bool {
 func (r *mrrRow) riskDirty() bool { return !slices.Equal(r.Risk, r.RecordedRisk) }
 
 // writeLevels computes each subscription's level and writes the rows that
-// changed, then has their customers settled before commit.
-func writeLevels(ctx context.Context, q *gen.Queries, work []levelWork) error {
+// changed. It answers, by merchant, the customers whose rows their movements
+// or risk episodes have yet to count.
+func writeLevels(ctx context.Context, q *gen.Queries, work []levelWork) (map[uuid.UUID]map[uuid.UUID]bool, error) {
+	changed := map[uuid.UUID]map[uuid.UUID]bool{}
 	if len(work) == 0 {
-		return nil
+		return changed, nil
 	}
 	if _, ok := q.DBTX().(pgx.Tx); !ok {
-		return ErrNoTransaction
+		return nil, ErrNoTransaction
 	}
 	byMerchant := map[uuid.UUID][]levelWork{}
 	for _, w := range work {
 		byMerchant[w.sub.MerchantID] = append(byMerchant[w.sub.MerchantID], w)
 	}
 	for _, merchant := range sortedKeys(byMerchant) {
-		if err := writeMerchantLevels(ctx, q, merchant, byMerchant[merchant]); err != nil {
-			return err
+		customers, err := writeMerchantLevels(ctx, q, merchant, byMerchant[merchant])
+		if err != nil {
+			return nil, err
+		}
+		if len(customers) > 0 {
+			changed[merchant] = customers
 		}
 	}
-	return nil
+	return changed, nil
 }
 
-func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID, work []levelWork) error {
+func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID, work []levelWork) (map[uuid.UUID]bool, error) {
 	subIDs, priceIDs := make([]uuid.UUID, 0, len(work)), make([]uuid.UUID, 0, len(work))
 	for _, w := range work {
 		subIDs = append(subIDs, w.sub.ID)
@@ -233,7 +250,7 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	}
 	prevRows, err := q.ListSubscriptionMRRForUpdate(ctx, gen.ListSubscriptionMRRForUpdateParams{MerchantID: merchant, SubscriptionIds: sortedUnique(subIDs)})
 	if err != nil {
-		return fmt.Errorf("mrr: read levels: %w", err)
+		return nil, fmt.Errorf("mrr: read levels: %w", err)
 	}
 	prev := make(map[uuid.UUID]*mrrRow, len(prevRows))
 	for _, m := range prevRows {
@@ -242,7 +259,7 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	}
 	prices, err := loadPrices(ctx, q, merchant, priceIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	written := map[uuid.UUID]*mrrRow{}
 	var order []uuid.UUID
@@ -262,7 +279,7 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 		written[w.sub.ID] = next
 	}
 	if len(order) == 0 {
-		return nil
+		return nil, nil
 	}
 	rows := make([]*mrrRow, 0, len(order))
 	customers := map[uuid.UUID]bool{}
@@ -275,12 +292,12 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := q.PutSubscriptionMRR(ctx, gen.PutSubscriptionMRRParams{MerchantID: merchant, Rows: body}); err != nil {
-		return fmt.Errorf("mrr: write levels: %w", err)
+		return nil, fmt.Errorf("mrr: write levels: %w", err)
 	}
-	return settleLater(ctx, q, merchant, sortedKeys(customers))
+	return customers, nil
 }
 
 // level is what s adds to MRR at at, from prev (nil before its first), and
