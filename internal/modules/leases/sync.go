@@ -108,7 +108,7 @@ type Syncer struct {
 type receipt struct {
 	FromN    int64          `json:"from_n"`
 	ThroughN int64          `json:"through_n"`
-	Digest   string         `json:"digest"`
+	Digests  []string       `json:"digests"`
 	Refused  []refusedEntry `json:"refused"`
 }
 
@@ -566,30 +566,22 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 	// Resent items answer their settlements' receipts.
 	digests := make([]string, len(r.p.Usage))
 	for i, u := range r.p.Usage {
-		digests[i] = itemDigest(u)
+		digests[i] = itemDigest(u)[:16]
 	}
 	first := r.prefix.first
 	for _, rc := range receipts {
-		var covered []int
 		for i := 0; i < first; i++ {
-			if n := r.p.Usage[i].N; n >= rc.FromN && n <= rc.ThroughN {
-				covered = append(covered, i)
+			n := r.p.Usage[i].N
+			if n < rc.FromN || n > rc.ThroughN {
+				continue
 			}
-		}
-		if len(covered) == 0 {
-			continue
-		}
-		whole := int64(len(covered)) == rc.ThroughN-rc.FromN+1 && r.p.Usage[covered[0]].N == rc.FromN
-		if whole && settlementDigest(digests[covered[0]:covered[len(covered)-1]+1]) != rc.Digest {
-			for _, i := range covered {
-				refuse(r.p.Usage[i].N, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
-					fmt.Sprintf("usage item %d was settled with other terms", r.p.Usage[i].N)).WithParam(fmt.Sprintf("usage[%d]", i)))
+			if digests[i] != rc.Digests[n-rc.FromN] {
+				refuse(n, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
+					fmt.Sprintf("usage item %d was settled with other terms", n)).WithParam(fmt.Sprintf("usage[%d]", i)))
+				continue
 			}
-			continue
-		}
-		for _, ref := range rc.Refused {
-			for _, i := range covered {
-				if r.p.Usage[i].N == ref.N {
+			for _, ref := range rc.Refused {
+				if n == ref.N {
 					r.result.Usage.Refused = append(r.result.Usage.Refused, ref.answer())
 				}
 			}
@@ -667,7 +659,7 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 	slices.SortFunc(refusals, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
 	r.result.Usage.Refused = append(r.result.Usage.Refused, refusals...)
 	slices.SortFunc(r.result.Usage.Refused, func(a, b billing.LeaseUsageRefusal) int { return cmp.Compare(a.N, b.N) })
-	rc := receipt{FromN: through + 1, ThroughN: last, Refused: make([]refusedEntry, 0, len(refusals))}
+	rc := receipt{FromN: through + 1, ThroughN: last, Digests: digests[first:end], Refused: make([]refusedEntry, 0, len(refusals))}
 	for _, ref := range refusals {
 		code := billing.CodeInternalError
 		if ref.Error != nil {
@@ -675,7 +667,6 @@ func (r *syncRun) settle() (int64, []receipt, error) {
 		}
 		rc.Refused = append(rc.Refused, refusedEntry{N: ref.N, Code: code})
 	}
-	rc.Digest = settlementDigest(digests[first:end])
 	receipts = append(receipts, rc)
 	return last, receipts, nil
 }
@@ -903,14 +894,6 @@ func itemDigest(u billing.LeaseUsage) string {
 	raw, _ := json.Marshal(u)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-func settlementDigest(digests []string) string {
-	h := sha256.New()
-	for _, d := range digests {
-		h.Write([]byte(d))
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 func compareUUID(a, b uuid.UUID) int { return strings.Compare(string(a[:]), string(b[:])) }
