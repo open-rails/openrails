@@ -177,6 +177,14 @@ UPDATE billing.reconciliation_findings f
           FROM unnest(sqlc.arg(finding_ids)::uuid[]) AS i (id)) c
  WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = c.id AND f.subject_count <> c.n;
 
+-- name: AttributeFindingClose :exec
+-- A person cleared the last record of findings this transaction closed: the
+-- close is theirs.
+UPDATE billing.reconciliation_findings
+   SET resolution = 'admin_fixed', resolved_by = sqlc.arg(resolved_by)::text, operator_notes = sqlc.narg(operator_notes)::text
+ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(finding_ids)::uuid[])
+   AND status = 'fixed' AND resolution = 'auto_vanished' AND resolved_at = now();
+
 -- name: ResolveFindingCause :many
 -- A cause that no longer holds closes with every record it holds
 -- (findings.Closed clears them); its next episode alerts again.

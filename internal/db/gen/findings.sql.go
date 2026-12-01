@@ -97,6 +97,32 @@ func (q *Queries) AcknowledgeFindings(ctx context.Context, arg AcknowledgeFindin
 	return items, nil
 }
 
+const attributeFindingClose = `-- name: AttributeFindingClose :exec
+UPDATE billing.reconciliation_findings
+   SET resolution = 'admin_fixed', resolved_by = $1::text, operator_notes = $2::text
+ WHERE merchant_id = $3::uuid AND id = ANY($4::uuid[])
+   AND status = 'fixed' AND resolution = 'auto_vanished' AND resolved_at = now()
+`
+
+type AttributeFindingCloseParams struct {
+	ResolvedBy    string
+	OperatorNotes *string
+	MerchantID    uuid.UUID
+	FindingIds    []uuid.UUID
+}
+
+// A person cleared the last record of findings this transaction closed: the
+// close is theirs.
+func (q *Queries) AttributeFindingClose(ctx context.Context, arg AttributeFindingCloseParams) error {
+	_, err := q.db.Exec(ctx, attributeFindingClose,
+		arg.ResolvedBy,
+		arg.OperatorNotes,
+		arg.MerchantID,
+		arg.FindingIds,
+	)
+	return err
+}
+
 const clearClosedFindingSubjects = `-- name: ClearClosedFindingSubjects :many
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_id = ANY($2::uuid[]) AND cleared_at IS NULL

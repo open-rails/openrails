@@ -142,8 +142,9 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 	if err := errors.Join(effects.ledgerAlertErr, effects.terminationErr); err != nil {
 		return fmt.Errorf("apply attached NMI chargeback: %w", err)
 	}
-	// The chargeback's record clears; its finding closes with its last record.
-	if _, err = findings.Clear(ctx, q, mid.UUID(), string(alerting.FindingLedgerUnbooked), key); err != nil {
+	// The chargeback's record clears as the operator's; its finding closes
+	// with its last record.
+	if _, err = findings.ClearByPerson(ctx, q, mid.UUID(), string(alerting.FindingLedgerUnbooked), key, actor, reason); err != nil {
 		return fmt.Errorf("clear unmatched chargeback record: %w", err)
 	}
 	return nil
