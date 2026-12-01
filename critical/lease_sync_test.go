@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/stretchr/testify/require"
 )
@@ -417,10 +418,12 @@ func TestLeaseSyncs(t *testing.T) {
 		require.NotNil(t, out.LimitSets[4], "the other customer's USD view has no JPY limit")
 
 		fx.down.Store(false)
+		// The successful production refresh clears the cached upstream failure.
+		require.NoError(t, engine.Graph(w.engine).Runtime.FXProvider.Refresh(t.Context()))
 		settleUsage(t, w.alpha, lease, items...)
 		settleUsage(t, w.alpha, lease, items...)
 		balance(t, w.alpha, gold, 800, 200, 1000)
-		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one USD capture at unit rate in JPY native amounts")
+		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
 	})
 
 	t.Run("OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset", func(t *testing.T) {
