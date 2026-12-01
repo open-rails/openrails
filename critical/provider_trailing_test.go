@@ -606,10 +606,16 @@ func TestProviderTrailing(t *testing.T) {
 		tw.ownVault(t, customerOf(tw.alice), aliceVault)
 		adopted := tw.nmiSchedule(t, aliceVault, "gold", "20.00")
 		reads := tw.nmi.Reads()["v5:plans/{id}"]
+		verified := tw.nmi.Reads()["query:recurring"]
 		nmiNotice(t, tw.server.URL, "evt_adopt", "recurring.subscription.add", map[string]any{"subscription_id": adopted})
 		nmiNotice(t, tw.server.URL, "evt_adopt_sale", "transaction.sale.success", map[string]any{"transaction_id": "t1", "subscription": map[string]any{"subscription_id": adopted}})
 		completedOnce(t, tw.fleet, kindConverge)
 		awaitActive(t, tw, customerOf(tw.alice))
+		// The adoption lands unverified with its read queued, which owns it:
+		// the Verifier does not read it too, and its sale is placed, never
+		// left an unresolved bill.
+		require.Equal(t, verified, tw.nmi.Reads()["query:recurring"], "the Verifier reads no row its queued read owns")
+		require.Empty(t, tw.findings(t, "pull.bill.unresolved"), "no charge waits as an unresolved bill")
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, gold.ID, *subs[0].PriceID)

@@ -28,6 +28,15 @@ import (
 // are never charge rows. Bounded to lookbackCap. Returns the count inserted.
 func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, lookbackCap time.Duration) (int, error) {
 	inserted := 0
+	// A receipt recorded is no unresolved bill, whichever read raised one.
+	var recorded []string
+	clearRecorded := func() error {
+		if len(recorded) == 0 {
+			return nil
+		}
+		_, err := findings.ClearMany(ctx, database.Gen(ctx), sub.MerchantID, FindingBillUnresolved, recorded)
+		return err
+	}
 	// Oldest first: schedule receipts settle cycles in the order they ran.
 	order := make([]int, len(txns))
 	for i := range order {
@@ -56,6 +65,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			continue
 		}
 		var result observed.Result
+		done := false
 		err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := database.NewWithPgxTx(tx)
 			current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
@@ -69,7 +79,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				}
 				result, err = subscriptions.RecordStripeBill(ctx, d, current, *t.StripeBill, now)
 				if err == nil {
-					t.ObservedBill = &bill
+					t.ObservedBill, done = &bill, true
 				}
 				return err
 			}
@@ -120,6 +130,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if result, err = observed.Record(ctx, d, bill, now); err != nil {
 				return err
 			}
+			done = true
 			// Settled history renews nothing: only a cycle bill is renewal evidence.
 			if history.Bill == nil {
 				t.ObservedBill = &bill
@@ -131,11 +142,20 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			if findingErr := recordUnresolvedReceipt(ctx, database.Gen(ctx), sub, unresolved); findingErr != nil {
 				return inserted, fmt.Errorf("retain unresolved provider bill: %w", findingErr)
 			}
+			if err := clearRecorded(); err != nil {
+				return inserted, fmt.Errorf("clear recorded receipts' unresolved bills: %w", err)
+			}
 			return inserted, unresolved
+		}
+		if done {
+			recorded = append(recorded, receiptSubject(t.TransactionID))
 		}
 		if result.PaymentCreated {
 			inserted++
 		}
+	}
+	if err := clearRecorded(); err != nil {
+		return inserted, fmt.Errorf("clear recorded receipts' unresolved bills: %w", err)
 	}
 	return inserted, nil
 }
@@ -153,11 +173,17 @@ func (e *UnresolvedReceiptError) Error() string {
 
 func (e *UnresolvedReceiptError) Unwrap() error { return e.Err }
 
+// FindingBillUnresolved is a provider receipt no accepted bill holds yet,
+// recorded as receiptSubject; recording the receipt clears it.
+const FindingBillUnresolved = "pull.bill.unresolved"
+
+func receiptSubject(transactionID string) string { return "receipt:" + transactionID }
+
 func recordUnresolvedReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, e *UnresolvedReceiptError) error {
 	evidence, _ := json.Marshal(map[string]any{"transaction_id": e.TransactionID, "subscription_id": billing.SubscriptionID(sub.ID).String(), "error": e.Err.Error()})
 	action := "Resolve the accepted provider bill or cycle evidence, then replay this observation. No collection or entitlement was inferred."
 	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
-		PspID: &sub.PspID, FindingType: "pull.bill.unresolved", Source: pullSource(), SubjectKey: "receipt:" + e.TransactionID,
+		PspID: &sub.PspID, FindingType: FindingBillUnresolved, Source: pullSource(), SubjectKey: receiptSubject(e.TransactionID),
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
