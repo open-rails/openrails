@@ -244,6 +244,15 @@ func StripeSnapshotFromLiveness(railSubID string, rec subscriptions.StripeLivene
 		start := rec.CurrentPeriodStart
 		sub.PeriodStart = &start
 	}
+	// Only a subscription Stripe ended states its cancel, as the full read
+	// does: whose and when.
+	if rec.Status == "canceled" || rec.Status == "incomplete_expired" {
+		if !rec.CanceledAt.IsZero() {
+			at := rec.CanceledAt
+			sub.CanceledAt = &at
+		}
+		sub.CancelKind = stripeCancelKind(rec.CancellationReason)
+	}
 	snap.Subscriptions = []RemoteSubscription{sub}
 	// Invoice settlement is an obligation fact, not a fabricated Charge.
 	// Actual cash is verified and recorded from each invoice payment.

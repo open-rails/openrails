@@ -142,9 +142,9 @@ func TestBatchedProviderReads(t *testing.T) {
 				"%s leaves at its end", m.id)
 		}
 		// An operator is told Ann's price differs from what NMI charges; Bea's does not.
-		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'catalog.price.mismatch' AND subject_key = $2 AND resolved_at IS NULL"+
+		require.Equal(t, 1, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND subject_key = $2 AND resolved_at IS NULL"+
 			" AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND evidence->'provider'->>'cycle' = '168H'", "subscription:"+annID.String()))
-		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'catalog.price.mismatch' AND subject_key = $2", "subscription:"+beaID.String()))
+		require.Zero(t, c.count(t, "reconciliation_findings", "finding_type = 'life.subscription.price_mismatch' AND subject_key = $2", "subscription:"+beaID.String()))
 	})
 }
 

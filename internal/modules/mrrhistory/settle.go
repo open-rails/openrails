@@ -20,16 +20,17 @@ import (
 
 // FindingTermsMismatch is a provider-run subscription its provider charges
 // other than its mapped catalog price says: a possible misconfiguration for
-// an operator. Its MRR is the provider's terms meanwhile.
-const FindingTermsMismatch = "catalog.price.mismatch"
+// an operator. Its MRR is the provider's terms meanwhile. Its PSP is in its
+// evidence; a finding scoped to a PSP is one a complete read of it resolves.
+const FindingTermsMismatch = "life.subscription.price_mismatch"
 
 const termsAction = "Its provider charges this subscription other terms than its catalog price states (possible misconfiguration): map it to the price it is charged, or correct the price. Its MRR counts what the provider charges."
 
 // Settle writes the named subscriptions' MRR history again from the facts a
-// read of their provider recorded (start, paid bills, end, stated terms)
-// and keeps each one's catalog.price.mismatch finding true to its terms. q is
-// the transaction that recorded those facts, so the commit settles nothing of
-// them twice.
+// read of their provider recorded (start, paid bills, end, stated terms) and
+// keeps each one's life.subscription.price_mismatch finding true to its
+// terms. q is the transaction that recorded those facts, so the commit
+// settles nothing of them twice.
 func Settle(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscriptions []uuid.UUID, asOf time.Time) error {
 	if len(subscriptions) == 0 {
 		return nil
@@ -59,13 +60,13 @@ func Settle(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscriptio
 
 func syncTermsFinding(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r gen.ListSubscriptionTermsAgainstPriceRow) error {
 	subject := "subscription:" + r.ID.String()
-	psp := r.PspID
 	if !r.Differs || r.ProviderAmount == nil || r.ProviderCurrency == nil {
-		_, err := q.AutoResolveProviderFinding(ctx, gen.AutoResolveProviderFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, PspID: psp, SubjectKey: subject})
+		_, err := q.ResolveStandingFinding(ctx, gen.ResolveStandingFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: subject})
 		return err
 	}
 	evidence, err := json.Marshal(map[string]any{
 		"subscription": billing.SubscriptionID(r.ID).String(),
+		"psp_id":       r.PspID.String(),
 		"quantity":     r.Quantity,
 		"provider":     map[string]any{"amount": strconv.FormatInt(*r.ProviderAmount, 10), "currency": *r.ProviderCurrency, "cycle": r.ProviderCycle},
 		"price": map[string]any{"id": r.Price, "amount": strconv.FormatInt(r.PriceAmount*int64(max(r.Quantity, 1)), 10), "currency": r.PriceCurrency,
@@ -76,6 +77,6 @@ func syncTermsFinding(ctx context.Context, q *gen.Queries, merchant uuid.UUID, r
 	}
 	action := termsAction
 	_, err = q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: subject,
-		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &psp})
+		Severity: "medium", Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	return err
 }
