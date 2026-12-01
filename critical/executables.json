@@ -2140,6 +2140,9 @@
       "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/original-card",
       "TestNMIChargebackCard/OR-J46-S25/a-nmi-chargeback-matches-the-card-on-the-original-payment/legacy-fallback"
     ],
+    "OR-J46-S26": [
+      "TestDisputes/OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once"
+    ],
     "OR-J43-S08": [
       "TestOperationsHistory/OR-J43-S08/an-operation-is-recorded-before-its-provider-call-and-survives-a-crash"
     ],

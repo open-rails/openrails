@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -55,6 +56,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S22/one-customers-nmi-charges-book-the-chargeback-against-the-closest", disputeNMIClosest)
 	t.Run("OR-J46-S23/a-ccbill-chargeback-naming-no-recorded-charge-books-against-the-newest-charge-only-when-it-fits", disputeCCBillFallback)
 	t.Run("OR-J46-S24/an-nmi-chargeback-matches-its-calendar-day-and-a-charge-it-can-still-reverse", disputeNMISameDay)
+	t.Run("OR-J46-S26/a-reprocessed-nmi-batch-books-an-entry-without-an-id-once", disputeNMIReprocessed)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1625,6 +1627,91 @@ func disputeNMISameDay(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An NMI entry without an id is its case by its own fields, never by the charge
+// it matched: a batch that fails after booking it and is delivered again finds
+// that case, and the customer's other charge, now the closer unreversed one,
+// is never reversed.
+func disputeNMIReprocessed(t *testing.T) {
+	a, p, sub := nmiEngineMembership(t)
+	paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+	require.NoError(t, err)
+	require.Len(t, paid.Items, 1)
+	payment := paid.Items[0]
+	a.clock.Advance(2 * 24 * time.Hour)
+	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-reprocessed-purchase", DisplayName: "NMI reprocessed purchase"})
+	require.NoError(t, err)
+	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-reprocessed-purchase", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	require.NoError(t, err)
+	input := billing.CreateMyInvoiceParams{Lines: []billing.InvoiceLineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		Payment: &billing.InvoicePaymentParams{Token: p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), BillingDetails: billedTo("US", "10001")}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/invoices", a.aliceToken, input, map[string]string{"Idempotency-Key": "alice-reprocessed-purchase"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var invoice billing.Invoice
+	require.NoError(t, json.Unmarshal(raw, &invoice))
+	require.Equal(t, billing.InvoiceComplete, invoice.Status)
+	require.NotNil(t, invoice.Payment.PaymentID)
+	otherPayment := *invoice.Payment.PaymentID
+	startFleet(t, a.world)
+
+	// The second entry's finding cannot be stored, so the batch fails after
+	// the first entry is booked and NMI delivers it again.
+	fn, table := pgx.Identifier{a.schema, "critical_refuse_cb_fault"}.Sanitize(), pgx.Identifier{a.schema, "operator_findings"}.Sanitize()
+	_, err = a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical finding storage fault'; END $$; "+
+		"CREATE TRIGGER critical_refuse_cb_fault BEFORE INSERT ON "+table+" FOR EACH ROW WHEN (NEW.recommended_action LIKE '%cb-fault%') EXECUTE FUNCTION "+fn+"()")
+	require.NoError(t, err)
+	remove := func(ctx context.Context) error {
+		_, err := a.pool.Exec(ctx, "DROP TRIGGER IF EXISTS critical_refuse_cb_fault ON "+table+"; DROP FUNCTION IF EXISTS "+fn+"()")
+		return err
+	}
+	t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
+	batch := map[string]any{"event_id": "reprocessed-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+		"merchant": map[string]string{"id": "critical-gateway"}, "count": 2,
+		"chargebacks": []map[string]string{
+			{"date": payment.CreatedAt.UTC().Format(time.DateOnly), "customer_name": "Alice", "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"},
+			{"id": "cb-fault", "date": payment.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************9999", "amount": "25.00", "reason_code": "10.4", "reason": "Fraud"},
+		}}}
+	status, body := nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusInternalServerError, status, body)
+	booked := func() billing.Dispute {
+		t.Helper()
+		cases, err := a.alpha.ListDisputes(t.Context(), billing.DisputeListParams{})
+		require.NoError(t, err)
+		var out []billing.Dispute
+		for _, c := range cases.Items {
+			if c.ProviderRef != "cb-fault" {
+				out = append(out, c)
+			}
+		}
+		require.Len(t, out, 1, "the entry is one case")
+		require.NotNil(t, out[0].PaymentID)
+		require.Equal(t, payment.ID, *out[0].PaymentID)
+		require.NotNil(t, out[0].ReversalPaymentID)
+		return out[0]
+	}
+	first := booked()
+
+	require.NoError(t, remove(t.Context()))
+	status, body = nmiSignedDelivery(t, a, batch, "reprocessed-chargeback")
+	require.Equal(t, http.StatusOK, status, body)
+	waitDisputeJobs(t, a)
+	again := booked()
+	require.Equal(t, first.ID, again.ID)
+	require.Equal(t, first.ReversalPaymentID, again.ReversalPaymentID)
+	read, err := a.alpha.GetPayment(t.Context(), payment.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 10_000_000, read.AmountRefunded)
+	require.Len(t, read.Refunds, 1)
+	require.Equal(t, *first.ReversalPaymentID, read.Refunds[0].ID)
+	other, err := a.alpha.GetPayment(t.Context(), otherPayment)
+	require.NoError(t, err)
+	require.Zero(t, other.AmountRefunded, "the customer's other charge is not charged back")
+	require.Empty(t, other.Refunds)
+	findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	require.NoError(t, err)
+	require.Len(t, findings.Items, 1, "only the unmatched entry needs a person")
+	require.Contains(t, findings.Items[0].SubjectKey, "cb-fault")
 }
 
 func disputeNMIRefunded(t *testing.T) {

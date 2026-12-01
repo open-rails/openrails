@@ -2,6 +2,8 @@ package webhooks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,8 +72,9 @@ func (s *NMIWebhookService) disputes() *disputes.Service {
 	return disputes.New(s.DB, s.Clock)
 }
 
-// recordNMIChargeback records one batch entry, matched to its charge or not,
-// with its reason code and text. NMI reports no outcome.
+// recordNMIChargeback records one batch entry under its case reference
+// (cb.ID), matched to its charge or not, with its reason code and text. NMI
+// reports no outcome.
 func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string, cb NMIChargebackEntry, match *nmiChargebackMatch, reasonCode, reasonText string) (*disputes.Case, error) {
 	if s.DB == nil {
 		return nil, nil
@@ -80,8 +83,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 	if err != nil {
 		return nil, fmt.Errorf("record NMI chargeback: %w", err)
 	}
-	ref := cb.ID.Trimmed()
-	report := disputes.Report{PSPID: psp, Rail: models.Rail(rail), Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported,
+	report := disputes.Report{PSPID: psp, Rail: models.Rail(rail), ProviderRef: cb.ID.Trimmed(), Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported,
 		ReasonCode: reasonCode, ProviderReason: reasonText}
 	var original *models.Payment
 	if match != nil {
@@ -92,16 +94,9 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 			return nil, fmt.Errorf("load NMI charged-back payment: %w", err)
 		}
 		report.Payment, report.Amount, report.Currency = original, match.Amount, match.Currency
-		if ref == "" {
-			ref = match.PaymentTransactionID
-		}
 	} else {
 		report.Network = disputerules.Network(nmi.CardBrandFromMaskedPAN(cb.CCNumber))
 	}
-	if ref == "" {
-		return nil, nil
-	}
-	report.ProviderRef = ref
 	rec, err := s.disputes().Record(ctx, s.DB, report)
 	if err != nil {
 		return nil, err
@@ -191,7 +186,8 @@ func (s *NMIWebhookService) parseChargebackBatchEventBody() (*NMIChargebackBatch
 // when it names none: a recurring or account-updater wake-up, whose effect is
 // a read of NMI's own record, or a chargeback batch, whose entries are dated
 // by their sales and arrive months after them; each entry is booked once, by
-// its NMI id, in the permanent ledger, so a replayed batch finds it booked.
+// its case reference (nmiChargebackRefs), in the permanent ledger, so a
+// replayed batch finds it booked.
 func nmiEventDate(body json.RawMessage) (time.Time, bool) {
 	type action struct {
 		Date string `json:"date"`
@@ -682,7 +678,10 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 	var effects nmiChargebackEffects
 	processedSubs := make(map[uuid.UUID]struct{})
 
+	refs := nmiChargebackRefs(body.Chargebacks)
 	for i, cb := range body.Chargebacks {
+		// From here on the entry is named by its case reference.
+		cb.ID = Stringish(refs[i])
 		cbMetadata := map[string]interface{}{
 			"batch_id":      batchID,
 			"batch_index":   i,
@@ -777,6 +776,32 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 	return nil
 }
 
+// nmiChargebackRefs is each entry's case reference: its NMI id, or for an
+// entry without one a digest of its own fields, numbered among identical
+// entries of the batch. It never names the charge the entry matched, so a
+// reprocessed batch finds the case it booked even when the charge it would
+// match now differs. An entry equal to one of an earlier batch is that case.
+func nmiChargebackRefs(entries []NMIChargebackEntry) []string {
+	refs := make([]string, len(entries))
+	seen := map[string]int{}
+	for i, cb := range entries {
+		if id := cb.ID.Trimmed(); id != "" {
+			refs[i] = id
+			continue
+		}
+		raw, _ := json.Marshal([]string{strings.TrimSpace(cb.Date), strings.TrimSpace(cb.Amount), strings.TrimSpace(cb.CCNumber),
+			strings.TrimSpace(cb.CustomerName), strings.TrimSpace(cb.ReasonCode), strings.TrimSpace(cb.Reason)})
+		sum := sha256.Sum256(raw)
+		ref := "entry:" + hex.EncodeToString(sum[:12])
+		seen[ref]++
+		if n := seen[ref]; n > 1 {
+			ref = fmt.Sprintf("%s-%d", ref, n)
+		}
+		refs[i] = ref
+	}
+	return refs
+}
+
 // unmatchedChargebackKey names the finding of an NMI chargeback no charge
 // matched; consistency findings carry no psp_id, so the key separates accounts.
 func unmatchedChargebackKey(chargebackID string, psp uuid.UUID) string {
@@ -792,7 +817,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 	batchID := s.Data.EventID
 	reasonCode, reasonText := splitNMIChargebackReason(cb.Reason, cb.ReasonCode)
 	var entryLedgerErr error
-	var chargebackTransactionID string
+	chargebackTransactionID := "chargeback:" + cb.ID.Trimmed()
 	rememberTerminationError := func(err error) {
 		if effects.terminationErr == nil {
 			effects.terminationErr = err
@@ -809,7 +834,6 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
 		}
 	} else {
-		chargebackTransactionID = nmiChargebackTransactionID(cb.ID.Trimmed(), match.PaymentTransactionID)
 		if existing, lookupErr := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(rail), chargebackTransactionID); lookupErr == nil && existing != nil {
 			cbMetadata["chargeback_payment_status"] = "already_recorded"
 		} else if lookupErr != nil && !db.IsNotFound(lookupErr) {
@@ -959,10 +983,6 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			id := match.SubscriptionID
 			subID = &id
 		}
-		alertTransactionID := chargebackTransactionID
-		if strings.TrimSpace(alertTransactionID) == "" {
-			alertTransactionID = nmiChargebackTransactionID(cb.ID.Trimmed(), match.PaymentTransactionID)
-		}
 		action := ""
 		if errors.Is(entryLedgerErr, payments.ErrRefundExceedsPayment) {
 			action = fmt.Sprintf("NMI chargeback %s is on charge %s (transaction %s), whose refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. Contest the chargeback with your processor and cite the refund; if a refund of it is still unresolved, resolve that first. If you lose the chargeback, the loss is outside OpenRails' books.", cb.ID.Trimmed(), billing.PaymentID(match.PaymentID).String(), match.PaymentTransactionID)
@@ -977,7 +997,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			Provider:          rail,
 			Operation:         "chargeback_reversal",
 			IdempotencyKey:    key,
-			TransactionID:     alertTransactionID,
+			TransactionID:     chargebackTransactionID,
 			CustomerID:        match.UserID,
 			OriginalPaymentID: &paymentID,
 			SubscriptionID:    subID,
@@ -1013,14 +1033,6 @@ func (s *NMIWebhookService) revokeNMIChargedBackPurchase(ctx context.Context, pa
 		return fmt.Errorf("revoke product access after NMI chargeback: %w", err)
 	}
 	return nil
-}
-
-func nmiChargebackTransactionID(chargebackID, originalTransactionID string) string {
-	chargebackID = strings.TrimSpace(chargebackID)
-	if chargebackID != "" {
-		return "chargeback:" + chargebackID
-	}
-	return "chargeback:" + strings.TrimSpace(originalTransactionID)
 }
 
 // handleRefundSuccess processes NMI refund.success webhooks: the refund is

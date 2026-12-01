@@ -3793,6 +3793,11 @@
       "name": "An NMI chargeback matches the card on the original payment"
     },
     {
+      "id": "OR-J46-S26",
+      "journey": "J46",
+      "name": "A reprocessed NMI batch books an entry without an id once, against the charge it first matched"
+    },
+    {
       "id": "OR-J43-S08",
       "journey": "J43",
       "name": "An operation's attempting entry is written before its provider call and outlives the process dying mid-call; recovery only appends"
