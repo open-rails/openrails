@@ -2645,7 +2645,7 @@
     {
       "id": "OR-J27-S20",
       "journey": "J27",
-      "name": "A renewal grace window that staff revoked stays revoked for its renewal: a declined renewal opening dunning grants no grace in its place, while a later renewal's grace is granted as usual"
+      "name": "A window of a subscription that still bills, its period's or its renewal grace's, cannot be revoked alone (resource_conflict): canceling the subscription with its access revoked ends access and billing at once, and no later pass charges it or grants its grace again"
     },
     {
       "id": "OR-J04-S42",

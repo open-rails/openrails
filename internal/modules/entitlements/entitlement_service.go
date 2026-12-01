@@ -295,24 +295,6 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// A grace allowance a revoke_access command ended, revoked or removed
-		// before it started, stays ended for its renewal; another renewal's
-		// grace is granted as usual.
-		if p.SourceType == models.AccessSourceGrace {
-			from := now
-			if p.NotBefore != nil {
-				from = p.NotBefore.UTC()
-			}
-			ended, gerr := q.GraceEndedByCommand(ctx, gen.GraceEndedByCommandParams{MerchantID: merchantID.UUID(), CustomerID: p.CustomerID,
-				ProductID: p.ProductID, SourceID: p.SourceID, FromAt: from.Truncate(time.Microsecond)})
-			if gerr == nil {
-				created = models.ProductAccessFromGen(ended)
-				return nil
-			}
-			if !errors.Is(gerr, pgx.ErrNoRows) {
-				return gerr
-			}
-		}
 		// A revoked grace allowance (a canceled engine renewal that was then
 		// resumed) is granted again, never replayed as its revoked self; a
 		// window of other seats is a new grant.

@@ -235,52 +235,45 @@ func suspendHeld(w *world) {
 }
 
 func TestBillingPass(t *testing.T) {
-	t.Run("OR-J27-S20/a-grace-window-staff-revoked-stays-revoked-when-its-renewal-is-declined", func(t *testing.T) {
+	t.Run("OR-J27-S20/a-running-subscriptions-access-is-ended-by-canceling-it-never-window-by-window", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld)
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
-		graceOf := func() []billing.ProductAccessGrant {
-			windows, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+		windows := func(source string) []billing.ProductAccessGrant {
+			page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
 			require.NoError(t, err)
 			var out []billing.ProductAccessGrant
-			for _, w := range windows.Items {
-				if w.SourceType == "grace" {
+			for _, w := range page.Items {
+				if string(w.SourceType) == source {
 					out = append(out, w)
 				}
 			}
 			return out
 		}
-		grace := graceOf()
-		require.Len(t, grace, 1, "the paid period carries its renewal grace")
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), grace[0].ID, billing.RevokeProductAccessParams{Reason: "account under review"}))
+		// Revoking a window of a subscription that still bills is refused: the
+		// next renewal would grant it again while the customer kept paying.
+		for _, source := range []string{"subscription", "grace"} {
+			ws := windows(source)
+			require.NotEmpty(t, ws, source)
+			status, raw := a.request(t, http.MethodPost, "/v1/admin/product-access/"+ws[0].ID.String()+"/revoke", a.alphaKey.Secret, billing.RevokeProductAccessParams{Reason: "account under review"})
+			require.Equal(t, http.StatusConflict, status, "%s: %s", source, raw)
+			require.Contains(t, string(raw), `"code":"resource_conflict"`)
+		}
+		require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "a refused revoke changes nothing")
 
-		// The renewal is declined and dunning opens for the same period: it
-		// grants no grace in place of the one staff revoked.
-		p.core.SetDecline("4242", "insufficient_funds")
+		// Canceling it with its access revoked ends access and billing at once:
+		// a later pass neither charges it nor grants its grace again.
+		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		require.NoError(t, err)
+		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
+		charges := len(p.effects(t))
 		advanceTo(a.world, due)
-		fleet := startFleet(t, a.world)
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		subscriptionState(t, a, sub.ID, "past_due")
-		for _, w := range graceOf() {
-			require.NotNil(t, w.RevokedAt, "no live grace window: %+v", w)
+		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 2)
+		require.Len(t, p.effects(t), charges, "a canceled subscription is not charged")
+		for _, w := range windows("grace") {
+			require.NotEqual(t, "active", string(w.Status), "no live grace: %+v", w)
 		}
 		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
-
-		// The card works again: the retry renews it, and the next renewal's
-		// grace is granted as usual.
-		p.core.SetDecline("4242", "")
-		advanceTo(a.world, due.Add(25*time.Hour))
-		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		renewed := subscriptionState(t, a, sub.ID, "active")
-		live := 0
-		for _, w := range graceOf() {
-			if w.RevokedAt == nil {
-				live++
-				require.Equal(t, *renewed.CurrentPeriodEndsAt, w.StartsAt, "the next renewal's grace")
-			}
-		}
-		require.Equal(t, 1, live)
-		require.True(t, entitled(t, a.alpha, customer, "membership:paid"))
 	})
 	t.Run("OR-J04-S42/an-engine-renewal-waits-for-the-hourly-pass-with-access-unbroken", func(t *testing.T) {
 		// An hourly member whose held renewal suspends access: the old 6m
