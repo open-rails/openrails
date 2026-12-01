@@ -167,8 +167,8 @@ func validate(p billing.SyncLeasesParams) error {
 			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "limit must be a limit key or a spend window")
 		case !unitPattern.MatchString(f.Unit):
 			return invalid(fmt.Sprintf("in_flight[%d].unit", i), "unit must be a unit or currency code")
-		case f.Amount < 0 || f.Amount > limits.MaxUnits:
-			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be from 0 to %d", limits.MaxUnits)
+		case f.Amount < 0:
+			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be nonnegative")
 		}
 	}
 	for i, u := range p.Usage {
@@ -187,6 +187,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncLeasesParams) (*billing.
 	if err := validate(p); err != nil {
 		return nil, err
 	}
+	p.InFlight = clampInFlight(p.InFlight)
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -915,4 +916,16 @@ func satAdd(a, b int64) int64 {
 		return -maxInt64 - 1
 	}
 	return a + b
+}
+
+// clampInFlight caps each in-flight amount at limits.MaxUnits. A report is a
+// short hold each sync replaces and only makes limits stricter, so an absurd
+// one (open tickets of absurd estimates) holds the most rather than failing
+// the sync, which would leave the gate's every customer unsettled.
+func clampInFlight(lines []billing.InFlight) []billing.InFlight {
+	out := slices.Clone(lines)
+	for i := range out {
+		out[i].Amount = min(out[i].Amount, limits.MaxUnits)
+	}
+	return out
 }

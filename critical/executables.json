@@ -3578,7 +3578,7 @@
       "TestCalendarProductLimits/OR-J23-S51/calendar-product-allowances-keep-usage-on-upgrade-and-reset-at-the-admission-boundary"
     ],
     "OR-J23-S52": [
-      "TestLimitDecisions/OR-J23-S52/absurd-in-flight-amounts-and-usage-units-are-refused-at-the-sync"
+      "TestLimitDecisions/OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound"
     ],
     "OR-J34-S45": [
       "TestDestructiveBreaker/OR-J34-S45/customer-cancels-past-the-merchant-quota-trip-its-breaker"

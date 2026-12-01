@@ -208,22 +208,17 @@ func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, i
 }
 
 func TestLimitDecisions(t *testing.T) {
-	t.Run("OR-J23-S52/absurd-in-flight-amounts-and-usage-units-are-refused-at-the-sync", func(t *testing.T) {
+	t.Run("OR-J23-S52/absurd-usage-units-are-refused-and-absurd-in-flight-amounts-held-at-the-bound", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
 		const most, bound = int64(math.MaxInt64), int64(1) << 53 // limits.MaxUnits
-		// An in-flight report past limits.MaxUnits refuses the sync, naming
-		// its line; at the bound it is taken and a view still answers.
-		_, err := w.alpha.SyncLeases(t.Context(), billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: most}}})
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, 400, refused.Status)
-		require.Equal(t, billing.CodeInvalidParam, refused.Code)
-		require.Equal(t, "in_flight[0].amount", *refused.Param)
-		for range 2 {
-			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: bound}}})
+		// An in-flight report past limits.MaxUnits holds that much: a report
+		// lasts a moment, so the sync takes it rather than failing every
+		// customer the gate serves, and a view still answers.
+		for _, amount := range []int64{most, bound} {
+			syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), InFlight: []billing.InFlight{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: amount}}})
 		}
 		out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{workView(customer)}})
 		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "what is in flight fills the limit")
