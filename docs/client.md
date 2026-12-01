@@ -779,7 +779,6 @@ Refusals are verdicts, not errors:
 |---|---|
 | `limit_reached` | the limit is spent until `resets_at` |
 | `insufficient_balance`, `insufficient_credit`, `outstanding_cap_reached` | the built-in `balance` limit: prepaid balance, credit line, unpaid arrears |
-| `budget_exceeded` | a billing policy's spend window |
 | `delinquent_unpaid_invoice` | an unpaid usage bill past grace |
 | `failure_rate_limited` | a delegated invoker's failed usage passed its limit |
 | `delegated_spend_not_allowed` | only the customer's own credential spends its balance |
@@ -854,18 +853,17 @@ gate with its own lease.
 | `ListCustomerLimits` | where the customer `CustomerLimitListParams` names stands on each limit, then a `balance` line per currency (`GET /v1/me/limits` is the customer's own) |
 | `ResetCustomerLimit` | start a new counting boundary in the current calendar week or month; the limit keeps the product allowance |
 
-**Spend limits.** A billing policy (merchant settings) caps what a customer may owe (`outstanding_cap_amount`), its spend per window (`spend_windows`), or both; a request past the first is refused `outstanding_cap_reached`, past a window `budget_exceeded`. A customer's credit limit is its own (`credit_limits` on `UpdateCustomer`), else its policy's `outstanding_cap_amount`, else your usage terms' `credit_limit`, and what it owes is taken from it. A policy's amounts, and a window without a currency, are in its `policy_currency`. Its outstanding cap and `collection_threshold_amount` bind only money in that currency, in gates' decisions and in usage billing alike; other currencies keep the account's own limits. Its windows are converted to the request's currency; bindings choose the merchant default or a trust tier, and a customer's own `billing_policy` wins. **Delinquency**: an unpaid usage invoice past `arrears_grace_days` and above its currency's `delinquency_floor` (a policy's `delinquency_amount_floor` in its `policy_currency`) refuses requests; OpenRails never revokes access or cancels for it. Act on the `delinquency.grace`, `delinquency.entered` and `delinquency.cleared` events.
+**Resource limits.** Each catalog limit names a meter, capacity and window, and belongs to one product or one trust tier. The gate enforces every applicable limit through the same Hold, Capture and Release path. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Product and tier changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active holds.
 
-**Trust tiers.** `trust_tiers` raise a customer's tier by what it paid, as OpenAI raises usage tiers. Each tier, lowest first, asks per currency a `net_paid_amount` (settled payments less refunds and chargebacks, in whole minor units) and `days_since_first_payment`; a customer is at the highest tier whose requirement it meets in the request's currency, else at `free`. Its own `trust_levels` entry beats the rules. The tier's bound policy gives the customer's credit line, spend windows, collection threshold and delinquency grace; a request's own `TrustLevel` picks only that request's spend windows. Nothing stores the tier: it is computed wherever it is read, from totals each payment, refund and chargeback keeps, so a chargeback drops it at once; `GetCustomer` shows it with its `source` (`rule`, `explicit` or `default`) and a view's limit set carries it. Every tier needs a `billing_policy_bindings` entry, and a tier must ask more than the one below it. The days rule is the stolen-card defense: someone who buys $1,000 of credit with a stolen card can burn it before the chargeback lands a week later, so a tier that waits a week keeps a new customer under the low tier's caps until most chargebacks would have landed.
+**Billing policies.** A billing policy sets what a customer may owe in its `policy_currency` and its collection, delinquency and failed-usage terms. Bindings select a named policy for a trust tier or merchant default. A customer's explicit policy assignment takes precedence. The balance check enforces available funds and arrears separately from resource quotas.
+
+**Trust tiers.** The merchant declares `trust_tiers` in ascending order. A customer's settled payments, reversals, and first-paid age determine the highest tier it earns per currency. An explicit account tier overrides the earned tier. Payment updates, policy publication, and the billing pass maintain the effective tier. Gates read it in their views. Rated-spend limits use the effective tier in the meter's currency, so choosing another request currency cannot bypass the quota.
 
 ```yaml guide:trust-tiers
 billing_policies:
   - name: starter
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "100000000", currency: USD}] # $100 a month
   - name: tier-1
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "500000000", currency: USD}]
   - name: tier-2
-    spend_windows: [{key: month, window_seconds: 2592000, limit: "5000000000", currency: USD}]
 billing_policy_bindings:
   - {policy: starter} # every customer below tier-1
   - {policy: tier-1, tier: tier-1}
@@ -876,12 +874,22 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
   - name: tier-2
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
+Apply the tier allowances through the catalog:
+
+```yaml
+schema_version: 1
+limits:
+  starter-month: {tier: free, meter: rated-spend, unit: USD, capacity: '100000000', reset: {kind: month}}
+  tier-1-month: {tier: tier-1, meter: rated-spend, unit: USD, capacity: '500000000', reset: {kind: month}}
+  tier-2-month: {tier: tier-2, meter: rated-spend, unit: USD, capacity: '5000000000', reset: {kind: month}}
+```
+
 
 ## Usage and running charges
 
 Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and lease syncs, `GET /v1/me/usage`, customer limits and their adjustments, meter and limit edits and usage metrics answer `409 event_store_required` (`billing.ErrEventStoreRequired`); running charges and usage invoices still work.
 
-`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the spend windows of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
+`SyncLeases` (`POST /v1/app/leases/sync`) is the only usage intake; a gate sends it for you. A batch job picks one `lse_` lease id for its stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the lease's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the rated-spend limits of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). It is priced by the metered prices in force when it arrives. A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
 Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
 
