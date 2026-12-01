@@ -320,6 +320,25 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, accessEndedNotices(t, w, customer), "B's ending does not stand in for A's")
 	})
+	t.Run("OR-J39-S45/a-disabled-purchase-receipt-keeps-the-fact-without-a-message", func(t *testing.T) {
+		mail := &alertMailbox{}
+		off := false
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.Email = mail
+			declareMessages(w, billing.MessageSettings{Events: map[string]billing.MessageEventSettings{
+				receiptEvent: {Enabled: &off},
+			}})
+		})
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "disabled-receipt")
+		fleet := startFleet(t, a.world)
+		messagesSettled(t, fleet)
+		require.True(t, factEmitted(t, a.alpha, receiptEvent, alice))
+		require.Empty(t, mail.all())
+		log, err := customerMessages(t, a.alpha, alice)
+		require.NoError(t, err)
+		require.Empty(t, log, "a disabled message leaves no receipt in the log")
+	})
 	t.Run("OR-J39-S02/a-billing-restore-sends-customers-nothing-again", func(t *testing.T) {
 		source := newWorld(t)
 		merchantID := source.alpha.MerchantID()
@@ -665,9 +684,7 @@ func TestCustomerMessages(t *testing.T) {
 		require.Len(t, mail.to(a.alice.Email), 1, "the ending is the one message")
 		log, err := customerMessages(t, a.alpha, customerOf(a.alice))
 		require.NoError(t, err)
-		failed := ofType(log, "payment_method_failed")
-		require.Len(t, failed, 1)
-		require.Equal(t, billing.MessageDisabled, failed[0].Status, "the failure that ended it is confirmed by the ending")
+		require.Empty(t, ofType(log, "payment_method_failed"), "the failure that ended it is confirmed by the ending")
 	})
 	t.Run("OR-J39-S14/a-staff-cancel-that-ends-access-now-sends-one-confirmation", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -700,14 +717,13 @@ func TestCustomerMessages(t *testing.T) {
 		require.NoError(t, err)
 		subscriptionState(t, a, sub.ID, "canceled")
 		liveMoney(t, a.world)
-		startFleet(t, a.world)
+		fleet := startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, "refund_completed", "Your refund from Alpha")
 		require.Contains(t, receipt.Text, "We refunded 10.00 USD")
+		messagesSettled(t, fleet)
 		log, err := customerMessages(t, a.alpha, customerOf(a.alice))
 		require.NoError(t, err)
-		ends := ofType(log, "premium_ended")
-		require.Len(t, ends, 1)
-		require.Equal(t, billing.MessageDisabled, ends[0].Status, "a refund's access end sends nothing by default")
+		require.Empty(t, ofType(log, "premium_ended"), "a refund's access end sends nothing by default")
 		require.Empty(t, ofType(log, "subscription_canceled"))
 		for _, email := range mail.to(a.alice.Email) {
 			require.NotContains(t, []string{"Your subscription to Alpha has ended", "Your subscription to Alpha was canceled", "Your subscription to Alpha is canceled"}, email.Subject)
@@ -937,10 +953,11 @@ func TestCustomerMessages(t *testing.T) {
 			a := ccbillWebhookWorld(t, func(w *world) { w.deps.Email = mail; w.posture = "limited" })
 			decline(t, a, "0912233445566778801")
 			liveMoney(t, a.world)
-			startFleet(t, a.world)
-			log := settledMessages(t, a.world, customerOf(a.alice), 1)
-			require.Equal(t, "payment_method_failed", log[0].EventType)
-			require.Equal(t, billing.MessageDisabled, log[0].Status, "the checkout page told the customer")
+			fleet := startFleet(t, a.world)
+			messagesSettled(t, fleet)
+			log, err := customerMessages(t, a.alpha, customerOf(a.alice))
+			require.NoError(t, err)
+			require.Empty(t, log, "the checkout page told the customer")
 			require.Empty(t, mail.all())
 		})
 		t.Run("turned-on-on-a-sandbox-psp", func(t *testing.T) {

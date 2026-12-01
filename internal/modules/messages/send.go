@@ -111,7 +111,11 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 	var data billing.NotificationData
 	unreadable := m.Data != nil && json.Unmarshal(m.Data, &data) != nil
 	if !Enabled(settings, m.Category, data) {
-		return end(statusDisabled, "")
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+		defer cancel()
+		q := s.DB.Gen(ctx)
+		_, err := db.MessageReceipts(q).Delete(ctx, q.DBTX(), m.Receipt)
+		return err
 	}
 	if m.Data == nil || m.OccurredAt == nil {
 		return end(statusFailed, errEventMissing)

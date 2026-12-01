@@ -204,7 +204,8 @@ const (
 	// MessageSent: the sender accepted it.
 	MessageSent MessageStatus = "sent"
 	// MessageDisabled: the merchant does not send it: its event type is
-	// turned off, or off by default for this fact.
+	// turned off, or off by default for this fact. Forecasts still report it;
+	// send jobs delete the receipt instead of writing this status.
 	MessageDisabled MessageStatus = "disabled"
 	// MessageReadOnly: the merchant's provider writes were readonly, so
 	// OpenRails was not acting on its customers. It is never sent, then or

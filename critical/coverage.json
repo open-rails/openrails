@@ -5143,6 +5143,11 @@
       "name": "An access-ended notice for one product does not suppress the same customer's later close of another product"
     },
     {
+      "id": "OR-J39-S45",
+      "journey": "J39",
+      "name": "A disabled purchase receipt emits its fact but sends no email and leaves no message in the log"
+    },
+    {
       "id": "OR-J37-S76",
       "journey": "J37",
       "name": "A readonly merchant's Solana plan change is refused and records nothing, and no cranker signs for a readonly merchant or for work naming none; with writes on the same change is prepared"

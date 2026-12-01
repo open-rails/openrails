@@ -3311,6 +3311,9 @@
     "OR-J39-S44": [
       "TestCustomerMessages/OR-J39-S44/access-ended-notices-are-deduplicated-per-product"
     ],
+    "OR-J39-S45": [
+      "TestCustomerMessages/OR-J39-S45/a-disabled-purchase-receipt-keeps-the-fact-without-a-message"
+    ],
     "OR-J06-S93": [
       "TestForecast/OR-J06-S93/a-held-merchant-forecasts-exactly-what-releasing-it-then-does"
     ],
