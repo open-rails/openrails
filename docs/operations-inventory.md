@@ -164,7 +164,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [balance_alerts.sql](../internal/db/queries/balance_alerts.sql) | 2 | `notification_issue_revisions` |
 | [carts.sql](../internal/db/queries/carts.sql) | 3 | `carts` |
 | [catalog_applications.sql](../internal/db/queries/catalog_applications.sql) | 2 | `catalog_applications`, `merchants` |
-| [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 2 | `catalog_meters`, `catalog_rate_cards` |
+| [catalog_definitions.sql](../internal/db/queries/catalog_definitions.sql) | 1 | `catalog_meters` |
 | [catalog_state.sql](../internal/db/queries/catalog_state.sql) | 4 | `catalog_meters`, `price_keys`, `prices`, `products` |
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [change_log.sql](../internal/db/queries/change_log.sql) | 1 | `change_log` |
@@ -184,7 +184,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [destructive_before_images.sql](../internal/db/queries/destructive_before_images.sql) | 7 | `destructive_run_before_images`, `product_access`, `provider_intents`, `subscriptions` |
 | [disputes.sql](../internal/db/queries/disputes.sql) | 13 | `disputes`, `fraud_reports`, `payment_methods` |
 | [event_log.sql](../internal/db/queries/event_log.sql) | 4 | `eventlog_events`, `eventlog_streams` |
-| [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `catalog_rate_cards`, `event_store` |
+| [event_store.sql](../internal/db/queries/event_store.sql) | 2 | `catalog_meters`, `catalog_product_limits`, `event_store`, `prices` |
 | [findings.sql](../internal/db/queries/findings.sql) | 14 | `finding_subjects`, `reconciliation_findings` |
 | [grants.sql](../internal/db/queries/grants.sql) | 2 | `grants` |
 | [host_lifecycle_events.sql](../internal/db/queries/host_lifecycle_events.sql) | 2 | `host_outbox` |
@@ -196,7 +196,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoices.sql](../internal/db/queries/invoices.sql) | 26 | `host_outbox`, `invoice_attempts`, `invoice_lines`, `invoices`, `ownership_claims`, `payments`, `subscriptions` |
 | [leases.sql](../internal/db/queries/leases.sql) | 7 | `lease_in_flight`, `leases` |
 | [ledger.sql](../internal/db/queries/ledger.sql) | 11 | `credit_grants`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`, `ledger_type_totals`, `ledger_units` |
-| [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_limits`, `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
+| [limits.sql](../internal/db/queries/limits.sql) | 9 | `catalog_product_limits`, `customer_limit_overrides`, `limit_adjustments`, `limit_windows` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
@@ -268,7 +268,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `book_identity`, `carts`, `catalog_applications`
-- `catalog_limits`, `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
+- `catalog_meters`, `catalog_product_limits`, `change_log`, `credit_grants`
 - `credit_reversal_shares`, `custodians`, `customer_contacts`, `customer_delinquency`, `customer_destructive_reservations`, `customer_invoice_profiles`, `customer_limit_overrides`
 - `customer_low_balance_lines`, `customer_messages`, `customer_paid_totals`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `event_store`, `eventlog_events`, `eventlog_migrations`, `eventlog_streams`, `finding_subjects`

@@ -1245,42 +1245,31 @@ CREATE INDEX price_migrations_from_price_id_idx ON billing.price_migrations (mer
     WHERE from_price_id IS NOT NULL;
 CREATE INDEX price_migrations_to_price_id_idx ON billing.price_migrations (merchant_id, to_price_id);
 
-CREATE TABLE billing.catalog_limits (
+CREATE TABLE billing.catalog_product_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
+    product_id uuid NOT NULL,
+    meter_key text,
     unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
-    reset_kind text NOT NULL CHECK (reset_kind IN ('fixed', 'billing_period', 'session', 'rolling', 'rate', 'lifetime')),
+    capacity bigint NOT NULL CHECK (capacity >= 0),
+    reset_kind text NOT NULL CHECK (reset_kind IN ('week', 'month', 'fixed', 'billing_period', 'session', 'rolling', 'rate', 'lifetime')),
     window_seconds integer CHECK (window_seconds BETWEEN 1 AND 31622400),
     reset_anchor text CHECK (reset_anchor IN ('subscription', 'first_use')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    counts jsonb NOT NULL CHECK (jsonb_typeof(counts) = 'array'),
     PRIMARY KEY (merchant_id, key),
-    CONSTRAINT catalog_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
-    CONSTRAINT catalog_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
-    CONSTRAINT catalog_limits_currency_counts_check CHECK (unit ~ '^[a-z]' OR counts = '[]'::jsonb)
+    CONSTRAINT catalog_product_limits_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE RESTRICT,
+    CONSTRAINT catalog_product_limits_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
+    CONSTRAINT catalog_product_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
+    CONSTRAINT catalog_product_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
+    CONSTRAINT catalog_product_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]'))
 );
-COMMENT ON TABLE billing.catalog_limits IS 'Usage limits the merchant declares: what a limit counts, when it resets and how it admits.';
-COMMENT ON COLUMN billing.catalog_limits.unit IS 'A currency unit counts the rated amount.';
-COMMENT ON COLUMN billing.catalog_limits.reset_anchor IS 'What a fixed window tiles from.';
-COMMENT ON COLUMN billing.catalog_limits.counts IS 'Each {meter, weight, per, filter} adds quantity × weight ÷ per, rounded half up.';
+COMMENT ON TABLE billing.catalog_product_limits IS 'Usage allowance and window for one product, measured by a meter or rated currency. Retention: state.';
 
-CREATE TABLE billing.catalog_product_limits (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    product_id uuid NOT NULL,
-    limit_key text NOT NULL,
-    capacity bigint NOT NULL CHECK (capacity >= 0),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, product_id, limit_key),
-    CONSTRAINT catalog_product_limits_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT catalog_product_limits_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_limits (merchant_id, key) ON DELETE RESTRICT
-);
-COMMENT ON TABLE billing.catalog_product_limits IS 'The capacity a product gives a limit in each window. A customer''s capacity is the sum over its live products, unless an override replaces it.';
-
-CREATE INDEX catalog_product_limits_limit_key_idx ON billing.catalog_product_limits (merchant_id, limit_key);
+CREATE INDEX catalog_product_limits_product_id_idx ON billing.catalog_product_limits (merchant_id, product_id);
+CREATE INDEX catalog_product_limits_meter_key_idx ON billing.catalog_product_limits (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
 
 CREATE TABLE billing.catalog_applications (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -3956,9 +3945,9 @@ CREATE TABLE billing.customer_limit_overrides (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, limit_key),
     CONSTRAINT customer_limit_overrides_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT customer_limit_overrides_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_limits (merchant_id, key) ON DELETE RESTRICT
+    CONSTRAINT customer_limit_overrides_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_product_limits (merchant_id, key) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.customer_limit_overrides IS 'A customer''s own capacity for a limit, in place of the sum its products give; no row inherits that sum.';
+COMMENT ON TABLE billing.customer_limit_overrides IS 'A customer''s own capacity for a limit, overriding the product''s allowance. No row inherits the product''s allowance.';
 
 CREATE INDEX customer_limit_overrides_limit_key_idx ON billing.customer_limit_overrides (merchant_id, limit_key);
 
@@ -4042,17 +4031,21 @@ CREATE TABLE billing.limit_adjustments (
     customer_id uuid NOT NULL,
     source_id text NOT NULL CHECK (octet_length(source_id) BETWEEN 1 AND 255),
     limit_key text NOT NULL,
-    amount bigint NOT NULL CHECK (amount <> 0),
+    kind text NOT NULL CHECK (kind IN ('adjust', 'reset')),
+    amount bigint NOT NULL,
     window_starts_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, source_id),
+    CONSTRAINT limit_adjustments_kind_amount_check CHECK ((kind = 'reset') = (amount = 0)),
     CONSTRAINT limit_adjustments_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT limit_adjustments_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_limits (merchant_id, key) ON DELETE RESTRICT
+    CONSTRAINT limit_adjustments_limit_key_fkey FOREIGN KEY (merchant_id, limit_key) REFERENCES billing.catalog_product_limits (merchant_id, key) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.limit_adjustments IS 'One staff adjustment of a customer''s limit window. Retention: rows are deleted 61 days after created_at.';
+COMMENT ON TABLE billing.limit_adjustments IS 'One staff adjustment or reset of a customer''s limit window. Retention: rows are deleted 61 days after created_at.';
 
 CREATE INDEX limit_adjustments_created_at_idx ON billing.limit_adjustments (merchant_id, created_at);
 CREATE INDEX limit_adjustments_limit_key_idx ON billing.limit_adjustments (merchant_id, limit_key);
+CREATE INDEX limit_adjustments_reset_idx ON billing.limit_adjustments (merchant_id, customer_id, limit_key, window_starts_at DESC)
+    WHERE kind = 'reset';
 
 CREATE TABLE billing.usage_card_prints (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

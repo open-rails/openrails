@@ -133,6 +133,9 @@ meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 limits:
   daily:
+    product: basic
+    meter: tokens
+    capacity: "100"
     unit: usage_units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
@@ -140,7 +143,6 @@ products:
   basic:
     display_name: Basic
     entitlements: [` + basicKeys + `]
-    limits: {daily: "100"}
     prices:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `

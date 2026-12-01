@@ -28,8 +28,7 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
 ORDER BY p.product_id, p.key, p.revision;
 
 -- name: ListCatalogMeterRevisions :many
-SELECT m.key, m.revision,
-  EXISTS (SELECT 1 FROM billing.prices p WHERE p.merchant_id = m.merchant_id AND p.meter_key = m.key) AS referenced_by_price
+SELECT m.key, m.revision
 FROM billing.catalog_meters m
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY m.key;

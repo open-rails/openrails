@@ -76,25 +76,24 @@ func compareCatalogObjects(a, b catalogObject) int {
 
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
-	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant", "limits"},
+	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
 	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "group_by"},
-	billing.CatalogObjectLimit:   {"unit", "reset", "overrun", "counts"},
+	billing.CatalogObjectLimit:   {"product", "meter", "capacity", "unit", "reset", "overrun"},
 }
 
 // catalogObjectState is one object as stored: each field as the document
 // writes it, and content that changes the object without being a field of
 // its own, such as provider links.
 type catalogObjectState struct {
-	revision          int64
-	fields            map[string]json.RawMessage
-	hidden            json.RawMessage
-	productID         uuid.UUID
-	priceID           uuid.UUID         // a price key's current version
-	publicID          billing.PriceID   // and its public id
-	versions          int               // a price key's versions
-	binding           map[string]string // a provider price's binding at its PSP
-	referencedByPrice bool              // a meter is held by a Price version
+	revision  int64
+	fields    map[string]json.RawMessage
+	hidden    json.RawMessage
+	productID uuid.UUID
+	priceID   uuid.UUID         // a price key's current version
+	publicID  billing.PriceID   // and its public id
+	versions  int               // a price key's versions
+	binding   map[string]string // a provider price's binding at its PSP
 }
 
 type catalogState map[catalogObject]*catalogObjectState
@@ -142,17 +141,6 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	if err != nil {
 		return nil, err
 	}
-	productLimits, err := q.ListCatalogProductLimits(ctx, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	capacities := map[uuid.UUID]map[string]catalogwire.Capacity{}
-	for _, pl := range productLimits {
-		if capacities[pl.ProductID] == nil {
-			capacities[pl.ProductID] = map[string]catalogwire.Capacity{}
-		}
-		capacities[pl.ProductID][pl.LimitKey] = catalogwire.Capacity(pl.Capacity)
-	}
 	productKeys := make(map[uuid.UUID]string, len(products))
 	for _, p := range products {
 		productKeys[p.ID] = p.Key
@@ -183,7 +171,6 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			"entitlements":          catalogJSON(append([]string{}, entitlements...)),
 			"credit_grant":          credit,
 			"required_entitlements": catalogJSON(append([]string{}, p.RequiredEntitlements...)),
-			"limits":                catalogProductLimitsValue(capacities[p.ID]),
 		}}
 	}
 	prices, err := q.ListCatalogStatePrices(ctx, merchantID)
@@ -278,7 +265,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	}
 	for _, m := range meters {
 		record := meterRevisions[m.Key]
-		state[meterObject(m.Key)] = &catalogObjectState{revision: record.Revision, fields: catalogMeterValues(m), referencedByPrice: record.ReferencedByPrice}
+		state[meterObject(m.Key)] = &catalogObjectState{revision: record.Revision, fields: catalogMeterValues(m)}
 	}
 	definitions, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
@@ -290,26 +277,11 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogProductLimitsValue is a product's limits field: its capacity per
-// limit key; {} for none.
-func catalogProductLimitsValue(capacities map[string]catalogwire.Capacity) json.RawMessage {
-	if capacities == nil {
-		capacities = map[string]catalogwire.Capacity{}
-	}
-	return catalogJSON(capacities)
-}
-
-// catalogLimitValues are a limit's fields as the document writes them.
+// catalogLimitValues are a product allowance's fields as the document writes them.
 func catalogLimitValues(d limits.Definition) map[string]json.RawMessage {
-	counts := d.Counts
-	if counts == nil {
-		counts = []catalogwire.LimitCount{}
-	}
 	return map[string]json.RawMessage{
-		"unit":    catalogJSON(d.Unit),
-		"reset":   catalogJSON(d.Reset),
-		"overrun": catalogJSON(string(d.Overrun)),
-		"counts":  catalogJSON(counts),
+		"product": catalogJSON(d.Product), "meter": catalogJSON(d.Meter), "capacity": catalogMoney(d.Capacity),
+		"unit": catalogJSON(d.Unit), "reset": catalogJSON(d.Reset), "overrun": catalogJSON(string(d.Overrun)),
 	}
 }
 
@@ -375,9 +347,6 @@ func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]j
 			}
 			out["credit_grant"] = catalogJSON(normalized)
 		}
-	}
-	if d.Limits.Set {
-		out["limits"] = catalogProductLimitsValue(d.Limits.Value)
 	}
 	return out, nil
 }
@@ -498,15 +467,12 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 // documentLimitFields are the limit fields a declaration names, normalized
 // as the apply stores them.
 func documentLimitFields(key string, d catalogwire.ApplyLimit) (map[string]json.RawMessage, error) {
-	def := limits.Definition{Key: key, Unit: d.Unit.Value, Reset: d.Reset.Value, Overrun: d.Overrun.Value}
-	counts, err := normalizeLimitCounts(key, d.Counts.Value)
-	if err != nil {
-		return nil, err
-	}
-	def.Counts = counts
+	def := limits.Definition{Key: key, Product: d.Product.Value, Meter: d.Meter.Value, Unit: d.Unit.Value,
+		Capacity: int64(d.Capacity.Value), Reset: d.Reset.Value, Overrun: d.Overrun.Value}
 	values := catalogLimitValues(def)
 	out := map[string]json.RawMessage{}
-	for field, set := range map[string]bool{"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set, "counts": d.Counts.Set} {
+	for field, set := range map[string]bool{"product": d.Product.Set, "meter": d.Meter.Set, "capacity": d.Capacity.Set,
+		"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set} {
 		if set {
 			out[field] = values[field]
 		}

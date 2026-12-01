@@ -217,7 +217,7 @@ products:
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(jsonb_agg(jsonb_build_object('xmin', r.xmin::text, 'row', to_jsonb(r)) ORDER BY to_jsonb(r)::text), '[]')::text FROM "+table(name)+" r").Scan(&value))
 			return value
 		}
-		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
+		document, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"measured":{"display_name":"Measured","description":"Description","prices":{"once":{"kind":"fixed","fixed":{"amount":"1 USD"}}}}},"meters":{"events":{"event_type":"events","aggregation":"count"}},"limits":{"cap":{"product":"measured","meter":"events","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}}`))
 		require.NoError(t, err)
 		apply := func() *billing.CatalogApplicationReceipt {
 			receipt, err := a.alphaRemote.ApplyCatalog(t.Context(), document)
@@ -257,7 +257,7 @@ products:
 		prices, err := a.alphaRemote.ListPrices(t.Context(), billing.PriceListParams{ProductID: product.ID})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
-		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_limits"} {
+		for _, name := range []string{"products", "prices", "catalog_meters", "catalog_product_limits"} {
 			before := snapshot(name)
 			switch name {
 			case "products":
@@ -274,8 +274,8 @@ products:
 			case "catalog_meters":
 				_, err := a.alphaRemote.SetMeter(t.Context(), "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
-			case "catalog_limits":
-				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+			case "catalog_product_limits":
+				_, err := a.alphaRemote.SetLimit(t.Context(), "cap", billing.SetLimitParams{Product: "measured", Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
 			}
 			require.Equal(t, before, snapshot(name), name)
@@ -578,8 +578,8 @@ products:
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
 			"limits":{
-				"mixed":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Mixed Case"}]},
-				"jobs":{"unit":"usage_units","reset":{"kind":"lifetime"},"counts":[{"meter":"Jobs"}]}
+				"mixed":{"product":"document-meter-card","meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
+				"jobs":{"product":"document-meter-card","meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
 			},
 			"products":{"document-metered":{"display_name":"Document metered","prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
@@ -590,7 +590,7 @@ products:
 		for key, meterKey := range map[string]string{"mixed": "Mixed Case", "jobs": "Jobs"} {
 			limit, err := a.alphaRemote.GetLimit(t.Context(), key)
 			require.NoError(t, err)
-			require.Equal(t, []catalog.LimitCount{{Meter: meterKey, Weight: 1, Per: 1}}, limit.Counts)
+			require.Equal(t, ptr(meterKey), limit.Meter)
 		}
 		read, err = a.alphaRemote.GetMeter(t.Context(), "Mixed Case")
 		require.NoError(t, err)
@@ -800,7 +800,7 @@ products:
 			"schema_version": 1,
 			"products": {"declared": {"display_name": "Original", "prices": {"standard": {"kind":"fixed","fixed":{"amount":"9.99 USD"}}}}, "peer": {"display_name": "Peer"}},
 			"meters": {"calls": {"aggregation":"count","event_type":"calls"}},
-			"limits": {"cap": {"unit":"usage_units","reset":{"kind":"lifetime"}}}
+			"limits": {"cap": {"product":"declared","meter":"calls","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}}
 		}`))
 		require.NoError(t, err)
 		first, err := a.alphaRemote.ApplyCatalog(ctx, document)

@@ -376,11 +376,9 @@ func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, erro
 		if syntax.LimitUnitCurrency(def.Unit) || !limits.Counts(def, v.meters, eventType) {
 			continue
 		}
-		for _, c := range def.Counts {
-			m := v.meters[c.Meter]
-			out.Counts = append(out.Counts, billing.ViewCount{Limit: def.Key, Meter: c.Meter, EventType: m.EventType, ValueProperty: m.ValueProperty,
-				Aggregation: m.Aggregation, GroupBy: m.GroupBy, Filter: c.Filter, Weight: c.Weight, Per: c.Per})
-		}
+		m := v.meters[def.Meter]
+		out.Counts = append(out.Counts, billing.ViewCount{Limit: def.Key, Meter: def.Meter, EventType: m.EventType,
+			ValueProperty: m.ValueProperty, Aggregation: m.Aggregation})
 	}
 	return out, nil
 }

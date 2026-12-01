@@ -30,12 +30,14 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
     overrun: admit_while_positive
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "100"}}
+  plan: {display_name: Plan}
   metered: {display_name: Metered, prices:
                                      work:
                                        kind: metered
@@ -52,11 +54,13 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   burst:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: session, window_seconds: 20}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {burst: "100"}}
+  plan: {display_name: Plan}
   metered: {display_name: Metered, prices:
                                      work:
                                        kind: metered
@@ -74,9 +78,11 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   minute:
+    product: metered
+    capacity: '0'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 60, anchor: subscription}
-    counts: [{meter: work}]
 products:
   metered: {display_name: Metered, prices:
                                      work:
@@ -96,27 +102,37 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
-    counts: [{meter: work}]
   weekly:
+    product: plan
+    capacity: '500'
+    meter: work
     unit: units
     reset: {kind: fixed, window_seconds: 604800, anchor: subscription}
-    counts: [{meter: work}]
   recent:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: rolling, window_seconds: 3600}
-    counts: [{meter: work}]
   visit:
+    product: plan
+    capacity: '100'
+    meter: work
     unit: units
     reset: {kind: session, window_seconds: 3600}
-    counts: [{meter: work}]
   ever:
+    product: plan
+    capacity: '1000'
+    meter: work
     unit: units
     reset: {kind: lifetime}
-    counts: [{meter: work}]
 products:
-  plan: {display_name: Plan, limits: {quota: "100", weekly: "500", recent: "100", visit: "100", ever: "1000"}}
+  plan: {display_name: Plan}
   metered: {display_name: Metered, prices:
                                      work:
                                        kind: metered
@@ -687,11 +703,23 @@ func TestLimitArchive(t *testing.T) {
 	t.Run("OR-J31-S14/open-limit-windows-and-staff-adjustments-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
 		applyLimits(t, source.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  ever: {unit: requests, reset: {kind: lifetime}}
-  monthly: {unit: requests, reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}}
+  ever:
+    product: plan
+    capacity: '1000'
+    meter: work
+    unit: requests
+    reset: {kind: lifetime}
+  monthly:
+    product: plan
+    capacity: '100'
+    meter: work
+    unit: requests
+    reset: {kind: fixed, window_seconds: 2592000, anchor: first_use}
 products:
-  plan: {display_name: Plan, limits: {ever: "1000", monthly: "100"}}
+  plan: {display_name: Plan}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, source.alpha, customer, "plan", 24*30)

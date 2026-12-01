@@ -70,7 +70,7 @@ func (q *Queries) AttachEventStore(ctx context.Context, storeID uuid.UUID) (uuid
 
 const countMerchantUsageCatalog = `-- name: CountMerchantUsageCatalog :one
 SELECT (SELECT count(*) FROM billing.catalog_meters m WHERE m.merchant_id = $1::uuid)::bigint AS meters,
-       (SELECT count(*) FROM billing.catalog_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
+       (SELECT count(*) FROM billing.catalog_product_limits l WHERE l.merchant_id = $1::uuid)::bigint AS limits
 `
 
 type CountMerchantUsageCatalogRow struct {
