@@ -450,11 +450,14 @@ type member struct {
 // keepAccess opens each row's product to its member from now as renewal grace:
 // until its book's end, or open-ended until a read of its provider decides it
 // (its paid period supersedes the window from its start; its end revokes it).
-// A row whose window is open keeps it.
+// The window is provisional: the read that dates the row's paid-through ends
+// it there (subscriptions.SettleBookAccess). A row whose window is open
+// keeps it.
 func (l *landing) keepAccess(ctx context.Context, rows []member) error {
 	for _, r := range rows {
 		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
-			NotBefore: &l.now, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String()}); err != nil {
+			NotBefore: &l.now, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String(),
+			Provisional: true}); err != nil {
 			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
 		}
 	}

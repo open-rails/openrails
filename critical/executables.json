@@ -3651,6 +3651,21 @@
     ],
     "OR-J07-S20": [
       "TestDirectoryAuthority/OR-J07-S20/a-provisioning-token-cannot-adopt-a-customer-that-signed-in"
+    ],
+    "OR-J61-S22": [
+      "TestBookAccess/OR-J61-S22/an-imported-cancels-far-book-end-ends-at-nmis-paid-through"
+    ],
+    "OR-J61-S23": [
+      "TestBookAccess/OR-J61-S23/an-imported-cancel-a-read-cannot-date-keeps-its-books-end"
+    ],
+    "OR-J61-S24": [
+      "TestBookAccess/OR-J61-S24/a-comp-running-past-the-paid-through-is-untouched"
+    ],
+    "OR-J61-S25": [
+      "TestBookAccess/OR-J61-S25/a-live-import-a-read-dates-keeps-its-renewal-grace"
+    ],
+    "OR-J61-S26": [
+      "TestBookAccess/OR-J61-S26/an-imported-ccbill-cancel-ends-at-ccbills-expiry"
     ]
   }
 }

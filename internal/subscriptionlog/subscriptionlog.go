@@ -1,10 +1,10 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, card and retry changes), its
-// cancellations, its verification, the ownership claims it releases, the
-// stored-card check it needs, the park it closes, its MRR (mrrhistory), its
-// revenue schedules' end (books) and its ended renewals (renewals). Every
-// writer of billing.subscriptions goes through Write; a merchant archive
-// restore writes rows as archived and calls none of it.
+// writer's transaction: its change log (status, card, retry and book access
+// changes), its cancellations, its verification, the ownership claims it
+// releases, the stored-card check it needs, the park it closes, its MRR
+// (mrrhistory), its revenue schedules' end (books) and its ended renewals
+// (renewals). Every writer of billing.subscriptions goes through Write; a
+// merchant archive restore writes rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -321,6 +321,18 @@ func sortedUnique(ids []uuid.UUID) []uuid.UUID {
 	out := slices.Clone(ids)
 	slices.SortFunc(out, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
 	return slices.Compact(out)
+}
+
+// AccessShortened records that a read of its provider ended access a book
+// supplied the subscription earlier: from the book's end (nil: open-ended)
+// to the read's, at at.
+func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, from *time.Time, to, at time.Time, by Attribution) error {
+	if err := q.InsertSubscriptionChange(ctx, gen.InsertSubscriptionChangeParams{MerchantID: merchantID, SubscriptionID: subscriptionID, Kind: "access",
+		OccurredAt: at, Decision: text(by.Decision), FromGraceEndsAt: from, ToGraceEndsAt: &to,
+		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}); err != nil {
+		return fmt.Errorf("record access shortened of %s: %w", subscriptionID, err)
+	}
+	return nil
 }
 
 // CardVersion records a new version of a card as a change of every live

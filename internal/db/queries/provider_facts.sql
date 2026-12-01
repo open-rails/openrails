@@ -77,3 +77,12 @@ FROM billing.subscriptions s
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = sqlc.arg(subscription_id)::uuid AND c.cancel_type = 'unknown'
   AND s.merchant_id = c.merchant_id AND s.id = c.subscription_id;
 
+-- name: GetLatestPaidBill :one
+-- A subscription's latest period a payment settled: its bill's bounds.
+SELECT period_starts_at::timestamptz AS period_starts_at, period_ends_at::timestamptz AS period_ends_at
+FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND origin = 'subscription' AND payment_status = 'succeeded'
+  AND subscription_bill_kind IS DISTINCT FROM 'adjustment'
+ORDER BY period_ends_at DESC
+LIMIT 1;

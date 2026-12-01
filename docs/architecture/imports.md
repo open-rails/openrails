@@ -22,6 +22,7 @@ How a merchant's existing customers, cards and subscriptions come into OpenRails
 - **Later books**: a re-sent row updates what the book owns: why it ended, the feedback and when the cancel was decided; when a canceled subscription ended only while no read has settled it (`provider_read` otherwise). An unread live row keeps one window however often it is posted. A book's end lands on an `unverified` subscription, read or not, and ends the access its landing kept at that end, or now when it has passed; a paid period a read recorded runs on, except after a chargeback. Only a subscription a read holds live (`active`, `past_due`, `awaiting_method`) is a `live_at_provider` conflict; its book end ends nothing: it is kept for when a read ends it, the subscription is read again and `import.subscription.conflict` is raised (`live_at_provider`).
 - **Comps** (`AdminGrants`): a product window with no payment behind it. A later book may move or end it; a row naming only its source id and `ends_at` ends it.
 - **Purchases**: the access each line of a one-off sale grants from `paid_at`. Its money is the provider's.
+- **Book access is provisional**: the grace window a book opens for a subscription is `product_access.provisional`. The first NMI read (`psp_reads`) or CCBill DataLink row (pull or history) that dates the subscription's paid-through settles it (`subscriptions.SettleBookAccess`): the paid-through is the latest of its latest paid bill's end, its latest charge plus a cycle of its price, and CCBill's expiry. A canceled subscription's window running past it ends there, never before now; a live one's keeps the renewal grace its policy gives on top (open-ended by default, so nothing is cut). The window keeps the book's end in `granted_ends_at`, the change is a `subscription_changes` row of kind `access` (decision `provider_paid_through`), and each read batch lists what it shortened on one informational `import.access.shortened` finding that never alerts. A read that finds no charge leaves the window as the book gave it. Comps, purchases and windows a read created are never touched, and no destructive action is spent: it settles provisional imported data with provider evidence and never ends access the provider shows paid.
 
 A book never cancels anything at a provider, records no payment, invoice, ledger entry or provider intent, and never deletes: a row it omits is not visited. An import raises no finding per subscription and none for an ended one: its subscriptions are the records of their cause's finding ([findings](findings.md)). Its subscriptions still waiting for their provider's read are one finding (`import.reads.awaiting`) counting them, refreshed as each read batch settles and closed at zero. Live ones a read cannot place are one finding per cause, keyed by their PSP and the cause (a plan or terms no price maps, no such subscription at the provider), each subscription a record of it (`import.subscription.unreadable`); so are live ones a book ends while a read holds them live (`import.subscription.conflict`). Each closes, alerting again should it return, once a read places them; a book that names an unplaced subscription again has it read again. Each source id's outcome is `Imported`, `Updated`, `Skipped` or `Blocked`; `Reasons` begins with a stable `billing.ImportReason` (`ImportReasonOf`; `Transient` for a refusal a later book may land).
 
@@ -79,19 +80,31 @@ Checks:
 - OR-J61-S06: a subscription named by a charge is landed once and updated by source id once its schedule is found.
 - OR-J61-S12: its PSP's read job finds that schedule from the charge, tied to its vault's schedule when NMI names none, or leaves the subscription unverified and unread with its access when NMI holds no such charge or ties it to no schedule.
 
-### 4. Access control and tenant isolation
+### 4. A read corrects access a book over-extended
+
+A book's access for a provider-owned subscription lasts only until a read dates what was paid: a canceled one's then ends at its paid-through, a live one keeps its renewal grace, an undated one keeps the book's end, and comps stand.
+
+Checks:
+- OR-J61-S22: an imported cancel with a far-future book end ends at NMI's paid-through on its first read, recorded and listed, with no destructive action spent.
+- OR-J61-S23: one the read cannot date keeps its end.
+- OR-J61-S24: a comp past the paid-through is untouched.
+- OR-J61-S25: a live import keeps its paid period and renewal grace.
+- OR-J61-S26: an imported CCBill cancel ends at CCBill's expiry.
+
+### 5. Access control and tenant isolation
 
 Every route is `MerchantConfig` with a read or manage permission, and apply is `Person: true`. Jobs run in their merchant's scope, queries name `merchant_id`, and records reach their import by composite key.
 
-### 5. Data lifecycle
+### 6. Data lifecycle
 
 `imports` and `import_records` are state: a roster import's records go with it; the book's stay while the merchant does. `provider_catalog_objects` holds the latest observation.
 
-### 6. Abuse protection
+### 7. Abuse protection
 
 Staff routes only. A book is scanned for card numbers before anything is written (`internal/billingimport/pan_firewall.go`), and bodies are capped at 1 MiB.
 
 ## Tests
 
 - `TestImportBook`: OR-J61-S01 to S06.
+- `TestBookAccess`: OR-J61-S22 to S26.
 - `TestPSPImport`, `TestPSPReconcile`, `TestCCBillIdentity`: the roster import (journey J38).

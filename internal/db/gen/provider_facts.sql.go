@@ -104,6 +104,34 @@ func (q *Queries) CorrectPaidThrough(ctx context.Context, arg CorrectPaidThrough
 	return items, nil
 }
 
+const getLatestPaidBill = `-- name: GetLatestPaidBill :one
+SELECT period_starts_at::timestamptz AS period_starts_at, period_ends_at::timestamptz AS period_ends_at
+FROM billing.invoices
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND origin = 'subscription' AND payment_status = 'succeeded'
+  AND subscription_bill_kind IS DISTINCT FROM 'adjustment'
+ORDER BY period_ends_at DESC
+LIMIT 1
+`
+
+type GetLatestPaidBillParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+type GetLatestPaidBillRow struct {
+	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
+}
+
+// A subscription's latest period a payment settled: its bill's bounds.
+func (q *Queries) GetLatestPaidBill(ctx context.Context, arg GetLatestPaidBillParams) (GetLatestPaidBillRow, error) {
+	row := q.db.QueryRow(ctx, getLatestPaidBill, arg.MerchantID, arg.SubscriptionID)
+	var i GetLatestPaidBillRow
+	err := row.Scan(&i.PeriodStartsAt, &i.PeriodEndsAt)
+	return i, err
+}
+
 const readSubscriptionImportRecords = `-- name: ReadSubscriptionImportRecords :many
 WITH waiting AS (
     SELECT r.id, r.state FROM billing.import_records r

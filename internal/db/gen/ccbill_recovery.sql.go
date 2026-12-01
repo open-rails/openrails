@@ -78,6 +78,48 @@ func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkPa
 	return watermark_at, err
 }
 
+const listCCBillBookAccessHolders = `-- name: ListCCBillBookAccessHolders :many
+SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.rail = 'ccbill'
+  AND s.rail_subscription_key = ANY($3::text[]) AND s.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.product_access pa
+      WHERE pa.merchant_id = s.merchant_id AND pa.source_type = 'grace' AND pa.source_id = s.id::text
+        AND pa.provisional AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL)
+`
+
+type ListCCBillBookAccessHoldersParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Keys       []string
+}
+
+type ListCCBillBookAccessHoldersRow struct {
+	ID                  uuid.UUID
+	RailSubscriptionKey *string
+}
+
+// The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
+// holding live access a book supplied that no read has settled.
+func (q *Queries) ListCCBillBookAccessHolders(ctx context.Context, arg ListCCBillBookAccessHoldersParams) ([]ListCCBillBookAccessHoldersRow, error) {
+	rows, err := q.db.Query(ctx, listCCBillBookAccessHolders, arg.MerchantID, arg.PspID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCCBillBookAccessHoldersRow
+	for rows.Next() {
+		var i ListCCBillBookAccessHoldersRow
+		if err := rows.Scan(&i.ID, &i.RailSubscriptionKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCCBillProductPrices = `-- name: ListCCBillProductPrices :many
 SELECT price.id, price.product_id, price.kind, price.amount, price.currency, price.archived, price.created_at, price.updated_at, price.merchant_id, price.access_duration_hours, price.trial_unit_amount, price.trial_duration_hours, price.key, price.revision, price.customer_amount, price.billing_interval_hours, price.quantity, price.deleted_at, price.public_id, price.provider_owned, price.provider_psp_id, price.provider_snapshot, price.billing_interval_months, price.provider_access_default, price.sell_via, price.meter_key, price.metered_terms, binding.recurring_billing_option_id, binding.flex_id
 FROM billing.prices price
