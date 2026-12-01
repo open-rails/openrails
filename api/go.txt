@@ -764,6 +764,7 @@ pkg openrails/billing, const FindingApprove FindingOutcome = "approve"
 pkg openrails/billing, const FindingClassInfo FindingClass = "info"
 pkg openrails/billing, const FindingClassIssue FindingClass = "issue"
 pkg openrails/billing, const FindingClassProposal FindingClass = "proposal"
+pkg openrails/billing, const FindingDismiss FindingOutcome = "dismiss"
 pkg openrails/billing, const FindingResolve FindingOutcome = "resolve"
 pkg openrails/billing, const ForecastChange ForecastCategory = "change"
 pkg openrails/billing, const ForecastCharge ForecastCategory = "charge"
@@ -803,8 +804,8 @@ pkg openrails/billing, const ImportReasonInvalid ImportReason = "invalid"
 pkg openrails/billing, const ImportReasonLiveAtProvider ImportReason = "live_at_provider"
 pkg openrails/billing, const ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"
 pkg openrails/billing, const ImportReasonPriceNotPSPs ImportReason = "price_not_psps"
-pkg openrails/billing, const ImportReasonProductHeld ImportReason = "product_held"
 pkg openrails/billing, const ImportReasonProviderRead ImportReason = "provider_read"
+pkg openrails/billing, const ImportReasonScheduleHeld ImportReason = "schedule_held"
 pkg openrails/billing, const ImportReasonSourceMoved ImportReason = "source_moved"
 pkg openrails/billing, const ImportReasonUnknownPrice ImportReason = "unknown_price"
 pkg openrails/billing, const ImportReasonUnknownProduct ImportReason = "unknown_product"
@@ -1007,7 +1008,6 @@ pkg openrails/billing, const ParkCustomerUnlinked ParkReason = "customer_unlinke
 pkg openrails/billing, const ParkGone ParkRelease = "gone"
 pkg openrails/billing, const ParkLanded ParkRelease = "landed"
 pkg openrails/billing, const ParkPriceUnmapped ParkReason = "price_unmapped"
-pkg openrails/billing, const ParkProductHeld ParkReason = "product_held"
 pkg openrails/billing, const PaymentCharge PaymentKind = "charge"
 pkg openrails/billing, const PaymentChargeback PaymentKind = "chargeback"
 pkg openrails/billing, const PaymentDisputeReversal PaymentKind = "dispute_reversal"
@@ -2384,6 +2384,8 @@ pkg openrails/billing, type FindingResults struct, Findings []Finding `json:"fin
 pkg openrails/billing, type FindingStatus string
 pkg openrails/billing, type FindingSubject struct
 pkg openrails/billing, type FindingSubject struct, ClearedAt *time.Time `json:"cleared_at"`
+pkg openrails/billing, type FindingSubject struct, DismissedAt *time.Time `json:"dismissed_at"`
+pkg openrails/billing, type FindingSubject struct, DismissedBy *string `json:"dismissed_by"`
 pkg openrails/billing, type FindingSubject struct, Evidence map[string]any `json:"evidence"`
 pkg openrails/billing, type FindingSubject struct, FirstSeenAt time.Time `json:"first_seen_at"`
 pkg openrails/billing, type FindingSubject struct, LastSeenAt time.Time `json:"last_seen_at"`

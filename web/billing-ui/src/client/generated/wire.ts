@@ -1139,6 +1139,8 @@ export type FindingSubject = {
   first_seen_at: string
   last_seen_at: string
   cleared_at: string | null
+  dismissed_at: string | null
+  dismissed_by: string | null
 }
 
 export type FindingSummary = {
@@ -2004,7 +2006,7 @@ export type ParkedSubscription = {
   psp: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   subscription_ref: string
-  reason: "customer_unlinked" | "price_unmapped" | "product_held"
+  reason: "customer_unlinked" | "price_unmapped"
   price_ref: string | null
   customer_ref: string | null
   import_owned: boolean
@@ -2589,7 +2591,7 @@ export type Renewal = {
 }
 
 export type ResolveFindingParams = {
-  outcome?: "approve" | "resolve"
+  outcome?: "approve" | "dismiss" | "resolve"
   subject_key?: string
   notes?: string
   override_params?: unknown

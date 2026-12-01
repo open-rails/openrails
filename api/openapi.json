@@ -12531,8 +12531,7 @@
               "type": "string",
               "enum": [
                 "customer_unlinked",
-                "price_unmapped",
-                "product_held"
+                "price_unmapped"
               ]
             }
           },
@@ -20775,6 +20774,27 @@
                 "type": "null"
               }
             ]
+          },
+          "dismissed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dismissed_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -20782,7 +20802,9 @@
           "evidence",
           "first_seen_at",
           "last_seen_at",
-          "cleared_at"
+          "cleared_at",
+          "dismissed_at",
+          "dismissed_by"
         ]
       },
       "FindingSummary": {
@@ -25337,8 +25359,7 @@
             "type": "string",
             "enum": [
               "customer_unlinked",
-              "price_unmapped",
-              "product_held"
+              "price_unmapped"
             ]
           },
           "price_ref": {
@@ -28954,6 +28975,7 @@
             "type": "string",
             "enum": [
               "approve",
+              "dismiss",
               "resolve"
             ]
           },
