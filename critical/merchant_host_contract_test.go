@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
 	"testing"
 	"time"
+
+	embedded "github.com/open-rails/openrails/internal/engine"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -131,6 +134,38 @@ func TestMerchantHost(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, before.ID, after.ID)
 		require.Equal(t, before.UnitAmount, after.UnitAmount)
+	})
+	t.Run("OR-J32-S09/a-merchant-still-billing-its-customers-is-not-deleted", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t, 7*24)
+		directory := embedded.Graph(a.engine).Runtime.Merchants
+		id := a.alpha.MerchantID()
+		// Deleted, every route would refuse it and its customers could no
+		// longer cancel: a live subscription refuses the deletion.
+		_, err := directory.SoftDelete(t.Context(), id)
+		require.ErrorIs(t, err, billing.ErrConflict)
+		require.ErrorContains(t, err, "live subscriptions")
+		status, raw := a.request(t, http.MethodGet, "/v1/me/subscriptions", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, "its customer still reaches it: %s", raw)
+		// Canceled, its customer still holds the access they paid for: the
+		// deletion waits for it.
+		_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
+		require.NoError(t, err)
+		_, err = directory.SoftDelete(t.Context(), id)
+		require.ErrorIs(t, err, billing.ErrConflict)
+		require.ErrorContains(t, err, "paid access still running")
+		// Its access ended, it deletes.
+		access, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		require.NoError(t, err)
+		for _, w := range access.Items {
+			if w.Status == "active" {
+				require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+			}
+		}
+		deleted, err := directory.SoftDelete(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, billing.MerchantDeleted, deleted.Status)
+		status, raw = a.request(t, http.MethodGet, "/v1/me/subscriptions", a.aliceToken, nil)
+		require.Contains(t, []int{401, 403, 404}, status, string(raw))
 	})
 	t.Run("OR-J32-S04/retirement-retry-preserves-reclaimed-name-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t)

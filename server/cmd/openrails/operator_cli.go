@@ -60,7 +60,7 @@ func merchantArg(ctx context.Context, database *db.DB, ref string) (billing.Merc
 func newMerchantsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "merchants", Short: "The merchant directory: list, read, create, rename, soft-delete and restore merchants"}
 	cmd.AddCommand(newMerchantsListCmd(), newMerchantsGetCmd(), newMerchantsCreateCmd(), newMerchantsRenameCmd(),
-		newMerchantsLifecycleCmd("delete", "Soft-delete a merchant: off the default lists, its credentials resolve nothing, its records kept", (*commandControlPlane).DeleteMerchant),
+		newMerchantsLifecycleCmd("delete", "Soft-delete a merchant whose billing no longer runs: off the default lists, its credentials resolve nothing, its records kept", (*commandControlPlane).DeleteMerchant),
 		newMerchantsLifecycleCmd("restore", "Restore a soft-deleted merchant", (*commandControlPlane).RestoreMerchant))
 	return cmd
 }

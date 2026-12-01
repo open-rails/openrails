@@ -25,7 +25,11 @@ func (s *Server) GetMerchant(ctx context.Context, id billing.MerchantID) (*billi
 
 // DeleteMerchant soft-deletes a merchant: it leaves the default lists and its
 // credentials resolve nothing. Every billing record stays. Deleting an already
-// deleted merchant changes nothing. Hosts own their external relationship lifecycle.
+// deleted merchant changes nothing. A merchant whose billing still runs (a live
+// or pending subscription, subscription access still paid for, an open
+// invoice, an unfinished provider operation) is refused with
+// billing.ErrConflict: wind it down first. Hosts own their external
+// relationship lifecycle.
 func (s *Server) DeleteMerchant(ctx context.Context, id billing.MerchantID) (*billing.Merchant, error) {
 	return s.graph.Runtime.Merchants.SoftDelete(ctx, id)
 }

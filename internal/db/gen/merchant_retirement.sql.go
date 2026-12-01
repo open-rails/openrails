@@ -174,3 +174,45 @@ func (q *Queries) MerchantHasActivity(ctx context.Context, merchantID uuid.UUID)
 	err := row.Scan(&used)
 	return used, err
 }
+
+const merchantLiveBilling = `-- name: MerchantLiveBilling :one
+SELECT
+  EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = $1::uuid AND deleted_at IS NULL
+          AND status IN ('pending', 'active', 'past_due', 'awaiting_method', 'unverified'))::boolean AS subscriptions,
+  EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid
+          AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
+          AND (ends_at IS NULL OR ends_at > $2::timestamptz))::boolean AS paid_access,
+  EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = $1::uuid AND status IN ('open', 'processing'))::boolean AS invoices,
+  EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid
+          AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable'))::boolean AS operations
+`
+
+type MerchantLiveBillingParams struct {
+	MerchantID uuid.UUID
+	Now        time.Time
+}
+
+type MerchantLiveBillingRow struct {
+	Subscriptions bool
+	PaidAccess    bool
+	Invoices      bool
+	Operations    bool
+}
+
+// Soft-delete blockers: billing still running for the merchant's customers,
+// who could no longer cancel, pay or use what they paid for once every route
+// refuses the merchant: a subscription that bills or may (pending included),
+// access a subscription paid for that has not run out, an open invoice, an
+// unfinished provider operation. New rows reference billing.merchants, so the
+// merchant's row lock (LockMerchantRetirementState) holds their inserts back.
+func (q *Queries) MerchantLiveBilling(ctx context.Context, arg MerchantLiveBillingParams) (MerchantLiveBillingRow, error) {
+	row := q.db.QueryRow(ctx, merchantLiveBilling, arg.MerchantID, arg.Now)
+	var i MerchantLiveBillingRow
+	err := row.Scan(
+		&i.Subscriptions,
+		&i.PaidAccess,
+		&i.Invoices,
+		&i.Operations,
+	)
+	return i, err
+}
