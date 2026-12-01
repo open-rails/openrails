@@ -85,7 +85,7 @@ type Holder struct {
 // Reach records the first time a claim's window is found at capacity: on
 // its row, which it adds for a window that has none (a rolling limit's
 // bucket, a rate or lifetime limit's one row).
-func (h Holder) Reach(ctx context.Context, c Claim, s Standing, row *gen.GetLimitWindowForUpdateRow) error {
+func (h Holder) Reach(ctx context.Context, c Claim, s Standing, row *gen.GetLimitWindowRow) error {
 	if !Reached(c, s, row) {
 		return nil
 	}
@@ -100,7 +100,7 @@ func (h Holder) Reach(ctx context.Context, c Claim, s Standing, row *gen.GetLimi
 
 // Reached reports a claim's window found at capacity whose row (nil: none)
 // has not recorded it: what Reach records.
-func Reached(c Claim, s Standing, row *gen.GetLimitWindowForUpdateRow) bool {
+func Reached(c Claim, s Standing, row *gen.GetLimitWindowRow) bool {
 	total := addSat(s.Settled, s.Held)
 	return !c.Ungranted && total > 0 && total >= s.Capacity && (row == nil || row.ReachedAt == nil)
 }
@@ -122,7 +122,7 @@ func (h Holder) Held(ctx context.Context, key string, inFlight bool) (int64, err
 
 // Standing is where a claim's limit stands in its window, read without
 // locking it; Row is the window's row.
-func (h Holder) Standing(ctx context.Context, c Claim) (Standing, *gen.GetLimitWindowForUpdateRow, error) {
+func (h Holder) Standing(ctx context.Context, c Claim) (Standing, *gen.GetLimitWindowRow, error) {
 	h.Now = h.Now.UTC()
 	row, err := h.read(ctx, c.Key, c.Window.StartsAt)
 	if err != nil {
@@ -138,7 +138,7 @@ func (h Holder) Standing(ctx context.Context, c Claim) (Standing, *gen.GetLimitW
 // is read before the event store, so an item is counted twice at worst, and
 // not at all only between its sync's commit, which ends the in-flight report
 // that held it, and its insert.
-func (h Holder) standing(ctx context.Context, c Claim, row *gen.GetLimitWindowForUpdateRow) (Standing, error) {
+func (h Holder) standing(ctx context.Context, c Claim, row *gen.GetLimitWindowRow) (Standing, error) {
 	s := Standing{Capacity: c.Capacity}
 	w, from := c.Window, c.Window.StartsAt
 	if c.Reset.Kind == catalog.ResetRolling {
@@ -253,7 +253,7 @@ func (h Holder) ensure(ctx context.Context, key string, w Window, capacity int64
 }
 
 // read is the window row at start without locking it.
-func (h Holder) read(ctx context.Context, key string, start time.Time) (*gen.GetLimitWindowForUpdateRow, error) {
+func (h Holder) read(ctx context.Context, key string, start time.Time) (*gen.GetLimitWindowRow, error) {
 	row, err := h.Q.GetLimitWindow(ctx, gen.GetLimitWindowParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, WindowStartsAt: start})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -261,8 +261,7 @@ func (h Holder) read(ctx context.Context, key string, start time.Time) (*gen.Get
 	if err != nil {
 		return nil, err
 	}
-	return &gen.GetLimitWindowForUpdateRow{LimitKey: row.LimitKey, WindowStartsAt: row.WindowStartsAt, WindowEndsAt: row.WindowEndsAt,
-		Adjusted: row.Adjusted, ReachedAt: row.ReachedAt, UpdatedAt: row.UpdatedAt}, nil
+	return &row, nil
 }
 
 func addSat(a, b int64) int64 {

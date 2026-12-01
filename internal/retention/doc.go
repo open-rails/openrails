@@ -10,8 +10,7 @@
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_status_transitions,
-// subscription_billing_changes, operation_log, payment_attempts and
+// Row periods: subscription_changes, operation_log, payment_attempts and
 // rebill_cycles 25 months; instruction-only
 // provider_intents 25 months after they last changed (the rest are
 // permanent); resolved reconciliation_findings 12 months; invoice_attempts that
@@ -27,7 +26,7 @@
 // their in-flight reports, and limit_adjustments, 61 days after the last
 // sync; usage_totals a day after their period's late usage window closes;
 // webhook_health_daily 13 months; provider_listed_rebills 90 days;
-// periodic_leases after 30 days unscheduled.
+// run_leases 30 days after they expire.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events 90 days after occurred_at (the owner's choice), limit_usage a
@@ -38,7 +37,7 @@
 // The usage delivery payload is state and is deleted after acknowledgment.
 //
 // The cleanup job (openrails.cleanup_expired_data) deletes 1,000 rows per
-// statement and at most 50,000 per merchant per pass. subscription_status_transitions refuses other
+// statement and at most 50,000 per merchant per pass. subscription_changes refuses other
 // deletes (billing.guard_retention_delete, keyed on the
 // openrails.retention_table setting).
 //

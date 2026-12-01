@@ -274,7 +274,7 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.owed_items
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-      AND invoice_id IS NULL AND status = 'pending'
+      AND invoice_id IS NULL
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])

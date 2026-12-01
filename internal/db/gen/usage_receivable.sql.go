@@ -92,7 +92,7 @@ const hasPendingReopenedOwed = `-- name: HasPendingReopenedOwed :one
 SELECT EXISTS (
     SELECT 1 FROM billing.owed_items
     WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-      AND invoice_id IS NULL AND status = 'pending' AND source_type = 'owed_reopened'
+      AND invoice_id IS NULL AND source_type = 'owed_reopened'
 )::boolean AS reopened
 `
 

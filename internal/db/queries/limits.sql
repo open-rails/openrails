@@ -171,11 +171,3 @@ SELECT customer_id, limit_key, window_starts_at FROM billing.limit_adjustments
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
   AND kind = 'reset' AND window_starts_at >= sqlc.arg(since)::timestamptz
 ORDER BY window_starts_at DESC;
-
--- A limit window's row; holds lock their windows in key order.
--- name: GetLimitWindowForUpdate :one
-SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
-FROM billing.limit_windows
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz
-FOR UPDATE;

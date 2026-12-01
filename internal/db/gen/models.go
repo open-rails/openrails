@@ -23,6 +23,9 @@ type BillingBookIdentity struct {
 	BookID uuid.UUID
 	// When tagging began; an untagged object created earlier predates it.
 	TaggingStartedAt time.Time
+	// The identity of the ClickHouse event store (Deps.ClickHouse) this database's usage lives in, recorded when one first attaches, so New refuses an empty or different ClickHouse under a database that has used one.
+	EventStoreID         *uuid.UUID
+	EventStoreAttachedAt *time.Time
 }
 
 // A customer's cart, priced live as an invoice preview. Retention: carts are deleted 30 days after last_changed_at.
@@ -181,7 +184,14 @@ type BillingCustomer struct {
 	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
 	BillingPolicy *string
 	// When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.
-	SignedInAt *time.Time
+	SignedInAt          *time.Time
+	InvoiceNetTermsDays *int32
+	// The customer's invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).
+	InvoiceCollectionMethod *string
+	InvoicePoNumber         *string
+	InvoiceTax              []byte
+	InvoiceBillingContacts  []byte
+	InvoiceMemo             *string
 }
 
 // A customer's contact as the merchant's directory last reported it.
@@ -213,7 +223,7 @@ type BillingCustomerDelinquency struct {
 	EnteredAt        time.Time
 	OverdueAmount    int64
 	OverdueInvoices  int64
-	// Bumped on each state change; dedupes its host fact.
+	// Bumped on each state change; dedupes its host_outbox row.
 	TransitionSeq int64
 	EvaluatedAt   time.Time
 	CreatedAt     time.Time
@@ -229,20 +239,6 @@ type BillingCustomerDestructiveReservation struct {
 	ActionKey  string
 	Kind       string
 	ReservedAt time.Time
-}
-
-// A customer's invoicing terms and document fields, copied onto its invoices.
-type BillingCustomerInvoiceProfile struct {
-	MerchantID       uuid.UUID
-	CustomerID       uuid.UUID
-	NetTermsDays     int32
-	CollectionMethod string
-	PoNumber         *string
-	Tax              []byte
-	BillingContacts  []byte
-	Memo             *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
 }
 
 // A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
@@ -270,7 +266,7 @@ type BillingCustomerMessage struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// The fact it is about, ntf_<event_id> in the event log; kept after the fact is pruned. Its message is the fact's deduplication.
+	// The notification_events id of the fact; kept after the event is pruned.
 	EventID   uuid.UUID
 	EventType string
 	Channel   string
@@ -361,7 +357,7 @@ type BillingDestructiveRunBeforeImage struct {
 	// to_jsonb(row) captured inside the run; the restore reads typed columns from it.
 	Before     []byte
 	CapturedAt time.Time
-	// When the reverse replayed the image; entitlement and access images are evidence only and never replayed.
+	// When the reverse replayed the image; access images are evidence only and never replayed.
 	RestoredAt          *time.Time
 	DestructiveRunClass string
 	// The subscription's lifecycle_rev after the run's write; the reverse restores the row only while it still matches, never when NULL.
@@ -412,40 +408,40 @@ type BillingDispute struct {
 	UpdatedAt   time.Time
 }
 
-// The identity of the ClickHouse event store this database's usage lives in.
-type BillingEventStore struct {
-	Singleton  bool
-	StoreID    uuid.UUID
-	AttachedAt time.Time
-}
-
-// Retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
+// Shared retained merchant facts. Retention: events expire after the configured event retention, independently of reader progress.
 type BillingEventlogEvent struct {
-	MerchantID  uuid.UUID
+	Source      string
+	Scope       string
 	Position    int64
 	ID          string
-	Source      string
+	Boundary    string
+	EventSource string
 	EventType   string
 	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
-	SubjectID   *string
+	SubjectID   string
 	Data        []byte
-	// When the customer's erasure cleared the fact's subject and data; its position and id stay for cursors and deduplication, and no read lists it.
-	ErasedAt *time.Time
+	MerchantID  *uuid.UUID
 }
 
-// Each merchant's event stream, created when it is registered: its epoch, head and prune floor, and the lock appends take.
+// Installed shared event-log schema versions.
+type BillingEventlogMigration struct {
+	Version int32
+}
+
+// Shared committed event positions and retention boundaries; merchant-owned state.
 type BillingEventlogStream struct {
-	MerchantID    uuid.UUID
-	Epoch         uuid.UUID
+	Source        string
+	Scope         string
+	Epoch         string
 	Position      int64
-	HeadID        *string
+	HeadID        string
 	PrunedThrough int64
-	PrunedID      *string
-	// When its last fact was recorded; a later one is recorded no earlier.
-	RecordedAt *time.Time
+	PrunedID      string
+	RecordedAt    time.Time
+	MerchantID    *uuid.UUID
 }
 
 // The records a finding's cause affects: one row per (finding, subject_key), open until it clears (cleared_at). A finding closes when its last record clears, and clears every record when it closes. Retention: deleted with their finding.
@@ -518,6 +514,23 @@ type BillingGrant struct {
 	GrantReason *string
 	// Seats an access grant gives: its per-seat subscription's quantity; NULL otherwise.
 	Quantity *int32
+}
+
+// Financial emission and deduplication journal. Retention: rows are deleted after at least 90 days from recorded_at and never earlier than the configured event retention, independently of readers.
+type BillingHostOutbox struct {
+	ID          uuid.UUID
+	MerchantID  uuid.UUID
+	EventType   string
+	SubjectType string
+	PaymentID   *uuid.UUID
+	Amount      *int64
+	SubjectID   uuid.UUID
+	Currency    *string
+	OccurredAt  time.Time
+	Data        []byte
+	// Deterministic per transition, so a re-run collapses into the first.
+	DedupeKey  string
+	RecordedAt time.Time
 }
 
 // One claim per (merchant, operation, key): processing until its lease expires, then its replayable result. Retention: rows are deleted at expires_at.
@@ -987,20 +1000,9 @@ type BillingMerchantControl struct {
 	DestructiveArmed bool
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
-	// Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.
-	InboxRestoreRequired bool
 	ChangedBy            *string
 	Reason               *string
 	ChangedAt            *time.Time
-}
-
-// A merchant's exclusive running work, one row per kind, renewed by its holder until expires_at.
-type BillingMerchantLease struct {
-	MerchantID uuid.UUID
-	Kind       string
-	Holder     uuid.UUID
-	ExpiresAt  time.Time
-	ClaimedAt  time.Time
 }
 
 // Former merchant names: an unexpired alias forwards to its merchant and blocks other claims of the name.
@@ -1135,6 +1137,23 @@ type BillingNetworkActivityDaily struct {
 	FraudReportAmount     int64
 }
 
+// Whether a restore still blocks the merchant's inbox publication.
+type BillingNotificationChannelState struct {
+	MerchantID      uuid.UUID
+	RestoreRequired bool
+}
+
+// Notification emission and deduplication journal. Retention: rows are deleted after at least 90 days from inserted_at and never earlier than the configured event retention, independently of readers.
+type BillingNotificationEvent struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	EventType  string
+	Data       []byte
+	CreatedAt  time.Time
+	InsertedAt time.Time
+}
+
 // Producer ordering of account-notification issues.
 type BillingNotificationIssueRevision struct {
 	MerchantID  uuid.UUID
@@ -1169,7 +1188,7 @@ type BillingOperationLog struct {
 	SubscriptionID *uuid.UUID
 }
 
-// Owed charges awaiting their usage invoice. Retention: permanent, never pruned.
+// Owed charges awaiting their usage invoice; one with invoice_id is billed. Retention: permanent, never pruned.
 type BillingOwedItem struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -1180,7 +1199,6 @@ type BillingOwedItem struct {
 	SourceID   string
 	AccruedAt  time.Time
 	Amount     int64
-	Status     string
 	Metadata   []byte
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -1409,16 +1427,6 @@ type BillingPaymentMethodVersion struct {
 	// When the change was learned.
 	EffectiveAt time.Time
 	CreatedAt   time.Time
-}
-
-// Which fleet runs each periodic kind, and which run of it is running.
-type BillingPeriodicLease struct {
-	// The job kind or schedule name; a running pass's adds .run.
-	Kind string
-	// The holding fleet's River schema, or a running pass's token.
-	Holder    string
-	ExpiresAt time.Time
-	ClaimedAt time.Time
 }
 
 // Immutable fixed and metered price versions; retire with archived, never delete. Retention: permanent, never pruned.
@@ -1769,7 +1777,7 @@ type BillingPspRead struct {
 type BillingPspRefreshWatermark struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
-	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, an interrupted bulk verification, or the last walk of the live roster.
+	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or an interrupted bulk verification.
 	EventDomain string
 	WatermarkAt time.Time
 	// Transactions the latest daily read answered (transactions only).
@@ -1923,6 +1931,16 @@ type BillingRevenueSchedule struct {
 	UpdatedAt      time.Time
 	// What of recognized_net an early end forfeited and no undone end took back: the most an undone end reinstates.
 	Forfeited int64
+}
+
+// Exclusive running work across the deployment: which fleet runs each periodic kind, which run of a pass is running, and each merchant's running pull.
+type BillingRunLease struct {
+	// The job kind or schedule name; a running pass's adds .run; a merchant's pull is pull:<merchant_id>.
+	Key string
+	// The holding fleet's River schema, or a running pass's or pull's token.
+	Holder    string
+	ExpiresAt time.Time
+	ClaimedAt time.Time
 }
 
 // A running charge: rate_per_hour from started_at until stopped_at. Retention: permanent, never pruned.
@@ -2144,33 +2162,6 @@ type BillingSubscription struct {
 	ProviderReadAt *time.Time
 }
 
-// Append-only observed subscription card and retry changes. References and before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
-type BillingSubscriptionBillingChange struct {
-	MerchantID           uuid.UUID
-	ID                   uuid.UUID
-	SubscriptionID       uuid.UUID
-	OccurredAt           time.Time
-	Kind                 string
-	Decision             *string
-	FromPaymentMethodID  *uuid.UUID
-	ToPaymentMethodID    *uuid.UUID
-	FromNextRetryAt      *time.Time
-	ToNextRetryAt        *time.Time
-	FromLastRetryAt      *time.Time
-	ToLastRetryAt        *time.Time
-	FromRetryAttempts    *int32
-	ToRetryAttempts      *int32
-	FromTransientRetries *int32
-	ToTransientRetries   *int32
-	FromGraceEndsAt      *time.Time
-	ToGraceEndsAt        *time.Time
-	MethodVersionID      *uuid.UUID
-	Origin               *string
-	Actor                *string
-	Executor             *string
-	OperationID          *uuid.UUID
-}
-
 // Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; else by its earliest evidence), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
@@ -2180,6 +2171,40 @@ type BillingSubscriptionCancellation struct {
 	// When the cancel was decided: as its source dates it, else the earliest evidence (its subscription's end, or when it was recorded).
 	DecidedAt  time.Time
 	ReversedAt *time.Time
+}
+
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), card selection, default-card and card-version changes, and retry-schedule changes. Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
+type BillingSubscriptionChange struct {
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	SubscriptionID uuid.UUID
+	// When the change was made: a subscription write's by its writer's clock (the subscription's updated_at), an import's at the instant it records; a default-card or card-version change when recorded.
+	OccurredAt time.Time
+	Kind       string
+	Decision   *string
+	FromStatus *string
+	ToStatus   *string
+	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
+	CancelType              *string
+	FromCurrentPeriodEndsAt *time.Time
+	ToCurrentPeriodEndsAt   *time.Time
+	FromPaymentMethodID     *uuid.UUID
+	ToPaymentMethodID       *uuid.UUID
+	MethodVersionID         *uuid.UUID
+	FromNextRetryAt         *time.Time
+	ToNextRetryAt           *time.Time
+	FromLastRetryAt         *time.Time
+	ToLastRetryAt           *time.Time
+	FromRetryAttempts       *int32
+	ToRetryAttempts         *int32
+	FromTransientRetries    *int32
+	ToTransientRetries      *int32
+	FromGraceEndsAt         *time.Time
+	ToGraceEndsAt           *time.Time
+	Origin                  *string
+	Actor                   *string
+	Executor                *string
+	OperationID             *uuid.UUID
 }
 
 // What each subscription adds to MRR, written by its writer's transaction (mrrhistory.Track): its provider's stated terms, else its price's MRR for its seats, while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements and risk episodes last counted; a row that differs is settled before its transaction commits.
@@ -2209,26 +2234,6 @@ type BillingSubscriptionMrr struct {
 	RiskChangedAt *time.Time
 	// The end the movements last counted.
 	RecordedEndsAt *time.Time
-}
-
-// Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
-type BillingSubscriptionStatusTransition struct {
-	ID             uuid.UUID
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	FromStatus     *string
-	ToStatus       string
-	// The subscription's cancel_type at transition time (meaningful for to_status=canceled).
-	CancelType *string
-	// When the change was made, by its writer's clock (the subscription's updated_at): an import's at the instant it records.
-	OccurredAt              time.Time
-	Decision                *string
-	FromCurrentPeriodEndsAt *time.Time
-	ToCurrentPeriodEndsAt   *time.Time
-	Origin                  *string
-	Actor                   *string
-	Executor                *string
-	OperationID             *uuid.UUID
 }
 
 // One row per unverified subscription, kept by internal/subscriptionlog with the subscription's writes. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.

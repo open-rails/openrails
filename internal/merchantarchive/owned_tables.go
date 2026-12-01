@@ -7,7 +7,6 @@ var ownedTables = []string{
 	"eventlog_streams",
 	"customer_destructive_reservations",
 	"book_identity",
-	"event_store",
 	"carts",
 	"catalog_applications",
 	"catalog_meters",
@@ -21,7 +20,6 @@ var ownedTables = []string{
 	"customer_contacts",
 	"customer_delinquency",
 	"customer_paid_totals",
-	"customer_invoice_profiles",
 	"customer_limit_overrides",
 	"customer_low_balance_lines",
 	"customer_messages",
@@ -96,9 +94,8 @@ var ownedTables = []string{
 	"solana_pay_receipts",
 	"solana_pay_references",
 	"solana_subscriptions",
-	"subscription_billing_changes",
 	"subscription_cancellations",
-	"subscription_status_transitions",
+	"subscription_changes",
 	"subscription_verifications",
 	"stored_card_checks",
 	"stripe_fee_reads",
@@ -110,8 +107,7 @@ var ownedTables = []string{
 	"usage_totals",
 	"webhook_events",
 	"webhook_health_daily",
-	"periodic_leases",
-	"merchant_leases",
+	"run_leases",
 }
 
 // OwnedTables is the inventory, for the contracts check that keeps it equal

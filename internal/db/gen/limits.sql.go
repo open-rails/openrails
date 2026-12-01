@@ -274,52 +274,6 @@ func (q *Queries) GetLimitWindow(ctx context.Context, arg GetLimitWindowParams) 
 	return i, err
 }
 
-const getLimitWindowForUpdate = `-- name: GetLimitWindowForUpdate :one
-SELECT limit_key, window_starts_at, window_ends_at, capacity, adjusted, reached_at, updated_at
-FROM billing.limit_windows
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND limit_key = $3::text AND window_starts_at = $4::timestamptz
-FOR UPDATE
-`
-
-type GetLimitWindowForUpdateParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	LimitKey       string
-	WindowStartsAt time.Time
-}
-
-type GetLimitWindowForUpdateRow struct {
-	LimitKey       string
-	WindowStartsAt time.Time
-	WindowEndsAt   *time.Time
-	Capacity       int64
-	Adjusted       int64
-	ReachedAt      *time.Time
-	UpdatedAt      time.Time
-}
-
-// A limit window's row; holds lock their windows in key order.
-func (q *Queries) GetLimitWindowForUpdate(ctx context.Context, arg GetLimitWindowForUpdateParams) (GetLimitWindowForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getLimitWindowForUpdate,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.LimitKey,
-		arg.WindowStartsAt,
-	)
-	var i GetLimitWindowForUpdateRow
-	err := row.Scan(
-		&i.LimitKey,
-		&i.WindowStartsAt,
-		&i.WindowEndsAt,
-		&i.Capacity,
-		&i.Adjusted,
-		&i.ReachedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const latestCalendarLimitReset = `-- name: LatestCalendarLimitReset :one
 SELECT window_starts_at FROM billing.limit_adjustments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid

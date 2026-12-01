@@ -2080,6 +2080,9 @@
     "OR-J43-S09": [
       "TestOperationsHistory/OR-J43-S09/a-subscriptions-history-reads-its-operations-from-the-operations-history"
     ],
+    "OR-J43-S16": [
+      "TestOperationsHistory/OR-J43-S16/a-decline-is-one-write-in-the-subscriptions-change-log"
+    ],
     "OR-J43-S10": [
       "TestOperationsHistory/OR-J43-S10/a-price-keys-moves-are-configuration-history-with-their-revisions"
     ],
@@ -3120,6 +3123,9 @@
     ],
     "OR-J25-S49": [
       "TestLowBalanceAmounts/OR-J25-S49/with-no-amount-set-a-running-charge-is-told-only-when-depleted-at-its-exact-instant"
+    ],
+    "OR-J25-S51": [
+      "TestLowBalanceAmounts/OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account"
     ],
     "OR-J25-S50": [
       "TestBalanceActions/OR-J25-S50/a-lapsing-lot-with-a-running-charge-tells-the-host"

@@ -139,14 +139,11 @@ func (s *MoneyService) finalizeUsageTx(ctx context.Context, d *db.DB, customer i
 		due := min(receivable, max(owed-claimed, 0))
 		// The customer's invoice profile: net-N terms, collection method and the
 		// document fields the invoice carries.
-		var profile *CustomerInvoiceProfile
-		if row, err := q.GetInvoiceProfile(ctx, gen.GetInvoiceProfileParams{MerchantID: merchantID, CustomerID: customerID}); err == nil {
-			if profile, err = invoiceProfileFromGen(row); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		profiles, err := InvoiceProfilesTx(ctx, q, merchantID, []uuid.UUID{customerID})
+		if err != nil {
 			return err
 		}
+		profile := profiles[customerID]
 		u := usage.Invoice{CustomerID: customerID, Currency: cur, PeriodStart: earlier(start.UTC(), pfrom), PeriodEnd: pto, DueAt: now, Paid: receivable - due,
 			Lines: lines, CollectionMethod: CollectionChargeAutomatically}
 		if profile != nil {

@@ -33,14 +33,14 @@ func memberStateRanks(f []string) []int {
 }
 
 // subscriptionHistory is each named subscription's status over time from its
-// recorded transitions. Before its first record it reads its own dates: the
+// recorded status changes. Before its first record it reads its own dates: the
 // first recorded status, a cancel only from its decision when recorded.
 const subscriptionHistory = `tr AS MATERIALIZED (
   SELECT t.subscription_id, t.occurred_at AS a, t.to_status AS status,
          COALESCE(lead(t.occurred_at) OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id), 'infinity') AS b,
          row_number() OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id) AS n
-  FROM billing.subscription_status_transitions t
-  WHERE t.merchant_id = @m AND t.subscription_id IN (SELECT s.id FROM s)
+  FROM billing.subscription_changes t
+  WHERE t.merchant_id = @m AND t.kind = 'status' AND t.subscription_id IN (SELECT s.id FROM s)
 ), hist AS MATERIALIZED (
   SELECT tr.subscription_id, tr.a, tr.b, tr.status FROM tr
   UNION ALL
@@ -302,9 +302,9 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 	}
 	sql := `WITH s AS MATERIALIZED (
   SELECT DISTINCT t.subscription_id AS id, x.canceled_at
-  FROM billing.subscription_status_transitions t
+  FROM billing.subscription_changes t
   JOIN billing.subscriptions x ON x.merchant_id = t.merchant_id AND x.id = t.subscription_id
-  WHERE t.merchant_id = @m AND t.to_status = 'unverified'
+  WHERE t.merchant_id = @m AND t.kind = 'status' AND t.to_status = 'unverified'
 ), ` + subscriptionHistory + `, u AS (
   SELECT h.subscription_id, h.a, CASE WHEN h.b > ` + asOf + ` THEN 'infinity' ELSE h.b END AS b
   FROM hist h WHERE h.status = 'unverified' AND h.a <= ` + asOf + `
