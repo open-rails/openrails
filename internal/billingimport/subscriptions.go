@@ -131,7 +131,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			if l.unresolved == nil {
 				l.unresolved = map[string]string{}
 			}
-			l.unresolved[f.d.SourceID] = *rec.Reason
+			l.unresolved[f.d.SourceID] = strings.TrimPrefix(*rec.Reason, string(billing.ImportReasonUnresolved)+": ")
 			// A row a read could not settle is read again with each book
 			// that names it: its catalog may have changed since.
 			if exists && sub.RailSubscriptionID != nil {
@@ -274,14 +274,16 @@ func invalidEnd(e *billing.DeclaredEnd, asOf time.Time) string {
 // heldOutcome is the record of a row OpenRails holds: read once a read of
 // its provider settled it, else awaiting that read.
 func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note string) outcome {
-	if why, ok := l.unresolved[f.d.SourceID]; ok && note == "" {
+	why, unresolved := l.unresolved[f.d.SourceID]
+	if unresolved && note == "" {
 		note = reason(billing.ImportReasonUnresolved, why)
 	}
 	state, ref := stateAwaitingRead, models.DerefStr(sub.RailSubscriptionID)
 	switch {
 	case sub.RailSubscriptionID == nil:
 		state, ref = stateAwaitingSchedule, f.d.RailTransactionID
-	case sub.ProviderReadAt != nil:
+	case sub.ProviderReadAt != nil && !unresolved:
+		// A row a read could not settle stays unresolved until one does.
 		state = stateRead
 	}
 	return outcome{kind: recordSubscription, source: f.d.SourceID, psp: f.psp, providerRef: ref,

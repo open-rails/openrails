@@ -119,14 +119,17 @@ func (c *claimWorld) record(t *testing.T, kind, source string) record {
 }
 
 // readAll runs the queued provider reads until each subscription is settled
-// on its schedule (one named by a charge finds it first).
+// on its schedule (one named by a charge finds it first) and its read is off
+// the queue: what the read decided, its charges included, is written by then.
 func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 	t.Helper()
 	fleet := quietFleet(t, c.a.world)
 	wakeJobs(t, fleet, "openrails.psp_reads")
+	subscriptions := pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()
 	require.Eventually(t, func() bool {
 		for _, m := range ms {
-			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 {
+			if c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", m.schedule) == 0 ||
+				c.count(t, "psp_reads", "subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", m.schedule) > 0 {
 				return false
 			}
 		}
