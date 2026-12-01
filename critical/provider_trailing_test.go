@@ -968,7 +968,8 @@ func TestProviderTrailing(t *testing.T) {
 		require.Equal(t, "high", finding.Severity)
 		require.Nil(t, finding.ResolvedAt)
 		require.Equal(t, "plan_missing", finding.Evidence["reason"])
-		require.Contains(t, *finding.RecommendedAction, later)
+		require.Equal(t, later, finding.SubjectKey, "the finding names the schedule")
+		require.Contains(t, *finding.RecommendedAction, "give each a plan at the provider")
 		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{}), "no fix could wake a park")
 		require.Empty(t, tw.parks(t, billing.ParkedSubscriptionListParams{Released: true}))
 
