@@ -126,7 +126,7 @@ func (q *Queries) AttributeFindingClose(ctx context.Context, arg AttributeFindin
 const clearClosedFindingSubjects = `-- name: ClearClosedFindingSubjects :many
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_id = ANY($2::uuid[]) AND cleared_at IS NULL
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ClearClosedFindingSubjectsParams struct {
@@ -154,6 +154,8 @@ func (q *Queries) ClearClosedFindingSubjects(ctx context.Context, arg ClearClose
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -169,7 +171,7 @@ const clearFindingSubject = `-- name: ClearFindingSubject :many
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND subject_key = $3::text AND cleared_at IS NULL
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ClearFindingSubjectParams struct {
@@ -199,6 +201,8 @@ func (q *Queries) ClearFindingSubject(ctx context.Context, arg ClearFindingSubje
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -214,7 +218,7 @@ const clearFindingSubjectElsewhere = `-- name: ClearFindingSubjectElsewhere :man
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND subject_key = $3::text AND finding_id <> $4::uuid AND cleared_at IS NULL
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ClearFindingSubjectElsewhereParams struct {
@@ -250,6 +254,8 @@ func (q *Queries) ClearFindingSubjectElsewhere(ctx context.Context, arg ClearFin
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -265,7 +271,7 @@ const clearFindingSubjectOf = `-- name: ClearFindingSubjectOf :many
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_id = $2::uuid
   AND subject_key = $3::text AND cleared_at IS NULL
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ClearFindingSubjectOfParams struct {
@@ -294,6 +300,8 @@ func (q *Queries) ClearFindingSubjectOf(ctx context.Context, arg ClearFindingSub
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -309,7 +317,7 @@ const clearFindingSubjects = `-- name: ClearFindingSubjects :many
 UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND subject_key = ANY($3::text[]) AND cleared_at IS NULL
-RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
 `
 
 type ClearFindingSubjectsParams struct {
@@ -338,6 +346,8 @@ func (q *Queries) ClearFindingSubjects(ctx context.Context, arg ClearFindingSubj
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -358,7 +368,7 @@ WHERE fs.merchant_id = $1::uuid
       WHERE r.merchant_id = fs.merchant_id AND r.kind = 'subscription' AND r.object_id IS NOT NULL
         AND 'subscription:' || r.object_id::text = fs.subject_key
         AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END)
-RETURNING fs.merchant_id, fs.finding_id, fs.finding_type, fs.subject_key, fs.last_seen_at, fs.cleared_at, fs.evidence, fs.created_at, fs.updated_at
+RETURNING fs.merchant_id, fs.finding_id, fs.finding_type, fs.subject_key, fs.last_seen_at, fs.cleared_at, fs.evidence, fs.created_at, fs.updated_at, fs.dismissed_at, fs.dismissed_by
 `
 
 // The records of the merchant's import findings whose subscription's import
@@ -382,6 +392,8 @@ func (q *Queries) ClearSettledImportRecords(ctx context.Context, merchantID uuid
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -423,6 +435,60 @@ func (q *Queries) CountFindingsNeedingAttention(ctx context.Context, arg CountFi
 	var i CountFindingsNeedingAttentionRow
 	err := row.Scan(&i.Total, &i.Urgent)
 	return i, err
+}
+
+const dismissFindingSubject = `-- name: DismissFindingSubject :many
+UPDATE billing.finding_subjects
+SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_at = now()
+WHERE merchant_id = $2::uuid AND finding_id = $3::uuid
+  AND subject_key = $4::text AND cleared_at IS NULL
+RETURNING merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by
+`
+
+type DismissFindingSubjectParams struct {
+	DismissedBy string
+	MerchantID  uuid.UUID
+	FindingID   uuid.UUID
+	SubjectKey  string
+}
+
+// A person dismisses one open record of a finding: it clears as theirs, and
+// its subject seen again raises nothing (SeeDismissedFindingSubject).
+func (q *Queries) DismissFindingSubject(ctx context.Context, arg DismissFindingSubjectParams) ([]BillingFindingSubject, error) {
+	rows, err := q.db.Query(ctx, dismissFindingSubject,
+		arg.DismissedBy,
+		arg.MerchantID,
+		arg.FindingID,
+		arg.SubjectKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingFindingSubject
+	for rows.Next() {
+		var i BillingFindingSubject
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.FindingID,
+			&i.FindingType,
+			&i.SubjectKey,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.Evidence,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findingGroupAlerted = `-- name: FindingGroupAlerted :one
@@ -474,7 +540,7 @@ func (q *Queries) FindingSubjectRecorded(ctx context.Context, arg FindingSubject
 }
 
 const getOpenFindingSubject = `-- name: GetOpenFindingSubject :one
-SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at FROM billing.finding_subjects
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
 WHERE merchant_id = $1::uuid AND finding_id = $2::uuid
   AND subject_key = $3::text AND cleared_at IS NULL
 `
@@ -498,12 +564,14 @@ func (q *Queries) GetOpenFindingSubject(ctx context.Context, arg GetOpenFindingS
 		&i.Evidence,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DismissedAt,
+		&i.DismissedBy,
 	)
 	return i, err
 }
 
 const getOpenFindingSubjectByType = `-- name: GetOpenFindingSubjectByType :one
-SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at FROM billing.finding_subjects
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
 WHERE merchant_id = $1::uuid AND finding_type = $2::text
   AND subject_key = $3::text AND cleared_at IS NULL
 ORDER BY last_seen_at DESC
@@ -530,6 +598,8 @@ func (q *Queries) GetOpenFindingSubjectByType(ctx context.Context, arg GetOpenFi
 		&i.Evidence,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DismissedAt,
+		&i.DismissedBy,
 	)
 	return i, err
 }
@@ -687,7 +757,7 @@ func (q *Queries) ListFindingQueue(ctx context.Context, arg ListFindingQueuePara
 }
 
 const listFindingSubjects = `-- name: ListFindingSubjects :many
-SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at FROM billing.finding_subjects
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.finding_subjects
 WHERE merchant_id = $1::uuid AND finding_id = $2::uuid
   AND ($3::boolean OR cleared_at IS NULL)
   AND subject_key > $4::text
@@ -730,6 +800,8 @@ func (q *Queries) ListFindingSubjects(ctx context.Context, arg ListFindingSubjec
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -981,6 +1053,101 @@ func (q *Queries) ResolveFindingCause(ctx context.Context, arg ResolveFindingCau
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const seeDismissedFindingSubject = `-- name: SeeDismissedFindingSubject :many
+WITH seen AS (
+    UPDATE billing.finding_subjects s SET last_seen_at = now()
+    FROM billing.reconciliation_findings f
+    WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
+      AND f.psp_id IS NOT DISTINCT FROM $3::uuid AND f.cause_key = $4::text
+      AND s.merchant_id = f.merchant_id AND s.finding_id = f.id
+      AND s.subject_key = $5::text AND s.dismissed_at IS NOT NULL
+    RETURNING s.finding_id
+)
+UPDATE billing.reconciliation_findings f SET last_seen_at = GREATEST(f.last_seen_at, now())
+FROM seen
+WHERE f.merchant_id = $1::uuid AND f.id = seen.finding_id
+RETURNING f.id, f.merchant_id, f.finding_type, f.rail, f.psp_id, f.cause_key, f.severity, f.status, f.recommended_action, f.first_seen_run, f.last_seen_run, f.last_seen_at, f.resolved_at, f.resolution, f.operator_notes, f.created_at, f.updated_at, f.evidence, f.resolved_by, f.notified_at, f.notified_severity, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.dismissed_at, f.episode, f.opened_at, f.previous_resolved_at, f.subject_count, f.alert_pending_at, f.notified_episode, f.acknowledged_episode, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_episode, f.snoozed_severity, f.snoozed_by, f.last_subject_key
+`
+
+type SeeDismissedFindingSubjectParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	PspID       *uuid.UUID
+	CauseKey    string
+	SubjectKey  string
+}
+
+// A record a person dismissed, of the cause's finding, seen again: it and its
+// finding are seen now, so the dismissal outlives the finding's retention
+// while its subject persists. No row: the subject is not dismissed.
+func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismissedFindingSubjectParams) ([]BillingReconciliationFinding, error) {
+	rows, err := q.db.Query(ctx, seeDismissedFindingSubject,
+		arg.MerchantID,
+		arg.FindingType,
+		arg.PspID,
+		arg.CauseKey,
+		arg.SubjectKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingReconciliationFinding
+	for rows.Next() {
+		var i BillingReconciliationFinding
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.FindingType,
+			&i.Rail,
+			&i.PspID,
+			&i.CauseKey,
+			&i.Severity,
+			&i.Status,
+			&i.RecommendedAction,
+			&i.FirstSeenRun,
+			&i.LastSeenRun,
+			&i.LastSeenAt,
+			&i.ResolvedAt,
+			&i.Resolution,
+			&i.OperatorNotes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Evidence,
+			&i.ResolvedBy,
+			&i.NotifiedAt,
+			&i.NotifiedSeverity,
+			&i.Change,
+			&i.Source,
+			&i.EvidenceDigest,
+			&i.ApprovalRunID,
+			&i.ImportID,
+			&i.DismissedAt,
+			&i.Episode,
+			&i.OpenedAt,
+			&i.PreviousResolvedAt,
+			&i.SubjectCount,
+			&i.AlertPendingAt,
+			&i.NotifiedEpisode,
+			&i.AcknowledgedEpisode,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.SnoozedUntil,
+			&i.SnoozedEpisode,
+			&i.SnoozedSeverity,
+			&i.SnoozedBy,
+			&i.LastSubjectKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

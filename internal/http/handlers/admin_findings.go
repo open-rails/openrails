@@ -230,7 +230,8 @@ func resolveActorIdentity(r *httprequest.Request) string {
 // AdminResolveFinding resolves one finding: approve runs the recommendation
 // of the finding, or of one record of it (subject_key), with params merged
 // with override_params, and marks it fixed or clears the record; resolve
-// closes the episode (a person handled its cause). A failed run leaves the
+// closes the episode (a person handled its cause); dismiss closes one record
+// as the person's, never raised again. A failed run leaves the
 // finding open with the error in its notes; the next sweep re-measures, so a
 // fix that did not take reopens by re-detection. A pull.* finding is a
 // proposal, resolved only through internal/proposals. Approving a
@@ -257,8 +258,12 @@ func resolveFinding(r *httprequest.Request, can StaffCan) {
 		return
 	}
 	outcome := billing.FindingOutcome(strings.ToLower(strings.TrimSpace(string(req.Outcome))))
-	if outcome != billing.FindingApprove && outcome != billing.FindingResolve {
-		r.APIError(api.Coded(billing.CodeInvalidParam, `outcome must be "approve" or "resolve"`).WithParam("outcome"))
+	if outcome != billing.FindingApprove && outcome != billing.FindingResolve && outcome != billing.FindingDismiss {
+		r.APIError(api.Coded(billing.CodeInvalidParam, `outcome must be "approve", "resolve" or "dismiss"`).WithParam("outcome"))
+		return
+	}
+	if outcome == billing.FindingDismiss && strings.TrimSpace(req.SubjectKey) == "" {
+		r.APIError(api.Coded(billing.CodeInvalidParam, "dismiss names the record it closes").WithParam("subject_key"))
 		return
 	}
 	notes := strings.TrimSpace(req.Notes)
@@ -306,6 +311,18 @@ func resolveFindingOutcome(r *httprequest.Request, store *reconcile.PGStore, fin
 	ctx := r.Request.Context()
 	id := finding.ID
 	actor := resolveActorIdentity(r)
+	if outcome == string(billing.FindingDismiss) {
+		dismissed, err := store.DismissFindingSubject(ctx, finding, subject, actor, notes)
+		if err != nil {
+			r.InternalError("failed to dismiss the finding's record", err)
+			return nil, false
+		}
+		if !dismissed {
+			r.APIError(api.Coded(billing.CodeInvalidParam, "the finding holds no open record "+subject).WithParam("subject_key"))
+			return nil, false
+		}
+		return nil, true
+	}
 	if outcome == string(billing.FindingResolve) {
 		okRow, err := store.ResolveFindingFixed(ctx, id, notes, actor, nil)
 		if err != nil {

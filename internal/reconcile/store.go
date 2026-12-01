@@ -458,6 +458,12 @@ func (s *PGStore) ClearFindingSubject(ctx context.Context, f FindingRecord, subj
 	return err
 }
 
+// DismissFindingSubject closes one open record of f as the person's; its
+// subject seen again raises nothing. It answers whether the record was open.
+func (s *PGStore) DismissFindingSubject(ctx context.Context, f FindingRecord, subject, actor, notes string) (bool, error) {
+	return findings.Dismiss(ctx, s.DB.Gen(ctx), f.MerchantID, f.ID, subject, actor, notes)
+}
+
 // FindingSubject is one record a finding's cause affects.
 type FindingSubject struct {
 	SubjectKey string
@@ -465,6 +471,9 @@ type FindingSubject struct {
 	LastSeenAt time.Time
 	ClearedAt  *time.Time
 	CreatedAt  time.Time
+	// DismissedAt: a person dismissed it (DismissedBy).
+	DismissedAt *time.Time
+	DismissedBy *string
 }
 
 // ListFindingSubjects pages the records a finding's cause affects, the open
@@ -490,7 +499,7 @@ func (s *PGStore) ListFindingSubjects(ctx context.Context, id uuid.UUID, include
 	out := make([]FindingSubject, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, FindingSubject{SubjectKey: row.SubjectKey, Evidence: unmarshalEvidence(row.Evidence),
-			LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt, CreatedAt: row.CreatedAt})
+			LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt, CreatedAt: row.CreatedAt, DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy})
 	}
 	return pagination.Cut(out, limit, func(f FindingSubject) any { return f.SubjectKey }), nil
 }

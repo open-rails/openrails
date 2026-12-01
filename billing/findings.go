@@ -53,6 +53,9 @@ const (
 	// FindingResolve closes the finding's episode: a person handled its
 	// cause. Seen again, it opens a new episode.
 	FindingResolve FindingOutcome = "resolve"
+	// FindingDismiss closes one record of the finding (SubjectKey) as the
+	// person's: seen again, that record raises nothing.
+	FindingDismiss FindingOutcome = "dismiss"
 )
 
 // Finding is one cause of a problem OpenRails found that needs a person, or
@@ -144,6 +147,10 @@ type FindingSubject struct {
 	FirstSeenAt time.Time      `json:"first_seen_at"`
 	LastSeenAt  time.Time      `json:"last_seen_at"`
 	ClearedAt   *time.Time     `json:"cleared_at"`
+	// DismissedAt is when a person dismissed the record (DismissedBy): it is
+	// not raised again.
+	DismissedAt *time.Time `json:"dismissed_at"`
+	DismissedBy *string    `json:"dismissed_by"`
 }
 
 // FindingSubjectListParams pages a finding's records in key order: the open
@@ -180,8 +187,8 @@ type FindingResults struct {
 	Findings []Finding `json:"findings"`
 }
 
-// ResolveFindingParams resolves one open finding, or approves one record of
-// it (SubjectKey).
+// ResolveFindingParams resolves one open finding, or approves or dismisses
+// one record of it (SubjectKey).
 type ResolveFindingParams struct {
 	Outcome    FindingOutcome `json:"outcome"`
 	SubjectKey string         `json:"subject_key,omitzero"`

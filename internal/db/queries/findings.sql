@@ -362,3 +362,30 @@ WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
         AND 'subscription:' || r.object_id::text = fs.subject_key
         AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END)
 RETURNING fs.*;
+
+-- name: DismissFindingSubject :many
+-- A person dismisses one open record of a finding: it clears as theirs, and
+-- its subject seen again raises nothing (SeeDismissedFindingSubject).
+UPDATE billing.finding_subjects
+SET cleared_at = now(), dismissed_at = now(), dismissed_by = sqlc.arg(dismissed_by)::text, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
+  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
+RETURNING *;
+
+-- name: SeeDismissedFindingSubject :many
+-- A record a person dismissed, of the cause's finding, seen again: it and its
+-- finding are seen now, so the dismissal outlives the finding's retention
+-- while its subject persists. No row: the subject is not dismissed.
+WITH seen AS (
+    UPDATE billing.finding_subjects s SET last_seen_at = now()
+    FROM billing.reconciliation_findings f
+    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
+      AND f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text
+      AND s.merchant_id = f.merchant_id AND s.finding_id = f.id
+      AND s.subject_key = sqlc.arg(subject_key)::text AND s.dismissed_at IS NOT NULL
+    RETURNING s.finding_id
+)
+UPDATE billing.reconciliation_findings f SET last_seen_at = GREATEST(f.last_seen_at, now())
+FROM seen
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = seen.finding_id
+RETURNING f.*;

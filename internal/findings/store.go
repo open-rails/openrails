@@ -91,6 +91,13 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	if subject == "" {
 		subject = scopeSubject(cause, o.PspID)
 	}
+	// A record a person dismissed stays closed: seen again, it raises nothing.
+	if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
+		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
+		return gen.BillingReconciliationFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
+	} else if len(dismissed) > 0 {
+		return dismissed[0], nil
+	}
 	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, SubjectKey: subject, Severity: severity, Status: status,
 		RecommendedAction: o.RecommendedAction, Evidence: o.Evidence, RunID: o.RunID, PspID: o.PspID, Change: o.Change,
@@ -299,6 +306,30 @@ func ClearByPerson(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 		return q.AttributeFindingClose(ctx, gen.AttributeFindingCloseParams{MerchantID: merchantID, FindingIds: sortedUnique(ids), ResolvedBy: actor, OperatorNotes: noted})
 	})
 	return n, err
+}
+
+// Dismiss closes one open record of a finding as a person's: it clears, its
+// subject seen again raises nothing (Raise), and a finding whose last record
+// it was closes as theirs. It answers whether the record was open.
+func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUID, subject, actor, notes string) (dismissed bool, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		rows, err := q.DismissFindingSubject(ctx, gen.DismissFindingSubjectParams{MerchantID: merchantID, FindingID: findingID, SubjectKey: subject, DismissedBy: actor})
+		if err != nil {
+			return err
+		}
+		if dismissed = len(rows) > 0; !dismissed {
+			return nil
+		}
+		if err := SubjectsCleared(ctx, q, merchantID, rows); err != nil {
+			return err
+		}
+		var noted *string
+		if notes != "" {
+			noted = &notes
+		}
+		return q.AttributeFindingClose(ctx, gen.AttributeFindingCloseParams{MerchantID: merchantID, FindingIds: []uuid.UUID{findingID}, ResolvedBy: actor, OperatorNotes: noted})
+	})
+	return dismissed, err
 }
 
 // ClearMany is Clear for many records of one type.

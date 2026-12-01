@@ -4599,7 +4599,10 @@ CREATE TABLE billing.finding_subjects (
     evidence jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    dismissed_at timestamptz,
+    dismissed_by text CHECK (dismissed_by <> ''),
     PRIMARY KEY (merchant_id, finding_id, subject_key),
+    CONSTRAINT finding_subjects_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
     CONSTRAINT finding_subjects_finding_fkey FOREIGN KEY (merchant_id, finding_id, finding_type)
         REFERENCES billing.reconciliation_findings (merchant_id, id, finding_type) ON DELETE CASCADE,
     CONSTRAINT finding_subjects_subject_key_check CHECK (subject_key <> '')
@@ -4608,8 +4611,11 @@ COMMENT ON TABLE billing.finding_subjects IS 'The records a finding''s cause aff
 COMMENT ON COLUMN billing.finding_subjects.finding_type IS 'The finding''s type, for lookups of a record by type.';
 COMMENT ON COLUMN billing.finding_subjects.subject_key IS 'The affected record: a subscription, payment, intent or provider object, in the raiser''s words.';
 COMMENT ON COLUMN billing.finding_subjects.evidence IS 'The record''s own evidence as last seen.';
+COMMENT ON COLUMN billing.finding_subjects.dismissed_at IS 'When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.';
 CREATE INDEX finding_subjects_open_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
     WHERE cleared_at IS NULL;
+CREATE INDEX finding_subjects_dismissed_idx ON billing.finding_subjects (merchant_id, finding_type, subject_key)
+    WHERE dismissed_at IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- MRR

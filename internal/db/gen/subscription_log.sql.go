@@ -19,7 +19,7 @@ FROM billing.reconciliation_findings f
 WHERE s.merchant_id = $1::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY($2::text[]) AND s.cleared_at IS NULL
   AND f.merchant_id = s.merchant_id AND f.id = s.finding_id AND f.psp_id = $3::uuid
-RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at
+RETURNING s.merchant_id, s.finding_id, s.finding_type, s.subject_key, s.last_seen_at, s.cleared_at, s.evidence, s.created_at, s.updated_at, s.dismissed_at, s.dismissed_by
 `
 
 type ClearLandedParkSubjectsParams struct {
@@ -48,6 +48,8 @@ func (q *Queries) ClearLandedParkSubjects(ctx context.Context, arg ClearLandedPa
 			&i.Evidence,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
 		); err != nil {
 			return nil, err
 		}
