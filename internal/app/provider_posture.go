@@ -329,6 +329,11 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 	}
 	merchants.RegisterStripePosture(r.StripeClients, mid, previous, current)
 	r.Go("provider posture follow", func(ctx context.Context) {
+		// The cache calls this hook before it serves current. Wait before
+		// looking up PSPs so new declarations appear in the live scopes.
+		if err := r.MerchantConfig.Settled(ctx, mid); err != nil {
+			return
+		}
 		ctx = merchant.WithID(ctx, mid)
 		scopes, err := r.Merchants.LivePSPScopes(ctx, mid)
 		if err != nil {
