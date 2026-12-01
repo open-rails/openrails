@@ -575,16 +575,19 @@ func mrrOnFacts(t *testing.T) {
 		_, err := a.pool.Exec(t.Context(), "VACUUM (ANALYZE) "+booksTable(a.world, table))
 		require.NoError(t, err)
 	}
-	byTime := map[string]string{"subscription_cancellations": "decided_at"}
+	byTime := map[string]string{"subscription_cancellations": "decided_at", "payment_attempts": "attempted_at"}
 	// What MRR is read from: the facts, and the state at-risk MRR and
-	// scheduled changes are read from now.
+	// scheduled changes are read from now; checkouts and card testing read
+	// the attempts in their window.
 	readable := []string{"mrr_movements", "mrr_movement_lines", "mrr_risk_cases", "mrr_risk_episodes", "subscription_mrr", "subscriptions",
-		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations", "products"}
+		"money_settings", "payment_methods", "customer_delinquency", "scheduled_changes", "prices", "subscription_cancellations", "products",
+		"payment_attempts", "invoice_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk", "at_risk_recovery_rate",
 		"net_new_mrr", "net_new_mrr_at_risk",
 		"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "subscribers_lost", "net_expansion_mrr", "net_expansion_rate",
-		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days"}
+		"plan_moves", "plan_holders", "plan_move_rate", "entries", "entry_mrr", "entry_arpa", "first_upgrade_days",
+		"failed_first_payments", "buyers", "checkout_loss_rate", "card_testers", "card_test_attempts", "card_trying_customers", "card_trying_attempts"}
 	window := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().Format(time.DateOnly)}
 	past := &billing.MetricsRange{From: a.clock.Now().AddDate(0, -3, 0).Format(time.DateOnly), To: a.clock.Now().AddDate(0, 0, -1).Format(time.DateOnly)}
 	planned := 0
