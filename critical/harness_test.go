@@ -168,8 +168,8 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 
 // setControl stores one of the merchants' controls (writes, rebills_held or
 // destructive_armed) as fixture setup, outside the history an operator's
-// change records. A merchant without controls starts from writes readonly,
-// rebills held and destructive actions disarmed.
+// change records. A merchant without controls starts from writes full,
+// rebills released and destructive actions disarmed.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
 	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)

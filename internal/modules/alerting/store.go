@@ -64,7 +64,7 @@ func (s *store) getWebhook(ctx context.Context, id uuid.UUID) (Webhook, error) {
 
 // editWebhooks rewrites the merchant document's webhooks at its current
 // revision, retrying a lost race.
-func (s *store) editWebhooks(ctx context.Context, edit func([]merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error)) error {
+func (s *store) editWebhooks(ctx context.Context, terms any, edit func([]merchantdocs.AlertWebhook) ([]merchantdocs.AlertWebhook, error)) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -75,11 +75,11 @@ func (s *store) editWebhooks(ctx context.Context, edit func([]merchantdocs.Alert
 	if !s.config.Writable() {
 		return merchants.ErrConfigReadOnly
 	}
-	unlock, err := s.db.LockMerchantConfiguration(ctx, mid)
+	ctx, finishEdit, err := s.config.BeginEdit(ctx, terms)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer finishEdit()
 	for attempt := 0; ; attempt++ {
 		set, err := s.config.Reload(ctx, mid)
 		if err != nil {
@@ -89,9 +89,6 @@ func (s *store) editWebhooks(ctx context.Context, edit func([]merchantdocs.Alert
 		hooks, err := edit(slices.Clone(doc.AlertWebhooks))
 		if err != nil {
 			return err
-		}
-		if slices.Equal(hooks, doc.AlertWebhooks) {
-			return nil
 		}
 		doc.AlertWebhooks = hooks
 		_, err = s.config.PutMerchant(ctx, mid, doc, set.Merchant.Revision)

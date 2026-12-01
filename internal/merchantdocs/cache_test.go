@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,99 +14,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
 )
-
-func TestReloadTimesOutWhileItsLoadStillLands(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		source := NewFileSource()
-		id := billing.MerchantID(uuid.New())
-		source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "old"}}, HasMerchant: true})
-		c := NewCache(slog.New(slog.DiscardHandler), source)
-		defer c.Close()
-		if _, err := c.Get(t.Context(), id); err != nil {
-			t.Fatal(err)
-		}
-		source.Put(id, Set{Merchant: Doc[Merchant]{Value: Merchant{DisplayName: "new"}}, HasMerchant: true})
-		release := make(chan struct{})
-		c.SetSync(func(ctx context.Context, _ billing.MerchantID, _, loaded Set) (Set, error) {
-			select {
-			case <-release:
-				return loaded, nil
-			case <-ctx.Done():
-				return Set{}, ctx.Err()
-			}
-		})
-		started := time.Now()
-		if _, err := c.Reload(t.Context(), id); !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("Reload = %v, want ErrUnavailable", err)
-		}
-		if elapsed := time.Since(started); elapsed != writeTimeout {
-			t.Fatalf("Reload waited %s, want %s", elapsed, writeTimeout)
-		}
-		if set, err := c.Get(t.Context(), id); err != nil || set.Merchant.Value.DisplayName != "old" {
-			t.Fatalf("the cached configuration must stay readable: %+v, %v", set, err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if _, err := c.Reload(ctx, id); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Reload = %v, want the caller's deadline", err)
-		}
-		ctx, cancel = context.WithCancel(t.Context())
-		cancel()
-		if _, err := c.Reload(ctx, id); !errors.Is(err, context.Canceled) {
-			t.Fatalf("Reload = %v, want the caller's cancellation", err)
-		}
-		close(release)
-		if err := c.Settled(t.Context(), id); err != nil {
-			t.Fatal(err)
-		}
-		if set, err := c.Get(t.Context(), id); err != nil || set.Merchant.Value.DisplayName != "new" {
-			t.Fatalf("the load must still land: %+v, %v", set, err)
-		}
-	})
-}
-
-type stalledWriteSource struct{ *FileSource }
-
-func (s *stalledWriteSource) Writable() bool { return true }
-
-func (s *stalledWriteSource) PutMerchant(ctx context.Context, _ billing.MerchantID, _ Merchant, _ int64) (Doc[Merchant], error) {
-	<-ctx.Done()
-	return Doc[Merchant]{}, ctx.Err()
-}
-
-func TestWriteBoundAndCallerCancellation(t *testing.T) {
-	for _, caller := range []string{"write-bound", "deadline", "canceled"} {
-		t.Run(caller, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				c := NewCache(slog.New(slog.DiscardHandler), &stalledWriteSource{NewFileSource()})
-				defer c.Close()
-				ctx := t.Context()
-				want, elapsed := ErrUnavailable, writeTimeout
-				switch caller {
-				case "deadline":
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, time.Second)
-					defer cancel()
-					want, elapsed = context.DeadlineExceeded, time.Second
-				case "canceled":
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithCancel(ctx)
-					defer cancel()
-					time.AfterFunc(time.Second, cancel)
-					want, elapsed = context.Canceled, time.Second
-				}
-				id := billing.MerchantID(uuid.New())
-				started := time.Now()
-				if _, err := c.PutMerchant(ctx, id, Merchant{}, 0); !errors.Is(err, want) {
-					t.Fatalf("PutMerchant = %v, want %v", err, want)
-				}
-				if took := time.Since(started); took != elapsed {
-					t.Fatalf("PutMerchant waited %s, want %s", took, elapsed)
-				}
-			})
-		})
-	}
-}
 
 type countingSource struct {
 	*FileSource

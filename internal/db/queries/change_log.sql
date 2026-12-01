@@ -25,14 +25,6 @@ SELECT object_type, object_id, action, changes FROM billing.change_log
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
 ORDER BY occurred_at, id;
 
--- name: CountRecentConfigurationEdits :one
-SELECT count(*) AS edits, COALESCE(min(occurred_at), sqlc.arg(now)::timestamptz)::timestamptz AS oldest_at
-FROM billing.change_log
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND object_type IN ('merchant', 'messages', 'psp', 'custodian')
-  AND source IN ('api', 'console')
-  AND occurred_at > sqlc.arg(since)::timestamptz AND occurred_at <= sqlc.arg(now)::timestamptz;
-
 -- name: LockConfigurationHistory :exec
 -- One writer of a merchant's configuration history at a time: a write holds
 -- it across its Vault write, so no load records the change first.
