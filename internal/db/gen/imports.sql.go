@@ -873,6 +873,43 @@ func (q *Queries) ListPSPProviderPricesOfPSP(ctx context.Context, arg ListPSPPro
 	return items, nil
 }
 
+const listPSPSubscriptionsToRespell = `-- name: ListPSPSubscriptionsToRespell :many
+SELECT s.id FROM billing.subscriptions s
+JOIN billing.psps p ON p.merchant_id = s.merchant_id AND p.id = s.psp_id
+CROSS JOIN unnest($1::text[]) AS r(ref)
+WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid AND s.deleted_at IS NULL
+  AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
+  AND s.rail_subscription_id <> r.ref
+`
+
+type ListPSPSubscriptionsToRespellParams struct {
+	Refs       []string
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// The PSP's live subscriptions a provider read names by identity but spells
+// otherwise.
+func (q *Queries) ListPSPSubscriptionsToRespell(ctx context.Context, arg ListPSPSubscriptionsToRespellParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPSPSubscriptionsToRespell, arg.Refs, arg.MerchantID, arg.PspID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMerchantImports = `-- name: LockMerchantImports :exec
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.import:' || $1::uuid::text, 0))
 `
@@ -1034,29 +1071,99 @@ func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImpor
 	return i, err
 }
 
-const respellPSPSubscriptions = `-- name: RespellPSPSubscriptions :execrows
+const respellPSPSubscriptions = `-- name: RespellPSPSubscriptions :many
 UPDATE billing.subscriptions s SET rail_subscription_id = r.ref
-FROM billing.psps p CROSS JOIN unnest($3::text[]) AS r(ref)
+FROM billing.psps p CROSS JOIN unnest($4::text[]) AS r(ref)
 WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid
-  AND s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+  AND s.merchant_id = p.merchant_id AND s.id = ANY($3::uuid[]) AND s.psp_id = p.id AND s.deleted_at IS NULL
   AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
   AND s.rail_subscription_id <> r.ref
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.grace_ends_at, s.last_retry_at, s.retry_attempts, s.next_retry_at, s.canceled_at, s.cancel_type, s.cancel_feedback, s.gateway_response, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.destructive_run_id, s.destructive_run_class, s.transient_retries, s.lifecycle_rev, s.row_version, s.dunning_policy, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.retry_advised_at, s.checkout_invoice_id, s.unverified_reason, s.provider_ended_at, s.first_seen_at, s.last_seen_at, s.provider_amount, s.provider_currency, s.provider_interval_months, s.provider_interval_hours, s.resumed_at, s.provider_read_at
 `
 
 type RespellPSPSubscriptionsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
+	Ids        []uuid.UUID
 	Refs       []string
 }
 
 // The provider's spelling of a provider id wins: a provider read naming the
 // PSP's subscriptions by identity rewrites those spelled otherwise.
-func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSubscriptionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, respellPSPSubscriptions, arg.MerchantID, arg.PspID, arg.Refs)
+func (q *Queries) RespellPSPSubscriptions(ctx context.Context, arg RespellPSPSubscriptionsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, respellPSPSubscriptions,
+		arg.MerchantID,
+		arg.PspID,
+		arg.Ids,
+		arg.Refs,
+	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setPSPImportApplied = `-- name: SetPSPImportApplied :exec

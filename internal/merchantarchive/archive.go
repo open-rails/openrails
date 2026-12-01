@@ -20,6 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/modules/money/books"
+	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
 type Result struct {
@@ -311,6 +313,14 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.notification_channel_state(merchant_id,restore_required)
 VALUES($1,true) ON CONFLICT(merchant_id) DO UPDATE SET restore_required=true`, id.UUID()); err != nil {
+			return err
+		}
+		// The archive carries no rollups or totals: they are rebuilt from
+		// the transfers and payments it restored, and proved at commit.
+		if err := books.RebuildRollups(ctx, q, id.UUID()); err != nil {
+			return err
+		}
+		if err := paymentlog.Rebuild(ctx, q, id.UUID()); err != nil {
 			return err
 		}
 		if err := q.FinishBillingRestore(ctx, gen.FinishBillingRestoreParams{MerchantID: id.UUID(), Digest: info.Digest, Rows: info.Rows}); err != nil {

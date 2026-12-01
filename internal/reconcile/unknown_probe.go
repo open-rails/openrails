@@ -3,9 +3,10 @@ package reconcile
 import (
 	"context"
 	"errors"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 	"strings"
 	"time"
+
+	"github.com/open-rails/openrails/internal/shared/normalize"
 
 	"github.com/google/uuid"
 

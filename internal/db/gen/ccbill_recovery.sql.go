@@ -215,13 +215,14 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 	return items, nil
 }
 
-const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :execrows
+const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :many
 UPDATE billing.subscriptions
 SET cancel_type = $1::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
     cancel_feedback = COALESCE(cancel_feedback || '; ', '') || $3::text,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = now()
+    lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $4::uuid AND id = $5::uuid AND status = 'canceled' AND cancel_type = 'unknown'
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, first_seen_at, last_seen_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
 `
 
 type RecoverCCBillEndReasonParams struct {
@@ -234,8 +235,8 @@ type RecoverCCBillEndReasonParams struct {
 
 // An end whose reason was unknown takes the one CCBill's record states, and
 // the cancel's decision when it dates it; note names the record.
-func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillEndReasonParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recoverCCBillEndReason,
+func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillEndReasonParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, recoverCCBillEndReason,
 		arg.CancelType,
 		arg.CanceledAt,
 		arg.Note,
@@ -243,9 +244,72 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 		arg.ID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.GraceEndsAt,
+			&i.LastRetryAt,
+			&i.RetryAttempts,
+			&i.NextRetryAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CancelFeedback,
+			&i.GatewayResponse,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.DestructiveRunID,
+			&i.DestructiveRunClass,
+			&i.TransientRetries,
+			&i.LifecycleRev,
+			&i.RowVersion,
+			&i.DunningPolicy,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.RetryAdvisedAt,
+			&i.CheckoutInvoiceID,
+			&i.UnverifiedReason,
+			&i.ProviderEndedAt,
+			&i.FirstSeenAt,
+			&i.LastSeenAt,
+			&i.ProviderAmount,
+			&i.ProviderCurrency,
+			&i.ProviderIntervalMonths,
+			&i.ProviderIntervalHours,
+			&i.ResumedAt,
+			&i.ProviderReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertPSPHistoryMark = `-- name: UpsertPSPHistoryMark :exec

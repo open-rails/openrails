@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 )
 
 // SourceType is the origin of a grant.
@@ -282,15 +283,22 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		}
 	}
 	if importTermination != nil && !HeldFrom(*importTermination).After(start) {
-		return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
+		access, err := l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
 			MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
 		})
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
 	}
 	if terminated && importTermination == nil {
-		_, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
+		access, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
 			MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "grant_revoked",
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
 	}
 	revoked, err := l.q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
 		MerchantID: l.merchant, CustomerID: g.CustomerID, SourceID: g.SourceID, PaymentID: g.PaymentID,
@@ -303,10 +311,13 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		if _, err := l.Revoke(ctx, g.ID, "refund", ""); err != nil {
 			return err
 		}
-		_, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
+		access, err := l.q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{
 			MerchantID: l.merchant, GrantID: g.ID, RevokedAt: l.now(), RevokeReason: "refund",
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
 	}
 	if err := l.q.MaterializeProductAccess(ctx, gen.MaterializeProductAccessParams{
 		MerchantID: l.merchant, CustomerID: g.CustomerID, ProductID: g.ProductID, GrantID: g.ID,
@@ -316,9 +327,13 @@ func (l *Ledger) MaterializeGrant(ctx context.Context, g gen.BillingGrant) error
 		return fmt.Errorf("grants: materialize product access: %w", err)
 	}
 	if importTermination != nil {
-		return l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
+		access, err := l.q.BoundImportedProductAccessByGrant(ctx, gen.BoundImportedProductAccessByGrantParams{
 			MerchantID: l.merchant, GrantID: g.ID, AsOf: HeldFrom(*importTermination),
 		})
+		if err != nil {
+			return err
+		}
+		return books.SyncAccessEnds(ctx, l.q, l.merchant, access)
 	}
 	return nil
 }

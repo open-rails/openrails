@@ -286,16 +286,16 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	for _, f := range reported {
 		keep = append(keep, f.Type+findingKeySep+f.SubjectKey)
 	}
-	var err error
-	if scope.Customer != nil {
-		_, err = q.ResolveClearedCustomerFindings(ctx, gen.ResolveClearedCustomerFindingsParams{
-			MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
-		})
-	} else {
-		_, err = q.ResolveClearedFindings(ctx, gen.ResolveClearedFindingsParams{
+	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		if scope.Customer != nil {
+			return q.ResolveClearedCustomerFindings(ctx, gen.ResolveClearedCustomerFindingsParams{
+				MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
+			})
+		}
+		return q.ResolveClearedFindings(ctx, gen.ResolveClearedFindingsParams{
 			MerchantID: scope.Merchant.UUID(), FindingTypes: types, ObservedFrom: observedFrom, Keep: keep,
 		})
-	}
+	})
 	if err != nil {
 		return fmt.Errorf("converge: resolve cleared findings: %w", err)
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // TypeNMIPaymentMethodDelete records an explicit NMI customer-vault delete and
@@ -425,6 +426,9 @@ func (h *NMIPaymentMethodDeleteHandler) complete(ctx context.Context, in gen.Bil
 		}
 		if n != 1 {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
+		}
+		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, in.MerchantID, p.PaymentMethodID); err != nil {
+			return err
 		}
 		raw, err := json.Marshal(evidence)
 		if err != nil {

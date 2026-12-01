@@ -216,16 +216,16 @@ type BillingCreditGrant struct {
 	Description   *string
 	StartsAt      time.Time
 	ExpiresAt     *time.Time
-	// When the lot's live revocation took effect; kept by its credit_grant_events.
+	// When the lot's live revocation took effect: set and cleared with its credit_grant_events.
 	RevokedAt *time.Time
-	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by ledger_transfers_apply_lot_counters.
+	// Units the ledger credited to the lot on its balance account: deposits, bonuses, restores and reinstatements. Kept by books.Write.
 	UnitsCredited int64
 	// Units the ledger debited from the lot on its balance account: spends, repayments, expiries, revocations and refunds. Remaining is units_credited - units_debited.
 	UnitsDebited int64
-	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by billing.credit_grant_refunding.
+	// Units pending refunds of the lot's payment withdrew from its balance (credit_refund at their own ids): off the balance at once, their money still deferred until each refund settles, or back on the balance (credit_refund_restore) when one fails. Kept by credits.Lots.SyncRefunding.
 	UnitsRefunding int64
 	CreatedAt      time.Time
-	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by ledger_transfers_apply_lot_deferred.
+	// Money of the lot's price the general ledger deferred: legs crediting its customer's deferred_revenue_credit in paid_currency (in unit for a lot given back at face, a usage reversal) that name the lot. Kept by books.Write.
 	DeferredCredited int64
 	// Money of the lot released from deferral: spent, broken, forfeited or refunded. deferred_credited - deferred_debited is what its remaining units are worth at its rate.
 	DeferredDebited int64
@@ -390,7 +390,7 @@ type BillingCustomerMessage struct {
 	UpdatedAt time.Time
 }
 
-// What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant's trust tier rules read. Written only by the payments trigger, which rebuilds it on restore.
+// What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant's trust tier rules read. Written only by paymentlog.Changed; a restore rebuilds it.
 type BillingCustomerPaidTotal struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -545,23 +545,6 @@ type BillingEventlogEvent struct {
 // Installed shared event-log schema versions.
 type BillingEventlogMigration struct {
 	Version int32
-}
-
-// Shared transaction scratch; empty after commit.
-type BillingEventlogPending struct {
-	Ordinal       int64
-	TransactionID pgtype.Uint64
-	Source        string
-	Scope         string
-	ID            string
-	Boundary      *string
-	EventSource   string
-	EventType     string
-	Version       int32
-	OccurredAt    time.Time
-	SubjectType   string
-	SubjectID     string
-	Data          []byte
 }
 
 // Shared committed event positions and retention boundaries; merchant-owned state.
@@ -927,7 +910,7 @@ type BillingLedgerAccount struct {
 	// The account's role in its book (books.Chart). customer_owed is per customer: its negated balance is what the customer owes, read O(1) on the admission path.
 	AccountType string
 	Currency    string
-	// Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. The units book refuses a breach, less a floor the transfer supplies; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account's on its type total at commit.
+	// Sign rule: the balance (credits - debits) may not go below zero. Set by the chart. books.Write refuses a units-book breach; the general ledger never refuses one: it raises books.sign_breach, a merchant-wide account's on its type total at commit.
 	DebitsMustNotExceedCredits bool
 	CreditsMustNotExceedDebits bool
 	// Maintained counter: posted credits, for O(1) balance reads.
@@ -945,7 +928,7 @@ type BillingLedgerAccount struct {
 	BankAccountID *uuid.UUID
 }
 
-// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
+// What the transfers of one type credited and debited the accounts of one type in one 15-minute UTC bucket of effective_at: per merchant, book, currency, account type, bucket, transfer type, the account's PSP or bank account, and product. A reader groups buckets into days in the accounting timezone; a value at a past instant is the total less the flows after it. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers. Retention: permanent, never pruned.
 type BillingLedgerDaily struct {
 	MerchantID  uuid.UUID
 	Book        string
@@ -961,13 +944,7 @@ type BillingLedgerDaily struct {
 	BankAccountID *uuid.UUID
 }
 
-// Transfers this transaction posted whose rollups it has not yet kept: transaction scratch, empty at commit.
-type BillingLedgerRollupPending struct {
-	MerchantID uuid.UUID
-	TransferID uuid.UUID
-}
-
-// Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. ledger_accounts counters and the ledger_daily and ledger_type_totals rollups are maintained projections of this table. Retention: permanent, never pruned.
+// Immutable double-entry transfers. Append-only. A transfer moves amount debit->credit within ONE (merchant, book, currency) ledger; capture/void/refund/expiry are NEW rows, never updates. Its one writer, books.Write, keeps the ledger_accounts and credit_grants counters with it and the ledger_daily and ledger_type_totals rollups at commit. Retention: permanent, never pruned.
 type BillingLedgerTransfer struct {
 	ID              uuid.UUID
 	MerchantID      uuid.UUID
@@ -976,8 +953,6 @@ type BillingLedgerTransfer struct {
 	Amount          int64
 	Currency        string
 	TransferType    string
-	// Debit-account floor used by the counter trigger for debits_must_not_exceed_credits accounts. Usually 0; arrears paths pass the current credit-line allowance.
-	AllowDebitNegativeUpTo int64
 	// Opaque origin key (e.g. 'grant'/grant_id, 'payment'/transaction_id). Ledger purity: business joins live in control-plane tables.
 	Source   string
 	SourceID string
@@ -1002,7 +977,7 @@ type BillingLedgerTransfer struct {
 	RevenueScheduleID *uuid.UUID
 }
 
-// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. Kept at commit for the transfers a transaction posted; ledger-audit and the billing restore check recompute it from ledger_transfers.
+// What every account of one type was credited and debited, summed: one row per merchant, book, currency, account type and its PSP (cash_clearing, cash_in_transit, processor_reserve) or bank account (bank_cash). It is a merchant-wide general-ledger account's balance, since that account keeps no counters; settling it raises books.sign_breach when it crosses that account's sign rule, and never refuses the commit. books.Write keeps it at commit for the transfers a transaction posted, and a restore rebuilds it; ledger-audit and the restore check recompute it from ledger_transfers.
 type BillingLedgerTypeTotal struct {
 	MerchantID    uuid.UUID
 	Book          string
@@ -1192,7 +1167,7 @@ type BillingMoneySetting struct {
 	UsageDueAt *time.Time
 }
 
-// One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written at the commit of the transaction that made it, or at the instants of its subscriptions' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
+// One change of a customer's MRR in one currency: new (from none, never having paid for a subscription before, or a first MRR in this currency while another has MRR), reactivation (from none after MRR in it, or, with no MRR in any currency, after paying for an earlier subscription whatever its end), expansion, contraction, churn (to none; voluntary for a customer's or merchant's cancel) or correction (a prune or an undo). A subscription whose start no source recorded is in none until a read of its provider states it. Written before the commit of the transaction that made it, or at the instants of its subscriptions' history when a read of their provider writes it (imported); a scheduled one (a cancellation at period end) is dated at the end and counts once that instant passes. Retention: permanent, never pruned.
 type BillingMrrMovement struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1215,7 +1190,7 @@ type BillingMrrMovement struct {
 	Scheduled bool
 	// 1 when the customer gains MRR in a first currency, -1 when it loses it in its last, 0 otherwise: distinct customers.
 	CustomerLogoDelta int32
-	// Written by an import from its subscriptions' history: the next import of the customer writes its imported movements again with its own.
+	// Written from its subscriptions' history by a read of their provider: the next history of the customer writes its imported movements again with its own.
 	Imported bool
 }
 
@@ -1234,11 +1209,11 @@ type BillingMrrMovementLine struct {
 	Cause           string
 	OccurredAt      time.Time
 	Currency        string
-	// A subscription's change an import wrote: kept as written when a later import of the customer writes its history again.
+	// A subscription's change its history wrote: the next history of the customer writes it again.
 	Imported bool
 }
 
-// One stretch of a subscription's MRR at risk for its status, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer's or merchant's cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end closes it churned at the end, written at the cancel; a resume before then reopens it. card_expiring and delinquent cases end at their migration to state reads. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.
+// One stretch of a subscription's MRR at risk for its status, from its first reason to its last: opened by its entry_reason, chaining reasons (mrr_risk_episodes), and closed recovered (healthy again while adding MRR), churned (its MRR ended while the case was open; voluntary for a customer's or merchant's cancel) or superseded (a prune, an upgrade or a change of currency). A cancel at period end closes it churned at the end, written at the cancel; a resume before then reopens it. card_expiring and delinquent keep no history: they are read from state. The recovery rate is recovered MRR over recovered and churned. Retention: permanent, never pruned.
 type BillingMrrRiskCase struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -1265,12 +1240,11 @@ type BillingMrrRiskEpisode struct {
 	Reason         string
 	EnteredAt      time.Time
 	MrrAtEntry     int64
-	OverdueAmount  *int64
 	LeftAt         *time.Time
 	MrrAtExit      *int64
 }
 
-// Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. Triggers on payments, disputes and fraud_reports keep it for every writer, a restore included. currency is empty for a chargeback that named none.
+// Per card PSP, network, currency and UTC day: settled sales, refunds, chargebacks, fraud chargebacks (reason fraud or unrecognized) and fraud reports, each counted and summed. paymentlog keeps it with every write of a payment, dispute or fraud report; a restore rebuilds it. currency is empty for a chargeback that named none.
 type BillingNetworkActivityDaily struct {
 	MerchantID            uuid.UUID
 	PspID                 uuid.UUID
@@ -2042,7 +2016,8 @@ type BillingReconciliationFinding struct {
 	// When this episode's alert became pending; it is sent after the digest window.
 	AlertPendingAt *time.Time
 	// The episode last alerted, or claimed silently.
-	NotifiedEpisode     *int32
+	NotifiedEpisode *int32
+	// The episode a person acknowledged.
 	AcknowledgedEpisode *int32
 	AcknowledgedAt      *time.Time
 	AcknowledgedBy      *string
@@ -2107,9 +2082,10 @@ type BillingRunningCharge struct {
 	StartedAt       time.Time
 	StoppedAt       *time.Time
 	PostedThroughAt time.Time
-	PostedAmount    int64
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// What the ledger has been posted through posted_through_at.
+	PostedAmount int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // A subscription's price or seat change waiting for its next renewal. Retention: permanent, never pruned.
@@ -2118,9 +2094,11 @@ type BillingScheduledChange struct {
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	// The price billed when scheduled; the change applies only while it still is.
-	FromPriceID      uuid.UUID
-	PriceID          uuid.UUID
-	Quantity         *int32
+	FromPriceID uuid.UUID
+	PriceID     uuid.UUID
+	Quantity    *int32
+	// What one seat of price_id adds to MRR.
+	UnitMrr          int64
 	EffectiveAt      time.Time
 	Source           string
 	PriceMigrationID *uuid.UUID
@@ -2274,7 +2252,7 @@ type BillingSubscription struct {
 	GatewayResponse []byte
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
-	// Copied from products.tier_group by trg_subscriptions_set_tier_group. Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
+	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
 	TierGroup *string
 	// Set while the provider schedule of a canceled subscription may still bill: from the local cancel until its stop intent verifies the schedule gone. Holds the customer's product and tier-group slot. On NMI it is also when the deferred delete runs.
 	DeletionScheduledAt *time.Time
@@ -2351,7 +2329,7 @@ type BillingSubscriptionBillingChange struct {
 	OperationID          *uuid.UUID
 }
 
-// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by trg_subscriptions_track_cancellations; reports count cancellations here. Retention: permanent, never pruned.
+// Each cancel decision: a subscription's move into canceled, dated by its writer's clock (updated_at), or as its source recorded it (an import; undated when it did not), and when a move out of canceled (a resume) took it back. Kept by internal/subscriptionlog with the subscription's writes; reports count cancellations here. Retention: permanent, never pruned.
 type BillingSubscriptionCancellation struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID
@@ -2364,7 +2342,7 @@ type BillingSubscriptionCancellation struct {
 	FirstSeenAt *time.Time
 }
 
-// What each subscription adds to MRR, kept by trg_subscriptions_track_mrr for every writer: its provider's stated terms (billing.terms_mrr), else its price's MRR for its seats (billing.price_mrr), while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements last counted; a row that differs (dirty) is settled at commit.
+// What each subscription adds to MRR, written by its writer's transaction (mrrhistory.Track): its provider's stated terms, else its price's MRR for its seats, while it is live or canceled with its end ahead; a pending subscription, a trial, an ended one and one whose start no source recorded add 0. A cancellation at period end keeps its level and sets ends_at: its MRR is the level until then. The recorded_ columns are what the movements and risk episodes last counted; a row that differs is settled before its transaction commits.
 type BillingSubscriptionMrr struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID
@@ -2373,8 +2351,6 @@ type BillingSubscriptionMrr struct {
 	ProductID      uuid.UUID
 	PriceID        uuid.UUID
 	Mrr            int64
-	// The subscription counts toward MRR: its start known, live or canceled with its end ahead, and past any trial.
-	Contributes bool
 	// When a cancellation at period end takes the subscription out of MRR; NULL when none is scheduled. Nothing runs then: the scheduled movement written at the cancel counts from that instant.
 	EndsAt *time.Time
 	// The business instant of the change not yet recorded, or of the last one recorded: the writer's updated_at.
@@ -2385,7 +2361,7 @@ type BillingSubscriptionMrr struct {
 	RecordedProductID uuid.UUID
 	RecordedPriceID   uuid.UUID
 	RecordedMrr       int64
-	// Why the subscription's MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state (billing.mrr_risk_now).
+	// Why the subscription's MRR is at risk now from its status: past_due, needs_payment_method and unverified (unconfirmed: awaiting its provider is none), in that order; empty when it is not at risk or adds no MRR. Canceled at its period end, it keeps them until its MRR ends. card_expiring and delinquent are read from state when MRR at risk is read.
 	Risk []string
 	// The reasons its open risk episodes record.
 	RecordedRisk []string
@@ -2393,7 +2369,6 @@ type BillingSubscriptionMrr struct {
 	RiskChangedAt *time.Time
 	// The end the movements last counted.
 	RecordedEndsAt *time.Time
-	Dirty          bool
 }
 
 // Append-only subscription status audit, written by trg_subscriptions_status_transition in the SAME tx as the status change. from_status NULL = row creation. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only.
@@ -2416,7 +2391,7 @@ type BillingSubscriptionStatusTransition struct {
 	OperationID             *uuid.UUID
 }
 
-// One row per unverified subscription, kept by trg_subscriptions_track_unverified at commit. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.
+// One row per unverified subscription, kept by internal/subscriptionlog with the subscription's writes. unverified_at dates entry (the row's updated_at); reads/last_read_at record provider reads. Feeds life.unverified.backlog and the unresolved escalation.
 type BillingSubscriptionVerification struct {
 	MerchantID     uuid.UUID
 	SubscriptionID uuid.UUID

@@ -9,15 +9,16 @@ WHERE binding.merchant_id = sqlc.arg(merchant_id)::uuid AND binding.psp_id = sql
   AND price.provider_owned AND price.product_id = sqlc.arg(product_id)::uuid
 ORDER BY price.created_at, price.id;
 
--- name: RecoverCCBillEndReason :execrows
+-- name: RecoverCCBillEndReason :many
 -- An end whose reason was unknown takes the one CCBill's record states, and
 -- the cancel's decision when it dates it; note names the record.
 UPDATE billing.subscriptions
 SET cancel_type = sqlc.arg(cancel_type)::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
     cancel_feedback = COALESCE(cancel_feedback || '; ', '') || sqlc.arg(note)::text,
-    lifecycle_rev = lifecycle_rev + 1, updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown';
+    lifecycle_rev = lifecycle_rev + 1, row_version = row_version + 1, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'canceled' AND cancel_type = 'unknown'
+RETURNING *;
 
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)

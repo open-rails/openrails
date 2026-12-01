@@ -3,7 +3,6 @@ package ledger
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -106,9 +105,9 @@ func availableNow(ctx context.Context, q *gen.Queries, merchant, customer uuid.U
 	if err != nil {
 		return 0, err
 	}
-	unposted, err := q.GetUnpostedAmounts(ctx, gen.GetUnpostedAmountsParams{MerchantID: merchant, CustomerID: customer, Currency: currency, AsOf: now})
+	unposted, err := ReadUnposted(ctx, q, merchant, customer, currency, now, nil)
 	if err != nil {
-		return 0, fmt.Errorf("ledger: unposted amounts: %w", err)
+		return 0, err
 	}
 	return balance - unposted.Pending - unposted.Accrued, nil
 }

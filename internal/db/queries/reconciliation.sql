@@ -30,7 +30,7 @@ ORDER BY finding_type, cause_key;
 
 -- Findings of the given state-roster types absent from the just-completed run
 -- covering their PSP vanished on their own. Batched by row_limit.
--- name: AutoResolveVanishedReconciliationFindings :execrows
+-- name: AutoResolveVanishedReconciliationFindings :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'auto_vanished',
@@ -46,13 +46,14 @@ WHERE ctid IN (
       -- A proposal a pull raised vanishes only on a later pull.
       AND (sqlc.arg(include_pulled)::boolean OR f.import_id IS NULL)
     LIMIT sqlc.arg(row_limit)::int
-);
+)
+RETURNING id;
 
 -- A life.provider_intent.stuck record whose intent no longer meets the stuck
 -- criteria (executed, superseded, or re-scheduled) clears on the next LIFE
 -- pass. Cutoffs mirror the detection (ListStuckProviderIntents) exactly: edit
 -- together.
--- name: AutoResolveRecoveredStuckIntentFindings :execrows
+-- name: AutoResolveRecoveredStuckIntentFindings :many
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -65,24 +66,27 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
-  );
+  )
+RETURNING s.*;
 
--- name: MarkReconciliationFindingVanished :execrows
+-- name: MarkReconciliationFindingVanished :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'auto_vanished',
     resolved_at = now(),
     updated_at = now()
-WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored');
+WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review', 'ignored')
+RETURNING id;
 
--- name: MarkReconciliationFindingAutoFixed :execrows
+-- name: MarkReconciliationFindingAutoFixed :many
 UPDATE billing.reconciliation_findings
 SET status = 'auto_fixed',
     resolution = 'enforced',
     evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true),
     resolved_at = now(),
     updated_at = now()
-WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review');
+WHERE reconciliation_findings.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- name: ListReconciliationFindingsByIDs :many
 -- Named findings, open or resolved, in the work list's order.
@@ -96,7 +100,7 @@ ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium'
 -- notes + attribution, and record the execution evidence under
 -- evidence.resolution. Only OPEN findings resolve — approve on an already-
 -- resolved finding is a handler-level 409.
--- name: AdminResolveReconciliationFinding :execrows
+-- name: AdminResolveReconciliationFinding :many
 UPDATE billing.reconciliation_findings
 SET status = 'fixed',
     resolution = 'admin_fixed',
@@ -110,7 +114,8 @@ SET status = 'fixed',
     updated_at = now()
 WHERE id = sqlc.arg(id)
   AND merchant_id = billing.current_merchant_id() -- defence in depth, see GetReconciliationFinding
-  AND status IN ('reconcile_required', 'requires_review');
+  AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- Partial failure: append the execution error to operator_notes; the finding
 -- STAYS OPEN (never half-marked fixed).
@@ -177,7 +182,7 @@ SELECT p.live::boolean AS live,
 FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
--- name: ResolveProposal :execrows
+-- name: ResolveProposal :many
 -- approved and superseded close as fixed, dismissed and foreign as ignored (a
 -- dismissed proposal is raised again only on other evidence). The execution or
 -- the reason is recorded under evidence.resolution. from_dismissed also admits
@@ -198,7 +203,8 @@ SET status = CASE WHEN sqlc.arg(resolution)::text IN ('dismissed', 'foreign') TH
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND finding_type LIKE 'pull.%'
   AND (status IN ('reconcile_required', 'requires_review')
-       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'));
+       OR (sqlc.arg(from_dismissed)::boolean AND status = 'ignored' AND resolution = 'dismissed'))
+RETURNING id;
 
 -- name: ListProposals :many
 -- Open pull.* findings unless a status is named, most severe first, then
@@ -374,7 +380,8 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at, first_seen_at,
-    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy
+    access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy,
+    unverified_reason, tier_group
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
@@ -383,7 +390,9 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        sqlc.narg(started_at)::timestamptz,
        -- A start no source states is unknown, bounded by its earliest evidence.
        CASE WHEN sqlc.narg(started_at)::timestamptz IS NULL THEN sqlc.narg(first_seen_at)::timestamptz END,
-       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider')
+       pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'),
+       CASE WHEN sqlc.arg(status)::text = 'unverified' THEN 'awaiting_provider' END,
+       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE)
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
 WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.id = sqlc.arg(price_id)
@@ -397,8 +406,7 @@ WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = sqlc.arg(psp_id)::uuid
   )
-RETURNING id, product_id, access_duration_hours_snapshot,
-          provider_access_default_snapshot, current_period_ends_at;
+RETURNING *;
 
 -- Adopts the rail's vault metadata for a stored payment method.
 -- name: ReconcileAdoptPaymentMethod :execrows
@@ -481,7 +489,7 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- A life.provider_intent.abandoned record clears once its operation is no
 -- longer abandoned (it ran after all, or is gone).
--- name: AutoResolveRecoveredAbandonedIntentFindings :execrows
+-- name: AutoResolveRecoveredAbandonedIntentFindings :many
 UPDATE billing.finding_subjects s
 SET cleared_at = now(), updated_at = now()
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -494,7 +502,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
               AND NOT (pi.status = 'failed_terminal' AND pi.result_evidence->>'declined' IS NOT DISTINCT FROM 'true'))
              OR (pi.status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
-  );
+  )
+RETURNING s.*;
 
 -- derive.grant_effect.mismatch (grant direction): an active subscription in a
 -- running period with a subscription grant but no subscription window (live or
@@ -679,7 +688,7 @@ ORDER BY e.customer_id,
 -- findings' last_seen_at.
 SELECT clock_timestamp()::timestamptz AS observed_from;
 
--- name: ResolveClearedFindings :execrows
+-- name: ResolveClearedFindings :many
 -- Open records of the given standing types that a merchant-wide converge no
 -- longer reports (keep = type || chr(31) || subject) have cleared, unless
 -- another pass saw them after this one began to look: an overlapping pass
@@ -691,9 +700,10 @@ UPDATE billing.finding_subjects
    AND finding_type = ANY(sqlc.arg(finding_types)::text[])
    AND cleared_at IS NULL
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
+RETURNING *;
 
--- name: ResolveClearedCustomerFindings :execrows
+-- name: ResolveClearedCustomerFindings :many
 -- Open records of the given standing types about one customer that its
 -- converge no longer reports (keep, as ResolveClearedFindings) have cleared,
 -- unless another pass saw them after this one began to look.
@@ -704,7 +714,8 @@ UPDATE billing.finding_subjects
    AND cleared_at IS NULL
    AND evidence->'local'->>'customer_id' = sqlc.arg(customer_id)::text
    AND last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]));
+   AND NOT ((finding_type || chr(31) || subject_key) = ANY(sqlc.arg(keep)::text[]))
+RETURNING *;
 
 -- CROSS-MERCHANT: the merchants whose health findings may have changed since
 -- the last hourly pass: payment attempts in the spike window, health findings

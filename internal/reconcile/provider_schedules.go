@@ -73,7 +73,7 @@ func syncScheduleCauses(ctx context.Context, q *gen.Queries, merchantID, psp uui
 	if len(gone) == 0 {
 		return nil
 	}
-	_, err = q.ClearFindingSubjects(ctx, gen.ClearFindingSubjectsParams{MerchantID: merchantID, FindingType: FindingScheduleUnresolved, SubjectKeys: gone})
+	_, err = findings.ClearMany(ctx, q, merchantID, FindingScheduleUnresolved, gone)
 	return err
 }
 
@@ -428,7 +428,9 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 		if t, ok := read[r.TransactionID]; !ok || t.Type == TransactionTypeVoid || unresolved[r.TransactionID] {
 			continue
 		}
-		if _, err := q.MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: a.sub.MerchantID, ID: r.ID}); err != nil {
+		if _, err := findings.CloseWith(ctx, q, a.sub.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+			return q.MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: a.sub.MerchantID, ID: r.ID})
+		}); err != nil {
 			return placed, err
 		}
 		placed++

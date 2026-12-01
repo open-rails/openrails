@@ -269,7 +269,7 @@ func (s *MoneyService) takeRunningCharge(ctx context.Context, q *gen.Queries, r 
 	if end.IsZero() || !end.After(c.PostedThroughAt) {
 		return c, nil
 	}
-	total, err := RunningChargeTotal(c.RatePerHour, c.StartedAt, end)
+	total, err := ledger.RunningChargeTotal(c.RatePerHour, c.StartedAt, end)
 	if err != nil {
 		return c, err
 	}

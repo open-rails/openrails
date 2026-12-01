@@ -785,13 +785,9 @@ func TestRevenueReversals(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER credit_grants_require_books")
-		require.NoError(t, err)
 		_, err = tx.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, starts_at, payment_id)"+
 			" SELECT merchant_id, $3, customer_id, account_id, unit, 400, 'purchase', 20000000, 'USD', 'pack_purchase', $5, invoker, starts_at, $4 FROM "+table+" WHERE merchant_id = $1 AND id = $2",
 			w.alpha.MerchantID().UUID(), bought.ID.UUID(), lot, payment, payment.String())
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER credit_grants_require_books")
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(t.Context()))
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
@@ -836,13 +832,9 @@ func TestRevenueReversals(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" DISABLE TRIGGER credit_grants_require_books")
-		require.NoError(t, err)
 		_, err = tx.Exec(t.Context(), "INSERT INTO "+table+" (merchant_id, id, customer_id, account_id, unit, units, funding_source, paid_amount, paid_currency, source, source_id, invoker, starts_at, payment_id)"+
 			" SELECT merchant_id, $3, customer_id, account_id, unit, 20000000, 'purchase', 20000000, 'USD', 'pack_purchase', $5, invoker, starts_at, $4 FROM "+table+" WHERE merchant_id = $1 AND id = $2",
 			w.alpha.MerchantID().UUID(), gift[0].ID.UUID(), lot, payment, payment.String())
-		require.NoError(t, err)
-		_, err = tx.Exec(t.Context(), "ALTER TABLE "+table+" ENABLE TRIGGER credit_grants_require_books")
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(t.Context()))
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {

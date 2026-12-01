@@ -234,8 +234,7 @@ func (h *NMIDeleteHandler) finalize(ctx context.Context, intent gen.BillingProvi
 	// A historical completion owns only the marker for its frozen provider target.
 	// It must not clear a replacement account/reference on the same local row or
 	// replay billing fields read before a concurrent renewal/card/quote change.
-	_, err = h.DB.Gen(ctx).ClearSubscriptionDeletionMarker(ctx, gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: h.now()})
-	return err
+	return clearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: h.now()})
 }
 
 // subscriptionPresent reads GET /v5/subscriptions/{id}. NMI drops deleted/

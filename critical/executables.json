@@ -1693,6 +1693,9 @@
     "OR-J42-S36": [
       "TestMRRFacts/OR-J42-S36/at-risk-mrr-follows-a-price-change-during-a-case"
     ],
+    "OR-J42-S57": [
+      "TestMRRFacts/OR-J42-S57/a-history-a-provider-read-writes-is-the-history-the-live-changes-wrote"
+    ],
     "OR-J42-S35": [
       "TestMRRFacts/OR-J42-S35/an-add-on-bought-before-the-end-turns-the-churn-into-contraction"
     ],
@@ -1757,7 +1760,7 @@
       "TestCustomerMessages/OR-J39-S01/a-paid-invoice-sends-one-receipt-across-retries"
     ],
     "OR-J39-S02": [
-      "TestCustomerMessages/OR-J39-S02/a-fact-a-billing-restore-writes-queues-no-message"
+      "TestCustomerMessages/OR-J39-S02/a-billing-restore-sends-customers-nothing-again"
     ],
     "OR-J39-S03": [
       "TestCustomerMessages/OR-J39-S03/a-customer-without-an-address-is-no-contact-and-the-fact-is-emitted"
@@ -3277,6 +3280,12 @@
     ],
     "OR-J55-S25": [
       "TestImportThroughput/OR-J55-S25/a-legacy-book-lands-at-a-statement-cost-per-row-its-batch-size-does-not-change"
+    ],
+    "OR-J40-S64": [
+      "TestBooks/OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards"
+    ],
+    "OR-J40-S65": [
+      "TestBooks/OR-J40-S65/a-savepoint-rolled-back-keeps-no-rollup-and-a-host-transaction-keeps-its-own"
     ],
     "OR-J40-S63": [
       "TestImportThroughput/OR-J40-S63/recording-a-payment-reads-its-ledger-legs-without-a-scan-of-the-merchants-legs-per-leg"

@@ -33,7 +33,7 @@ var NeverRollbackableTables = map[string]string{
 	"fraud_reports":              "provider facts: the network counted the report whatever a rollback restores",
 	"mrr_movements":              "MRR history: an undo's restored subscriptions record their own corrections",
 	"mrr_movement_lines":         "MRR history, with its movements",
-	"subscription_mrr":           "trigger-maintained MRR projection of subscriptions; restoring a row desynchronises it from its movements",
+	"subscription_mrr":           "mrrhistory's MRR projection of subscriptions; restoring a row desynchronises it from its movements",
 	"subscription_cancellations": "cancel history: an undo's restored subscriptions record their own decisions",
 	"mrr_risk_cases":             "MRR risk history: an undo's restored subscriptions open their own cases",
 	"mrr_risk_episodes":          "MRR risk history, with its cases",

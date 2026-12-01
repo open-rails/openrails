@@ -17,7 +17,7 @@ ON CONFLICT (merchant_id, grant_id) WHERE deleted_at IS NULL DO NOTHING;
 SELECT * FROM billing.product_access
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND grant_id = sqlc.arg(grant_id)::uuid AND deleted_at IS NULL;
 
--- name: RevokeProductAccessByGrant :execrows
+-- name: RevokeProductAccessByGrant :many
 -- A terminated grant retracts its window: started windows are revoked, a
 -- window that has not started is removed.
 UPDATE billing.product_access pa SET
@@ -26,7 +26,8 @@ UPDATE billing.product_access pa SET
     deleted_at = CASE WHEN pa.starts_at > sqlc.arg(revoked_at)::timestamptz THEN sqlc.arg(revoked_at)::timestamptz END,
     updated_at = sqlc.arg(revoked_at)::timestamptz
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.grant_id = sqlc.arg(grant_id)::uuid
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL;
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+RETURNING pa.id;
 
 -- name: GetProductAccessByID :one
 SELECT * FROM billing.product_access
@@ -76,7 +77,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
 ORDER BY pa.ends_at DESC
 LIMIT 1;
 
--- name: EndActiveProductAccessBySubscription :exec
+-- name: EndActiveProductAccessBySubscription :many
 -- Bounds a subscription's live windows to a proven end. Future-start windows are
 -- removed by SoftDeleteFutureProductAccessBySubscription.
 UPDATE billing.product_access pa SET
@@ -86,9 +87,10 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_type = 'subscri
   AND pa.source_id = sqlc.arg(source_id)::text
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.starts_at < sqlc.arg(ends_at)::timestamptz
-  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(ends_at)::timestamptz);
+  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(ends_at)::timestamptz)
+RETURNING pa.id;
 
--- name: SoftDeleteFutureProductAccessBySubscription :exec
+-- name: SoftDeleteFutureProductAccessBySubscription :many
 -- The subscription boundary terminates future grants even when an older
 -- writer already removed their windows without recording the retraction.
 WITH retracted AS (
@@ -99,8 +101,9 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_type = 'subscri
   AND pa.source_id = sqlc.arg(source_id)::text
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.starts_at >= sqlc.arg(ends_at)::timestamptz
-RETURNING pa.grant_id
-)
+RETURNING pa.id, pa.grant_id
+),
+recorded AS (
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
@@ -114,9 +117,12 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
-DO NOTHING;
+DO NOTHING
+RETURNING 1
+)
+SELECT id FROM retracted;
 
--- name: RetractFutureProductAccessByPayment :exec
+-- name: RetractFutureProductAccessByPayment :many
 -- A refund removes the payment's windows that have not started; their grants
 -- record the retraction.
 WITH retracted AS (
@@ -126,8 +132,9 @@ UPDATE billing.product_access pa SET
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.payment_id = sqlc.arg(payment_id)::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.starts_at >= sqlc.arg(ends_at)::timestamptz
-    RETURNING pa.grant_id
-)
+    RETURNING pa.id, pa.grant_id
+),
+recorded AS (
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
@@ -140,9 +147,12 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
-DO NOTHING;
+DO NOTHING
+RETURNING 1
+)
+SELECT id FROM retracted;
 
--- name: RevokeActiveProductAccessByPayment :exec
+-- name: RevokeActiveProductAccessByPayment :many
 -- A refund or chargeback ends the payment's started windows at ends_at and
 -- revokes their grants.
 WITH revoked AS (
@@ -155,8 +165,9 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.payment_id = sqlc.arg(
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.starts_at < sqlc.arg(ends_at)::timestamptz
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(ends_at)::timestamptz)
-    RETURNING pa.grant_id
-)
+    RETURNING pa.id, pa.grant_id
+),
+recorded AS (
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
@@ -169,9 +180,12 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
-DO NOTHING;
+DO NOTHING
+RETURNING 1
+)
+SELECT id FROM revoked;
 
--- name: RevokeActiveProductTimeline :exec
+-- name: RevokeActiveProductTimeline :many
 -- Revoke a customer's started windows of a product, optionally of one source.
 UPDATE billing.product_access pa SET
     revoked_at = sqlc.arg(now)::timestamptz,
@@ -183,9 +197,10 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
   AND pa.starts_at <= sqlc.arg(now)::timestamptz
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
   AND (sqlc.narg(source_type)::text IS NULL OR pa.source_type = sqlc.narg(source_type)::text)
-  AND (sqlc.narg(source_id)::text IS NULL OR pa.source_id = sqlc.narg(source_id)::text);
+  AND (sqlc.narg(source_id)::text IS NULL OR pa.source_id = sqlc.narg(source_id)::text)
+RETURNING pa.id;
 
--- name: SoftDeleteFutureProductTimeline :exec
+-- name: SoftDeleteFutureProductTimeline :many
 -- Remove a customer's future windows of a product, optionally of one source;
 -- their grants record the retraction.
 WITH retracted AS (
@@ -198,8 +213,9 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
   AND pa.starts_at > sqlc.arg(now)::timestamptz
   AND (sqlc.narg(source_type)::text IS NULL OR pa.source_type = sqlc.narg(source_type)::text)
   AND (sqlc.narg(source_id)::text IS NULL OR pa.source_id = sqlc.narg(source_id)::text)
-    RETURNING pa.grant_id
-)
+    RETURNING pa.id, pa.grant_id
+),
+recorded AS (
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
@@ -212,25 +228,30 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
 ORDER BY g.id
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
-DO NOTHING;
+DO NOTHING
+RETURNING 1
+)
+SELECT id FROM retracted;
 
--- name: RevokeProductAccessByID :execrows
+-- name: RevokeProductAccessByID :many
 UPDATE billing.product_access pa SET
     revoked_at = sqlc.arg(now)::timestamptz,
     revoke_reason = sqlc.arg(revoke_reason)::text,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uuid
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL;
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+RETURNING pa.id;
 
--- name: SoftDeleteProductAccessByID :exec
+-- name: SoftDeleteProductAccessByID :many
 WITH retracted AS (
 UPDATE billing.product_access pa SET
     deleted_at = sqlc.arg(now)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-    RETURNING pa.grant_id
-)
+    RETURNING pa.id, pa.grant_id
+),
+recorded AS (
 INSERT INTO billing.grants (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
     event, supersedes_id, starts_at, reason
@@ -242,7 +263,10 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.event = 'grant'
   AND g.id IN (SELECT grant_id FROM retracted)
 ON CONFLICT (merchant_id, supersedes_id)
 WHERE supersedes_id IS NOT NULL AND event IN ('revoke', 'expire', 'supersede')
-DO NOTHING;
+DO NOTHING
+RETURNING 1
+)
+SELECT id FROM retracted;
 
 -- name: HasPermanentProductAccess :one
 -- Whether the customer holds the product indefinitely from at on.
@@ -303,7 +327,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)
 ORDER BY pa.source_id, pa.ends_at DESC NULLS FIRST, pa.id;
 
--- name: BoundImportedProductAccessByGrant :exec
+-- name: BoundImportedProductAccessByGrant :many
 -- Import corrections preserve the window before their evidence horizon.
 UPDATE billing.product_access pa SET
     ends_at = CASE WHEN pa.starts_at < sqlc.arg(as_of)::timestamptz
@@ -313,9 +337,10 @@ UPDATE billing.product_access pa SET
     updated_at = sqlc.arg(as_of)::timestamptz
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.grant_id = sqlc.arg(grant_id)::uuid
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(as_of)::timestamptz);
+  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(as_of)::timestamptz)
+RETURNING pa.id;
 
--- name: BoundProductAccessToGrant :execrows
+-- name: BoundProductAccessToGrant :many
 -- Cuts a live window that overlaps its live grant back to the grant's dates.
 -- The conditions are rechecked on the row as it is when written.
 UPDATE billing.product_access pa SET
@@ -333,4 +358,5 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
   AND NOT EXISTS (
       SELECT 1 FROM billing.grants t
       WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-        AND t.event IN ('revoke', 'expire', 'supersede'));
+        AND t.event IN ('revoke', 'expire', 'supersede'))
+RETURNING pa.id;

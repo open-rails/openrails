@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -266,7 +267,7 @@ func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.Lis
 	if err != nil {
 		return err
 	}
-	if err := txdb.Gen(ctx).EnqueuePSPHostEvent(ctx, gen.EnqueuePSPHostEventParams{MerchantID: mid, EventType: string(kind), PspID: row.PspID,
+	if _, err := hostevents.Record(ctx, txdb.Gen(ctx), gen.RecordHostOutboxParams{MerchantID: mid, EventType: string(kind), SubjectType: "psp", SubjectID: row.PspID,
 		OccurredAt: at.UTC(), Data: data, DedupeKey: string(kind) + ":" + row.PspID.String() + ":" + event.StaleSince.Format(time.RFC3339Nano)}); err != nil {
 		return err
 	}

@@ -1922,7 +1922,9 @@
       "type Overapplication struct {\n\tPaymentID string `json:\"payment_id\"`\n\tCurrency  string `json:\"currency\"`\n\tReceived  int64  `json:\"received\"`\n\tApplied   int64  `json:\"applied\"`\n}",
       "type ReceivableDrift struct {\n\tCustomerID uuid.UUID `json:\"customer_id\"`\n\tCurrency   string    `json:\"currency\"`\n\tOwed       int64     `json:\"owed\"`\n\tReceivable int64     `json:\"receivable\"`\n}",
       "type UnpostedPayment struct {\n\tPaymentID uuid.UUID `json:\"payment_id\"`\n\n\tKind     string `json:\"kind\"`\n\tCurrency string `json:\"currency\"`\n\tAmount   int64  `json:\"amount\"`\n}",
-      "type UnscheduledLine struct {\n\tInvoiceID     uuid.UUID `json:\"invoice_id\"`\n\tInvoiceLineID uuid.UUID `json:\"invoice_line_id\"`\n\tCurrency      string    `json:\"currency\"`\n\tAmount        int64     `json:\"amount\"`\n\tReason        string    `json:\"reason\"`\n}"
+      "type UnscheduledLine struct {\n\tInvoiceID     uuid.UUID `json:\"invoice_id\"`\n\tInvoiceLineID uuid.UUID `json:\"invoice_line_id\"`\n\tCurrency      string    `json:\"currency\"`\n\tAmount        int64     `json:\"amount\"`\n\tReason        string    `json:\"reason\"`\n}",
+      "type dailyRow struct {\n\ttotalRow\n\tBucketAt     time.Time  `json:\"bucket_at\"`\n\tTransferType string     `json:\"transfer_type\"`\n\tProductID    *uuid.UUID `json:\"product_id\"`\n}",
+      "type totalRow struct {\n\tBook          string     `json:\"book\"`\n\tCurrency      string     `json:\"currency\"`\n\tAccountType   string     `json:\"account_type\"`\n\tPspID         *uuid.UUID `json:\"psp_id\"`\n\tBankAccountID *uuid.UUID `json:\"bank_account_id\"`\n\tCredits       int64      `json:\"credits\"`\n\tDebits        int64      `json:\"debits\"`\n}"
     ],
     "internal/modules/money/fees": [
       "type balanceTransaction struct {\n\tID       string `json:\"id\"`\n\tFee      int64  `json:\"fee\"`\n\tCurrency string `json:\"currency\"`\n\tCreated  int64  `json:\"created\"`\n}"
@@ -1940,6 +1942,11 @@
       "type balanceTransaction struct {\n\tID          string `json:\"id\"`\n\tAmount      int64  `json:\"amount\"`\n\tFee         int64  `json:\"fee\"`\n\tCurrency    string `json:\"currency\"`\n\tCreated     int64  `json:\"created\"`\n\tAvailableOn int64  `json:\"available_on\"`\n\tType        string `json:\"type\"`\n}",
       "type destination struct {\n\tID       string `json:\"id\"`\n\tObject   string `json:\"object\"`\n\tBankName string `json:\"bank_name\"`\n\tBrand    string `json:\"brand\"`\n\tLast4    string `json:\"last4\"`\n\tCurrency string `json:\"currency\"`\n}",
       "type payout struct {\n\tID                   string `json:\"id\"`\n\tAmount               int64  `json:\"amount\"`\n\tCurrency             string `json:\"currency\"`\n\tArrivalDate          int64  `json:\"arrival_date\"`\n\tAutomatic            bool   `json:\"automatic\"`\n\tStatus               string `json:\"status\"`\n\tReconciliationStatus string `json:\"reconciliation_status\"`\n\tPayoutMethod         string `json:\"payout_method\"`\n}"
+    ],
+    "internal/modules/mrrhistory": [
+      "type line struct {\n\tID             uuid.UUID  `json:\"id\"`\n\tMovementID     *uuid.UUID `json:\"movement_id\"`\n\tSubscriptionID uuid.UUID  `json:\"subscription_id\"`\n\tProductID      uuid.UUID  `json:\"product_id\"`\n\tPriceID        uuid.UUID  `json:\"price_id\"`\n\tMRRBefore      int64      `json:\"mrr_before\"`\n\tMRRAfter       int64      `json:\"mrr_after\"`\n\tCause          string     `json:\"cause\"`\n\tOccurredAt     time.Time  `json:\"occurred_at\"`\n\tCurrency       string     `json:\"currency\"`\n\tImported       bool       `json:\"imported\"`\n}",
+      "type movement struct {\n\tID                uuid.UUID `json:\"id\"`\n\tCustomerID        uuid.UUID `json:\"customer_id\"`\n\tCurrency          string    `json:\"currency\"`\n\tKind              string    `json:\"kind\"`\n\tDelta             int64     `json:\"delta\"`\n\tMRRBefore         int64     `json:\"mrr_before\"`\n\tMRRAfter          int64     `json:\"mrr_after\"`\n\tLogoDelta         int       `json:\"logo_delta\"`\n\tCustomerLogoDelta int       `json:\"customer_logo_delta\"`\n\tCohortAt          time.Time `json:\"cohort_at\"`\n\tCause             string    `json:\"cause\"`\n\tVoluntary         *bool     `json:\"voluntary\"`\n\tOccurredAt        time.Time `json:\"occurred_at\"`\n\tScheduled         bool      `json:\"scheduled\"`\n\tImported          bool      `json:\"imported\"`\n}",
+      "type mrrRow struct {\n\tSubscriptionID    uuid.UUID  `json:\"subscription_id\"`\n\tCustomerID        uuid.UUID  `json:\"customer_id\"`\n\tCurrency          string     `json:\"currency\"`\n\tProductID         uuid.UUID  `json:\"product_id\"`\n\tPriceID           uuid.UUID  `json:\"price_id\"`\n\tMRR               int64      `json:\"mrr\"`\n\tEndsAt            *time.Time `json:\"ends_at\"`\n\tChangedAt         time.Time  `json:\"changed_at\"`\n\tCause             string     `json:\"cause\"`\n\tRecordedCurrency  string     `json:\"recorded_currency\"`\n\tRecordedProductID uuid.UUID  `json:\"recorded_product_id\"`\n\tRecordedPriceID   uuid.UUID  `json:\"recorded_price_id\"`\n\tRecordedMRR       int64      `json:\"recorded_mrr\"`\n\tRecordedEndsAt    *time.Time `json:\"recorded_ends_at\"`\n\tRisk              []string   `json:\"risk\"`\n\tRecordedRisk      []string   `json:\"recorded_risk\"`\n\tRiskChangedAt     *time.Time `json:\"risk_changed_at\"`\n}"
     ],
     "internal/modules/payment": [
       "type PurchaseResponse struct {\n\tStatus string `json:\"status\"`\n\tAction string `json:\"action,omitempty\"`\n\n\tCode           string     `json:\"code,omitempty\"`\n\tMessage        string     `json:\"message,omitempty\"`\n\tSubscriptionID *uuid.UUID `json:\"subscription_id,omitempty\"`\n\tPaymentID      *uuid.UUID `json:\"payment_id,omitempty\"`\n\tTransactionID  string     `json:\"transaction_id,omitempty\"`\n\tRedirectURL    string     `json:\"redirect_url,omitempty\"`\n\tDelayedStart   *time.Time `json:\"delayed_start,omitempty\"`\n}",
@@ -2052,6 +2059,9 @@
     "internal/pagination": [
       "type SortedTimeID struct {\n\tSort string    `json:\"s\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}",
       "type TimeID struct {\n\tAt time.Time `json:\"t\"`\n\tID uuid.UUID `json:\"i\"`\n}"
+    ],
+    "internal/paymentlog": [
+      "type dayRow struct {\n\tPspID                 uuid.UUID `json:\"psp_id\"`\n\tRail                  string    `json:\"rail\"`\n\tNetwork               string    `json:\"network\"`\n\tCurrency              string    `json:\"currency\"`\n\tDayAt                 time.Time `json:\"day_at\"`\n\tSales                 int64     `json:\"sales\"`\n\tSalesAmount           int64     `json:\"sales_amount\"`\n\tRefunds               int64     `json:\"refunds\"`\n\tRefundAmount          int64     `json:\"refund_amount\"`\n\tChargebacks           int64     `json:\"chargebacks\"`\n\tChargebackAmount      int64     `json:\"chargeback_amount\"`\n\tFraudChargebacks      int64     `json:\"fraud_chargebacks\"`\n\tFraudChargebackAmount int64     `json:\"fraud_chargeback_amount\"`\n\tFraudReports          int64     `json:\"fraud_reports\"`\n\tFraudReportAmount     int64     `json:\"fraud_report_amount\"`\n}"
     ],
     "internal/proposals": [
       "type position struct {\n\tRank int32     `json:\"r\"`\n\tAt   time.Time `json:\"t\"`\n\tID   uuid.UUID `json:\"i\"`\n}"
@@ -2732,6 +2742,7 @@
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "river": "github.com/riverqueue/river",
@@ -2748,10 +2759,12 @@
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
       "reconcile": "github.com/open-rails/openrails/internal/reconcile",
       "slices": "slices",
       "strings": "strings",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -2998,7 +3011,6 @@
     "internal/history/attribution.go": {
       "billingauth": "github.com/open-rails/openrails/internal/billingauth",
       "context": "context",
-      "json": "encoding/json",
       "uuid": "github.com/google/uuid"
     },
     "internal/history/changes.go": {
@@ -3434,6 +3446,7 @@
       "models": "github.com/open-rails/openrails/internal/db/models",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "railresolve": "github.com/open-rails/openrails/internal/railresolve",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",
       "uuid": "github.com/google/uuid",
@@ -3544,6 +3557,7 @@
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "sha256": "crypto/sha256",
       "strings": "strings",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",
       "uuid": "github.com/google/uuid",
@@ -3630,6 +3644,7 @@
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "railresolve": "github.com/open-rails/openrails/internal/railresolve",
       "strings": "strings",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",
       "uuid": "github.com/google/uuid",
@@ -3691,6 +3706,7 @@
       "railresolve": "github.com/open-rails/openrails/internal/railresolve",
       "strings": "strings",
       "stripeapi": "github.com/open-rails/openrails/internal/integrations/stripeapi",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
       "timeutil": "github.com/open-rails/openrails/internal/shared/timeutil",
@@ -3761,6 +3777,7 @@
     "internal/merchantarchive/archive.go": {
       "archivewire": "github.com/open-rails/openrails/internal/archivewire",
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "contract": "github.com/open-rails/openrails/internal/merchantarchive/contract",
@@ -3771,6 +3788,7 @@
       "intents": "github.com/open-rails/openrails/internal/intents",
       "io": "io",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "paymentlog": "github.com/open-rails/openrails/internal/paymentlog",
       "pgconn": "github.com/jackc/pgx/v5/pgconn",
       "strings": "strings",
       "time": "time",
@@ -4058,6 +4076,22 @@
       "strconv": "strconv",
       "uuid": "github.com/google/uuid"
     },
+    "internal/modules/money/books/rollup.go": {
+      "bytes": "bytes",
+      "cmp": "cmp",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "strings": "strings",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/modules/money/fees/stripe.go": {
       "billing": "github.com/open-rails/openrails/billing",
       "books": "github.com/open-rails/openrails/internal/modules/money/books",
@@ -4231,6 +4265,30 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "internal/modules/mrrhistory/settle.go": {
+      "cmp": "cmp",
+      "context": "context",
+      "db": "github.com/open-rails/openrails/internal/db",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
+    "internal/modules/mrrhistory/track.go": {
+      "context": "context",
+      "errors": "errors",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "json": "encoding/json",
+      "slices": "slices",
+      "time": "time",
+      "uuid": "github.com/google/uuid",
+      "v5": "github.com/jackc/pgx/v5"
+    },
     "internal/modules/payment/contracts.go": {
       "fmt": "fmt",
       "identity": "github.com/open-rails/openrails/internal/billingidentity",
@@ -4337,12 +4395,12 @@
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
-      "history": "github.com/open-rails/openrails/internal/history",
       "mandates": "github.com/open-rails/openrails/internal/modules/mandates",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
       "strings": "strings",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
@@ -4401,6 +4459,7 @@
       "json": "encoding/json",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
+      "paymentlog": "github.com/open-rails/openrails/internal/paymentlog",
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "strings": "strings",
       "time": "time",
@@ -4886,6 +4945,22 @@
       "time": "time",
       "uuid": "github.com/google/uuid"
     },
+    "internal/paymentlog/paymentlog.go": {
+      "bytes": "bytes",
+      "cmp": "cmp",
+      "context": "context",
+      "disputerules": "github.com/open-rails/openrails/internal/disputerules",
+      "fmt": "fmt",
+      "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "hostevents": "github.com/open-rails/openrails/internal/hostevents",
+      "json": "encoding/json",
+      "maps": "maps",
+      "slices": "slices",
+      "strings": "strings",
+      "stripefees": "github.com/open-rails/openrails/internal/stripefees",
+      "time": "time",
+      "uuid": "github.com/google/uuid"
+    },
     "internal/proposals/proposals.go": {
       "api": "github.com/open-rails/openrails/internal/api",
       "billing": "github.com/open-rails/openrails/billing",
@@ -4895,6 +4970,7 @@
       "db": "github.com/open-rails/openrails/internal/db",
       "destructive": "github.com/open-rails/openrails/internal/destructive",
       "errors": "errors",
+      "findings": "github.com/open-rails/openrails/internal/findings",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
@@ -5004,9 +5080,11 @@
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",
       "moneyutil": "github.com/open-rails/openrails/internal/shared/moneyutil",
+      "mrrhistory": "github.com/open-rails/openrails/internal/modules/mrrhistory",
       "observed": "github.com/open-rails/openrails/internal/modules/invoices/observed",
       "rails": "github.com/open-rails/openrails/internal/modules/payments/rails",
       "strings": "strings",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
       "uuid": "github.com/google/uuid",
@@ -5025,10 +5103,12 @@
     },
     "internal/reconcile/converge/converge_passes.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "credits": "github.com/open-rails/openrails/internal/modules/money/credits",
       "entitlements": "github.com/open-rails/openrails/internal/modules/entitlements",
+      "findings": "github.com/open-rails/openrails/internal/findings",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "grants": "github.com/open-rails/openrails/internal/modules/grants",
@@ -5049,6 +5129,7 @@
     },
     "internal/reconcile/destructive_run_converge.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "books": "github.com/open-rails/openrails/internal/modules/money/books",
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
@@ -5057,6 +5138,7 @@
       "gen": "github.com/open-rails/openrails/internal/db/gen",
       "json": "encoding/json",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "time": "time",
       "uuid": "github.com/google/uuid",
       "uuidutil": "github.com/open-rails/openrails/internal/shared/uuidutil",
@@ -5124,6 +5206,7 @@
       "errors": "errors",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "hostevents": "github.com/open-rails/openrails/internal/hostevents",
       "json": "encoding/json",
       "logx": "github.com/open-rails/openrails/internal/logx",
       "nmi": "github.com/open-rails/openrails/internal/integrations/nmi",
@@ -5197,6 +5280,7 @@
       "paymentmethods": "github.com/open-rails/openrails/internal/modules/paymentmethods",
       "river": "github.com/riverqueue/river",
       "rivertype": "github.com/riverqueue/river/rivertype",
+      "subscriptionlog": "github.com/open-rails/openrails/internal/subscriptionlog",
       "subscriptions": "github.com/open-rails/openrails/internal/modules/subscriptions",
       "time": "time",
       "uuid": "github.com/google/uuid",
@@ -5477,6 +5561,7 @@
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
+      "hostevents": "github.com/open-rails/openrails/internal/hostevents",
       "json": "encoding/json",
       "merchant": "github.com/open-rails/openrails/internal/merchant",
       "models": "github.com/open-rails/openrails/internal/db/models",

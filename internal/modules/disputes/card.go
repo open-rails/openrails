@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // BlockCard keeps the card a disputed charge was taken from from being
@@ -47,6 +48,9 @@ func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payme
 			q := txDB.Gen(ctx)
 			if _, err := q.MarkPaymentMethodDisputed(ctx, gen.MarkPaymentMethodDisputedParams{MerchantID: mid.UUID(), ID: *payment.PaymentMethodID}); err != nil {
 				return fmt.Errorf("block disputed card: %w", err)
+			}
+			if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, mid.UUID(), *payment.PaymentMethodID); err != nil {
+				return err
 			}
 			if _, err := mandates.EndForPaymentMethod(ctx, q, mid.UUID(), *payment.PaymentMethodID, mandates.EndDisputed, s.now()); err != nil {
 				return fmt.Errorf("end the disputed card's mandates: %w", err)

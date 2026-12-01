@@ -412,33 +412,41 @@ func (q *Queries) InsertCreditGrant(ctx context.Context, arg InsertCreditGrantPa
 }
 
 const insertCreditGrantEvent = `-- name: InsertCreditGrantEvent :one
+WITH lot AS (
+    UPDATE billing.credit_grants
+    SET revoked_at = CASE WHEN $1::text = 'revoke' THEN $2::timestamptz END
+    WHERE merchant_id = $6::uuid AND id = $7::uuid
+      AND (revoked_at IS NULL) = ($1::text = 'revoke')
+    RETURNING merchant_id, id
+)
 INSERT INTO billing.credit_grant_events (merchant_id, credit_grant_id, event, effective_at, reason, actor, request_key)
-VALUES ($1::uuid, $2::uuid, $3::text,
-    $4::timestamptz, $5::text, $6::text, $7::text)
+SELECT lot.merchant_id, lot.id, $1::text, $2::timestamptz,
+    $3::text, $4::text, $5::text
+FROM lot
 RETURNING merchant_id, id, credit_grant_id, event, effective_at, reason, actor, created_at, request_key
 `
 
 type InsertCreditGrantEventParams struct {
-	MerchantID    uuid.UUID
-	CreditGrantID uuid.UUID
 	Event         string
 	EffectiveAt   time.Time
 	Reason        *string
 	Actor         *string
 	RequestKey    *string
+	MerchantID    uuid.UUID
+	CreditGrantID uuid.UUID
 }
 
-// Its trigger sets or clears the lot's revoked_at, and refuses a revoke of a
-// revoked lot or a reinstatement of a live one.
+// Sets or clears the lot's revoked_at with the event: a revoke of a revoked
+// lot or a reinstatement of a live one inserts nothing.
 func (q *Queries) InsertCreditGrantEvent(ctx context.Context, arg InsertCreditGrantEventParams) (BillingCreditGrantEvent, error) {
 	row := q.db.QueryRow(ctx, insertCreditGrantEvent,
-		arg.MerchantID,
-		arg.CreditGrantID,
 		arg.Event,
 		arg.EffectiveAt,
 		arg.Reason,
 		arg.Actor,
 		arg.RequestKey,
+		arg.MerchantID,
+		arg.CreditGrantID,
 	)
 	var i BillingCreditGrantEvent
 	err := row.Scan(
@@ -586,7 +594,13 @@ SELECT g.id AS credit_grant_id, g.merchant_id, g.customer_id, g.unit,
 FROM billing.credit_grants g
 LEFT JOIN logged l ON l.id = g.id
 LEFT JOIN deferred d ON d.id = g.id
-CROSS JOIN LATERAL (SELECT billing.credit_grant_refunding(g.merchant_id, g.id) AS refunding) r
+CROSS JOIN LATERAL (SELECT (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+            FROM billing.payments r
+            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint AS refunding) r
 WHERE g.merchant_id = $1::uuid
   AND (g.units_credited <> COALESCE(l.credited, 0) OR g.units_debited <> COALESCE(l.debited, 0)
        OR g.units_refunding <> r.refunding
@@ -642,6 +656,39 @@ func (q *Queries) ListCreditLotDrifts(ctx context.Context, merchantID uuid.UUID)
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCreditLotRevocationDrifts = `-- name: ListCreditLotRevocationDrifts :many
+SELECT g.id FROM billing.credit_grants g
+LEFT JOIN LATERAL (SELECT e.event, e.effective_at FROM billing.credit_grant_events e
+    WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON true
+WHERE g.merchant_id = $1::uuid
+  AND g.revoked_at IS DISTINCT FROM CASE WHEN e.event = 'revoke' THEN e.effective_at END
+ORDER BY g.id
+LIMIT 100
+`
+
+// Lots whose revoked_at disagrees with their latest revocation event: a
+// restore proves none.
+func (q *Queries) ListCreditLotRevocationDrifts(ctx context.Context, merchantID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listCreditLotRevocationDrifts, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -728,7 +775,13 @@ WITH candidates AS (
 SELECT g.merchant_id, g.id, g.customer_id, g.account_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.revoked_at, g.units_credited, g.units_debited, g.units_refunding, g.created_at, g.deferred_credited, g.deferred_debited FROM billing.credit_grants g
 JOIN candidates c ON c.id = g.id
 WHERE g.merchant_id = $1::uuid AND g.paid_amount IS NOT NULL
-  AND g.units_refunding <> billing.credit_grant_refunding(g.merchant_id, g.id)
+  AND g.units_refunding <> (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+            FROM billing.payments r
+            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
 ORDER BY g.created_at, g.id
 LIMIT $2::int
 `
@@ -1139,7 +1192,13 @@ func (q *Queries) ListSpendableCreditLots(ctx context.Context, arg ListSpendable
 
 const syncCreditGrantRefunding = `-- name: SyncCreditGrantRefunding :exec
 UPDATE billing.credit_grants g
-SET units_refunding = billing.credit_grant_refunding(g.merchant_id, g.id)
+SET units_refunding = (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+        FROM billing.payments r
+        JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+            AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+            AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+        WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+          AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
 WHERE g.merchant_id = $1::uuid AND g.payment_id = $2::uuid
   AND g.paid_amount IS NOT NULL
 `
@@ -1150,7 +1209,8 @@ type SyncCreditGrantRefundingParams struct {
 }
 
 // Written whenever a refund of the lot's payment is reserved, released or
-// settled (billing.credit_grant_refunding).
+// settled: what its pending refunds withdrew, their credit_refund legs less
+// what a release restored.
 func (q *Queries) SyncCreditGrantRefunding(ctx context.Context, arg SyncCreditGrantRefundingParams) error {
 	_, err := q.db.Exec(ctx, syncCreditGrantRefunding, arg.MerchantID, arg.PaymentID)
 	return err

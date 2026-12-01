@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // What OpenRails must read of a subscription at its PSP waits in psp_reads,
@@ -390,7 +391,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 
 // settleHistory records the terms each settled row's provider states and
 // writes the rows' MRR history from what their reads recorded
-// (mrrhistory.Settle), in one transaction.
+// (mrrhistory.Restate), in one transaction.
 func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, now time.Time) error {
 	var ids []uuid.UUID
 	currency := map[uuid.UUID]string{}
@@ -430,7 +431,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 				}
 			}
 		}
-		return mrrhistory.Settle(ctx, q, merchantID, ids, now)
+		return mrrhistory.Restate(ctx, q, merchantID, ids, now)
 	})
 }
 
@@ -570,7 +571,10 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 	case existing.CustomerID != sub.CustomerID:
 		return nil
 	}
-	return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
+	_, err = subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
+	})
+	return err
 }
 
 // BackoffUntil is when a read its provider's pacing held back may be sent

@@ -30,11 +30,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
   AND paid_amount IS NOT NULL;
 
 -- name: InsertCreditGrantEvent :one
--- Its trigger sets or clears the lot's revoked_at, and refuses a revoke of a
--- revoked lot or a reinstatement of a live one.
+-- Sets or clears the lot's revoked_at with the event: a revoke of a revoked
+-- lot or a reinstatement of a live one inserts nothing.
+WITH lot AS (
+    UPDATE billing.credit_grants
+    SET revoked_at = CASE WHEN sqlc.arg(event)::text = 'revoke' THEN sqlc.arg(effective_at)::timestamptz END
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(credit_grant_id)::uuid
+      AND (revoked_at IS NULL) = (sqlc.arg(event)::text = 'revoke')
+    RETURNING merchant_id, id
+)
 INSERT INTO billing.credit_grant_events (merchant_id, credit_grant_id, event, effective_at, reason, actor, request_key)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(credit_grant_id)::uuid, sqlc.arg(event)::text,
-    sqlc.arg(effective_at)::timestamptz, sqlc.narg(reason)::text, sqlc.narg(actor)::text, sqlc.narg(request_key)::text)
+SELECT lot.merchant_id, lot.id, sqlc.arg(event)::text, sqlc.arg(effective_at)::timestamptz,
+    sqlc.narg(reason)::text, sqlc.narg(actor)::text, sqlc.narg(request_key)::text
+FROM lot
 RETURNING *;
 
 -- name: GetCreditGrantEventByKey :one
@@ -78,9 +86,16 @@ ORDER BY expires_at ASC, id ASC;
 
 -- name: SyncCreditGrantRefunding :exec
 -- Written whenever a refund of the lot's payment is reserved, released or
--- settled (billing.credit_grant_refunding).
+-- settled: what its pending refunds withdrew, their credit_refund legs less
+-- what a release restored.
 UPDATE billing.credit_grants g
-SET units_refunding = billing.credit_grant_refunding(g.merchant_id, g.id)
+SET units_refunding = (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+        FROM billing.payments r
+        JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+            AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+            AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+        WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+          AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.payment_id = sqlc.arg(payment_id)::uuid
   AND g.paid_amount IS NOT NULL;
 
@@ -104,7 +119,13 @@ WITH candidates AS (
 SELECT g.* FROM billing.credit_grants g
 JOIN candidates c ON c.id = g.id
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.paid_amount IS NOT NULL
-  AND g.units_refunding <> billing.credit_grant_refunding(g.merchant_id, g.id)
+  AND g.units_refunding <> (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+            FROM billing.payments r
+            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
 ORDER BY g.created_at, g.id
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -160,7 +181,13 @@ SELECT g.id AS credit_grant_id, g.merchant_id, g.customer_id, g.unit,
 FROM billing.credit_grants g
 LEFT JOIN logged l ON l.id = g.id
 LEFT JOIN deferred d ON d.id = g.id
-CROSS JOIN LATERAL (SELECT billing.credit_grant_refunding(g.merchant_id, g.id) AS refunding) r
+CROSS JOIN LATERAL (SELECT (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
+            FROM billing.payments r
+            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
+                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
+                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
+            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
+              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint AS refunding) r
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (g.units_credited <> COALESCE(l.credited, 0) OR g.units_debited <> COALESCE(l.debited, 0)
        OR g.units_refunding <> r.refunding
@@ -288,3 +315,15 @@ FROM billing.ledger_transfers
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND book = 'general' AND source = 'payment'
   AND source_id = sqlc.arg(payment_id)::text AND transfer_type IN ('cash_received', 'cash_applied', 'usage_collected', 'dispute_won');
 
+
+-- name: ListCreditLotRevocationDrifts :many
+-- Lots whose revoked_at disagrees with their latest revocation event: a
+-- restore proves none.
+SELECT g.id FROM billing.credit_grants g
+LEFT JOIN LATERAL (SELECT e.event, e.effective_at FROM billing.credit_grant_events e
+    WHERE e.merchant_id = g.merchant_id AND e.credit_grant_id = g.id
+    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON true
+WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND g.revoked_at IS DISTINCT FROM CASE WHEN e.event = 'revoke' THEN e.effective_at END
+ORDER BY g.id
+LIMIT 100;

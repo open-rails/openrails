@@ -239,15 +239,26 @@ JOIN billing.prices price ON price.merchant_id = b.merchant_id AND price.id = b.
 WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.psp_id = sqlc.arg(psp_id)::uuid AND price.provider_owned AND price.deleted_at IS NULL
 ORDER BY price.public_id;
 
--- name: RespellPSPSubscriptions :execrows
+-- name: ListPSPSubscriptionsToRespell :many
+-- The PSP's live subscriptions a provider read names by identity but spells
+-- otherwise.
+SELECT s.id FROM billing.subscriptions s
+JOIN billing.psps p ON p.merchant_id = s.merchant_id AND p.id = s.psp_id
+CROSS JOIN unnest(sqlc.arg(refs)::text[]) AS r(ref)
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
+  AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
+  AND s.rail_subscription_id <> r.ref;
+
+-- name: RespellPSPSubscriptions :many
 -- The provider's spelling of a provider id wins: a provider read naming the
 -- PSP's subscriptions by identity rewrites those spelled otherwise.
 UPDATE billing.subscriptions s SET rail_subscription_id = r.ref
 FROM billing.psps p CROSS JOIN unnest(sqlc.arg(refs)::text[]) AS r(ref)
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid
-  AND s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+  AND s.merchant_id = p.merchant_id AND s.id = ANY(sqlc.arg(ids)::uuid[]) AND s.psp_id = p.id AND s.deleted_at IS NULL
   AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, r.ref)
-  AND s.rail_subscription_id <> r.ref;
+  AND s.rail_subscription_id <> r.ref
+RETURNING s.*;
 
 -- name: MarkImportUnresolved :one
 -- A read of its provider could not settle an imported subscription that has

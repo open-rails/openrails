@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Sentinel errors for subscription operations. The typed ones carry the
@@ -372,7 +373,9 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return fmt.Errorf("failed to update subscription status: %w", err)
 		}
 		if endsNow {
-			if _, err := txdb.Gen(ctx).MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID}); err != nil {
+			if _, err := subscriptionlog.Write(ctx, txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID})
+			}); err != nil {
 				return fmt.Errorf("record the Stripe end of subscription %s: %w", locked.ID, err)
 			}
 			locked.ProviderEndedAt = &now

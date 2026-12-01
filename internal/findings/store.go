@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
@@ -59,7 +62,15 @@ type Observation struct {
 // records o's subject on it. A closed finding opens a new episode, which
 // alerts once after its digest window (DecideAlert). Severity is the type's,
 // or o's when graver.
-func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingReconciliationFinding, error) {
+func Raise(ctx context.Context, q *gen.Queries, o Observation) (row gen.BillingReconciliationFinding, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		row, err = raise(ctx, q, o)
+		return err
+	})
+	return row, err
+}
+
+func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingReconciliationFinding, error) {
 	spec, ok := Lookup(o.FindingType)
 	if !ok {
 		return gen.BillingReconciliationFinding{}, fmt.Errorf("finding type %q is not registered", o.FindingType)
@@ -91,21 +102,133 @@ func Raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 	}
 	// A record repaired as it was seen is cleared; any other is open exactly
 	// while its finding is (a dismissed proposal seen again stays dismissed).
+	cleared := status == StatusAutoFixed || !IsOpen(row.Status)
+	if cleared {
+		rows, err := q.ClearFindingSubjectOf(ctx, gen.ClearFindingSubjectOfParams{MerchantID: row.MerchantID, FindingID: row.ID, SubjectKey: subject})
+		if err != nil {
+			return row, fmt.Errorf("clear %s subject %q: %w", o.FindingType, subject, err)
+		}
+		if err := requeueReads(ctx, q, row.MerchantID, rows); err != nil {
+			return row, err
+		}
+	}
 	err = q.UpsertFindingSubject(ctx, gen.UpsertFindingSubjectParams{
 		MerchantID: row.MerchantID, FindingID: row.ID, FindingType: row.FindingType, SubjectKey: subject,
-		Cleared: status == StatusAutoFixed || !IsOpen(row.Status), Evidence: recordEvidence(o, status),
+		Cleared: cleared, Evidence: recordEvidence(o, status),
 	})
 	if err != nil {
 		return row, fmt.Errorf("record %s subject %q: %w", o.FindingType, subject, err)
 	}
+	// The upsert above holds the finding's row lock, so a recount is exact.
+	if err := q.RecountFindingSubjects(ctx, gen.RecountFindingSubjectsParams{MerchantID: row.MerchantID, FindingIds: []uuid.UUID{row.ID}}); err != nil {
+		return row, fmt.Errorf("count %s subjects: %w", o.FindingType, err)
+	}
 	if spec.Cause != CauseType && spec.Cause != CauseSubject && IsOpen(row.Status) {
 		// A record has one named cause: it leaves the type's other findings.
-		if _, err := q.ClearFindingSubjectElsewhere(ctx, gen.ClearFindingSubjectElsewhereParams{MerchantID: row.MerchantID,
-			FindingType: row.FindingType, SubjectKey: subject, FindingID: row.ID}); err != nil {
+		moved, err := q.ClearFindingSubjectElsewhere(ctx, gen.ClearFindingSubjectElsewhereParams{MerchantID: row.MerchantID,
+			FindingType: row.FindingType, SubjectKey: subject, FindingID: row.ID})
+		if err != nil {
 			return row, fmt.Errorf("move %s subject %q: %w", o.FindingType, subject, err)
+		}
+		if err := SubjectsCleared(ctx, q, row.MerchantID, moved); err != nil {
+			return row, err
 		}
 	}
 	return row, nil
+}
+
+// SubjectsCleared settles records a statement just cleared (each row moved
+// from open to cleared): every finding's open count drops by its records, an
+// open finding whose last record cleared closes (auto_vanished), and a parked
+// Stripe fee or payout read whose unread record a person cleared is read
+// again. Every writer that clears records calls it in the same transaction.
+func SubjectsCleared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	deltas := map[uuid.UUID]int32{}
+	for _, r := range rows {
+		deltas[r.FindingID]--
+	}
+	ids := make([]uuid.UUID, 0, len(deltas))
+	for id := range deltas {
+		ids = append(ids, id)
+	}
+	ids = sortedUnique(ids)
+	shift := make([]int32, len(ids))
+	for i, id := range ids {
+		shift[i] = deltas[id]
+	}
+	if err := q.ShiftFindingSubjectCounts(ctx, gen.ShiftFindingSubjectCountsParams{MerchantID: merchantID, FindingIds: ids, Deltas: shift}); err != nil {
+		return fmt.Errorf("count cleared finding subjects: %w", err)
+	}
+	return requeueReads(ctx, q, merchantID, rows)
+}
+
+// Closed clears the open records of findings a statement just closed (moved
+// out of reconcile_required or requires_review). Every writer that closes a
+// finding calls it in the same transaction.
+func Closed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := q.ClearClosedFindingSubjects(ctx, gen.ClearClosedFindingSubjectsParams{MerchantID: merchantID, FindingIds: sortedUnique(ids)})
+	if err != nil {
+		return fmt.Errorf("clear closed finding subjects: %w", err)
+	}
+	return SubjectsCleared(ctx, q, merchantID, rows)
+}
+
+// ResolveConfig closes a merchant's open configuration finding once its cause
+// is gone (a configuration finding's subject is its cause).
+func ResolveConfig(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (int64, error) {
+	return CloseWith(ctx, q, merchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveConfigFinding(ctx, gen.ResolveConfigFindingParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+	})
+}
+
+// Unread Stripe reads park at infinity behind these findings; clearing one of
+// their records (psp_id/ref, psp_id/payout_id) reads it again.
+const (
+	feeUnreadType    = "books.fee.unread"
+	payoutUnreadType = "books.payout.unread"
+)
+
+func requeueReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.BillingFindingSubject) error {
+	var feePSPs, payoutPSPs []uuid.UUID
+	var feeRefs, payoutRefs []string
+	for _, r := range rows {
+		if r.FindingType != feeUnreadType && r.FindingType != payoutUnreadType {
+			continue
+		}
+		psp, ref, ok := strings.Cut(r.SubjectKey, "/")
+		id, err := uuid.Parse(psp)
+		if !ok || err != nil || ref == "" {
+			continue
+		}
+		if r.FindingType == feeUnreadType {
+			feePSPs, feeRefs = append(feePSPs, id), append(feeRefs, ref)
+		} else {
+			payoutPSPs, payoutRefs = append(payoutPSPs, id), append(payoutRefs, ref)
+		}
+	}
+	if len(feeRefs) > 0 {
+		if err := q.RequeueParkedStripeFeeReads(ctx, gen.RequeueParkedStripeFeeReadsParams{MerchantID: merchantID, PspIds: feePSPs, Refs: feeRefs}); err != nil {
+			return fmt.Errorf("requeue stripe fee reads: %w", err)
+		}
+	}
+	if len(payoutRefs) > 0 {
+		if err := q.RequeueParkedStripePayoutReads(ctx, gen.RequeueParkedStripePayoutReadsParams{MerchantID: merchantID, PspIds: payoutPSPs, PayoutIds: payoutRefs}); err != nil {
+			return fmt.Errorf("requeue stripe payout reads: %w", err)
+		}
+	}
+	return nil
+}
+
+func sortedUnique(ids []uuid.UUID) []uuid.UUID {
+	out := slices.Clone(ids)
+	slices.SortFunc(out, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	return slices.Compact(out)
 }
 
 // recordEvidence is a record's own evidence: what it was seen with, its
@@ -141,12 +264,57 @@ func scopeSubject(cause string, psp *uuid.UUID) string {
 
 // Clear clears an affected record of a type wherever an open finding holds
 // it; a finding whose last record cleared closes (auto_vanished).
-func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (int64, error) {
-	return q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+func Clear(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType, subject string) (n int64, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		rows, err := q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: merchantID, FindingType: findingType, SubjectKey: subject})
+		if err != nil {
+			return err
+		}
+		n = int64(len(rows))
+		return SubjectsCleared(ctx, q, merchantID, rows)
+	})
+	return n, err
+}
+
+// ClearMany is Clear for many records of one type.
+func ClearMany(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, subjects []string) (int64, error) {
+	return ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingFindingSubject, error) {
+		return q.ClearFindingSubjects(ctx, gen.ClearFindingSubjectsParams{MerchantID: merchantID, FindingType: findingType, SubjectKeys: subjects})
+	})
+}
+
+// ClearWith runs clear, a statement clearing records (RETURNING them), and
+// settles what it cleared in the same transaction.
+func ClearWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, clear func(q *gen.Queries) ([]gen.BillingFindingSubject, error)) (n int64, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		rows, err := clear(q)
+		if err != nil {
+			return err
+		}
+		n = int64(len(rows))
+		return SubjectsCleared(ctx, q, merchantID, rows)
+	})
+	return n, err
+}
+
+// CloseWith runs close, a statement closing findings (RETURNING their ids),
+// and clears their records in the same transaction.
+func CloseWith(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, close func(q *gen.Queries) ([]uuid.UUID, error)) (n int64, err error) {
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		ids, err := close(q)
+		if err != nil {
+			return err
+		}
+		n = int64(len(ids))
+		return Closed(ctx, q, merchantID, ids)
+	})
+	return n, err
 }
 
 // Resolve closes the open finding of a cause with every record it holds: the
 // cause no longer holds. Its next episode alerts again.
 func Resolve(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, findingType string, psp *uuid.UUID, cause string) (int64, error) {
-	return q.ResolveFindingCause(ctx, gen.ResolveFindingCauseParams{MerchantID: merchantID, FindingType: findingType, PspID: psp, CauseKey: cause})
+	return CloseWith(ctx, q, merchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.ResolveFindingCause(ctx, gen.ResolveFindingCauseParams{MerchantID: merchantID, FindingType: findingType, PspID: psp, CauseKey: cause})
+	})
 }

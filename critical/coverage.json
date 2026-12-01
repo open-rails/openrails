@@ -3013,6 +3013,11 @@
       "name": "At-risk MRR follows a change of the subscription's MRR during its case: past reads give the new amount after the change, the case's episodes end at the old amount and begin at the new, and the recovery rate counts the amount recovered"
     },
     {
+      "id": "OR-J42-S57",
+      "journey": "J42",
+      "name": "A subscription history a read of its provider writes from its stated start is the history its live changes wrote: the same movements, kinds, causes, levels, logos and instants, a cancel's end ahead scheduled"
+    },
+    {
       "id": "OR-J42-S44",
       "journey": "J42",
       "name": "Over an imported book whose PSP cannot be read, every metrics read reports its known-through and what awaits it: cash and payments after it are missing, not zero, each subscription keeps its last known state, a rebill due in the gap is in no rebill count, at-risk counts none of it, and the result is incomplete from its known-through"
@@ -3145,7 +3150,7 @@
     {
       "id": "OR-J39-S02",
       "journey": "J39",
-      "name": "A fact written inside a billing restore queues no customer message and no send job; the same fact outside one queues one of each"
+      "name": "A billing restore of a merchant whose source logged a customer message logs and queues none at the destination"
     },
     {
       "id": "OR-J39-S03",
@@ -4396,6 +4401,16 @@
       "id": "OR-J40-S50",
       "journey": "J40",
       "name": "Every books measure (recognized_revenue, balance, credits_sold, cash with its fees, scheduled_revenue) by each of its dimensions, by time and not, in two zones, plans with no sequential scan of payments, revenue schedules or the books' rollups and no read of ledger_transfers, and a month and a balance read in the past read the same once later postings land"
+    },
+    {
+      "id": "OR-J40-S64",
+      "journey": "J40",
+      "name": "The books' derived state is written by Go: no SQL function keeps counters, rollups, lots, paid totals or network activity, the ledger and credit tables carry only their guards (the balance invariant, append-only facts), and a counter or rollup never goes back or is deleted, whoever writes it"
+    },
+    {
+      "id": "OR-J40-S65",
+      "journey": "J40",
+      "name": "Rollups are kept at commit: a posting in a savepoint rolled back leaves no rollup and one released keeps its own; a posting in a host's transaction writes its rollups as it posts and ledger-audit is clean"
     },
     {
       "id": "OR-J40-S63",

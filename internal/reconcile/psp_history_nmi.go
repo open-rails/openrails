@@ -301,7 +301,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, client *nmi.NMIClient, merc
 	}
 	// The charges it recorded are paid periods: their MRR history is written.
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return mrrhistory.Settle(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
+		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
 }
 

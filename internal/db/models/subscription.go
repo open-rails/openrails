@@ -47,7 +47,7 @@ const (
 	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
 )
 
-// MRRCause is the MRR cause of a cancel of this type (billing.mrr_cancel_cause).
+// MRRCause is the MRR cause of a cancel of this type (mrrhistory.CancelCause).
 func (c CancelType) MRRCause() string {
 	switch c {
 	case CancelTypeUser:

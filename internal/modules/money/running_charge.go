@@ -421,11 +421,11 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	if row.StoppedAt != nil {
 		stoppedAt := row.StoppedAt.UTC()
 		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &stoppedAt, stoppedAt
-		total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
+		total, err := ledger.RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
 		out.ChargedAmount = total
 		return out, err
 	}
-	total, err := RunningChargeTotal(row.RatePerHour, row.StartedAt, now)
+	total, err := ledger.RunningChargeTotal(row.RatePerHour, row.StartedAt, now)
 	if err != nil {
 		return nil, err
 	}

@@ -103,14 +103,15 @@ SELECT * FROM billing.reconciliation_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND psp_id = sqlc.arg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text;
 
--- name: AutoResolveProviderFinding :execrows
+-- name: AutoResolveProviderFinding :many
 -- ResolveFindingCause for a PSP-scoped cause: the same cause on another PSP
 -- is another finding.
 UPDATE billing.reconciliation_findings
 SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
   AND psp_id = sqlc.arg(psp_id)::uuid AND cause_key = sqlc.arg(cause_key)::text
-  AND status IN ('reconcile_required', 'requires_review');
+  AND status IN ('reconcile_required', 'requires_review')
+RETURNING id;
 
 -- name: ListParkedSubscriptions :many
 -- Newest first, with the subscription a park's landing created.

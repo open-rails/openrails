@@ -329,7 +329,7 @@ func TestBooks(t *testing.T) {
 		before := booksSnapshot(t, w)
 
 		// The database refuses each, whichever writer inserts it.
-		insert := "INSERT INTO " + booksTable(w, "ledger_transfers") + " (merchant_id, book, debit_account_id, credit_account_id, amount, currency, transfer_type, allow_debit_negative_up_to, operation, source, source_id, customer_id, effective_at) VALUES ($1, $2, $3, $4, 100, $5, $6, 0, 'critical', 'critical', $7, $8, now())"
+		insert := "INSERT INTO " + booksTable(w, "ledger_transfers") + " (merchant_id, book, debit_account_id, credit_account_id, amount, currency, transfer_type, operation, source, source_id, customer_id, effective_at) VALUES ($1, $2, $3, $4, 100, $5, $6, 'critical', 'critical', $7, $8, now())"
 		for _, bad := range []struct {
 			name, book    string
 			debit, credit uuid.UUID
@@ -347,10 +347,6 @@ func TestBooks(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), insert, mid, bad.book, bad.debit, bad.credit, bad.currency, bad.typ, bad.name, bad.customer)
 			require.ErrorContains(t, err, bad.refusal, bad.name)
 		}
-
-		// A general-ledger transfer carries no floor.
-		_, err := w.pool.Exec(t.Context(), strings.Replace(insert, "$6, 0,", "$6, 5,", 1), mid, "general", receivable, revenue, "USD", "usage_accrued", "floor", &a)
-		require.ErrorContains(t, err, "ledger_transfers_general_floor_check")
 
 		// The units book's writer reaches the same refusals.
 		for _, bad := range []struct {
@@ -412,7 +408,7 @@ func TestBooks(t *testing.T) {
 		}
 		breach := func() (status string, findings int) {
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT max(status), count(*) FROM "+booksTable(w, "reconciliation_findings")+
-				" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND subject_key='unapplied_cash/USD'", mid).Scan(&status, &findings))
+				" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND cause_key='unapplied_cash/USD'", mid).Scan(&status, &findings))
 			return status, findings
 		}
 		require.NoError(t, draw("unfunded"))
@@ -442,8 +438,9 @@ func TestBooks(t *testing.T) {
 			return err
 		}))
 		var customerBreach string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status FROM "+booksTable(w, "reconciliation_findings")+
-			" WHERE merchant_id=$1 AND finding_type='books.sign_breach' AND subject_key=$2", mid, "usage_receivable/USD/"+a.String()).Scan(&customerBreach))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT f.status FROM "+booksTable(w, "reconciliation_findings")+" f JOIN "+booksTable(w, "finding_subjects")+
+			" s ON s.merchant_id=f.merchant_id AND s.finding_id=f.id WHERE f.merchant_id=$1 AND f.finding_type='books.sign_breach' AND f.cause_key='usage_receivable/USD' AND s.subject_key=$2",
+			mid, "customer:"+a.String()).Scan(&customerBreach))
 		require.Equal(t, "requires_review", customerBreach)
 		output, err = hostCLIResult(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
@@ -889,20 +886,6 @@ products:
 		require.Equal(t, events+2, after, "both events are numbered")
 		require.Equal(t, [2]int64{4 * 100, 0}, booksTotal(t, w, "general", "usage_revenue"))
 		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
-
-		// Ledger work queued once the event streams have flushed would lock out
-		// of order: it is refused. (Settling early stands in for a later
-		// deferred trigger that posts.)
-		err := booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, q *gen.Queries) error {
-			if err := booksAccrue(ctx, q, w, mid, a, "settled-early"); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, "SET CONSTRAINTS "+booksTable(w, "ledger_rollups_settle")+" IMMEDIATE"); err != nil {
-				return err
-			}
-			return booksAccrue(ctx, q, w, mid, a, "after-the-flush")
-		})
-		require.ErrorContains(t, err, "ledger or MRR work queued after the event log flushed")
 	})
 
 	t.Run("OR-J40-S24/one-transaction-posting-for-two-merchants-in-either-order-both-commit", func(t *testing.T) {
@@ -955,6 +938,99 @@ products:
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT credits_posted FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id=$1 AND book='general' AND account_type='unapplied_cash'", m).Scan(&credits))
 			require.Equal(t, int64(300), credits)
 		}
+	})
+
+	t.Run("OR-J40-S64/the-books-derived-state-is-written-by-go-the-schema-keeps-only-guards", func(t *testing.T) {
+		w := newWorld(t)
+		// The writers of counters, rollups, lots, paid totals and network
+		// activity are Go's: no SQL function or trigger keeps them.
+		rows, err := w.pool.Query(t.Context(), "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = ANY($2) ORDER BY 1",
+			w.schema, []string{"ledger_transfers_apply_counters", "ledger_transfers_apply_lot_counters", "ledger_transfers_apply_lot_deferred",
+				"ledger_transfers_queue_rollups", "settle_ledger_rollups", "record_sign_breach", "credit_grant_events_apply", "credit_grant_refunding",
+				"credit_grants_require_books", "payment_paid_totals", "running_charge_total", "end_revenue_schedules", "add_network_activity",
+				"card_network", "payment_network_activity", "dispute_network_activity", "fraud_report_network_activity",
+				"enqueue_payment_settlement_event", "void_ended_renewal_invoices"})
+		require.NoError(t, err)
+		functions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.Empty(t, functions)
+		// What the database keeps of the books is guards: the balance
+		// invariant and append-only facts whose counters only grow.
+		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
+			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
+			[]string{"ledger_accounts", "ledger_transfers", "ledger_type_totals", "ledger_daily", "credit_grants", "credit_grant_events", "customer_paid_totals", "network_activity_daily"})
+		require.NoError(t, err)
+		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{
+			"ledger_accounts.guard_ledger_account_facts", "ledger_accounts.immutable_ledger_accounts_truncate",
+			"ledger_transfers.immutable_ledger_transfers", "ledger_transfers.immutable_ledger_transfers_truncate", "ledger_transfers.trg_ledger_transfers_book_rules",
+			"ledger_type_totals.guard_ledger_type_totals", "ledger_type_totals.immutable_ledger_type_totals_truncate",
+			"ledger_daily.guard_ledger_daily", "ledger_daily.immutable_ledger_daily_truncate",
+			"credit_grants.guard_credit_grant_facts", "credit_grants.immutable_credit_grants_truncate",
+			"credit_grant_events.immutable_credit_grant_events", "credit_grant_events.immutable_credit_grant_events_truncate",
+		}, triggers)
+		// A counter never goes back, whoever writes it.
+		customer := billing.CustomerID(uuid.New())
+		fundBooks(t, w, customer, "USD", 1000)
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "ledger_accounts")+" SET credits_posted = credits_posted - 1 WHERE merchant_id = $1 AND customer_id = $2",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.ErrorContains(t, err, "counters only grow")
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "credit_grants")+" SET units_credited = units_credited - 1 WHERE merchant_id = $1 AND customer_id = $2",
+			w.alpha.MerchantID().UUID(), customer.UUID())
+		require.ErrorContains(t, err, "counters only grow")
+		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+booksTable(w, "ledger_type_totals")+" WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
+		require.ErrorContains(t, err, "never deleted")
+	})
+
+	t.Run("OR-J40-S65/a-savepoint-rolled-back-keeps-no-rollup-and-a-host-transaction-keeps-its-own", func(t *testing.T) {
+		w := newWorld(t)
+		mid := w.alpha.MerchantID().UUID()
+		booksOpen(t, w, mid, "USD")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		receive := func(ctx context.Context, q *gen.Queries, key string) error {
+			_, _, err := books.New(q, mid).Post(ctx, books.Posting{
+				Debit: books.Ref{Type: books.ExternalReceipts}, Credit: books.Ref{Type: books.UnappliedCash},
+				Amount: 100, Currency: "USD", Type: books.CashReceived, EffectiveAt: w.clock.Now(),
+				Coord: books.Coord{Operation: "cash_receipt", Source: "critical", SourceID: key},
+			})
+			return err
+		}
+		// Rollups wait for the commit: a savepoint rolled back takes its
+		// legs with it, one released keeps them.
+		require.NoError(t, booksRawTx(t, w, func(ctx context.Context, tx pgx.Tx, _ *gen.Queries) error {
+			for i, keep := range []bool{false, true} {
+				sp, err := tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				if err := receive(ctx, database.NewWithPgxTx(sp).Gen(ctx), fmt.Sprintf("savepoint-%d", i)); err != nil {
+					return err
+				}
+				if keep {
+					err = sp.Commit(ctx)
+				} else {
+					err = sp.Rollback(ctx)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		require.Equal(t, [2]int64{100, 0}, booksTotal(t, w, "general", "unapplied_cash"))
+		// A host's transaction, which OpenRails does not commit, writes its
+		// rollups as it posts and commits them with its own work.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		ctx, host, err := database.BindMerchantTx(t.Context(), tx, w.alpha.MerchantID())
+		require.NoError(t, err)
+		require.NoError(t, receive(ctx, host.Gen(ctx), "host"))
+		require.NoError(t, tx.Commit(t.Context()))
+		require.Equal(t, [2]int64{200, 0}, booksTotal(t, w, "general", "unapplied_cash"))
+		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Ledger integrity OK")
 	})
 }
 

@@ -14,9 +14,11 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // subFact is one declared subscription that passed its checks.
@@ -378,13 +380,15 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	if err != nil {
 		return err
 	}
-	ids, err := l.q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+	inserted, err := subscriptionlog.Write(ctx, l.q, l.merchant, nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+	})
 	if err != nil {
 		return fmt.Errorf("land the book's subscriptions: %w", err)
 	}
-	landed := make(map[uuid.UUID]bool, len(ids))
-	for _, id := range ids {
-		landed[id] = true
+	landed := make(map[uuid.UUID]bool, len(inserted))
+	for _, s := range inserted {
+		landed[s.ID] = true
 	}
 	var dated, ccbill, pending []uuid.UUID
 	var live []member
@@ -466,13 +470,21 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	if err != nil {
 		return err
 	}
-	ids, err := l.q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+	targets := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		targets = append(targets, r.ID)
+	}
+	endedRows, err := subscriptionlog.Write(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body})
+	})
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
 	}
-	ended := make(map[uuid.UUID]bool, len(ids))
-	for _, id := range ids {
-		ended[id] = true
+	ended := make(map[uuid.UUID]bool, len(endedRows))
+	ids := make([]uuid.UUID, 0, len(endedRows))
+	for _, s := range endedRows {
+		ended[s.ID] = true
+		ids = append(ids, s.ID)
 	}
 	for _, r := range rows {
 		f := facts[r.ID]
@@ -504,7 +516,13 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	if err != nil {
 		return err
 	}
-	changed, err := l.q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
+	targets := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		targets = append(targets, r.ID)
+	}
+	changed, err := subscriptionlog.WriteIDs(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
+		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
+	})
 	if err != nil {
 		return fmt.Errorf("fill in the book's cancels: %w", err)
 	}
@@ -540,7 +558,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	// Churn an unknown end wrote takes the reason now recorded.
 	for _, id := range ids {
 		if cause := mrrCancelCause(types[id]); cause != "unknown" {
-			if err := l.q.RecoverMRRCause(ctx, gen.RecoverMRRCauseParams{Cause: cause, MerchantID: l.merchant, SubscriptionID: id}); err != nil {
+			if err := mrrhistory.RecoverCause(ctx, l.q, l.merchant, id, cause); err != nil {
 				return err
 			}
 		}
@@ -548,7 +566,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 	return nil
 }
 
-// mrrCancelCause is the MRR cause of a cancel type (billing.mrr_cancel_cause).
+// mrrCancelCause is the MRR cause an import recovers from a cancel type.
 func mrrCancelCause(cancelType string) string {
 	switch models.CancelType(cancelType) {
 	case models.CancelTypeUser:

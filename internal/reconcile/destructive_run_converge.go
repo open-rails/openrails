@@ -15,7 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindApproval is an approval run's key in
@@ -256,15 +258,19 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		res.IntentsSuperseded = len(superseded)
 
 		// --- step 3: restore ---------------------------------------------------
-		// What the restore moves in MRR is a correction, not business.
-		if e = db.SetMRRCause(ctx, tq, db.MRRCauseUndo); e != nil {
-			return fmt.Errorf("name the restore's MRR cause: %w", e)
+		ids, e := tq.ListRestorableSubscriptionIDs(ctx, gen.ListRestorableSubscriptionIDsParams{MerchantID: mid, RunID: runID})
+		if e != nil {
+			return fmt.Errorf("list subscriptions to restore from before-images: %w", e)
 		}
-		if res.SubscriptionsRestored, e = tq.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{
-			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
+		undo := subscriptionlog.By(ctx, "")
+		undo.Undo = true
+		restored, e := subscriptionlog.Write(ctx, tq, mid, ids, undo, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RestoreSubscriptionsFromBeforeImages(ctx, gen.RestoreSubscriptionsFromBeforeImagesParams{MerchantID: mid, RunID: runID, Now: now, Ids: ids})
+		})
+		if e != nil {
 			return fmt.Errorf("restore subscriptions from before-images: %w", e)
 		}
+		res.SubscriptionsRestored = int64(len(restored))
 		counts, e := tq.CountBeforeImagesForRun(ctx, gen.CountBeforeImagesForRunParams{MerchantID: mid, RunID: runID})
 		if e != nil {
 			return fmt.Errorf("count before-images: %w", e)
@@ -272,10 +278,15 @@ func RollbackApprovalRun(ctx context.Context, database *db.DB, runID uuid.UUID, 
 		res.SubscriptionsChanged, res.AccessCaptured = counts.SubscriptionsUnrestored, counts.ProductAccess
 		// Class D: invalidate, do not restore. The follow-up Converge rebuilds
 		// each window from the grant that justifies it.
-		if res.AccessInvalidated, e = tq.InvalidateAccessFromBeforeImages(ctx, gen.InvalidateAccessFromBeforeImagesParams{
+		invalidated, e := tq.InvalidateAccessFromBeforeImages(ctx, gen.InvalidateAccessFromBeforeImagesParams{
 			MerchantID: mid, RunID: runID, Now: now,
-		}); e != nil {
+		})
+		if e != nil {
 			return fmt.Errorf("invalidate derived entitlements: %w", e)
+		}
+		res.AccessInvalidated = int64(len(invalidated))
+		if e := books.SyncAccessEnds(ctx, tq, mid, invalidated); e != nil {
+			return e
 		}
 
 		// The manifest is read INSIDE the transaction, after the supersede, so

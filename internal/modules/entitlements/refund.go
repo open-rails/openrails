@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money/books"
 )
 
 // RevokeRefundedPaymentAccess revokes the refunded payment's paid window and
@@ -75,7 +76,11 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 					return err
 				}
 			}
-			if _, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: s.now().UTC(), RevokeReason: string(models.AccessRevokeRefund)}); err != nil {
+			revoked, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: s.now().UTC(), RevokeReason: string(models.AccessRevokeRefund)})
+			if err != nil {
+				return err
+			}
+			if err := books.SyncAccessEnds(ctx, q, mid.UUID(), revoked); err != nil {
 				return err
 			}
 		}
