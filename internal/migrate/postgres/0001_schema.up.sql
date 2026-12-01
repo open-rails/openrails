@@ -2379,7 +2379,6 @@ CREATE TABLE billing.payments (
     destructive_run_id uuid,
     destructive_run_class text GENERATED ALWAYS AS (CASE WHEN destructive_run_id IS NOT NULL THEN 'destructive' ELSE NULL END) STORED,
     money_movement text NOT NULL DEFAULT 'none' CHECK (money_movement IN ('rail', 'none')),
-    credit_grant_snapshot jsonb,
     invoice_id uuid,
     ledger_transfer_id uuid,
     quantity integer,
@@ -2421,7 +2420,6 @@ COMMENT ON COLUMN billing.payments.reversal_kind IS 'Discriminates mirror rows: 
 COMMENT ON COLUMN billing.payments.token_type IS 'Credential form presented to the network: network_token | pan_via_proxy | psp_token. NULL = unknown/legacy; excluded from token_type-dimensioned metrics.';
 COMMENT ON COLUMN billing.payments.deleted_at IS 'Soft delete: set, the row is invisible to every live read. Only `openrails prune` sets it, and `openrails undo-run` clears it.';
 COMMENT ON COLUMN billing.payments.money_movement IS 'rail|none — positive marker for real money movement at the payment rail. ''rail'' rows carry a rail-issued transaction_id and are the ONLY rows the host settlement feed publishes; ''none'' rows are bookkeeping (attempt anchors, declines, placeholders). Fail-closed default: undeclared = ''none''.';
-COMMENT ON COLUMN billing.payments.credit_grant_snapshot IS 'Accepted credit promise and first successful fulfillment dates; independent of subsequent catalog edits.';
 COMMENT ON COLUMN billing.payments.invoice_id IS 'Required immutable bill identity for every payment and reversal. Prices and products belong to the invoice lines.';
 COMMENT ON COLUMN billing.payments.ledger_transfer_id IS 'The owed payment that settled a usage invoice''s charge or remittance. A balance repayment moves no money and is only its ledger transfer.';
 COMMENT ON COLUMN billing.payments.quantity IS 'Seats a per-seat subscription payment billed: a period at that many seats, or the seats a mid-period increase added. NULL otherwise.';
