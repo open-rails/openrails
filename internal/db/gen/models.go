@@ -2069,7 +2069,7 @@ type BillingSubscription struct {
 	ProviderEndedAt *time.Time
 	// A resumed dunning case: a renewal missed while OpenRails was not collecting, which a provider read newer than the pause found unpaid on a live schedule. The case's window runs from this instant: when the case opened, then its first own attempt once that is admitted. NULL for a case opened on time, whose window runs from its renewal's due date, and outside dunning.
 	ResumedAt *time.Time
-	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. A book's end of one a read holds live (active, past_due, awaiting_method) is a conflict, not an end; NULL, none has (an imported row awaiting its first read).
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 }
 

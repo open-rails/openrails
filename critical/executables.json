@@ -3493,10 +3493,10 @@
       "TestImportBook/OR-J61-S14/an-import-a-read-dates-without-a-paid-period-derives-no-access"
     ],
     "OR-J61-S15": [
-      "TestImportBook/OR-J61-S15/a-held-reads-row-ends-where-the-book-says"
+      "TestImportBook/OR-J61-S15/a-books-end-of-a-held-row-is-a-conflict"
     ],
     "OR-J61-S16": [
-      "TestImportBook/OR-J61-S16/a-charge-after-a-book-ends-an-unverified-row-is-reported"
+      "TestImportBook/OR-J61-S16/a-books-end-of-a-read-schedule-leaves-its-next-charge-a-renewal"
     ],
     "OR-J61-S17": [
       "TestImportBook/OR-J61-S17/arming-reads-a-held-row-again-and-ends-it-at-its-paid-through"

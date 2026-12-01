@@ -19,8 +19,8 @@ import (
 const findingImportAwaitingReads = "import.reads.awaiting"
 
 // StampProviderRead records that a read of its provider settled the
-// subscription at readAt (subscriptions.provider_read_at). A book may still
-// end an unverified row. Its import record is read, an unreadable finding
+// subscription at readAt (subscriptions.provider_read_at): an import no
+// longer changes its end. Its import record is read, an unreadable finding
 // resolved, an end a book recorded while the row was live applies once the
 // read has ended it, and its customer's creation never follows what the read
 // recorded. Call it in the read's transaction, after its decision applied.

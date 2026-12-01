@@ -5450,12 +5450,12 @@
     {
       "id": "OR-J61-S15",
       "journey": "J61",
-      "name": "A book ends held rows at paid-through while keeping its latest cancel reason and feedback after a queued read, and a chargeback revokes paid access immediately"
+      "name": "A book's end of a row a read settled, left unverified by a held cancel, is a live_at_provider conflict: nothing ends, paid access stands even for a chargeback, the newer end replaces the pending one, and once armed the read that ends it applies the book's newest reason"
     },
     {
       "id": "OR-J61-S16",
       "journey": "J61",
-      "name": "A book ends an unverified row whose provider states no paid period, and a later read reports a charge made after that end"
+      "name": "A book's end of a schedule a read found live without a paid period is a conflict, and NMI's next charge renews it: the charge is recorded with no charge-after-cancel finding and nothing is refunded or stopped at NMI"
     },
     {
       "id": "OR-J61-S17",
