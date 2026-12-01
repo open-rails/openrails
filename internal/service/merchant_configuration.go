@@ -141,14 +141,23 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 		if usage := settings.Config.UsageBilling; usage != nil {
 			for _, cur := range usage.Currencies {
 				err := s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-					customer, err := s.rt.DB.Gen(ctx).FindInvalidUsageMinimum(ctx, gen.FindInvalidUsageMinimumParams{MerchantID: mid.UUID(), Currency: string(cur.Currency), DefaultCredit: cur.CreditLimit, DefaultMinimum: cur.MinimumInvoiceAmount, Policies: settings.PoliciesParam(), Now: s.now()})
-					if errors.Is(err, pgx.ErrNoRows) {
-						return nil
-					}
+					accounts, err := s.rt.DB.Gen(ctx).ListAccountPolicyInputs(ctx, gen.ListAccountPolicyInputsParams{MerchantID: mid.UUID(), Currencies: []string{string(cur.Currency)}})
 					if err != nil {
 						return err
 					}
-					return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", customer, cur.Currency).WithParam("settings.usage_billing")
+					now := s.now()
+					for _, a := range accounts {
+						policy, bound := settings.AccountPolicy(a.Currency, a.BillingPolicy, a.Tier, a.NetPaidAmount, a.FirstPaidAt, now)
+						limit := merchantconfig.UsageCreditLimit(a.Currency, policy, bound, a.CreditLimitOverride, a.CreditLimitAmount, cur.CreditLimit)
+						minimum := cur.MinimumInvoiceAmount
+						if a.UsageMinimumInvoiceAmount != nil {
+							minimum = *a.UsageMinimumInvoiceAmount
+						}
+						if limit > 0 && minimum > limit {
+							return apperr.Invalidf("customer %s has a minimum invoice above its resulting %s credit limit", a.CustomerID, cur.Currency).WithParam("settings.usage_billing")
+						}
+					}
+					return nil
 				})
 				if err != nil {
 					return nil, err

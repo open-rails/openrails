@@ -253,8 +253,23 @@ func readExposure(ctx context.Context, d *db.DB, q *gen.Queries, tid billing.Mer
 	if err != nil {
 		return Policy{}, Exposure{}, liveExposure{}, fmt.Errorf("%w: %w", errPolicyUnavailable, err)
 	}
+	graceDays, amountFloor := int32(-1), int64(-1)
+	in, err := q.GetCustomerPolicyInputs(ctx, gen.GetCustomerPolicyInputsParams{MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency})
+	switch {
+	case err == nil:
+		if p, bound := settings.AccountPolicy(currency, in.BillingPolicy, in.Tier, in.NetPaidAmount, in.FirstPaidAt, now); bound {
+			if p.DelinquencyGraceDays != nil {
+				graceDays = int32(*p.DelinquencyGraceDays) // #nosec G115 -- validated grace days
+			}
+			if p.PolicyCurrency == currency && p.DelinquencyAmountFloor != nil {
+				amountFloor = *p.DelinquencyAmountFloor
+			}
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Policy{}, Exposure{}, liveExposure{}, err
+	}
 	row, err := q.GetOverdueInvoiceAggregate(ctx, gen.GetOverdueInvoiceAggregateParams{
-		MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency, Now: now, Policies: settings.PoliciesParam(),
+		MerchantID: tid.UUID(), CustomerID: customerID, Currency: currency, Now: now, GraceDays: graceDays, AmountFloor: amountFloor,
 	})
 	if err != nil {
 		return Policy{}, Exposure{}, liveExposure{}, err

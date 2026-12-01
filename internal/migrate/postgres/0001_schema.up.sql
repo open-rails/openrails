@@ -2988,8 +2988,8 @@ CREATE INDEX payments_subscription_id_idx ON billing.payments (merchant_id, subs
 -- Trust tiers graduate by what a customer paid. customer_paid_totals keeps,
 -- per customer and currency, what it paid net of refunds and chargebacks and
 -- when it first paid; paymentlog.Changed writes it in the transaction that
--- settles, refunds or charges back a payment, and billing.trust_tier reads it
--- with the merchant's rules.
+-- settles, refunds or charges back a payment, and merchantconfig.Settings.TrustTier
+-- reads it with the merchant's rules.
 
 CREATE TABLE billing.customer_paid_totals (
     merchant_id uuid NOT NULL,
@@ -3003,22 +3003,6 @@ CREATE TABLE billing.customer_paid_totals (
 COMMENT ON TABLE billing.customer_paid_totals IS 'What a customer paid in a currency, net of refunds and chargebacks, and when it first paid: what the merchant''s trust tier rules read. Written only by paymentlog.Changed; a restore rebuilds it.';
 COMMENT ON COLUMN billing.customer_paid_totals.net_paid_amount IS 'Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.';
 COMMENT ON COLUMN billing.customer_paid_totals.first_paid_at IS 'The earliest settled receipt''s purchased_at; NULL when none counts.';
-
--- A customer's trust tier in one currency: its explicit level, else the
--- highest tier whose rule its paid totals meet at p_now, else the default.
--- p_trust is the merchant's {default: tier, rules: {currency: [{tier,
--- net_paid_amount, days}]}}, each currency's highest tier first
--- (merchantconfig.Settings.TrustParam).
-CREATE FUNCTION billing.trust_tier(p_trust jsonb, p_currency text, p_explicit text, p_net_paid bigint, p_first_paid_at timestamptz, p_now timestamptz) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-SELECT COALESCE(NULLIF(p_explicit, ''), (
-    SELECT r.rule ->> 'tier'
-    FROM jsonb_array_elements(p_trust -> 'rules' -> p_currency) WITH ORDINALITY AS r(rule, n)
-    WHERE COALESCE(p_net_paid, 0) >= (r.rule ->> 'net_paid_amount')::bigint
-      AND ((r.rule ->> 'days')::integer = 0 OR p_first_paid_at <= p_now - (r.rule ->> 'days')::integer * interval '24 hours')
-    ORDER BY r.n
-    LIMIT 1), p_trust ->> 'default')
-$$;
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
