@@ -51,11 +51,11 @@ func (q *Queries) BreakerCleanupSpend(ctx context.Context, arg BreakerCleanupSpe
 
 const breakerDeploymentSpend = `-- name: BreakerDeploymentSpend :one
 WITH spent AS (
- SELECT units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
  WHERE kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$2::timestamptz))
  UNION ALL
- SELECT units, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
  WHERE kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=$3::timestamptz
  UNION ALL
@@ -63,13 +63,15 @@ WITH spent AS (
  WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
    AND origin='user' AND occurred_at>=$3::timestamptz
  UNION ALL
- SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE admitted_at>=$3::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
  WHERE destructive_action_id IS NULL AND updated_at>=$3::timestamptz
-   AND ((origin='user' AND intent_type=ANY($4::text[]) AND created_at>=$3::timestamptz)
-     OR (origin<>'user' AND intent_type=ANY($5::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY($4::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$3::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
-        OR (status='in_flight' AND sent_attempt=attempts))))
+        OR (status='in_flight' AND sent_attempt=attempts))
 )
 SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=$1::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM spent
@@ -79,7 +81,6 @@ type BreakerDeploymentSpendParams struct {
 	HourSince     time.Time
 	ReservedSince time.Time
 	DaySince      time.Time
-	RemovalTypes  []string
 	WriteTypes    []string
 }
 
@@ -93,7 +94,6 @@ func (q *Queries) BreakerDeploymentSpend(ctx context.Context, arg BreakerDeploym
 		arg.HourSince,
 		arg.ReservedSince,
 		arg.DaySince,
-		arg.RemovalTypes,
 		arg.WriteTypes,
 	)
 	var i BreakerDeploymentSpendRow
@@ -104,11 +104,11 @@ func (q *Queries) BreakerDeploymentSpend(ctx context.Context, arg BreakerDeploym
 const breakerMerchantSpend = `-- name: BreakerMerchantSpend :one
 
 WITH spent AS (
- SELECT units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
  WHERE merchant_id=$2::uuid AND kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=$3::timestamptz))
  UNION ALL
- SELECT units, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
  WHERE merchant_id=$2::uuid AND kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=$4::timestamptz
  UNION ALL
@@ -116,13 +116,15 @@ WITH spent AS (
  WHERE merchant_id=$2::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
    AND origin='user' AND occurred_at>=$4::timestamptz
  UNION ALL
- SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE merchant_id=$2::uuid AND admitted_at>=$4::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
  WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND updated_at>=$4::timestamptz
-   AND ((origin='user' AND intent_type=ANY($5::text[]) AND created_at>=$4::timestamptz)
-     OR (origin<>'user' AND intent_type=ANY($6::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY($5::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
-        OR (status='in_flight' AND sent_attempt=attempts))))
+        OR (status='in_flight' AND sent_attempt=attempts))
 )
 SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=$1::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM spent
@@ -133,7 +135,6 @@ type BreakerMerchantSpendParams struct {
 	MerchantID    uuid.UUID
 	ReservedSince time.Time
 	DaySince      time.Time
-	RemovalTypes  []string
 	WriteTypes    []string
 }
 
@@ -143,17 +144,17 @@ type BreakerMerchantSpendRow struct {
 }
 
 // The destructive-action breaker counts each action once, from its own
-// record: an admitted command (destructive_actions, erasures aside), a
-// customer's own cancel (its status change), a customer's own card
-// removal (its provider operation), and an irreversible provider write no
-// admitted command owns, once sent. Pending commands count in both windows.
+// record, on the application's clock: an admitted command
+// (destructive_actions, erasures aside; one whatever its targets), a
+// customer's own cancel (its status change), a customer's own card removal
+// (its provider operation's admitted_at), and an irreversible provider write
+// no admitted command owns, once sent. Pending commands count in both windows.
 func (q *Queries) BreakerMerchantSpend(ctx context.Context, arg BreakerMerchantSpendParams) (BreakerMerchantSpendRow, error) {
 	row := q.db.QueryRow(ctx, breakerMerchantSpend,
 		arg.HourSince,
 		arg.MerchantID,
 		arg.ReservedSince,
 		arg.DaySince,
-		arg.RemovalTypes,
 		arg.WriteTypes,
 	)
 	var i BreakerMerchantSpendRow
@@ -289,4 +290,22 @@ func (q *Queries) ListOpenDestructiveHolds(ctx context.Context, scopeKeys []stri
 		return nil, err
 	}
 	return items, nil
+}
+
+const stampProviderIntentAdmission = `-- name: StampProviderIntentAdmission :exec
+UPDATE billing.provider_intents SET admitted_at=$1::timestamptz
+WHERE merchant_id=$2::uuid AND id=$3::uuid AND admitted_at IS NULL
+`
+
+type StampProviderIntentAdmissionParams struct {
+	At         time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// The breaker's admission of a customer's own card removal, on the
+// application's clock; a retry keeps the first.
+func (q *Queries) StampProviderIntentAdmission(ctx context.Context, arg StampProviderIntentAdmissionParams) error {
+	_, err := q.db.Exec(ctx, stampProviderIntentAdmission, arg.At, arg.MerchantID, arg.ID)
+	return err
 }

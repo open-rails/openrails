@@ -583,8 +583,10 @@ func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.Paym
 		if err != nil {
 			return err
 		}
-		row, err = enqueue(ctx, store.withTxDB(store.db.NewWithPgxTx(tx)))
-		return err
+		if row, err = enqueue(ctx, store.withTxDB(store.db.NewWithPgxTx(tx))); err != nil {
+			return err
+		}
+		return t.Runner.Admissions.StampAdmission(ctx, tx, mid.UUID(), row.ID)
 	})
 	if held != nil {
 		return gen.BillingProviderIntent{}, held

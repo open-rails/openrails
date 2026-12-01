@@ -140,7 +140,7 @@ func validBatch(commands []Command) error {
 func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, commands []Command) ([]Action, *HeldError, error) {
 	out := make([]Action, len(commands))
 	var fresh []int
-	var units int64
+	var fresh_count int64
 	for i, c := range commands {
 		old, err := q.GetDestructiveActionByKey(ctx, gen.GetDestructiveActionByKeyParams{MerchantID: c.MerchantID, ActionKey: c.Key})
 		if err == nil {
@@ -156,12 +156,12 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 			return nil, nil, err
 		}
 		fresh = append(fresh, i)
-		units += c.Units
+		fresh_count++
 	}
 	if len(fresh) == 0 {
 		return out, nil, nil
 	}
-	held, err := a.admitUnits(ctx, q, tx, commands[fresh[0]], units)
+	held, err := a.admitUnits(ctx, q, tx, commands[fresh[0]], fresh_count)
 	if err != nil || held != nil {
 		return nil, held, err
 	}
@@ -181,10 +181,11 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 	return out, nil, nil
 }
 
-// admitUnits counts a command's units against the breaker, under the lock
-// the caller's transaction holds.
-func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, c Command, units int64) (*HeldError, error) {
-	return a.spend(ctx, q, tx, commandSpend(c, units), false)
+// admitUnits counts n commands against the breaker, under the lock the
+// caller's transaction holds: each command is one action, whatever its
+// targets (Command.Units, the audit of what it touches).
+func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, c Command, n int64) (*HeldError, error) {
+	return a.spend(ctx, q, tx, commandSpend(c, n), false)
 }
 
 func commandSpend(c Command, units int64) Spend {
@@ -220,7 +221,7 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 			return nil
 		}
 		if Kind(row.Kind) != EraseContact {
-			if held, err = a.spend(ctx, q, tx, commandSpend(commandOf(row), row.Units), true); err != nil || held != nil {
+			if held, err = a.spend(ctx, q, tx, commandSpend(commandOf(row), 1), true); err != nil || held != nil {
 				return err
 			}
 		} else if h, err := q.FindOpenDestructiveHold(ctx, []string{erasureKey(mid)}); err == nil {
@@ -237,7 +238,7 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 		// A reservation past ReservationLife no longer holds budget: it is
 		// admitted against the budget again before it starts.
 		if row.AdmittedAt.Before(a.clock.Now().UTC().Add(-ReservationLife)) && Kind(row.Kind) != EraseContact {
-			if held, err = a.admitUnits(ctx, q, tx, commandOf(row), row.Units); err != nil || held != nil {
+			if held, err = a.admitUnits(ctx, q, tx, commandOf(row), 1); err != nil || held != nil {
 				return err
 			}
 		}

@@ -1596,6 +1596,8 @@ type BillingProviderIntent struct {
 	// When a person approved this system operation; it then runs as that person's request.
 	ApprovedAt *time.Time
 	ApprovedBy *string
+	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
+	AdmittedAt *time.Time
 }
 
 // Rebills a CCBill DataLink read listed. Retention: rows are deleted 90 days after listed_at.

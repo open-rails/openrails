@@ -3053,6 +3053,7 @@ CREATE TABLE billing.provider_intents (
     sent_attempt integer CHECK (sent_attempt >= 1),
     approved_at timestamptz,
     approved_by text CHECK (approved_by <> ''),
+    admitted_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT provider_intents_custodian_id_fkey FOREIGN KEY (merchant_id, custodian_id) REFERENCES billing.custodians (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT provider_intents_destructive_action_fkey FOREIGN KEY (merchant_id, destructive_action_id) REFERENCES billing.destructive_actions (merchant_id, id) ON DELETE RESTRICT,
@@ -3081,6 +3082,7 @@ COMMENT ON COLUMN billing.provider_intents.custodian_id IS 'Set for a custodian-
 COMMENT ON COLUMN billing.provider_intents.subject IS 'Whose authority produced a user or admin intent.';
 COMMENT ON COLUMN billing.provider_intents.credential IS 'How the subject proved itself, as kind:id (session:…, api_key:…).';
 COMMENT ON COLUMN billing.provider_intents.destructive_action_id IS 'The admitted command; follow-ups reuse its authority without spending another unit.';
+COMMENT ON COLUMN billing.provider_intents.admitted_at IS 'When the destructive-action breaker admitted the customer''s own card removal this operation is, on the application''s clock: the breaker counts the removal by it.';
 COMMENT ON COLUMN billing.provider_intents.sent_attempt IS 'The attempt the destructive-volume breaker last admitted; an in_flight intent counts against it only while this is its current attempt.';
 COMMENT ON COLUMN billing.provider_intents.approved_at IS 'When a person approved this system operation; it then runs as that person''s request.';
 
@@ -3117,6 +3119,8 @@ CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provi
 -- admitted command owns (intents.IrreversibleIntentTypes).
 CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
     WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
+CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
+    WHERE admitted_at IS NOT NULL;
 CREATE INDEX provider_intents_psp_id_idx ON billing.provider_intents (merchant_id, psp_id)
     WHERE psp_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_subscription_collection_slot_key ON billing.provider_intents (merchant_id, subscription_id, (payload ->> 'previous_period_end'::text), (payload ->> 'attempt'::text))

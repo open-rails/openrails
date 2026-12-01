@@ -24,11 +24,12 @@ const (
 	DeclineCleanup Class = "decline_cleanup"
 )
 
-// ProviderOperations are the provider operation types the breaker counts:
-// customers' own card removals (counted when requested), irreversible writes
-// (counted once sent, when no admitted action owns them) and decline cleanups.
+// ProviderOperations are the provider operation types the breaker counts once
+// sent when no admitted action owns them: irreversible writes and decline
+// cleanups. A customer's own card removal counts by its admission stamp
+// (StampAdmission).
 type ProviderOperations struct {
-	Removals, Writes, Cleanups []string
+	Writes, Cleanups []string
 }
 
 // Spend is one destructive action before the breaker. Actor, Kind and Target
@@ -119,6 +120,13 @@ func (a *Admissions) AdmitTx(ctx context.Context, tx pgx.Tx, s Spend) error {
 		return held
 	}
 	return nil
+}
+
+// StampAdmission marks the provider operation a customer's own card removal
+// wrote in tx, after AdmitTx admitted it, with the breaker's clock: the
+// breaker counts the removal by it, on the same clock as its windows.
+func (a *Admissions) StampAdmission(ctx context.Context, tx pgx.Tx, merchantID, operationID uuid.UUID) error {
+	return gen.New(tx).StampProviderIntentAdmission(ctx, gen.StampProviderIntentAdmissionParams{MerchantID: merchantID, ID: operationID, At: a.clock.Now().UTC()})
 }
 
 // AdmitWrite decides a queued irreversible provider write at execution, in
@@ -252,10 +260,10 @@ func (a *Admissions) counts(ctx context.Context, q *gen.Queries, sc breakerScope
 	}
 	reservedSince := now.Add(-ReservationLife)
 	if sc.merchant == uuid.Nil {
-		n, err := q.BreakerDeploymentSpend(ctx, gen.BreakerDeploymentSpendParams{ReservedSince: reservedSince, DaySince: daySince, HourSince: hourSince, RemovalTypes: ops.Removals, WriteTypes: ops.Writes})
+		n, err := q.BreakerDeploymentSpend(ctx, gen.BreakerDeploymentSpendParams{ReservedSince: reservedSince, DaySince: daySince, HourSince: hourSince, WriteTypes: ops.Writes})
 		return n.Hourly, n.Daily, err
 	}
-	n, err := q.BreakerMerchantSpend(ctx, gen.BreakerMerchantSpendParams{MerchantID: sc.merchant, ReservedSince: reservedSince, DaySince: daySince, HourSince: hourSince, RemovalTypes: ops.Removals, WriteTypes: ops.Writes})
+	n, err := q.BreakerMerchantSpend(ctx, gen.BreakerMerchantSpendParams{MerchantID: sc.merchant, ReservedSince: reservedSince, DaySince: daySince, HourSince: hourSince, WriteTypes: ops.Writes})
 	return n.Hourly, n.Daily, err
 }
 

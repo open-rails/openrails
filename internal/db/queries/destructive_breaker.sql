@@ -1,16 +1,17 @@
 -- The destructive-action breaker counts each action once, from its own
--- record: an admitted command (destructive_actions, erasures aside), a
--- customer's own cancel (its status change), a customer's own card
--- removal (its provider operation), and an irreversible provider write no
--- admitted command owns, once sent. Pending commands count in both windows.
+-- record, on the application's clock: an admitted command
+-- (destructive_actions, erasures aside; one whatever its targets), a
+-- customer's own cancel (its status change), a customer's own card removal
+-- (its provider operation's admitted_at), and an irreversible provider write
+-- no admitted command owns, once sent. Pending commands count in both windows.
 
 -- name: BreakerMerchantSpend :one
 WITH spent AS (
- SELECT units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
  UNION ALL
- SELECT units, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
  UNION ALL
@@ -18,24 +19,26 @@ WITH spent AS (
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
    AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND admitted_at>=sqlc.arg(day_since)::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz
-   AND ((origin='user' AND intent_type=ANY(sqlc.arg(removal_types)::text[]) AND created_at>=sqlc.arg(day_since)::timestamptz)
-     OR (origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
-        OR (status='in_flight' AND sent_attempt=attempts))))
+        OR (status='in_flight' AND sent_attempt=attempts))
 )
 SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM spent;
 
 -- name: BreakerDeploymentSpend :one
 WITH spent AS (
- SELECT units, admitted_at AS at, true AS pending FROM billing.destructive_actions
+ SELECT 1 AS units, admitted_at AS at, true AS pending FROM billing.destructive_actions
  WHERE kind<>'erase_contact'
    AND (state IN ('started','uncertain') OR (state='reserved' AND admitted_at>=sqlc.arg(reserved_since)::timestamptz))
  UNION ALL
- SELECT units, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
+ SELECT 1, greatest(admitted_at,finished_at), false FROM billing.destructive_actions
  WHERE kind<>'erase_contact' AND state='succeeded'
    AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
  UNION ALL
@@ -43,13 +46,15 @@ WITH spent AS (
  WHERE kind='status' AND to_status='canceled' AND from_status IS DISTINCT FROM 'canceled'
    AND origin='user' AND occurred_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
- SELECT 1, CASE WHEN origin='user' THEN created_at ELSE coalesce(executed_at,updated_at) END, false FROM billing.provider_intents
+ SELECT 1, admitted_at, false FROM billing.provider_intents
+ WHERE admitted_at>=sqlc.arg(day_since)::timestamptz
+ UNION ALL
+ SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
  WHERE destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz
-   AND ((origin='user' AND intent_type=ANY(sqlc.arg(removal_types)::text[]) AND created_at>=sqlc.arg(day_since)::timestamptz)
-     OR (origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
-        OR (status='in_flight' AND sent_attempt=attempts))))
+        OR (status='in_flight' AND sent_attempt=attempts))
 )
 SELECT coalesce(sum(units) FILTER (WHERE pending OR at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM spent;
@@ -99,3 +104,9 @@ SELECT EXISTS (
     AND m.deleted_at IS NULL AND m.status='active'
  ) active GROUP BY merchant_id HAVING count(*)>=sqlc.arg(required)::bigint
 )::boolean AS reached;
+
+-- The breaker's admission of a customer's own card removal, on the
+-- application's clock; a retry keeps the first.
+-- name: StampProviderIntentAdmission :exec
+UPDATE billing.provider_intents SET admitted_at=sqlc.arg(at)::timestamptz
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND admitted_at IS NULL;

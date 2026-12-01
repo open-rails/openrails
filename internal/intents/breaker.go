@@ -41,7 +41,7 @@ func IrreversibleIntentTypes() []string { return slices.Clone(irreversibleIntent
 // BreakerOperations are the provider operation types the breaker counts.
 func BreakerOperations() destructive.ProviderOperations {
 	writes := slices.DeleteFunc(IrreversibleIntentTypes(), func(t string) bool { return t == TypeNMIVaultDiscard })
-	return destructive.ProviderOperations{Removals: ManualPaymentMethodDeleteTypes(), Writes: writes, Cleanups: []string{TypeNMIVaultDiscard}}
+	return destructive.ProviderOperations{Writes: writes, Cleanups: []string{TypeNMIVaultDiscard}}
 }
 
 // armedIntentTypes are the writes the merchant's destructive arming holds:
