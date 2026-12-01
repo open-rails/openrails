@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -326,11 +325,11 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		return nil, nil, err
 	}
 	// A new collection agreement: the merchant's billing mode applies again,
-	// and the balance watch follows it.
+	// so the balance thresholds can change.
 	if restored, err := q.RestoreMoneyCollection(ctx, gen.RestoreMoneyCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
 		return nil, nil, err
 	} else if restored > 0 {
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: merchantID, CustomerID: c.Customer, Currency: c.Currency, Now: now}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, c.Currency, false, false); err != nil {
 			return nil, nil, err
 		}
 	}

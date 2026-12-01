@@ -49,7 +49,7 @@ func levelsAsDaysEnd(t *testing.T) {
 	day := 24 * time.Hour
 	d0 := time.Now().UTC().Truncate(day).Add(-6 * day)
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(d0.Add(day + 10*time.Hour).Sub(w.clock.Now())) })
-	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)})
+	plan := mrrPlan(t, a.alpha, "levels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	buyCard(t, a, p, a.aliceToken, plan, "levels-alice", "4242")
 	a.clock.Advance(d0.Add(3*day + 9*time.Hour).Sub(a.clock.Now()))
 	buyCard(t, a, p, a.bobToken, plan, "levels-bob", "4343")
@@ -218,9 +218,9 @@ func mrrRefunded(t *testing.T) {
 // her, with no job. None is left.
 func mrrLeaves(t *testing.T) {
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
-	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{UnitAmount: 10_000_000, Currency: "USD", BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)})
+	daily := mrrPlan(t, a.alpha, "s32-daily", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	yearly := func(key string, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{UnitAmount: 120_000_000, Currency: currency, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 120_000_000, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	euro, year := yearly("s32-euro", "EUR"), yearly("s32-year", "USD")
 	day := buyAs(t, a, p, a.aliceToken, daily, 10_000_000, "s32-day")
@@ -285,7 +285,7 @@ func recurringMeasures(t *testing.T) {
 	disputed := &disputedMembership{a: a, p: p, sub: membership, payment: paid.Items[0].ID, charge: effects[0].ID, intent: effects[0].Operation}
 	alice := mrrOf(t, a.alpha, membership.ID).Amount
 	yearly := func(key string, amount int64, currency catalog.Currency) billing.PriceID {
-		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{UnitAmount: amount, Currency: currency, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)})
+		return mrrPlan(t, a.alpha, key, billing.CreatePriceParams{Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(8760), AccessDurationHours: ptr(8760)}})
 	}
 	year, large, euro := yearly("mrr-year", 120_000_000, "USD"), yearly("mrr-year-large", 240_000_000, "USD"), yearly("mrr-year-eur", 120_000_000, "EUR")
 	merchantEnds := func(id billing.SubscriptionID) {

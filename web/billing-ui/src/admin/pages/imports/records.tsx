@@ -1,3 +1,4 @@
+import { priceAmountLabel } from "#orck/admin/pages/catalog/price-format"
 import { AdminMessage, useAdminUI } from "#orck/admin/ui-context"
 import { useAdminServices } from "#orck/admin/context"
 import * as React from "react"
@@ -32,7 +33,7 @@ import {
 } from "#orck/admin/lib/capabilities"
 import { useUrlCursor } from "#orck/admin/lib/cursor-pages"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
-import { formatNativeAmount, shortId } from "#orck/admin/lib/format"
+import { shortId } from "#orck/admin/lib/format"
 import { importBusy } from "#orck/admin/lib/import-queries"
 import type {
   Customer,
@@ -474,7 +475,7 @@ function PriceDialog({
   }).data?.data.filter(
     (p) =>
       p.provider?.psp_id === imp.psp &&
-      (p.billing_interval_hours || p.billing_interval_months)
+      (p.fixed?.billing_interval_hours || p.fixed?.billing_interval_months)
   )
   const [price, setPrice] = React.useState(record.manual_price ?? "")
   return (
@@ -507,7 +508,7 @@ function PriceDialog({
               <option value="">{text("Choose a price")}</option>
               {prices?.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.key} · {formatNativeAmount(p.unit_amount, p.currency)}
+                  {p.key} · {priceAmountLabel(p)}
                   {p.archived ? ` (${text("archived")})` : ""}
                 </option>
               ))}

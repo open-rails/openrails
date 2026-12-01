@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -283,7 +281,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 			return err
 		}
 		// It now spends only its balance, which is watched as a prepaid one.
-		if err := ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, Now: now}); err != nil {
+		if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency, false, false); err != nil {
 			return err
 		}
 		open, err := q.ListOpenUsageInvoicesOfCurrency(ctx, gen.ListOpenUsageInvoicesOfCurrencyParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency, RowLimit: openUsageInvoiceLimit})

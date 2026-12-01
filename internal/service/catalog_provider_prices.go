@@ -207,8 +207,9 @@ func (s *Service) providerObjects() *providerobjects.Observer {
 // provider's terms, with access for the billing interval unless declared,
 // and no renewal when one-off or not recurring at the provider.
 func providerPriceRequest(product *models.Product, key string, decl catalogwire.ApplyProviderPrice, terms providerPriceTerms, archived bool) billing.CreatePriceParams {
-	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, UnitAmount: terms.unitAmount, Currency: catalogwire.Currency(terms.currency),
-		BillingIntervalHours: terms.billingIntervalHours, TrialUnitAmount: terms.trialUnitAmount, TrialDurationHours: terms.trialDurationHours, Archived: archived}
+	req := billing.CreatePriceParams{ProductID: billing.ProductID(product.ID), Key: key, Currency: catalogwire.Currency(terms.currency),
+		Archived: archived, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: terms.unitAmount,
+			BillingIntervalHours: terms.billingIntervalHours, TrialUnitAmount: terms.trialUnitAmount, TrialDurationHours: terms.trialDurationHours}}
 	if decl.AccessDurationHours.Set && !decl.AccessDurationHours.Null {
 		req.AccessDurationHours = new(decl.AccessDurationHours.Value)
 	}

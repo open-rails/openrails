@@ -7,11 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money/ledger"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -127,8 +126,8 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 	if err != nil || inserted == 0 || mode != BillingModeArrears {
 		return err
 	}
-	// No row was prepaid: an arrears customer's balance is not watched.
-	return ledger.WatchCustomerBalance(ctx, q, gen.WatchCustomerBalanceParams{MerchantID: tenantID, CustomerID: customerID, Currency: normalizeCurrency(currency), Now: now})
+	// The new credit terms can change the balance thresholds.
+	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency), false, false)
 }
 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read

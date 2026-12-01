@@ -437,7 +437,6 @@ SELECT (
     OR EXISTS (SELECT 1 FROM billing.credit_grants WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
     OR EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = $1::uuid AND from_product_id = $2::uuid)
-    OR EXISTS (SELECT 1 FROM billing.catalog_rate_cards WHERE merchant_id = $1::uuid AND product_id = $2::uuid)
 )::boolean AS referenced
 `
 

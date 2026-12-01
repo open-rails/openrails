@@ -102,7 +102,7 @@ func (im *Importer) providerPrices(ctx context.Context, row gen.BillingImport) (
 		recurring = make(map[uuid.UUID]priceTerms, len(rows))
 		for _, r := range rows {
 			// A subscription lands only on a recurring price.
-			if t := termsOf(r.PublicID, r.Amount, r.Currency, r.BillingIntervalHours, r.BillingIntervalMonths); t.period() > 0 {
+			if t := termsOf(r.PublicID, models.DerefInt64(r.Amount), models.DerefStr(r.Currency), r.BillingIntervalHours, r.BillingIntervalMonths); t.period() > 0 {
 				recurring[r.ID] = t
 			}
 		}
@@ -129,7 +129,7 @@ func (im *Importer) providerPrices(ctx context.Context, row gen.BillingImport) (
 		return nil, nil, err
 	}
 	for _, r := range rows {
-		out[r.Ref] = termsOf(r.PublicID, r.Amount, r.Currency, r.BillingIntervalHours, r.BillingIntervalMonths)
+		out[r.Ref] = termsOf(r.PublicID, models.DerefInt64(r.Amount), models.DerefStr(r.Currency), r.BillingIntervalHours, r.BillingIntervalMonths)
 	}
 	return out, recurring, nil
 }

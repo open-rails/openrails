@@ -86,14 +86,24 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer identity.Cust
 // of one limit and answers where the customer stands on it after. Its
 // source_id makes a retry answer the line without adding again.
 func (s *Service) AdjustCustomerLimit(ctx context.Context, customer identity.CustomerID, params billing.AdjustCustomerLimitParams) (*billing.CustomerLimit, error) {
+	return s.changeCustomerLimit(ctx, customer, params.Limit, params.SourceID, "adjust", params.Amount)
+}
+
+// ResetCustomerLimit renews the customer's allowance for the remainder of
+// its current calendar period.
+func (s *Service) ResetCustomerLimit(ctx context.Context, customer identity.CustomerID, params billing.ResetCustomerLimitParams) (*billing.CustomerLimit, error) {
+	return s.changeCustomerLimit(ctx, customer, params.Limit, params.SourceID, "reset", 0)
+}
+
+func (s *Service) changeCustomerLimit(ctx context.Context, customer identity.CustomerID, limit, sourceID, kind string, amount int64) (*billing.CustomerLimit, error) {
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	key := strings.TrimSpace(params.Limit)
+	key := strings.TrimSpace(limit)
 	if key == "" {
 		return nil, apperr.Invalidf("limit is required").WithParam("limit")
 	}
-	sourceID := strings.TrimSpace(params.SourceID)
+	sourceID = strings.TrimSpace(sourceID)
 	if sourceID == "" || len(sourceID) > 255 {
 		return nil, apperr.Invalidf("source_id must contain 1 to 255 bytes").WithParam("source_id")
 	}
@@ -124,27 +134,37 @@ func (s *Service) AdjustCustomerLimit(ctx context.Context, customer identity.Cus
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		now := s.now().UTC()
+		now := s.now().UTC().Truncate(time.Microsecond)
 		reader := s.limitReader(q, mid.UUID(), customer.UUID(), now)
 		// A retry with the same terms answers the line; nothing is added again.
 		prior, err := q.GetLimitAdjustment(ctx, gen.GetLimitAdjustmentParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(),
 			SourceID: sourceID, CreatedSince: now.Add(-retention.LimitAdjustments)})
 		switch {
-		case err == nil && (prior.LimitKey != def.Key || prior.Amount != params.Amount):
+		case err == nil && (prior.LimitKey != def.Key || prior.Kind != kind || prior.Amount != amount):
 			return apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused,
-				"source_id was already used for another adjustment").WithParam("source_id")
+				"source_id was already used for another limit change").WithParam("source_id")
 		case err == nil:
 			out, err = reader.One(ctx, def)
 			return err
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
-		var window time.Time
-		if out, window, err = reader.Adjust(ctx, def, params.Amount); err != nil {
+		window := now
+		if kind == "reset" {
+			if !def.Reset.Kind.Calendar() {
+				return apperr.Invalidf("limit %q must have a calendar week or month to reset", key).WithParam("limit")
+			}
+		} else if out, window, err = reader.Adjust(ctx, def, amount); err != nil {
 			return err
 		}
-		return q.RecordLimitAdjustment(ctx, gen.RecordLimitAdjustmentParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(),
-			SourceID: sourceID, LimitKey: def.Key, Amount: params.Amount, WindowStartsAt: window, CreatedAt: now})
+		if err := q.RecordLimitAdjustment(ctx, gen.RecordLimitAdjustmentParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(),
+			SourceID: sourceID, LimitKey: def.Key, Kind: kind, Amount: amount, WindowStartsAt: window, CreatedAt: now}); err != nil {
+			return err
+		}
+		if kind == "reset" {
+			out, err = reader.One(ctx, def)
+		}
+		return err
 	})
 	if err != nil {
 		return nil, err

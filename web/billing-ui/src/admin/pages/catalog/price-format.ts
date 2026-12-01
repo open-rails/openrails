@@ -1,30 +1,29 @@
 import type { Price } from "#orck/client/generated/wire"
 import { formatHours } from "#orck/admin/lib/duration"
 import { formatNativeAmount } from "#orck/admin/lib/format"
+import { summarizeMeteredPrice } from "./metering-model"
 
-// priceIntervalLabel renders a price's renewal cadence, shared by the catalog
-// list and the price-change wizard.
-export function priceIntervalLabel(
-  price: Pick<Price, "billing_interval_hours" | "access_duration_hours"> & { billing_interval_months?: number | null }
-): string {
-  if (price.billing_interval_months) {
-    const months = price.billing_interval_months
+export function priceIntervalLabel(price: Pick<Price, "fixed">): string {
+  const fixed = price.fixed
+  if (!fixed) return "metered"
+  if (fixed.billing_interval_months) {
+    const months = fixed.billing_interval_months
     return `every ${months} calendar ${months === 1 ? "month" : "months"}`
   }
-  if (price.billing_interval_hours) {
-    return `every ${formatHours(price.billing_interval_hours)}`
-  }
-  if (price.access_duration_hours) {
-    return `${formatHours(price.access_duration_hours)} once`
-  }
+  if (fixed.billing_interval_hours)
+    return `every ${formatHours(fixed.billing_interval_hours)}`
+  if (fixed.access_duration_hours)
+    return `${formatHours(fixed.access_duration_hours)} once`
   return "one-time"
 }
 
-// A deposit descriptor has no fixed amount: zero is not its purchase price.
 export function priceAmountLabel(
-  price: Pick<Price, "unit_amount" | "currency" | "customer_amount">
+  price: Pick<Price, "fixed" | "metered" | "currency">
 ): string {
-  const range = price.customer_amount
-  if (!range) return formatNativeAmount(price.unit_amount, price.currency)
-  return `Customer chooses ${formatNativeAmount(range.min_amount, price.currency)}–${formatNativeAmount(range.max_amount, price.currency)}`
+  if (price.metered) return summarizeMeteredPrice(price)
+  if (!price.fixed || !price.currency) return "—"
+  const { fixed, currency } = price
+  const range = fixed.customer_amount
+  if (!range) return formatNativeAmount(fixed.unit_amount, currency)
+  return `Customer chooses ${formatNativeAmount(range.min_amount, currency)}–${formatNativeAmount(range.max_amount, currency)}`
 }

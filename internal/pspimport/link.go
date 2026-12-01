@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -91,7 +92,7 @@ func (im *Importer) pickPrices(ctx context.Context, q *gen.Queries, row gen.Bill
 	}
 	byRef := make(map[billing.PriceID]uuid.UUID, len(live))
 	for _, r := range live {
-		if termsOf(r.PublicID, r.Amount, r.Currency, r.BillingIntervalHours, r.BillingIntervalMonths).period() > 0 {
+		if termsOf(r.PublicID, models.DerefInt64(r.Amount), models.DerefStr(r.Currency), r.BillingIntervalHours, r.BillingIntervalMonths).period() > 0 {
 			byRef[billing.PriceID(r.PublicID)] = r.ID
 		}
 	}

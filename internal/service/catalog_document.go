@@ -20,7 +20,7 @@ import (
 // it changes nothing. A field at its empty value is left out, as a document
 // that never named it. A price key is its current version; an archived key
 // with earlier versions names that version by id. Without the event store,
-// meters, limits and rate cards, which it could not apply, are left out.
+// meters, limits and metered prices, which it could not apply, are left out.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -31,19 +31,22 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		return catalogDocument(state, s.rt.EventStore != nil)
+		revision, err := scoped.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
+		if err != nil {
+			return nil, err
+		}
+		return catalogDocument(state, revision, s.rt.EventStore != nil)
 	})
 }
 
 // catalogDocument parses the state written as a document, so the answer is
 // one ApplyCatalog accepts.
-func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, error) {
+func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwire.Application, error) {
 	type object = map[string]any
-	usageOnly := map[string]bool{"rate_cards": true, "limits": true}
 	declared := func(kind billing.CatalogObjectKind, st *catalogObjectState) object {
-		out := object{}
+		out := object{"expected_revision": st.revision}
 		for _, field := range catalogFields[kind] {
-			if !emptyCatalogValue(st.fields[field]) && (usage || kind != billing.CatalogObjectProduct || !usageOnly[field]) {
+			if !emptyCatalogValue(st.fields[field]) {
 				out[field] = st.fields[field]
 			}
 		}
@@ -65,8 +68,12 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 		if obj.kind != billing.CatalogObjectPrice || product == nil {
 			continue
 		}
+		metered := string(st.fields["kind"]) == `"metered"`
+		if metered && !usage {
+			continue
+		}
 		collection, value := "prices", map[string]json.RawMessage(nil)
-		if string(st.fields["provider"]) == "null" {
+		if metered || string(st.fields["provider"]) == "null" {
 			value = documentPrice(st)
 		} else {
 			var err error
@@ -83,9 +90,10 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 			prices = object{}
 			product[collection] = prices
 		}
+		value["expected_revision"] = catalogJSON(st.revision)
 		prices[obj.priceKey] = value
 	}
-	document := object{"schema_version": catalogwire.ApplicationSchemaVersion}
+	document := object{"schema_version": catalogwire.ApplicationSchemaVersion, "expected_catalog_revision": revision}
 	for name, collection := range map[string]map[string]object{"products": products, "meters": meters, "limits": limits} {
 		if len(collection) > 0 {
 			document[name] = collection
@@ -107,14 +115,23 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 // left to follow it.
 func documentPrice(st *catalogObjectState) map[string]json.RawMessage {
 	f := st.fields
-	out := map[string]json.RawMessage{"currency": f["currency"], "unit_amount": f["unit_amount"]}
-	for _, field := range []string{"billing_interval_hours", "billing_interval_months", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "sell_via"} {
-		if !emptyCatalogValue(f[field]) {
-			out[field] = f[field]
-		}
+	out := map[string]json.RawMessage{"kind": f["kind"]}
+	if string(f["currency"]) != `""` {
+		out["currency"] = f["currency"]
 	}
-	if access := f["access_duration_hours"]; string(access) != "null" && !bytes.Equal(access, f["billing_interval_hours"]) {
-		out["access_duration_hours"] = access
+	if string(f["kind"]) == `"metered"` {
+		out["metered"] = f["metered"]
+	} else {
+		fixed := map[string]json.RawMessage{"unit_amount": f["unit_amount"]}
+		for _, field := range []string{"billing_interval_hours", "billing_interval_months", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "sell_via"} {
+			if !emptyCatalogValue(f[field]) {
+				fixed[field] = f[field]
+			}
+		}
+		if access := f["access_duration_hours"]; string(access) != "null" && !bytes.Equal(access, f["billing_interval_hours"]) {
+			fixed["access_duration_hours"] = access
+		}
+		out["fixed"] = catalogJSON(fixed)
 	}
 	if string(f["archived"]) == "true" {
 		out["archived"] = f["archived"]

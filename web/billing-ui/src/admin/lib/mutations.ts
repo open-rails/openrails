@@ -7,7 +7,6 @@ import type {
   CreateAlertWebhookParams,
   CreatePSPParams,
   CreatePriceParams,
-  Meter,
   PendingActionDecisionParams,
   UpdateAlertWebhookParams,
   UpdateMerchantConfigurationParams,
@@ -24,7 +23,6 @@ import {
 import {
   type AttemptFilters,
   type CustomerFilter,
-  type DefaultUsageRateCardRequest,
   type FindingOutcome,
   type PaymentFilters,
   type ProductGrant,
@@ -109,7 +107,6 @@ export function createMutations(
     listPaymentAttempts,
     listPayments,
     listSubscriptions,
-    putUsageMeterRateCard,
     updatePSP,
     putUsageMeter,
     previewPriceMigration,
@@ -497,13 +494,7 @@ export function createMutations(
       const keys = merchantQueryKeys()
       return mutationOptions({
         mutationKey: [...keys.catalog(), "apply"],
-        mutationFn: ({
-          document,
-          force,
-        }: {
-          document: string
-          force: boolean
-        }) => applyCatalog(document, force),
+        mutationFn: (document: string) => applyCatalog(document),
         onSuccess: invalidateTreeOnSuccess(queryClient, keys.catalog()),
       })
     },
@@ -594,43 +585,6 @@ export function createMutations(
             }),
           ]),
         onError: reloadIfMoved(queryClient, metersKey),
-      })
-    },
-    putDefaultUsageRateCard: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const metersKey = keys.usageMeters()
-      return mutationOptions({
-        mutationKey: [...metersKey, "rate-card", "put"],
-        mutationFn: ({
-          meter,
-          rateCard,
-        }: {
-          meter: Meter
-          rateCard: DefaultUsageRateCardRequest
-        }) => putUsageMeterRateCard(meter, rateCard),
-        onSuccess: (_result, { meter }) =>
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: metersKey }),
-            queryClient.invalidateQueries({
-              queryKey: keys.usageMeter(meter.key),
-            }),
-          ]),
-        onError: reloadIfMoved(queryClient, metersKey),
-      })
-    },
-    deleteDefaultUsageRateCard: (queryClient: QueryClient) => {
-      const keys = merchantQueryKeys()
-      const metersKey = keys.usageMeters()
-      return mutationOptions({
-        mutationKey: [...metersKey, "rate-card", "delete"],
-        mutationFn: (meter: Meter) => putUsageMeterRateCard(meter, null),
-        onSuccess: (_result, meter) =>
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: metersKey }),
-            queryClient.invalidateQueries({
-              queryKey: keys.usageMeter(meter.key),
-            }),
-          ]),
       })
     },
     previewPriceChange: () => {

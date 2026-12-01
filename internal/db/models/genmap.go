@@ -60,6 +60,13 @@ func DerefStr(s *string) string {
 	return *s
 }
 
+func DerefInt64(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
 // DerefIntPtr converts a generated *int32 to the models' *int.
 func DerefIntPtr(v *int32) *int {
 	if v == nil {
@@ -163,8 +170,7 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		MerchantID:           p.MerchantID,
 		ProductID:            p.ProductID,
 		Archived:             p.Archived,
-		Amount:               p.Amount,
-		Currency:             p.Currency,
+		Currency:             DerefStr(p.Currency),
 		AccessDurationHours:  DerefIntPtr(p.AccessDurationHours),
 		BillingIntervalHours: DerefIntPtr(p.BillingIntervalHours),
 		TrialUnitAmount:      p.TrialUnitAmount,
@@ -175,6 +181,14 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		SellVia:   normalize.Strings[catalog.SellVia](p.SellVia),
 		CreatedAt: p.CreatedAt,
 		UpdatedAt: p.UpdatedAt,
+	}
+	if p.Kind == string(catalog.PriceMetered) {
+		m.Metered = &catalog.MeteredPrice{Meter: DerefStr(p.MeterKey)}
+		if err := FromJSONB(p.MeteredTerms, &m.Metered.MeteredTerms, "prices.metered_terms"); err != nil {
+			return nil, err
+		}
+	} else if p.Amount != nil {
+		m.Amount = *p.Amount
 	}
 	if err := FromJSONB(p.ProviderSnapshot, &m.ProviderSnapshot, "prices.provider_snapshot"); err != nil {
 		return nil, err

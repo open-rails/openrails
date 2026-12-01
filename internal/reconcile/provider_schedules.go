@@ -274,7 +274,7 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 			}
 			return err
 		}
-		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, price.Currency, amount, locked.Quantity, hours)
+		bill, err := scheduleBill(ctx, d.Gen(ctx), locked, price, models.DerefStr(price.Currency), amount, locked.Quantity, hours)
 		if err != nil {
 			return err
 		}
@@ -317,8 +317,8 @@ func providerTerms(entry *RemoteSubscription, price gen.BillingPrice, quantity *
 	if quantity != nil && *quantity > 0 {
 		seats = int64(*quantity)
 	}
-	want := price.Amount * seats
-	currency := moneyutil.NormalizeCurrency(price.Currency)
+	want := models.DerefInt64(price.Amount) * seats
+	currency := moneyutil.NormalizeCurrency(models.DerefStr(price.Currency))
 	minor, err := moneyutil.DecimalToRailMinor(currency, entry.Amount)
 	if err == nil {
 		amount, err = moneyutil.RailMinorToNative(currency, minor)

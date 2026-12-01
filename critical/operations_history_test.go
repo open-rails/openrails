@@ -231,11 +231,11 @@ FROM `+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+` WHERE merchant_id 
 		a := newAuthorityWorld(t)
 		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tiered", DisplayName: "Tiered"})
 		require.NoError(t, err)
-		first, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 5_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		first, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
 		// New terms on the key: a new version, which the key moves to.
-		second, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", UnitAmount: 7_000_000, Currency: "USD", BillingIntervalMonths: ptr(1)})
+		second, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 7_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
 		require.NotEqual(t, first.ID, second.ID)
 		a.clock.Advance(time.Hour)

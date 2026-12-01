@@ -42,19 +42,6 @@ func unconnectedNMI(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// unconnectedNMIs declares alpha's NMI PSPs under keys, none with
-// credentials.
-func unconnectedNMIs(keys ...string) func(*world) {
-	return func(w *world) {
-		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{}
-		for _, key := range keys {
-			m.PSPs[key] = openrails.NMIPSP{GatewayID: "critical-" + key, Environment: billing.EnvironmentTest}.PSPConfig()
-		}
-		setCfgMerchant(&w.cfg, "alpha", m)
-	}
-}
-
 // importNMIBook imports one monthly NMI member per offset, paid through now
 // plus it, with its schedule and first sale at NMI.
 func importNMIBook(t *testing.T, a *authorityWorld, p *nmiJournal, offsets ...time.Duration) legacyNMIBook {

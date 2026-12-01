@@ -121,6 +121,28 @@ func AdjustCustomerLimit(r *httprequest.Request) {
 	r.SuccessJSON(out)
 }
 
+// ResetCustomerLimit starts a new boundary in a customer's calendar window.
+func ResetCustomerLimit(r *httprequest.Request) {
+	customer, ok := customerParam(r)
+	if !ok {
+		return
+	}
+	var params billing.ResetCustomerLimitParams
+	if !r.BindJSON(&params) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	out, err := svc.ResetCustomerLimit(r.Request.Context(), identity.CustomerID(customer), params)
+	if err != nil {
+		writeRefusal(r, err, "limit reset failed")
+		return
+	}
+	r.SuccessJSON(out)
+}
+
 // SyncLeases is a gate's lease sync: its usage settles in order, its
 // in-flight report is replaced and each view it names is answered. The sync answers 200; each refused item
 // carries its own error.

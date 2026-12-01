@@ -59,8 +59,9 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		payment.RefundedPaymentID != nil || payment.ReversalKind != nil {
 		return errors.New("payment must be a succeeded NMI charge with rail money movement on the dispute's PSP")
 	}
+	// A resumed attach reads the record its first run cleared.
 	key := unmatchedChargebackKey(dispute.ProviderRef, dispute.PspID)
-	finding, err := q.GetOpenFindingSubjectByType(ctx, gen.GetOpenFindingSubjectByTypeParams{
+	finding, err := q.GetFindingSubjectByType(ctx, gen.GetFindingSubjectByTypeParams{
 		MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: key,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

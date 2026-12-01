@@ -603,7 +603,7 @@ func settleHistory(ctx context.Context, d *db.DB, merchantID uuid.UUID, subs []*
 		if err != nil {
 			return err
 		}
-		currency[sub.ID] = price.Currency
+		currency[sub.ID] = models.DerefStr(price.Currency)
 	}
 	if len(ids) == 0 {
 		return nil
