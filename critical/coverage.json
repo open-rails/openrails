@@ -83,6 +83,11 @@
       "name": "A merchant's return URLs name only its own sites: another merchant's embed origin is refused, its issuer's origin and its own embed origins are accepted"
     },
     {
+      "id": "OR-J03-S07",
+      "journey": "J03",
+      "name": "The payment page reads its invoice once: the payment form shows the invoice the page read, never reading it a second time before it can be paid"
+    },
+    {
       "id": "OR-J04-S01",
       "journey": "J04",
       "name": "Embedded HTTP and TS critical calls return equal known outcomes"
@@ -5161,6 +5166,16 @@
       "id": "OR-J04-S97",
       "journey": "J04",
       "name": "InvoicePayment reads a Solana invoice awaiting its wallet one request at a time, each after the last answered, nothing while the page is hidden and once on its return, and stops twenty minutes after it began waiting"
+    },
+    {
+      "id": "OR-J04-S98",
+      "journey": "J04",
+      "name": "InvoicePayment given the invoice its page already read (just created, or read by the payment page) shows its payment at once and reads it no second time"
+    },
+    {
+      "id": "OR-J04-S99",
+      "journey": "J04",
+      "name": "A BuyButton pays the invoice its click made: the payment shows without reading that invoice again, and the merchant config the provider already read is not read again for the click"
     },
     {
       "id": "OR-J54-S01",
