@@ -244,15 +244,11 @@ type BillingCustomerMessage struct {
 	UpdatedAt time.Time
 }
 
-// Payments, first paid date, and the effective earned trust tier per customer and currency.
-type BillingCustomerPaidTotal struct {
+// The resolved earned trust tier and next evaluation per customer and currency.
+type BillingCustomerTier struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// Settled receipts (books.ReceiptOf: taken at a rail on a PSP, or recorded by the merchant) plus the signed amounts of their settled refunds, chargebacks and won disputes, in native units.
-	NetPaidAmount int64
-	// The earliest settled receipt's purchased_at; NULL when none counts.
-	FirstPaidAt *time.Time
 	// Computed from the active merchant rules. NULL while waiting for a configuration refresh.
 	EarnedTier *string
 	// The next age threshold or required configuration refresh.

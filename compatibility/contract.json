@@ -1893,6 +1893,7 @@
       "type refusedEntry struct {\n\tN    int64             `json:\"n\"`\n\tCode billing.ErrorCode `json:\"code\"`\n}"
     ],
     "internal/modules/merchantconfig": [
+      "type TierAccount struct {\n\tCustomerID uuid.UUID `json:\"customer_id\"`\n\tCurrency   string    `json:\"currency\"`\n}",
       "type TrustRule struct {\n\tTier          string `json:\"tier\"`\n\tNetPaidAmount int64  `json:\"net_paid_amount\"`\n\tDays          int    `json:\"days\"`\n}",
       "type earnedTierRow struct {\n\tCustomerID uuid.UUID  `json:\"customer_id\"`\n\tCurrency   string     `json:\"currency\"`\n\tTier       *string    `json:\"tier\"`\n\tNextAt     *time.Time `json:\"next_at\"`\n}"
     ],
@@ -4007,6 +4008,7 @@
       "http": "net/http",
       "json": "encoding/json",
       "sha256": "crypto/sha256",
+      "slices": "slices",
       "time": "time",
       "uuid": "github.com/google/uuid",
       "v5": "github.com/jackc/pgx/v5"

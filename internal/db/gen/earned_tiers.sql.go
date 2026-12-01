@@ -46,66 +46,34 @@ func (q *Queries) GetActiveTierRules(ctx context.Context, merchantID uuid.UUID) 
 	return i, err
 }
 
-const getPaidTierInputs = `-- name: GetPaidTierInputs :one
-SELECT net_paid_amount, first_paid_at FROM billing.customer_paid_totals
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND currency = $3::text
-FOR UPDATE
-`
-
-type GetPaidTierInputsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-type GetPaidTierInputsRow struct {
-	NetPaidAmount int64
-	FirstPaidAt   *time.Time
-}
-
-func (q *Queries) GetPaidTierInputs(ctx context.Context, arg GetPaidTierInputsParams) (GetPaidTierInputsRow, error) {
-	row := q.db.QueryRow(ctx, getPaidTierInputs, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var i GetPaidTierInputsRow
-	err := row.Scan(&i.NetPaidAmount, &i.FirstPaidAt)
-	return i, err
-}
-
-const listDueTierInputs = `-- name: ListDueTierInputs :many
-SELECT customer_id, currency, net_paid_amount, first_paid_at FROM billing.customer_paid_totals
+const listDueTierAccounts = `-- name: ListDueTierAccounts :many
+SELECT customer_id, currency FROM billing.customer_tiers
 WHERE merchant_id = $1::uuid AND next_tier_at <= $2::timestamptz
 ORDER BY next_tier_at, customer_id, currency LIMIT $3::int
 FOR UPDATE SKIP LOCKED
 `
 
-type ListDueTierInputsParams struct {
+type ListDueTierAccountsParams struct {
 	MerchantID uuid.UUID
 	At         time.Time
 	RowLimit   int32
 }
 
-type ListDueTierInputsRow struct {
-	CustomerID    uuid.UUID
-	Currency      string
-	NetPaidAmount int64
-	FirstPaidAt   *time.Time
+type ListDueTierAccountsRow struct {
+	CustomerID uuid.UUID
+	Currency   string
 }
 
-func (q *Queries) ListDueTierInputs(ctx context.Context, arg ListDueTierInputsParams) ([]ListDueTierInputsRow, error) {
-	rows, err := q.db.Query(ctx, listDueTierInputs, arg.MerchantID, arg.At, arg.RowLimit)
+func (q *Queries) ListDueTierAccounts(ctx context.Context, arg ListDueTierAccountsParams) ([]ListDueTierAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listDueTierAccounts, arg.MerchantID, arg.At, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueTierInputsRow
+	var items []ListDueTierAccountsRow
 	for rows.Next() {
-		var i ListDueTierInputsRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.Currency,
-			&i.NetPaidAmount,
-			&i.FirstPaidAt,
-		); err != nil {
+		var i ListDueTierAccountsRow
+		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -117,7 +85,7 @@ func (q *Queries) ListDueTierInputs(ctx context.Context, arg ListDueTierInputsPa
 }
 
 const listDueTierMerchants = `-- name: ListDueTierMerchants :many
-SELECT DISTINCT merchant_id FROM billing.customer_paid_totals
+SELECT DISTINCT merchant_id FROM billing.customer_tiers
 WHERE next_tier_at <= $1::timestamptz
   AND merchant_id > $2::uuid
 ORDER BY merchant_id LIMIT $3::int
@@ -150,47 +118,58 @@ func (q *Queries) ListDueTierMerchants(ctx context.Context, arg ListDueTierMerch
 	return items, nil
 }
 
-const listTierProjectionInputs = `-- name: ListTierProjectionInputs :many
-SELECT customer_id, currency, net_paid_amount, first_paid_at FROM billing.customer_paid_totals
-WHERE merchant_id = $1::uuid
-  AND (customer_id, currency) > ($2::uuid, $3::text)
-ORDER BY customer_id, currency LIMIT $4::int
-FOR UPDATE
+const listPaymentTierInputs = `-- name: ListPaymentTierInputs :many
+SELECT k.customer_id::uuid AS customer_id, k.currency::text AS currency,
+    COALESCE(t.net_paid_amount, 0)::bigint AS net_paid_amount,
+    COALESCE(t.first_paid_at, 'epoch'::timestamptz)::timestamptz AS first_paid_at,
+    (t.first_paid_at IS NOT NULL)::boolean AS has_first_paid
+FROM jsonb_to_recordset($1::jsonb) AS k(customer_id uuid, currency text)
+LEFT JOIN LATERAL (
+    SELECT sum(p.amount) AS net_paid_amount,
+        min(p.purchased_at) FILTER (WHERE p.reversal_kind IS NULL) AS first_paid_at
+    FROM billing.payments p
+    WHERE p.merchant_id = $2::uuid AND p.customer_id = k.customer_id AND p.currency = k.currency
+      AND p.deleted_at IS NULL AND (
+        (p.reversal_kind IS NULL AND p.amount > 0 AND p.status IN ('succeeded', 'refunded')
+          AND (p.channel = 'manual' OR p.money_movement = 'rail' AND p.psp_id IS NOT NULL))
+        OR (p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0
+          AND EXISTS (
+              SELECT 1 FROM billing.payments o WHERE o.merchant_id = p.merchant_id AND o.id = p.refunded_payment_id
+                AND (o.channel = 'manual' OR o.money_movement = 'rail' AND o.psp_id IS NOT NULL)))
+      )
+) t ON true
 `
 
-type ListTierProjectionInputsParams struct {
-	MerchantID    uuid.UUID
-	AfterCustomer uuid.UUID
-	AfterCurrency string
-	RowLimit      int32
+type ListPaymentTierInputsParams struct {
+	Accounts   []byte
+	MerchantID uuid.UUID
 }
 
-type ListTierProjectionInputsRow struct {
+type ListPaymentTierInputsRow struct {
 	CustomerID    uuid.UUID
 	Currency      string
 	NetPaidAmount int64
-	FirstPaidAt   *time.Time
+	FirstPaidAt   time.Time
+	HasFirstPaid  bool
 }
 
-func (q *Queries) ListTierProjectionInputs(ctx context.Context, arg ListTierProjectionInputsParams) ([]ListTierProjectionInputsRow, error) {
-	rows, err := q.db.Query(ctx, listTierProjectionInputs,
-		arg.MerchantID,
-		arg.AfterCustomer,
-		arg.AfterCurrency,
-		arg.RowLimit,
-	)
+// Settled receipts and the signed reversals of rail or merchant receipts.
+// The first payment stays the earliest settled positive receipt.
+func (q *Queries) ListPaymentTierInputs(ctx context.Context, arg ListPaymentTierInputsParams) ([]ListPaymentTierInputsRow, error) {
+	rows, err := q.db.Query(ctx, listPaymentTierInputs, arg.Accounts, arg.MerchantID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListTierProjectionInputsRow
+	var items []ListPaymentTierInputsRow
 	for rows.Next() {
-		var i ListTierProjectionInputsRow
+		var i ListPaymentTierInputsRow
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Currency,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
+			&i.HasFirstPaid,
 		); err != nil {
 			return nil, err
 		}
@@ -200,6 +179,70 @@ func (q *Queries) ListTierProjectionInputs(ctx context.Context, arg ListTierProj
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTierProjectionAccounts = `-- name: ListTierProjectionAccounts :many
+SELECT customer_id, currency FROM billing.customer_tiers
+WHERE merchant_id = $1::uuid
+  AND (customer_id, currency) > ($2::uuid, $3::text)
+ORDER BY customer_id, currency LIMIT $4::int
+FOR UPDATE
+`
+
+type ListTierProjectionAccountsParams struct {
+	MerchantID    uuid.UUID
+	AfterCustomer uuid.UUID
+	AfterCurrency string
+	RowLimit      int32
+}
+
+type ListTierProjectionAccountsRow struct {
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+func (q *Queries) ListTierProjectionAccounts(ctx context.Context, arg ListTierProjectionAccountsParams) ([]ListTierProjectionAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listTierProjectionAccounts,
+		arg.MerchantID,
+		arg.AfterCustomer,
+		arg.AfterCurrency,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTierProjectionAccountsRow
+	for rows.Next() {
+		var i ListTierProjectionAccountsRow
+		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCustomerTierAccounts = `-- name: LockCustomerTierAccounts :exec
+INSERT INTO billing.customer_tiers (merchant_id, customer_id, currency)
+SELECT $1::uuid, p.customer_id, p.currency
+FROM jsonb_to_recordset($2::jsonb) AS p(customer_id uuid, currency text)
+ORDER BY p.customer_id, p.currency
+ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET currency = EXCLUDED.currency
+`
+
+type LockCustomerTierAccountsParams struct {
+	MerchantID uuid.UUID
+	Accounts   []byte
+}
+
+// Serialize receipt writes before reading their aggregate from a fresh snapshot.
+func (q *Queries) LockCustomerTierAccounts(ctx context.Context, arg LockCustomerTierAccountsParams) error {
+	_, err := q.db.Exec(ctx, lockCustomerTierAccounts, arg.MerchantID, arg.Accounts)
+	return err
 }
 
 const lockTierRulesForRead = `-- name: LockTierRulesForRead :exec
@@ -221,7 +264,7 @@ func (q *Queries) LockTierRulesForWrite(ctx context.Context, merchantID uuid.UUI
 }
 
 const setCustomerEarnedTiers = `-- name: SetCustomerEarnedTiers :exec
-UPDATE billing.customer_paid_totals t SET earned_tier = p.tier, next_tier_at = p.next_at
+UPDATE billing.customer_tiers t SET earned_tier = p.tier, next_tier_at = p.next_at
 FROM jsonb_to_recordset($2::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = $1::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
 `
