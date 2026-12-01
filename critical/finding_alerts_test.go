@@ -18,13 +18,74 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/alerting"
+	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 	"github.com/open-rails/openrails/internal/nmimock"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFindingAlerts(t *testing.T) {
+	t.Run("OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
+			alertEmail(w)
+			w.deps.Email = nil
+		})
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+		require.NoError(t, fleet.Start(t.Context()))
+		database := incidentDB(t, a.world)
+		raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "subscription"})
+		sweepAlerts(t, a.world, database)
+		var delivery alertjob.DeliveryArgs
+		require.Eventually(t, func() bool {
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(alertjob.DeliveryKind).First(100))
+			require.NoError(t, err)
+			for _, job := range jobs.Jobs {
+				var args alertjob.DeliveryArgs
+				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+				if args.Channel != nil && args.Channel.Type == alertjob.ChannelEmail {
+					delivery = args
+					return job.State == rivertype.JobStateCancelled
+				}
+			}
+			return false
+		}, 20*time.Second, 20*time.Millisecond, "email without a sender is canceled, not retryable")
+		var findingID billing.FindingID
+		require.Eventually(t, func() bool {
+			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.alerts.undeliverable"})
+			require.NoError(t, err)
+			if len(page.Items) != 1 || !findings.IsOpen(string(page.Items[0].Status)) {
+				return false
+			}
+			findingID = page.Items[0].ID
+			records, err := a.alpha.ListFindingSubjects(t.Context(), findingID, billing.FindingSubjectListParams{})
+			require.NoError(t, err)
+			return len(records.Items) == 1 && records.Items[0].SubjectKey == "email"
+		}, 20*time.Second, 20*time.Millisecond, "the undeliverable channel has an open finding")
+
+		worker := riverjobs.OperatorAlertWorker{}
+		next := worker.NextRetry(&river.Job[alertjob.DeliveryArgs]{JobRow: &rivertype.JobRow{Attempt: 20}})
+		require.WithinRange(t, next, time.Now(), time.Now().Add(time.Hour))
+		require.Equal(t, 55, (alertjob.DeliveryArgs{}).InsertOpts().MaxAttempts)
+
+		mail := &alertRecoveryMailbox{}
+		alerts := alerting.NewService(alerting.Deps{DB: configuredDB(t, a.world), Email: alerting.NewMailSender(mail, nil)})
+		require.NoError(t, alerts.Deliver(merchant.WithID(t.Context(), a.alpha.MerchantID()), delivery))
+		require.Len(t, mail.sent, 1)
+		require.Contains(t, mail.sent[0].Text, "life.due_pass.refused")
+		undeliverable, err := a.alpha.GetFinding(t.Context(), findingID)
+		require.NoError(t, err)
+		require.Empty(t, findingRecords(t, a.alpha, undeliverable.ID), "a successful delivery clears its channel")
+		require.False(t, findings.IsOpen(string(undeliverable.Status)))
+	})
+
 	t.Run("OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a := newAuthorityWorld(t, func(w *world) {
@@ -428,3 +489,13 @@ func (m *senderRefusingMailbox) Send(ctx context.Context, email openrails.Email)
 	}
 	return m.alertMailbox.Send(ctx, email)
 }
+
+// alertRecoveryMailbox records a delivery through the internal sender seam.
+type alertRecoveryMailbox struct{ sent []config.Email }
+
+func (m *alertRecoveryMailbox) Send(_ context.Context, email config.Email) error {
+	m.sent = append(m.sent, email)
+	return nil
+}
+
+func (m *alertRecoveryMailbox) CheckHealth(context.Context) error { return nil }

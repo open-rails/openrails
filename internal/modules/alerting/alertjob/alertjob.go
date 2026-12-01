@@ -93,7 +93,8 @@ func (DeliveryArgs) Kind() string { return DeliveryKind }
 // InsertOpts retries each delivery on its own. Arguments deduplicate, completed
 // jobs included, so a delivered alert is never sent again.
 func (DeliveryArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", MaxAttempts: 100, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+	// 54 retries: 1⁴+…+7⁴ seconds + 47 hours is about two days.
+	return river.InsertOpts{Queue: "billing", MaxAttempts: 55, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
 }

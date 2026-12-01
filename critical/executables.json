@@ -978,6 +978,9 @@
     "OR-J06-S124": [
       "TestFindingIncidents/OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed"
     ],
+    "OR-J06-S125": [
+      "TestFindingAlerts/OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],

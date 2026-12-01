@@ -11,11 +11,15 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/alerting/alertjob"
 )
 
 // The operator alert job is alertjob's, below the modules that raise findings.
 const DeliveryKind = alertjob.DeliveryKind
+
+// ErrUndeliverable means the operator must repair or remove the channel.
+var ErrUndeliverable = errors.New("operator alert cannot be delivered")
 
 type (
 	DeliveryArgs = alertjob.DeliveryArgs
@@ -66,10 +70,10 @@ func (s *Service) Channels(ctx context.Context, a DeliveryArgs) ([]ChannelRef, e
 	return out, nil
 }
 
-// Deliver attempts a's delivery to its channel. Only success completes its
-// job; failures stay retryable. A repeated webhook delivery carries the same
-// idempotency key; email is at-least-once across a lost ACK. A finding whose
-// episode ended, or a destination removed or disabled, is sent nothing.
+// Deliver attempts a's delivery to its channel. Permanent failures raise a
+// finding; other failures stay retryable. A repeated webhook delivery carries
+// the same idempotency key; email is at-least-once across a lost ACK. An ended
+// episode or a removed or disabled destination is sent nothing.
 func (s *Service) Deliver(ctx context.Context, a DeliveryArgs) error {
 	if a.Channel == nil {
 		return errors.New("operator alert delivery names no channel")
@@ -181,6 +185,9 @@ func (s *Service) alertEmail(ctx context.Context) (string, error) {
 // deliverOnce makes one attempt to send alert to channel; key identifies the
 // alert to a webhook across retries.
 func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Alert, key string) error {
+	var deliveryErr error
+	subject := string(channel.Type)
+	action := "Wire an email sender or remove the alert address."
 	switch {
 	case channel.Type == ChannelEmail:
 		recipient, err := s.alertEmail(ctx)
@@ -191,14 +198,16 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 			return nil // The operator removed the destination.
 		}
 		if s.deliverer.email == nil || !s.deliverer.email.IsEnabled() {
-			return errors.New("operator alert email sender is not configured")
+			deliveryErr = fmt.Errorf("%w: email sender is not configured", ErrUndeliverable)
+			break
 		}
 		html, plain := renderEmail(alert)
 		if err := s.deliverer.email.SendEmail(ctx, recipient, alertTitle(alert), html, plain); err != nil {
 			return errors.New("operator alert email delivery failed")
 		}
-		return nil
 	case channel.Type == ChannelWebhook && channel.WebhookID != nil:
+		subject += ":" + channel.WebhookID.String()
+		action = "Fix or remove the alert webhook."
 		hook, err := s.store.getWebhook(ctx, *channel.WebhookID)
 		if errors.Is(err, ErrWebhookNotFound) {
 			return nil
@@ -214,7 +223,8 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 			return err
 		}
 		if err = s.outbound.ValidateURL(hook.url); err != nil {
-			return errors.New("operator alert destination refused")
+			deliveryErr = fmt.Errorf("%w: destination refused", ErrUndeliverable)
+			break
 		}
 		status, err := s.deliverer.post(ctx, hook.url, body, key+":"+hook.ID.String())
 		if err != nil {
@@ -223,8 +233,25 @@ func (s *Service) deliverOnce(ctx context.Context, channel ChannelRef, alert Ale
 		if status < 200 || status >= 300 {
 			return fmt.Errorf("operator alert webhook returned status %d", status)
 		}
-		return nil
 	default:
 		return errors.New("invalid operator alert channel")
 	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
+		q := s.db.Gen(ctx)
+		if deliveryErr != nil {
+			_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: "life.alerts.undeliverable",
+				SubjectKey: subject, RecommendedAction: &action})
+			return err
+		}
+		_, err := findings.Clear(ctx, q, mid.UUID(), "life.alerts.undeliverable", subject)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return deliveryErr
 }
