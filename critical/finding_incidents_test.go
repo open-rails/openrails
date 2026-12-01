@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -201,7 +200,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
 	})
 
-	t.Run("OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed", func(t *testing.T) {
+	t.Run("OR-J06-S124/a-dismissed-record-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		fleet := hostFleet(t, a.world)
 		database := incidentDB(t, a.world)
@@ -212,34 +211,35 @@ func TestFindingIncidents(t *testing.T) {
 		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id))
 
 		dismissed, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{
-			Outcome: billing.FindingDismiss, SubjectKey: issue.SubjectKey, Notes: "this occurrence was handled",
+			Outcome: billing.FindingDismiss, SubjectKey: issue.SubjectKey, Notes: "needs no addressing",
 		})
 		require.NoError(t, err)
 		require.Equal(t, billing.FindingStatus("fixed"), dismissed.Finding.Status)
 		require.NotNil(t, dismissed.Finding.ResolvedBy, "the last record closed as the person's")
+
+		raise(t, a.world, database, issue)
+		closed, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("fixed"), closed.Status, "a dismissed record seen again raises nothing")
+		require.EqualValues(t, 1, closed.Episode)
 		records, err := a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{IncludeCleared: true})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 1)
 		require.NotNil(t, records.Items[0].ClearedAt)
-		require.NotNil(t, records.Items[0].DismissedAt)
+		require.NotNil(t, records.Items[0].DismissedAt, "it stays the person's")
 		require.NotNil(t, records.Items[0].DismissedBy)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id), "nothing new alerts")
 
-		raise(t, a.world, database, issue)
+		// Another subject is a new observation.
+		raise(t, a.world, database, findings.Observation{FindingType: issue.FindingType, SubjectKey: "sub-B"})
 		reopened, err := a.alpha.GetFinding(t.Context(), id)
 		require.NoError(t, err)
-		require.Equal(t, billing.FindingStatus("requires_review"), reopened.Status, "a dismissed issue record seen again raises again")
+		require.Equal(t, billing.FindingStatus("requires_review"), reopened.Status)
 		require.EqualValues(t, 2, reopened.Episode)
-		require.EqualValues(t, 1, reopened.SubjectCount)
-		require.Nil(t, reopened.ResolvedAt)
-		records, err = a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{})
-		require.NoError(t, err)
-		require.Len(t, records.Items, 1)
-		require.Equal(t, issue.SubjectKey, records.Items[0].SubjectKey)
-		require.Nil(t, records.Items[0].ClearedAt)
-		require.Nil(t, records.Items[0].DismissedAt)
-		require.Nil(t, records.Items[0].DismissedBy)
+		require.Equal(t, []string{"sub-B"}, findingRecords(t, a.alpha, id), "the dismissed record stays closed beside it")
 		sweepAlerts(t, a.world, database)
-		require.Equal(t, 2, fleetFindingAlerts(t, fleet, id), "the new occurrence alerts again")
+		require.Equal(t, 2, fleetFindingAlerts(t, fleet, id), "the new observation alerts")
 
 		change := reconcile.Change{FindingChange: billing.FindingChange{Kind: billing.ChangeAdoptSubscription}}
 		raw, err := json.Marshal(change)
@@ -253,11 +253,24 @@ func TestFindingIncidents(t *testing.T) {
 		require.Len(t, result.Data, 1)
 		require.Equal(t, billing.ProposalDismissed, result.Data[0].Outcome)
 		raise(t, a.world, database, proposal)
-		closed, err := a.alpha.GetFinding(t.Context(), proposalID)
+		ignored, err := a.alpha.GetFinding(t.Context(), proposalID)
 		require.NoError(t, err)
-		require.Equal(t, billing.FindingStatus("ignored"), closed.Status, "unchanged proposal evidence stays dismissed")
-		require.EqualValues(t, 1, closed.Episode)
+		require.Equal(t, billing.FindingStatus("ignored"), ignored.Status, "unchanged proposal evidence stays dismissed")
+		require.EqualValues(t, 1, ignored.Episode)
 		require.Empty(t, findingRecords(t, a.alpha, proposalID))
+
+		// The provider states other facts: a new proposal.
+		other := change
+		other.Evidence.Provider = map[string]any{"status": "canceled"}
+		raw, err = json.Marshal(other)
+		require.NoError(t, err)
+		proposal.Change, proposal.EvidenceDigest = raw, ptr(other.Digest())
+		raise(t, a.world, database, proposal)
+		proposed, err := a.alpha.GetFinding(t.Context(), proposalID)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("requires_review"), proposed.Status, "other evidence is proposed again")
+		require.EqualValues(t, 2, proposed.Episode)
+		require.Equal(t, []string{"sub-A"}, findingRecords(t, a.alpha, proposalID))
 	})
 
 	t.Run("OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks", func(t *testing.T) {
@@ -445,10 +458,9 @@ func fleetFindingAlerts(t *testing.T, fleet *river.Client[pgx.Tx], id billing.Fi
 func alertNames(args []byte, id billing.FindingID) bool {
 	var a struct {
 		Finding *struct {
-			ID    uuid.UUID   `json:"id"`
-			Batch []uuid.UUID `json:"batch"`
+			ID uuid.UUID `json:"id"`
 		} `json:"finding"`
 		Channel json.RawMessage `json:"channel"`
 	}
-	return json.Unmarshal(args, &a) == nil && a.Finding != nil && (a.Finding.ID == id.UUID() || slices.Contains(a.Finding.Batch, id.UUID())) && a.Channel == nil
+	return json.Unmarshal(args, &a) == nil && a.Finding != nil && a.Finding.ID == id.UUID() && a.Channel == nil
 }

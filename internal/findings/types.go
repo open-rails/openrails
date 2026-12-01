@@ -61,6 +61,7 @@ var registry = []Spec{
 	{Type: "life.cadence.unknown", Label: "Price without a billing cadence", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "life.catalog.conflicts", Label: "Catalog file conflicts with console edits", Severity: SeverityMedium, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "life.ccbill.reactivation_unapplied", Label: "CCBill reactivation not applied", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
+	{Type: "life.charge_after_cancel", Label: "Charged after cancellation", Severity: SeverityHigh, Class: ClassIssue, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.customer.messages_rate_limited", Label: "Customer messages rate-limited", Severity: SeverityMedium, Class: ClassIssue, Resolver: ResolvedByPerson, Alert: AlertWebhook},
 	{Type: "life.customer.messages_sender_refused", Label: "Mail server refused the sender", Severity: SeverityHigh, Class: ClassIssue, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertEmail},
 	{Type: "life.decline.unmapped", Label: "Decline code without a meaning", Severity: SeverityLow, Class: ClassInfo, Cause: CauseSubject, Resolver: ResolvedByPass, Alert: AlertNone},
@@ -112,13 +113,13 @@ var registry = []Spec{
 	// Customer notices converge sends: a log.
 	{Type: "notify.access_ended.missing", Label: "Access-ended notice sent", Severity: SeverityLow, Class: ClassInfo, Resolver: ResolvedByPass, Alert: AlertNone},
 
-	// Proposals: each a change a person approves or dismisses; pending alerts
-	// of one type and PSP are batched.
+	// Proposals: each a change a person approves or dismisses; one alert per
+	// type and PSP while any is open, and another for a graver one.
 	{Type: "pull.bill.overpaid", Label: "One-off bill charged more than its total", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.bill.settlement_conflict", Label: "Bill settled two ways", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.bill.unresolved", Label: "Provider receipt on no schedule", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRecovery, Alert: AlertWebhook},
 	{Type: "pull.cancellation.capped", Label: "Pass stopped at its cancellation budget", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
-	{Type: "pull.charge.after_cancel", Label: "Charged after cancellation", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
+	{Type: "pull.charge.after_cancel", Label: "Provider charged after cancellation", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByPerson, Alert: AlertEmail},
 	{Type: "pull.charge.missing", Label: "Provider charge not recorded", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertEmail},
 	{Type: "pull.charge.unconfirmed", Label: "CCBill rebill unconfirmed", Severity: SeverityHigh, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertWebhook},
 	{Type: "pull.dispute.chargeback", Label: "Chargeback on a live subscription", Severity: SeverityCritical, Class: ClassProposal, Cause: CauseSubject, Resolver: ResolvedByRead, Alert: AlertEmail},

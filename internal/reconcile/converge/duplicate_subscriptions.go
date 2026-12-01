@@ -19,10 +19,14 @@ import (
 // of one product or tier group: one record per duplicate, on its PSP's finding.
 const FindingDuplicateSubscription = "consistency.subscription.duplicate"
 
-// DuplicateSubject is the record a duplicate raises: it and the subscription
-// it duplicates, so a dismissal holds for that pair only.
-func DuplicateSubject(duplicate, kept uuid.UUID) string {
-	return "duplicate:" + duplicate.String() + ":" + kept.String()
+// DuplicateSubject is the record of a duplicate pair: both subscriptions,
+// the lower id first, so a dismissal holds for that pair whichever of them a
+// read later finds began first.
+func DuplicateSubject(a, b uuid.UUID) string {
+	if a.String() > b.String() {
+		a, b = b, a
+	}
+	return "duplicate:" + a.String() + ":" + b.String()
 }
 
 // duplicateSubscriptionFindings raises a record for each subscription that

@@ -969,21 +969,21 @@
       "TestFindingIncidents/OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks"
     ],
     "OR-J06-S122": [
-      "TestFindingAlerts/OR-J06-S122/each-new-record-alerts-and-records-seen-together-alert-once"
+      "TestFindingAlerts/OR-J06-S122/records-of-one-subject-alert-once-per-type-and-psp-while-one-stays-open"
     ],
     "OR-J06-S123": [
       "TestFindingAlerts/OR-J06-S123/an-alert-states-its-findings-severity"
     ],
     "OR-J06-S124": [
-      "TestFindingIncidents/OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed"
+      "TestFindingIncidents/OR-J06-S124/a-dismissed-record-stays-dismissed-and-a-dismissed-proposal-returns-only-on-other-evidence"
     ],
     "OR-J06-S125": [
-      "TestFindingAlerts/OR-J06-S125/an-alert-no-channel-can-deliver-is-a-finding-not-a-retry"
+      "TestFindingAlerts/OR-J06-S125/an-alert-its-channel-cannot-deliver-raises-a-finding-and-waits-for-the-channel"
     ],
     "OR-J06-S126": [
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/provider",
-      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-proposal-keyed-by-its-payment/engine"
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/provider",
+      "TestCancellationCustody/OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment/engine"
     ],
     "OR-J06-S127": [
       "TestCancellationCustody/OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal"
@@ -991,8 +991,14 @@
     "OR-J06-S128": [
       "TestPSPControls/OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-finding"
     ],
+    "OR-J06-S129": [
+      "TestFindingAlerts/OR-J06-S129/a-record-graver-than-its-groups-alert-alerts-again"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
+    ],
+    "OR-J06-S130": [
+      "TestFindingAlerts/OR-J06-S130/a-delivery-whose-retries-run-out-raises-a-finding-and-waits-for-the-channel"
     ],
     "OR-J06-S14": [
       "TestFindingIncidents/OR-J06-S14/a-flapping-threshold-does-not-re-email"
@@ -3552,7 +3558,7 @@
       "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
     ],
     "OR-J15-S25": [
-      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-issue-record-closes-as-the-persons-and-raises-again"
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
     ],
     "OR-J15-S26": [
       "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"

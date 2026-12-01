@@ -92,7 +92,7 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	}
 	action := f.RecommendedAction
 	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID,
-		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), Severity: findings.SeverityCritical, RecommendedAction: &action,
+		FindingType: string(f.Type), SubjectKey: f.SubjectKey, Status: string(f.Status), RecommendedAction: &action,
 		Evidence: findingEvidence(f), Change: cols.change, Source: cols.source, EvidenceDigest: cols.digest})
 	return err
 }
