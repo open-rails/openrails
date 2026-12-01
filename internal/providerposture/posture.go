@@ -4,8 +4,7 @@
 // time a process loads a credential it has not seen); every provider mutation
 // consults the cached verdict, proving it again once it is VerdictTTL old.
 // Anything but the verdict the PSP expects disarms it: mutations are refused
-// with ErrDisarmed, reads still work. Holds keeps an armed verdict through a
-// check the provider does not answer in either environment.
+// with ErrDisarmed, reads still work.
 package providerposture
 
 import (
@@ -83,10 +82,6 @@ type Key struct {
 	// key's account and mode never do): an armed one is never proven again,
 	// nor undone by a check the provider did not answer.
 	Lasting bool
-	// Holds proves an armed verdict again after VerdictTTL, but replaces it only
-	// with an answer of the other environment; an unanswered check, or an answer
-	// in no environment, keeps it.
-	Holds bool
 }
 
 func (k Key) expected() Verdict {
@@ -170,9 +165,8 @@ const DefaultTimeout = 5 * time.Second
 // Registry is a concurrency-safe verdict cache. One check runs per key at a
 // time, bounded by Timeout; every caller waits for it only as long as its own
 // context allows. An arming verdict is checked again once it is VerdictTTL
-// old: a check that does not answer leaves the key Unknown, unless Holds
-// keeps its armed verdict until an answer of the other environment. An
-// Unknown verdict (the provider did not answer) is retried after
+// old, and never used past it: a check that does not answer leaves the key
+// Unknown. An Unknown verdict (the provider did not answer) is retried after
 // Backoff(consecutive unknowns); a disarming verdict stays until an explicit
 // Verify (credential reload) replaces it.
 type Registry struct {
@@ -417,7 +411,7 @@ func (r *Registry) settled(e *entry) bool {
 	case e.status.Verdict == Unknown:
 		return now.Before(e.retryAt)
 	case e.status.Armed():
-		return e.status.Key.Lasting || now.Before(e.status.CheckedAt.Add(VerdictTTL)) || now.Before(e.retryAt)
+		return e.status.Key.Lasting || now.Before(e.status.CheckedAt.Add(VerdictTTL))
 	case e.status.Verdict == Refused && e.status.Key.Lasting:
 		// A permission may be granted, or a key restored, on the provider's
 		// side: a lasting refusal is asked again, at most this often.
@@ -472,15 +466,6 @@ func (r *Registry) record(ctx context.Context, e *entry, k Key, check Check, fli
 	defer e.mu.Unlock()
 	now := r.now()
 	if verdict == Unknown && k.Lasting && e.done && e.status.Armed() {
-		e.flight = nil
-		close(flight)
-		return
-	}
-	if e.done && e.status.Armed() && k.Holds && verdict != Live && verdict != Simulated {
-		if r.Backoff != nil {
-			e.retryAt = now.Add(r.Backoff(e.failures))
-		}
-		e.failures++
 		e.flight = nil
 		close(flight)
 		return
