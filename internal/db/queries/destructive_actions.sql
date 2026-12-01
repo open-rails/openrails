@@ -78,7 +78,7 @@ UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
 
 -- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.reconciliation_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
+UPDATE billing.operator_findings SET status='auto_fixed',resolution='admin_fixed',resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.destructive.hold' AND cause_key=sqlc.arg(hold_id)::text AND status IN ('requires_review','reconcile_required')
 RETURNING id;
 

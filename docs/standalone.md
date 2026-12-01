@@ -951,7 +951,7 @@ objects; an unknown object without the mark is a low finding
 
 ## Findings, proposals and undo
 
-Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.reconciliation_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
+Writers commit a change and its effects together, and a customer's `openrails.customer_converge` job re-derives them; deadlines with no event are indexed due work in the hourly passes. Findings are `<plane>.<subject>[.<condition>]` in `billing.operator_findings`: `pull.*` (a mirror row against the provider, repaired by an approved proposal), `derive.*` (a grant effect against its source), `life.*` (a record against its clock), `consistency.*` (duplicates, mismatches, unbooked events), `notify.*` (a notice not sent) and `catalog.*` (a parked subscription's unmapped price). A finding resolves itself when the divergence goes, and raises console notifications and alerts. Unlandable provider subscriptions park (`GET /v1/merchant/parked-subscriptions`) until their price is mapped or customer linked.
 
 ```sh
 openrails proposals list    --merchant <name> [--psp KEY] [--kind K] [--source pull|verification]
@@ -982,7 +982,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 |---|---|
 | `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
-| `reconciliation_findings` | resolved ones, 12 months after resolved and last seen |
+| `operator_findings` | resolved ones, 12 months after resolved and last seen |
 | `invoice_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
 | `parked_provider_subscriptions` | 90 days after release |
 | `carts` | 30 days after `last_changed_at` |

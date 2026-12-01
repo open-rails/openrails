@@ -938,7 +938,7 @@ func notifiedAt(t *testing.T, a *authorityWorld, id billing.FindingID) string {
 	t.Helper()
 	sweepAlerts(t, a.world, incidentDB(t, a.world))
 	var severity *string
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT notified_severity FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT notified_severity FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), id.UUID()).Scan(&severity))
 	if severity == nil {
 		return ""

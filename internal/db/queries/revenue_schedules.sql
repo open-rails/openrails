@@ -230,7 +230,7 @@ SELECT EXISTS (
 
 -- name: ResolvePrunedBooksFindings :many
 -- A prune undone: the books' findings it raised close.
-UPDATE billing.reconciliation_findings
+UPDATE billing.operator_findings
    SET status = 'fixed', resolution = 'auto_vanished', resolved_at = now()
  WHERE merchant_id = sqlc.arg(merchant_id)::uuid
    AND finding_type IN ('books.payment.pruned', 'books.subscription.pruned')

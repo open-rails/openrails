@@ -87,7 +87,7 @@ func merchantIntents(t *testing.T, a *authorityWorld) map[uuid.UUID]intentRow {
 func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var out []string
-	for _, table := range []string{"provider_intents", "eventlog_events", "reconciliation_findings", "payments", "invoices", "subscription_changes"} {
+	for _, table := range []string{"provider_intents", "eventlog_events", "operator_findings", "payments", "invoices", "subscription_changes"} {
 		var n int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 		out = append(out, table+"="+strconv.FormatInt(n, 10))

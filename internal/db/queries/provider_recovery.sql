@@ -36,7 +36,7 @@ SELECT COALESCE(min(at), sqlc.arg(fallback)::timestamptz)::timestamptz AS oldest
 -- provider record resolved as foreign is settled: Foreign proved at resolution
 -- that nothing of the merchant names it (ProposalSubjectIsLocal); a non-live
 -- PSP's unmatched object is settled when raised (evidence.quiet_foreign).
-SELECT EXISTS(SELECT 1 FROM billing.reconciliation_findings f
+SELECT EXISTS(SELECT 1 FROM billing.operator_findings f
  WHERE f.merchant_id=sqlc.arg(merchant_id)::uuid AND f.psp_id=sqlc.arg(psp_id)::uuid
    AND f.status IN ('reconcile_required','requires_review','ignored')
    AND f.finding_type IN ('pull.charge.missing','pull.refund.missing','pull.reversal.unlinked',

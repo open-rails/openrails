@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Change is a proposal's change as persisted in reconciliation_findings.change:
+// Change is a proposal's change as persisted in operator_findings.change:
 // the wire FindingChange plus what approving it executes. internal/proposals is
 // its only executor.
 type Change struct {

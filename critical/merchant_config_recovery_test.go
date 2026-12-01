@@ -52,7 +52,7 @@ func recoveryConfiguration(t *testing.T, a *authorityWorld) map[string]any {
 
 func refusedConfigDocuments(t *testing.T, a *authorityWorld) []string {
 	t.Helper()
-	rows, err := a.pool.Query(t.Context(), "SELECT cause_key FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+	rows, err := a.pool.Query(t.Context(), "SELECT cause_key FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+
 		" WHERE merchant_id = $1 AND finding_type = 'consistency.merchant_config.not_served' AND status = 'requires_review' AND resolved_at IS NULL", a.alpha.MerchantID().UUID())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -314,7 +314,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 			require.Zero(t, n, table)
 		}
 		var findings int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+
 			" WHERE merchant_id = $1 AND finding_type = 'life.destructive.hold' AND resolved_at IS NULL", a.alpha.MerchantID().UUID()).Scan(&findings))
 		require.Zero(t, findings)
 		status, raw := a.request(t, http.MethodPost, "/v1/merchant/alert-webhooks", a.alphaKey.Secret, map[string]any{
@@ -595,7 +595,7 @@ func TestMerchantConfigRecovery(t *testing.T) {
 		notifyConfigReload(t, a)
 		require.Eventually(t, func() bool {
 			var resolved bool
-			err := a.pool.QueryRow(t.Context(), "SELECT status = 'fixed' AND resolved_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "reconciliation_findings"}.Sanitize()+
+			err := a.pool.QueryRow(t.Context(), "SELECT status = 'fixed' AND resolved_at IS NOT NULL FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+
 				" WHERE merchant_id = $1 AND finding_type = 'consistency.merchant_config.not_served' AND cause_key = 'psps/newpsp'", a.alpha.MerchantID().UUID()).Scan(&resolved)
 			require.NoError(t, err)
 			return resolved

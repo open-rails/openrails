@@ -31,7 +31,7 @@ func (q *Queries) GetPSPAppliedRefreshWatermark(ctx context.Context, arg GetPSPA
 }
 
 const pSPHasUnresolvedFinancialFindings = `-- name: PSPHasUnresolvedFinancialFindings :one
-SELECT EXISTS(SELECT 1 FROM billing.reconciliation_findings f
+SELECT EXISTS(SELECT 1 FROM billing.operator_findings f
  WHERE f.merchant_id=$1::uuid AND f.psp_id=$2::uuid
    AND f.status IN ('reconcile_required','requires_review','ignored')
    AND f.finding_type IN ('pull.charge.missing','pull.refund.missing','pull.reversal.unlinked',

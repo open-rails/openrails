@@ -55,7 +55,7 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.reconciliation_findings rf
+       FROM billing.operator_findings rf
       WHERE (sqlc.narg(after)::uuid IS NULL OR rf.merchant_id > sqlc.narg(after)::uuid)
         AND rf.resolved_at IS NOT NULL
         AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(finding_cutoff)::timestamptz
@@ -158,10 +158,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 );
 
 -- name: DeleteResolvedFindingsBefore :execrows
-DELETE FROM billing.reconciliation_findings
+DELETE FROM billing.operator_findings
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT rf.id FROM billing.reconciliation_findings rf
+    SELECT rf.id FROM billing.operator_findings rf
     WHERE rf.merchant_id = sqlc.arg(merchant_id)::uuid
       AND rf.resolved_at IS NOT NULL
       AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(cutoff)::timestamptz

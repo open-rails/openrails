@@ -93,8 +93,8 @@ RETURNING p.subscription_ref;
 
 -- name: ListLandedParkSubjects :many
 -- Select a landed subscription's open records on its PSP's park findings.
-SELECT s.* FROM billing.finding_subjects s
-JOIN billing.reconciliation_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
+SELECT s.* FROM billing.operator_finding_records s
+JOIN billing.operator_findings f ON f.merchant_id = s.merchant_id AND f.id = s.finding_id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type IN ('life.subscription.unattributed', 'catalog.price.unmapped')
   AND s.subject_key = ANY(sqlc.arg(subscription_refs)::text[]) AND s.cleared_at IS NULL
   AND f.psp_id = sqlc.arg(psp_id)::uuid;
