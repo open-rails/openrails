@@ -174,7 +174,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [custodians.sql](../internal/db/queries/custodians.sql) | 1 | `custodians` |
 | [customer_contacts.sql](../internal/db/queries/customer_contacts.sql) | 2 | `customers` |
 | [customer_low_balance.sql](../internal/db/queries/customer_low_balance.sql) | 1 | `customers` |
-| [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 3 | `customer_messages` |
+| [customer_messages.sql](../internal/db/queries/customer_messages.sql) | 1 | `psps`, `payments`, `invoices`, `subscriptions` |
 | [customers.sql](../internal/db/queries/customers.sql) | 5 | `customers` |
 | [dashboard_configs.sql](../internal/db/queries/dashboard_configs.sql) | 1 | `dashboard_configs` |
 | [delinquency.sql](../internal/db/queries/delinquency.sql) | 5 | `customer_tiers`, `customers`, `invoices`, `merchants`, `money_settings` |
@@ -208,7 +208,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [metering_catalog.sql](../internal/db/queries/metering_catalog.sql) | 3 | `catalog_meters`, `prices` |
 | [money_accounts.sql](../internal/db/queries/money_accounts.sql) | 7 | `money_settings` |
 | [mrr.sql](../internal/db/queries/mrr.sql) | 12 | `mrr_movement_lines`, `mrr_movements`, `mrr_risk_cases`, `mrr_risk_episodes`, `subscription_mrr` |
-| [notifications.sql](../internal/db/queries/notifications.sql) | 14 | `customer_messages`, `eventlog_events`, `merchant_controls`, `notification_issue_revisions`, `product_access`, `subscriptions` |
+| [notifications.sql](../internal/db/queries/notifications.sql) | 15 | `eventlog_events`, `merchant_controls`, `notification_issue_revisions`, `product_access`, `subscriptions` |
 | [operation_log.sql](../internal/db/queries/operation_log.sql) | 2 | `operation_log` |
 | [parking.sql](../internal/db/queries/parking.sql) | 3 | `parked_provider_subscriptions`, `reconciliation_findings` |
 | [payment_activity.sql](../internal/db/queries/payment_activity.sql) | 1 | `network_activity_daily` |
@@ -242,7 +242,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [rebill_cycles.sql](../internal/db/queries/rebill_cycles.sql) | 3 | `rebill_cycles` |
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `finding_subjects`, `payment_methods`, `provider_listed_rebills`, `psp_refresh_watermarks`, `reconciliation_findings`, `subscription_verifications`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
-| [retention.sql](../internal/db/queries/retention.sql) | 15 | `customer_messages`, `invoice_attempts`, `leases`, `limit_resets`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 14 | `invoice_attempts`, `leases`, `limit_resets`, `limit_windows`, `operation_log`, `parked_provider_subscriptions`, `provider_intents`, `provider_listed_rebills`, `reconciliation_findings`, `run_leases`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
 | [revenue_schedules.sql](../internal/db/queries/revenue_schedules.sql) | 5 | `reconciliation_findings`, `revenue_schedules` |
 | [reversals.sql](../internal/db/queries/reversals.sql) | 2 | `finding_subjects`, `revenue_schedules` |
 | [run_leases.sql](../internal/db/queries/run_leases.sql) | 2 | `run_leases` |
@@ -265,7 +265,7 @@ The list covers the billing tables declared by the migrations. Usage events live
 
 - `book_identity`, `carts`, `catalog_applications`
 - `catalog_meters`, `catalog_limits`, `merchant_config_changes`, `credit_grants`
-- `customer_messages`, `customer_tiers`, `customers`, `dashboard_configs`, `destructive_actions`, `destructive_holds`
+- `customer_tiers`, `customers`, `dashboard_configs`, `delivery_receipts`, `destructive_actions`, `destructive_holds`
 - `destructive_run_before_images`, `disputes`, `eventlog_events`, `eventlog_streams`, `finding_subjects`
 - `fraud_reports`, `idempotency_keys`, `import_records`, `imports`, `invoice_attempts`
 - `invoice_lines`, `invoices`, `lease_in_flight`, `leases`, `ledger_accounts`, `ledger_daily`, `ledger_transfers`

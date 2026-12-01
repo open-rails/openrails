@@ -1,11 +1,13 @@
 package riverjobs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -196,7 +198,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	}
 
 	dueWork := func(after *uuid.UUID, limit int32) ([]uuid.UUID, error) {
-		return directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
+		merchants, err := directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
 			WebhookCutoff:            now.Add(-config.WebhookEventRetention),
 			AttemptCutoff:            now.Add(-config.PaymentAttemptRetention),
 			SubscriptionChangeCutoff: now.Add(-retention.SubscriptionChanges),
@@ -209,12 +211,22 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			LimitWindowCutoff:        now.Add(-retention.LimitWindows),
 			ReachedLimitWindowCutoff: now.Add(-retention.ReachedLimitWindows),
 			ReplayCutoff:             now.Add(-retention.Leases),
-			MessageCutoff:            now.Add(-retention.CustomerMessages),
 			ListedRebillCutoff:       now.Add(-retention.ListedRebills),
 			UsageTotalsCutoff:        now.Add(-retention.UsageTotals),
 			After:                    after,
 			MerchantLimit:            limit,
 		})
+		if err != nil {
+			return nil, err
+		}
+		receipts, err := db.MessageReceipts(directory).ScopesDue(ctx, directory.DBTX(), now.Add(-retention.CustomerMessages), after, limit)
+		if err != nil {
+			return nil, err
+		}
+		merchants = append(merchants, receipts...)
+		slices.SortFunc(merchants, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		merchants = slices.Compact(merchants)
+		return merchants[:min(len(merchants), int(limit))], nil
 	}
 
 	merchantIDs, err := dueWork(after, cleanupMerchantBatch)
@@ -457,9 +469,7 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 
 	// Customer messages' delivery records, kept as dispute evidence.
 	sweep("delete customer messages", &result.CustomerMessages, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteCustomerMessagesBefore(ctx, gen.DeleteCustomerMessagesBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.CustomerMessages), RowLimit: limit,
-		})
+		return db.MessageReceipts(q).DeleteBefore(ctx, q.DBTX(), mid, now.Add(-retention.CustomerMessages), limit)
 	})
 
 	if capped {

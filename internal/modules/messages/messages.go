@@ -34,7 +34,7 @@ const (
 	TestWindow = time.Hour
 )
 
-// Where a message stands (customer_messages.status).
+// Where a message stands (delivery_receipts.status).
 const (
 	statusQueued          = string(billing.MessageQueued)
 	statusSending         = string(billing.MessageSending)
@@ -47,7 +47,7 @@ const (
 	statusFailed          = string(billing.MessageFailed)
 )
 
-// Why an attempt did not send (customer_messages.last_error_code).
+// Why an attempt did not send (delivery_receipts.last_error_code).
 const (
 	errSendFailed       = string(billing.MessageSendFailed)
 	errRefused          = string(billing.MessageRefused)

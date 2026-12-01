@@ -988,7 +988,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `carts` | 30 days after `last_changed_at` |
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
-| `customer_messages` | two years (731 days) after created |
+| `delivery_receipts` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
 | `limit_windows` | a day after `window_ends_at`, 61 days once it reached capacity; a lifetime or rate limit's row stays |
 | `leases` (with their in-flight reports), `limit_resets` | 61 days after the last sync or reset |

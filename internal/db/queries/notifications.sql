@@ -1,14 +1,12 @@
--- name: RecordNotification :one
--- A customer billing fact's email message, queued once by the fact's id: no
--- row when its message was logged before or the fact is in the event log,
--- erased or not. Only billingfact.Record runs it, appending the fact to the log
--- and queueing the message's send job in the same transaction.
-INSERT INTO billing.customer_messages (merchant_id, customer_id, event_id, event_type, channel, status, attempts)
-SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(event_type)::text, 'email', 'queued', 0
-WHERE NOT EXISTS (SELECT 1 FROM billing.eventlog_events
-                  WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = 'ntf_' || sqlc.arg(id)::uuid::text)
-ON CONFLICT (merchant_id, event_id, channel) DO NOTHING
-RETURNING id, created_at;
+-- name: NotificationFactExists :one
+-- Erased facts still own their deduplication identity.
+SELECT EXISTS (SELECT 1 FROM billing.eventlog_events
+               WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text)::boolean AS found;
+
+-- name: GetNotificationFactForDelivery :one
+-- An erased or pruned fact has no customer-visible payload to send.
+SELECT data, occurred_at FROM billing.eventlog_events
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::text AND erased_at IS NULL;
 
 -- The access ledger, rather than billing status, determines whether stopping a
 -- subscription actually ended membership. A future grant after a gap does not

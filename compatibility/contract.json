@@ -2739,6 +2739,7 @@
       "context": "context",
       "controls": "github.com/open-rails/openrails/internal/controls",
       "db": "github.com/open-rails/openrails/internal/db",
+      "delivery": "github.com/open-rails/user-intelligence/delivery/postgres",
       "errors": "errors",
       "eventlog": "github.com/open-rails/openrails/internal/eventlog",
       "fmt": "fmt",
@@ -5388,6 +5389,7 @@
     },
     "internal/river/jobs_cleanup.go": {
       "billing": "github.com/open-rails/openrails/billing",
+      "bytes": "bytes",
       "clockwork": "github.com/jonboulle/clockwork",
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
@@ -5402,6 +5404,7 @@
       "opsmetric": "github.com/open-rails/openrails/internal/shared/opsmetric",
       "retention": "github.com/open-rails/openrails/internal/retention",
       "river": "github.com/riverqueue/river",
+      "slices": "slices",
       "slog": "log/slog",
       "solanamodule": "github.com/open-rails/openrails/internal/modules/solana",
       "time": "time",

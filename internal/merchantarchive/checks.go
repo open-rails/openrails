@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // Every OpenRails-owned table has an explicit decision. These are deployment/operations
@@ -41,7 +42,7 @@ var excludedTables = map[string]string{
 	"rebill_cycles":                 "rebill analytics: expected rebills, derived from subscriptions",
 	"idempotency_keys":              "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":             "presentation",
-	"customer_messages":             "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
+	delivery.Table:                  "the source deployment's delivery log: a restore sends nothing again, and the destination logs what it sends",
 	"provisioning_tokens":           "credentials; the destination mints its own",
 	"carts":                         "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
 	"operation_log":                 "the source deployment's record of the provider operations it ran: operator evidence, never moved",
@@ -88,7 +89,7 @@ var excludedColumns = map[string]string{
 	"idempotency_keys":              "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":                         "merchant_id customer_id lines last_changed_at created_at",
 	"dashboard_configs":             "merchant_id layout updated_at updated_by",
-	"customer_messages":             "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
+	delivery.Table:                  "scope_id id subject_id source_id category channel status attempts last_error_code address sent_at created_at updated_at",
 	"provisioning_tokens":           "merchant_id id name declared token_sha256 last_used_at created_at",
 	"notification_issue_revisions":  "merchant_id customer_id issue_key revision withdrawn source_event",
 	"operation_log":                 "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",

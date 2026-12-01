@@ -87,7 +87,7 @@ var Tables = map[string]Table{
 	"limit_resets":                  {Rows, "rows are deleted 61 days after reset_at."},
 	"solana_pay_references":         {Rows, "settled references are deleted after their 7-day watch window."},
 	"webhook_health_daily":          {Rows, "rows are deleted 13 months (397 days) after day_at."},
-	"customer_messages":             {Rows, "rows are deleted two years (731 days) after created_at."},
+	"delivery_receipts":             {Rows, "rows are deleted two years (731 days) after created_at."},
 	"provider_listed_rebills":       {Rows, "rows are deleted 90 days after listed_at."},
 	"usage_totals":                  {Rows, "rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted."},
 

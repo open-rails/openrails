@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -39,7 +40,7 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // SQL assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
 	// eventlog_events: the customers' notification facts; host facts expire.
-	"eventlog_events", "customer_messages", "usage_deliveries",
+	"eventlog_events", delivery.Table, "usage_deliveries",
 	"payment_attempts", "rebill_cycles", "payment_method_versions", "mandates",
 	"solana_pay_receipts", "solana_pay_references",
 	"operation_log", "provider_intents",
@@ -62,8 +63,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.CountMerchantNotificationFacts(ctx, id)
-	case "customer_messages":
-		return q.CountMerchantCustomerMessages(ctx, id)
+	case delivery.Table:
+		return db.MessageReceipts(q).CountScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -120,8 +121,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case "customer_messages":
-		return q.PurgeMerchantCustomerMessages(ctx, id)
+	case delivery.Table:
+		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
