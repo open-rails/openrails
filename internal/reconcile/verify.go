@@ -407,13 +407,28 @@ func readPSP(ctx context.Context, database *db.DB, lc *subscriptions.Subscriptio
 
 // missedCycles reports whether the provider's record of sub runs a cycle or
 // more past its period, and from when its history is read: two days before
-// its period ended.
+// its period ended. A row no source dated (an import's) holds none of its
+// cycles: one its provider began before its current period has its history
+// read from two days before that start.
 func missedCycles(sub *models.Subscription, snap *RemoteSnapshot) (time.Time, bool) {
-	if snap == nil || len(snap.Subscriptions) != 1 || sub.CurrentPeriodEndsAt == nil {
+	if snap == nil || len(snap.Subscriptions) != 1 {
 		return time.Time{}, false
 	}
-	start := snap.Subscriptions[0].PeriodStart
-	if start == nil || !start.After(*sub.CurrentPeriodEndsAt) {
+	remote := snap.Subscriptions[0]
+	start := remote.PeriodStart
+	if start == nil {
+		start = remote.LastBilledAt
+	}
+	if start == nil {
+		return time.Time{}, false
+	}
+	if sub.CurrentPeriodEndsAt == nil {
+		if remote.StartedAt == nil || !start.After(*remote.StartedAt) {
+			return time.Time{}, false
+		}
+		return remote.StartedAt.Add(-48 * time.Hour), true
+	}
+	if !start.After(*sub.CurrentPeriodEndsAt) {
 		return time.Time{}, false
 	}
 	return sub.CurrentPeriodEndsAt.Add(-48 * time.Hour), true
