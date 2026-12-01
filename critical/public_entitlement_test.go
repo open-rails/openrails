@@ -132,6 +132,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, row := range rows.Items {
 			if row.ID == first.ID {
 				require.NotNil(t, row.RevokedAt)
+				require.Equal(t, ptr("One complimentary source ends"), row.RevokeReason, "a free grant's revoke keeps the staff reason, as every source's does")
 			} else {
 				require.Equal(t, second.ID, row.ID)
 				require.Nil(t, row.RevokedAt)
