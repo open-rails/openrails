@@ -300,8 +300,8 @@ export const billingAdminMessages = {
   Records: "Records",
   Reload: "Reload",
   Retired: "Retired",
-  "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
-    "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
+  "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.":
+    "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began.",
   "Review records": "Review records",
   "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.":
     "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told.",

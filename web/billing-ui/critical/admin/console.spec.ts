@@ -1151,6 +1151,28 @@ test("console-member-tiles-count-each-product-apart", async ({ page }) => {
     expect(batch.page?.products).toEqual([silver.id])
 })
 
+test("console-reports-count-renewals-paid-by-the-month-they-came-due", async ({
+  page,
+}) => {
+  // A renewal due on a month's last day, declined, then collected two days
+  // later: Monthly renewals counts it paid in the month it came due, as the
+  // renewal rates do, not in the month its payment went through.
+  const fx = await fixture<{
+    from: string
+    to: string
+    due: string
+    paid: string
+  }>(page)
+  await open(page, `/reports?from=${fx.from}&to=${fx.to}`)
+  const report = page.locator('[data-report="monthly-renewals"]')
+  await expect(
+    report.locator(`tr[data-month="${fx.due}"] [data-cell="renewals"]`)
+  ).toHaveText("1")
+  await expect(
+    report.locator(`tr[data-month="${fx.paid}"] [data-cell="renewals"]`)
+  ).toHaveText("0")
+})
+
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   // open: the findings that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)

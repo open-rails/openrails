@@ -2016,6 +2016,9 @@
     "OR-J38-S61": [
       "TestPlans/OR-J38-S61/console-plans-section-reads-net-expansion-with-its-change-and-info"
     ],
+    "OR-J38-S62": [
+      "TestDashboardReports/OR-J38-S62/console-reports-count-renewals-paid-by-the-month-they-came-due"
+    ],
     "OR-J53-S40": [
       "TestPlans/OR-J53-S40/existing-customers-upgrades-less-downgrades-are-net-expansion-new-and-returning-customers-none"
     ],

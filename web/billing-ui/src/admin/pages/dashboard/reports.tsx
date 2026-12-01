@@ -465,7 +465,7 @@ function MonthlyReport({
     <ReportCard
       title={adminText("Monthly renewals")}
       description={adminText(
-        "Renewal payments, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
+        "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
       )}
       canDownload={rows.length > 0}
       onDownload={() => {
@@ -489,14 +489,14 @@ function MonthlyReport({
           empty={rows.length === 0}
         />
       ) : (
-        <Table>
+        <Table data-report="monthly-renewals">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>
                 <AdminMessage id={"Month"} />
               </TableHead>
               <TableHead className="text-right">
-                <AdminMessage id={"Renewals"} />
+                <AdminMessage id={"Renewals paid"} />
               </TableHead>
               <TableHead className="text-right">
                 <AdminMessage id={"Canceled"} />
@@ -508,9 +508,12 @@ function MonthlyReport({
           </TableHeader>
           <TableBody>
             {[...rows].reverse().map((r) => (
-              <TableRow key={r.month}>
+              <TableRow key={r.month} data-month={r.month}>
                 <TableCell>{utcMonth(r.month)}</TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell
+                  className="text-right tabular-nums"
+                  data-cell="renewals"
+                >
                   {count(r.renewals)}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
