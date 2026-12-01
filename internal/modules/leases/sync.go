@@ -167,8 +167,8 @@ func validate(p billing.SyncLeasesParams) error {
 			return invalid(fmt.Sprintf("in_flight[%d].limit", i), "limit must be a limit key or a spend window")
 		case !unitPattern.MatchString(f.Unit):
 			return invalid(fmt.Sprintf("in_flight[%d].unit", i), "unit must be a unit or currency code")
-		case f.Amount < 0:
-			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be nonnegative")
+		case f.Amount < 0 || f.Amount > limits.MaxUnits:
+			return invalid(fmt.Sprintf("in_flight[%d].amount", i), "amount must be from 0 to %d", limits.MaxUnits)
 		}
 	}
 	for i, u := range p.Usage {

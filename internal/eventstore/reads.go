@@ -102,9 +102,15 @@ GROUP BY customer_id, limit_key, window_starts_at`, mid, uuidLiteral(uuid.UUID(c
 	return s.limitRows(ctx, sql)
 }
 
-// clampedUnits sums a window's units without wrapping: Int64 sums wrap
-// silently, and a wrapped total would read as room under the limit.
-const clampedUnits = "toInt64(greatest(least(sum(toInt128(units)), toInt128(9223372036854775807)), toInt128(-9223372036854775808)))"
+// clampedSum sums an Int64 column without wrapping: ClickHouse's Int64 sum
+// wraps silently, and a wrapped total would read as room under a limit or a
+// negative count. Past int64 it saturates.
+func clampedSum(column string) string {
+	return "toInt64(greatest(least(sum(toInt128(" + column + ")), toInt128(9223372036854775807)), toInt128(-9223372036854775808)))"
+}
+
+// clampedUnits sums a limit window's units (clampedSum).
+var clampedUnits = clampedSum("units")
 
 func (s *Store) limitRows(ctx context.Context, sql string) ([]LimitRow, error) {
 	var out []LimitRow
@@ -209,8 +215,11 @@ func (s *Store) UsageHistory(ctx context.Context, f HistoryFilter) ([]UsageBucke
 	if err != nil {
 		return nil, err
 	}
-	sql := `SELECT customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, sum(requests), sum(quantity), sum(stated),
-       sum(amount), sum(discount), sum(failed_requests), sum(failed_amount), sum(forgiven)
+	sums := make([]string, 0, 10)
+	for _, c := range []string{"requests", "quantity", "stated", "amount", "discount", "failed_requests", "failed_amount", "forgiven"} {
+		sums = append(sums, clampedSum(c))
+	}
+	sql := `SELECT customer_id, ` + f.bucket("bucket_at") + ` AS b, currency, event_type, meter, cell, ` + strings.Join(sums, ", ") + `
 FROM {database}.usage_history FINAL WHERE ` + f.where(mid, "bucket_at") + `
 GROUP BY customer_id, b, currency, event_type, meter, cell`
 	var out []UsageBucket

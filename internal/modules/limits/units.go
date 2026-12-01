@@ -118,8 +118,8 @@ func quantity(m Meter, u Usage) (int64, error) {
 	}
 	key := m.ValueProperty
 	if v, ok := u.Dimensions[key]; ok {
-		if v < 0 {
-			return 0, apperr.Invalidf("dimensions.%s must not be negative", key).WithParam("usage.dimensions." + key)
+		if v < 0 || v > MaxUnits {
+			return 0, apperr.Invalidf("dimensions.%s must be from 0 to %d", key, MaxUnits).WithParam("usage.dimensions." + key)
 		}
 		return v, nil
 	}
@@ -128,8 +128,8 @@ func quantity(m Meter, u Usage) (int64, error) {
 		return 0, nil
 	}
 	v, ok := integerOf(raw)
-	if !ok || v < 0 {
-		return 0, apperr.Invalidf("metadata.%s must be a nonnegative integer", key).WithParam("usage.metadata." + key)
+	if !ok || v < 0 || v > MaxUnits {
+		return 0, apperr.Invalidf("metadata.%s must be an integer from 0 to %d", key, MaxUnits).WithParam("usage.metadata." + key)
 	}
 	return v, nil
 }
