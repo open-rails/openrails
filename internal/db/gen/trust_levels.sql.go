@@ -13,7 +13,8 @@ import (
 )
 
 const listAccountPolicyInputs = `-- name: ListAccountPolicyInputs :many
-SELECT s.customer_id, s.currency, c.billing_policy, s.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at,
+SELECT s.customer_id, s.currency, c.billing_policy, s.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at, pt.earned_tier,
+    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting,
     s.credit_limit_override, s.credit_limit_amount, s.usage_minimum_invoice_amount
 FROM billing.money_settings s
 JOIN billing.customers c ON c.merchant_id = s.merchant_id AND c.id = s.customer_id
@@ -36,14 +37,15 @@ type ListAccountPolicyInputsRow struct {
 	Tier                      *string
 	NetPaidAmount             int64
 	FirstPaidAt               *time.Time
+	EarnedTier                *string
+	TierWaiting               bool
 	CreditLimitOverride       bool
 	CreditLimitAmount         int64
 	UsageMinimumInvoiceAmount *int64
 }
 
 // What binds the billing policy of the merchant's accounts in the currencies
-// (or one customer's): the customer's assignment, its explicit tier and paid
-// totals, and the account's own credit line and minimum.
+// (or one customer's): its assignment, tiers, paid totals and credit settings.
 func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPolicyInputsParams) ([]ListAccountPolicyInputsRow, error) {
 	rows, err := q.db.Query(ctx, listAccountPolicyInputs, arg.MerchantID, arg.Currencies, arg.CustomerID)
 	if err != nil {
@@ -60,6 +62,8 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 			&i.Tier,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
+			&i.EarnedTier,
+			&i.TierWaiting,
 			&i.CreditLimitOverride,
 			&i.CreditLimitAmount,
 			&i.UsageMinimumInvoiceAmount,
@@ -76,7 +80,8 @@ func (q *Queries) ListAccountPolicyInputs(ctx context.Context, arg ListAccountPo
 
 const listCustomersTrust = `-- name: ListCustomersTrust :many
 SELECT k.customer_id, k.currency, ms.tier AS explicit_tier,
-    COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
+    COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at, pt.earned_tier,
+    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
 FROM (
     SELECT s.customer_id, s.currency FROM billing.money_settings s
     WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[]) AND s.tier IS NOT NULL
@@ -104,6 +109,8 @@ type ListCustomersTrustRow struct {
 	ExplicitTier  *string
 	NetPaidAmount int64
 	FirstPaidAt   *time.Time
+	EarnedTier    *string
+	TierWaiting   bool
 }
 
 // What the customers' trust tiers are read from in each currency they hold an
@@ -123,6 +130,8 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 			&i.ExplicitTier,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
+			&i.EarnedTier,
+			&i.TierWaiting,
 		); err != nil {
 			return nil, err
 		}
@@ -136,7 +145,8 @@ func (q *Queries) ListCustomersTrust(ctx context.Context, arg ListCustomersTrust
 
 const listCustomersTrustIn = `-- name: ListCustomersTrustIn :many
 SELECT c.customer_id::uuid AS customer_id, ms.tier AS explicit_tier,
-    COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
+    COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at, pt.earned_tier,
+    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[]) AS c(customer_id)
 LEFT JOIN billing.money_settings ms
   ON ms.merchant_id = $2::uuid AND ms.customer_id = c.customer_id AND ms.currency = $3::text
@@ -155,11 +165,12 @@ type ListCustomersTrustInRow struct {
 	ExplicitTier  *string
 	NetPaidAmount int64
 	FirstPaidAt   *time.Time
+	EarnedTier    *string
+	TierWaiting   bool
 }
 
 // What the customers' trust tier in one currency is read from, one row per
-// customer named: the explicit level and the paid totals the merchant's rules
-// read (merchantconfig.Settings.TrustTier).
+// customer named: the explicit and projected levels, with their paid totals.
 func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTrustInParams) ([]ListCustomersTrustInRow, error) {
 	rows, err := q.db.Query(ctx, listCustomersTrustIn, arg.CustomerIds, arg.MerchantID, arg.Currency)
 	if err != nil {
@@ -174,6 +185,8 @@ func (q *Queries) ListCustomersTrustIn(ctx context.Context, arg ListCustomersTru
 			&i.ExplicitTier,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
+			&i.EarnedTier,
+			&i.TierWaiting,
 		); err != nil {
 			return nil, err
 		}

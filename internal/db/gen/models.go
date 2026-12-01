@@ -50,6 +50,25 @@ type BillingCatalogApplication struct {
 	AppliedAt       time.Time
 }
 
+// A metered usage limit granted by a product or an effective customer tier.
+type BillingCatalogLimit struct {
+	MerchantID uuid.UUID
+	Key        string
+	ProductID  *uuid.UUID
+	Tier       *string
+	// NULL represents the built-in rated-spend meter.
+	MeterKey      *string
+	Unit          string
+	Capacity      int64
+	ResetKind     string
+	WindowSeconds *int32
+	ResetAnchor   *string
+	Overrun       string
+	Revision      int64
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
 type BillingCatalogMeter struct {
 	MerchantID uuid.UUID
@@ -66,23 +85,6 @@ type BillingCatalogMeter struct {
 	GroupBy []byte
 	// Advances on every change to the meter definition.
 	Revision int64
-}
-
-// Usage allowance and window for one product, measured by a meter or rated currency.
-type BillingCatalogProductLimit struct {
-	MerchantID    uuid.UUID
-	Key           string
-	ProductID     uuid.UUID
-	MeterKey      *string
-	Unit          string
-	Capacity      int64
-	ResetKind     string
-	WindowSeconds *int32
-	ResetAnchor   *string
-	Overrun       string
-	Revision      int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
@@ -244,7 +246,7 @@ type BillingCustomerMessage struct {
 	UpdatedAt time.Time
 }
 
-// What each customer has paid per currency, net of refunds and chargebacks, and when it first paid; the merchant's trust-tier rules read it.
+// Payments, first paid date, and the effective earned trust tier per customer and currency.
 type BillingCustomerPaidTotal struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
@@ -253,6 +255,10 @@ type BillingCustomerPaidTotal struct {
 	NetPaidAmount int64
 	// The earliest settled receipt's purchased_at; NULL when none counts.
 	FirstPaidAt *time.Time
+	// Computed from the active merchant rules. NULL while waiting for a configuration refresh.
+	EarnedTier *string
+	// The next age threshold or required configuration refresh.
+	NextTierAt *time.Time
 }
 
 // A merchant's saved staff-dashboard layout (which widgets, where); a merchant without a row sees the built-in overview.
@@ -806,7 +812,7 @@ type BillingLimitReset struct {
 type BillingLimitWindow struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	// A declared limit's key, or spend:<hash> for a billing policy's spend window.
+	// A catalog limit's key.
 	LimitKey string
 	// 1970-01-01 for the one row of a lifetime or rate limit.
 	WindowStartsAt time.Time
@@ -893,6 +899,8 @@ type BillingMerchant struct {
 	RetiredAt               *time.Time
 	GroupReleaseCompletedAt *time.Time
 	CatalogRevision         int64
+	TierRulesRevision       int64
+	TierRulesDigest         *string
 	// Last rename; the rename interval counts from it.
 	SlugChangedAt *time.Time
 	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.

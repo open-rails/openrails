@@ -75,7 +75,8 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 }
 
 const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, ms.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, ms.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at, pt.earned_tier,
+    (pt.customer_id IS NOT NULL AND pt.earned_tier IS NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
 LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = k.currency
@@ -95,6 +96,8 @@ type ListCustomerPolicyInputsRow struct {
 	Tier          *string
 	NetPaidAmount int64
 	FirstPaidAt   *time.Time
+	EarnedTier    *string
+	TierWaiting   bool
 }
 
 // What binds each named customer's billing policy in its currency, settings
@@ -115,6 +118,8 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 			&i.Tier,
 			&i.NetPaidAmount,
 			&i.FirstPaidAt,
+			&i.EarnedTier,
+			&i.TierWaiting,
 		); err != nil {
 			return nil, err
 		}

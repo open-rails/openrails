@@ -681,7 +681,7 @@ func (c *Client) ListLimits(ctx context.Context, params billing.PageRequest) (*b
 	return &out, nil
 }
 
-// GetLimit reads one product allowance.
+// GetLimit reads one metered limit.
 func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, error) {
 	var out billing.Limit
 	if err := c.send(ctx, routeCall{method: http.MethodGet, path: "/v1/catalog/limits/{key}", args: []string{key}, cache: billing.ReadMeters}, &out); err != nil {
@@ -691,7 +691,7 @@ func (c *Client) GetLimit(ctx context.Context, key string) (*billing.Limit, erro
 }
 
 // SetLimit declares the limit under key whole, creating it or changing it. A
-// limit with windows keeps its product, measurement and window
+// limit with windows keeps its audience, measurement and window
 // (billing.ErrConflict).
 func (c *Client) SetLimit(ctx context.Context, key string, params billing.SetLimitParams) (*billing.Limit, error) {
 	var out billing.Limit

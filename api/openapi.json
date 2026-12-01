@@ -7510,7 +7510,7 @@
           "catalog"
         ],
         "operationId": "GetLimit",
-        "description": "GetLimit reads one product allowance.",
+        "description": "GetLimit reads one metered limit.",
         "parameters": [
           {
             "name": "key",
@@ -7567,7 +7567,7 @@
           "catalog"
         ],
         "operationId": "SetLimit",
-        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its product, measurement and window (billing.ErrConflict).",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. A limit with windows keeps its audience, measurement and window (billing.ErrConflict).",
         "parameters": [
           {
             "name": "key",
@@ -15585,6 +15585,16 @@
               }
             ]
           },
+          "tier": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "meter": {
             "oneOf": [
               {
@@ -16521,12 +16531,6 @@
           "outstanding_cap_amount": {
             "type": "string",
             "description": "A number as a decimal string."
-          },
-          "spend_windows": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BudgetWindow"
-            }
           },
           "collection_threshold_amount": {
             "type": "string",
@@ -22470,16 +22474,6 @@
               "delegated"
             ]
           },
-          "trust_level": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "roles": {
             "type": "array",
             "items": {
@@ -22623,15 +22617,11 @@
           "product": {
             "type": "string"
           },
+          "tier": {
+            "type": "string"
+          },
           "meter": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "unit": {
             "type": "string"
@@ -22664,8 +22654,6 @@
         },
         "required": [
           "key",
-          "product_id",
-          "product",
           "meter",
           "unit",
           "capacity",
@@ -22674,22 +22662,6 @@
           "revision",
           "created_at",
           "updated_at"
-        ]
-      },
-      "LimitCapacity": {
-        "type": "object",
-        "properties": {
-          "limit": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        },
-        "required": [
-          "limit",
-          "capacity"
         ]
       },
       "LimitReset": {
@@ -22749,11 +22721,18 @@
               "type": "string"
             }
           },
-          "capacities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/LimitCapacity"
-            }
+          "spend_rates": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "credit_line": {
             "type": "string",
@@ -22762,7 +22741,6 @@
           "balance_deny_code": {
             "type": "string",
             "enum": [
-              "budget_exceeded",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -22789,7 +22767,7 @@
           "trust_level",
           "trust_level_source",
           "limits",
-          "capacities",
+          "spend_rates",
           "credit_line",
           "balance_deny_code",
           "refusal"
@@ -28613,7 +28591,6 @@
           "deny_code": {
             "type": "string",
             "enum": [
-              "budget_exceeded",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
@@ -29124,6 +29101,9 @@
         "type": "object",
         "properties": {
           "product": {
+            "type": "string"
+          },
+          "tier": {
             "type": "string"
           },
           "meter": {
@@ -31752,6 +31732,9 @@
           "limit": {
             "type": "string"
           },
+          "meter": {
+            "type": "string"
+          },
           "unit": {
             "type": "string"
           },
@@ -31838,6 +31821,7 @@
         },
         "required": [
           "limit",
+          "meter",
           "unit",
           "reset",
           "overrun",
@@ -31949,16 +31933,6 @@
             "enum": [
               "customer",
               "delegated"
-            ]
-          },
-          "trust_level": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
             ]
           },
           "roles": {

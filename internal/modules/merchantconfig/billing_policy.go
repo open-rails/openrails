@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -16,11 +15,6 @@ import (
 // be a policy the API would have refused, and vice versa. Same contract as
 // NormalizePSPRouting (or#288): it REJECTS rather than repairs, because a
 // silently-dropped limit is a spend cap nobody chose.
-
-// MaxSpendWindowSeconds is the longest spend window a policy or a spend
-// delegation may declare. Admitted requests are kept for this long plus 30
-// days, so a longer window would count requests already dropped.
-const MaxSpendWindowSeconds = int64(retention.MaxSpendWindow / time.Second)
 
 // MaxBillingPolicyNameLength bounds a policy name. Names are merchant-chosen
 // identifiers that travel in manifests, bindings and API payloads, not prose.
