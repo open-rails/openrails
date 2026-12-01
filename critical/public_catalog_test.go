@@ -578,8 +578,8 @@ products:
 			"schema_version":1,
 			"meters":{"jobs":{"event_type":"jobs","aggregation":"count"},"Jobs":{"event_type":"Jobs","aggregation":"count"}},
 			"limits":{
-				"mixed":{"product":"document-meter-card","meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
-				"jobs":{"product":"document-meter-card","meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
+				"mixed":{"product":"document-metered","meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
+				"jobs":{"product":"document-metered","meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
 			},
 			"products":{"document-metered":{"display_name":"Document metered","prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
 		}`))
