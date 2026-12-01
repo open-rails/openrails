@@ -229,23 +229,9 @@ func (l *Lots) move(ctx context.Context, lot uuid.UUID, kind books.CreditMoveKin
 	})
 }
 
-// SyncRefunding writes what the pending refunds of payment withdrew from the
-// lot it bought, if any: after a refund of it is reserved, released or
-// settled, in that transaction.
-func (l *Lots) SyncRefunding(ctx context.Context, payment uuid.UUID) error {
-	return l.q.SyncCreditGrantRefunding(ctx, gen.SyncCreditGrantRefundingParams{MerchantID: l.merchant, PaymentID: payment})
-}
-
 // MissingDeposits are lots none of whose units posted
 // (derive.grant_effect.missing); customer nil reads the whole merchant.
 // Repair = Materialize.
 func (l *Lots) MissingDeposits(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
 	return l.q.ListCreditLotsMissingDeposit(ctx, gen.ListCreditLotsMissingDepositParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
-}
-
-// RefundingDrifts are purchased lots whose refunding units disagree with
-// their payment's pending refunds (derive.credit_refunding.mismatch). Repair
-// = SyncRefunding.
-func (l *Lots) RefundingDrifts(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.BillingCreditGrant, error) {
-	return l.q.ListCreditRefundingDrifts(ctx, gen.ListCreditRefundingDriftsParams{MerchantID: l.merchant, CustomerID: customer, RowLimit: limit})
 }

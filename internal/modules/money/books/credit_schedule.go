@@ -38,14 +38,12 @@ func shareOf(id, invoice, line *uuid.UUID) scheduleShare {
 	return sh
 }
 
-// lotTakes is what a reversal's consumed share takes from the schedules the
-// lot's spends funded: consumed is the cash for units the lot spent, of the
-// cash beyond what was still deferred (the rest paid for units that lapsed).
-func (b *Books) lotTakes(ctx context.Context, l CreditLot, cash, consumedUnits, lapsedUnits int64) ([]scheduleShare, error) {
-	if cash <= 0 || consumedUnits <= 0 {
+// lotTakes is the part of the returned cash that reduces the schedules
+// funded by the lot's redeemed units, in proportion to their cash funding.
+func (b *Books) lotTakes(ctx context.Context, l CreditLot, cash int64) ([]scheduleShare, error) {
+	if cash <= 0 {
 		return nil, nil
 	}
-	consumed := spread(cash, []int64{consumedUnits, max(lapsedUnits, 0)})[0]
 	rows, err := b.q.ListCreditLotRevenue(ctx, gen.ListCreditLotRevenueParams{MerchantID: b.merchant, CreditGrantID: l.ID})
 	if err != nil {
 		return nil, fmt.Errorf("books: read lot %s's revenue: %w", l.ID, err)
@@ -64,7 +62,7 @@ func (b *Books) lotTakes(ctx context.Context, l CreditLot, cash, consumedUnits, 
 		return nil, nil
 	}
 	usage = max(usage, 0)
-	parts := spread(min(consumed, sum(weights)+usage), append(weights, usage))
+	parts := spread(min(cash, sum(weights)+usage), append(weights, usage))
 	var out []scheduleShare
 	for i, sh := range shares {
 		if parts[i] > 0 {

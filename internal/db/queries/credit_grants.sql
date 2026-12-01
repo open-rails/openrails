@@ -1,4 +1,4 @@
--- Credit lots (billing.credit_grants) and their revocations. A lot's
+-- Credit lots (billing.credit_grants). A lot's
 -- remaining units are units_credited - units_debited, kept by the ledger.
 
 -- name: InsertCreditGrant :one
@@ -81,51 +81,6 @@ WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
 ORDER BY expires_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: SyncCreditGrantRefunding :exec
--- Written whenever a refund of the lot's payment is reserved, released or
--- settled: what its pending refunds withdrew, their credit_refund legs less
--- what a release restored.
-UPDATE billing.credit_grants g
-SET units_refunding = (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
-        FROM billing.payments r
-        JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
-            AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
-            AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
-        WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
-          AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
-WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.payment_id = sqlc.arg(payment_id)::uuid
-  AND g.paid_amount IS NOT NULL;
-
--- name: ListCreditRefundingDrifts :many
--- Purchased lots whose refunding units disagree with their payment's pending
--- refunds. Only lots that have some or whose payment has a pending refund can
--- drift: those two indexed sets are read, not every lot. NULL customer_id =
--- merchant-wide. Repair = SyncCreditGrantRefunding.
-WITH candidates AS (
-    SELECT g.id FROM billing.credit_grants g
-    WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND (sqlc.narg(customer_id)::uuid IS NULL OR g.customer_id = sqlc.narg(customer_id)::uuid)
-      AND g.units_refunding > 0
-    UNION
-    SELECT g.id FROM billing.payments r
-    JOIN billing.credit_grants g ON g.merchant_id = r.merchant_id AND g.payment_id = r.refunded_payment_id
-    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND (sqlc.narg(customer_id)::uuid IS NULL OR r.customer_id = sqlc.narg(customer_id)::uuid)
-      AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL
-)
-SELECT g.* FROM billing.credit_grants g
-JOIN candidates c ON c.id = g.id
-WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.paid_amount IS NOT NULL
-  AND g.units_refunding <> (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
-            FROM billing.payments r
-            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
-                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
-                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
-            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
-              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint
-ORDER BY g.created_at, g.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: ListCreditLotsMissingDeposit :many
 -- derive.grant_effect.missing for lots: no unit of the lot ever posted.
 -- NULL customer_id = merchant-wide. Repair = credits.Lots.Materialize.
@@ -138,8 +93,7 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListCreditLotDrifts :many
 -- Lots whose counters disagree with the legs on their balance account or, for
--- their money, on their customer's deferred account in the paid currency, or
--- whose refunding units with their payment's pending refunds.
+-- their money, on their customer's deferred account in the paid currency.
 WITH logged AS (
     SELECT t.credit_grant_id AS id,
            COALESCE(sum(t.amount) FILTER (WHERE t.credit_account_id = g.account_id), 0)::bigint AS credited,
@@ -162,27 +116,17 @@ WITH logged AS (
 SELECT g.id AS credit_grant_id, g.merchant_id, g.customer_id, g.unit,
        g.units_credited AS stored_credited, COALESCE(l.credited, 0)::bigint AS logged_credited,
        g.units_debited AS stored_debited, COALESCE(l.debited, 0)::bigint AS logged_debited,
-       g.units_refunding AS stored_refunding, COALESCE(r.refunding, 0)::bigint AS expected_refunding,
        g.deferred_credited AS stored_deferred_credited, COALESCE(d.credited, 0)::bigint AS logged_deferred_credited,
        g.deferred_debited AS stored_deferred_debited, COALESCE(d.debited, 0)::bigint AS logged_deferred_debited
 FROM billing.credit_grants g
 LEFT JOIN logged l ON l.id = g.id
 LEFT JOIN deferred d ON d.id = g.id
-CROSS JOIN LATERAL (SELECT (SELECT COALESCE(sum(CASE lt.transfer_type WHEN 'credit_refund' THEN lt.amount ELSE -lt.amount END), 0)
-            FROM billing.payments r
-            JOIN billing.ledger_transfers lt ON lt.merchant_id = r.merchant_id AND lt.credit_grant_id = g.id AND lt.book = 'units'
-                AND lt.operation = 'purchased_credit_refund' AND lt.source_id = r.id::text
-                AND lt.transfer_type IN ('credit_refund', 'credit_refund_restore')
-            WHERE r.merchant_id = g.merchant_id AND r.refunded_payment_id = g.payment_id
-              AND r.status = 'pending' AND r.amount < 0 AND r.deleted_at IS NULL)::bigint AS refunding) r
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (g.units_credited <> COALESCE(l.credited, 0) OR g.units_debited <> COALESCE(l.debited, 0)
-       OR g.units_refunding <> r.refunding
        OR g.deferred_credited <> COALESCE(d.credited, 0) OR g.deferred_debited <> COALESCE(d.debited, 0))
 ORDER BY g.unit, g.id;
 
--- Customer support reads: the lot and the effects of its ledger legs. A
--- reversal of expired credit moves the units from expired to refunded.
+-- Customer support reads: the lot and the effects of its ledger legs.
 
 -- name: ListCustomerCreditGrants :many
 WITH page AS (
@@ -199,25 +143,17 @@ WITH page AS (
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
-       g.units_refunding AS refunding,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
-             FILTER (WHERE lt.transfer_type = 'credit_expire'
-                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
-                 OR expired_account.id IS NOT NULL) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
   FROM billing.ledger_transfers lt
-  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
-    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
-    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
+    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC;
 
@@ -226,25 +162,17 @@ ORDER BY g.created_at DESC, g.id DESC;
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
-       g.units_refunding AS refunding,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
-             FILTER (WHERE lt.transfer_type = 'credit_expire'
-                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
-                 OR expired_account.id IS NOT NULL) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
   FROM billing.ledger_transfers lt
-  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
-    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
-    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
+    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY g.created_at DESC, g.id DESC;
@@ -253,25 +181,17 @@ ORDER BY g.created_at DESC, g.id DESC;
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_credited AS credited, (g.units_credited - g.units_debited)::bigint AS remaining,
-       g.units_refunding AS refunding,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.credit_grants g
 LEFT JOIN LATERAL (
   SELECT sum(CASE WHEN lt.debit_account_id = g.account_id THEN lt.amount ELSE -lt.amount END)
              FILTER (WHERE lt.transfer_type IN ('credit_spend', 'owed_repayment', 'usage_reversed')) AS spent,
-         sum(CASE WHEN lt.debit_account_id = expired_account.id THEN -lt.amount ELSE lt.amount END)
-             FILTER (WHERE lt.transfer_type = 'credit_expire'
-                 OR lt.transfer_type = 'credit_refund_restore' AND lt.credit_account_id <> g.account_id
-                 OR expired_account.id IS NOT NULL) AS expired,
-         sum(CASE WHEN lt.debit_account_id = g.account_id OR lt.debit_account_id = expired_account.id THEN lt.amount ELSE -lt.amount END)
-             FILTER (WHERE lt.transfer_type IN ('credit_refund', 'credit_refund_restore') OR expired_account.id IS NOT NULL) AS refunded
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_expire') AS expired,
+         sum(lt.amount) FILTER (WHERE lt.transfer_type = 'credit_refund') AS refunded
   FROM billing.ledger_transfers lt
-  LEFT JOIN billing.ledger_accounts expired_account ON lt.transfer_type = 'credit_refund_funding'
-    AND expired_account.merchant_id = lt.merchant_id AND expired_account.id IN (lt.debit_account_id, lt.credit_account_id)
-    AND expired_account.account_type = 'units_expired'
   WHERE lt.merchant_id = g.merchant_id AND lt.credit_grant_id = g.id
-    AND (g.account_id IN (lt.debit_account_id, lt.credit_account_id) OR lt.transfer_type IN ('credit_refund_restore', 'credit_refund_funding'))
+    AND g.account_id IN (lt.debit_account_id, lt.credit_account_id)
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = sqlc.arg(id)::uuid;
 

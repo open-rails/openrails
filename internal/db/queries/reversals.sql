@@ -24,7 +24,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- scan of the merchant's legs per payment.
 SELECT t.source_id, t.operation, t.transfer_type, t.revenue_schedule_id, sum(t.amount)::bigint AS amount
 FROM billing.ledger_transfers t
-WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general' AND t.source = 'payment'
+WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.book = 'general'
+  AND (t.source = 'payment' OR t.operation = 'purchased_credit_refund' AND t.source LIKE 'money_deferred_restore:%')
   AND t.source_id = ANY (ARRAY(
       SELECT sqlc.arg(payment_id)::uuid::text
       UNION ALL

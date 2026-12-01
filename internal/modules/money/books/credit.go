@@ -59,10 +59,8 @@ type CreditLot struct {
 	PaidCurrency string
 	Product      *uuid.UUID
 	CreatedAt    time.Time
-	// Remaining is the units left on the lot's balance; Refunding the units
-	// pending refunds took off it, whose money stays deferred until each
-	// refund settles.
-	Remaining, Refunding              int64
+	// Remaining is the units left on the lot's balance.
+	Remaining                         int64
 	DeferredCredited, DeferredDebited int64
 }
 
@@ -70,7 +68,7 @@ type CreditLot struct {
 func CreditLotOf(g gen.BillingCreditGrant) CreditLot {
 	lot := CreditLot{
 		ID: g.ID, Customer: g.CustomerID, Unit: g.Unit, Units: g.Units, Funding: g.FundingSource,
-		Product: g.ProductID, CreatedAt: g.CreatedAt, Remaining: g.UnitsCredited - g.UnitsDebited, Refunding: g.UnitsRefunding,
+		Product: g.ProductID, CreatedAt: g.CreatedAt, Remaining: g.UnitsCredited - g.UnitsDebited,
 		DeferredCredited: g.DeferredCredited, DeferredDebited: g.DeferredDebited,
 	}
 	switch {
@@ -94,10 +92,6 @@ func (l CreditLot) Booked() bool { return l.Paid() && l.DeferredCredited > 0 }
 
 // Deferred is the lot's money still deferred.
 func (l CreditLot) Deferred() int64 { return l.DeferredCredited - l.DeferredDebited }
-
-// deferredUnits are the units the lot's deferred money is for: those left,
-// and those pending refunds took.
-func (l CreditLot) deferredUnits() int64 { return l.Remaining + l.Refunding }
 
 // Worth is what n of the lot's units are worth at its rate: P less the money of
 // the units drawn, rounded down, so drawing every unit releases exactly P.
@@ -212,8 +206,9 @@ func (b *Books) unappliedCredit(ctx context.Context, l CreditLot, payment uuid.U
 type CreditMoveKind string
 
 const (
-	CreditSpent   CreditMoveKind = "spent"
-	CreditExpired CreditMoveKind = "expired"
+	CreditSpent    CreditMoveKind = "spent"
+	CreditExpired  CreditMoveKind = "expired"
+	CreditAdjusted CreditMoveKind = "adjusted"
 )
 
 // CreditMove is one units-book movement of a lot's units.
@@ -259,11 +254,11 @@ func (b *Books) MoveCredit(ctx context.Context, l CreditLot, m CreditMove) error
 	if !l.Booked() {
 		return nil
 	}
-	diff := l.Deferred() - l.Worth(l.deferredUnits())
+	diff := l.Deferred() - l.Worth(l.Remaining)
 	switch m.Kind {
 	case CreditSpent:
 		return b.postInto(ctx, l, l.deferredRef(), diff, l.PaidCurrency, CreditReleased, m)
-	case CreditExpired:
+	case CreditExpired, CreditAdjusted:
 		return b.postLot(ctx, l, l.deferredRef(), Ref{Type: BreakageRevenue}, diff, l.PaidCurrency, CreditBreakage, m.Coord, m.At)
 	}
 	return fmt.Errorf("books: unknown credit movement %q", m.Kind)
@@ -321,7 +316,7 @@ func (b *Books) RepayFromCredit(ctx context.Context, l CreditLot, units int64, c
 	receivableRef := Ref{Type: UsageReceivable, Customer: ptrUUID(l.Customer)}
 	money, repaid := int64(0), int64(0)
 	if l.Paid() {
-		money = max(l.Deferred()-l.Worth(l.deferredUnits()), 0)
+		money = max(l.Deferred()-l.Worth(l.Remaining), 0)
 		repaid = min(money, accrued)
 		if accrued < units {
 			repaid = min(mulDiv(accrued, l.PaidAmount, l.Units), repaid)
@@ -350,12 +345,6 @@ type CreditReversal struct {
 	// Cash is what the reversal returned of the lot's price, from CashAccount.
 	Cash        int64
 	CashAccount Ref
-	// Repaid is the units of it that had repaid owed: owed again, at face.
-	Repaid int64
-	// Consumed and Lapsed are the units of it the lot had spent, and that had
-	// expired: what the cash beyond the lot's deferred money
-	// paid for. The consumed share comes from what the spends funded.
-	Consumed, Lapsed int64
 	// At is when the reversal settled, Now when it is booked.
 	At, Now time.Time
 	// Zone is the merchant's accounting zone, for the schedules the lot's
@@ -367,23 +356,15 @@ type CreditReversal struct {
 const (
 	reversedDeferred   = "money_deferred"
 	reversedExcess     = "money_deferred_excess"
-	reversedRepaid     = "money_repaid"
-	reversedPromotion  = "money_repaid_promotion"
 	reversedRecognized = "money_recognized"
 	// reversedRecognizedDeferred is a recovery's part of what a schedule's
 	// reduction took from deferred revenue.
 	reversedRecognizedDeferred = "money_recognized_deferred"
 )
 
-// ReverseCredit posts a reversal of a booked lot's payment at
-// (purchased_credit_refund, label, reversal), as the units book allocated it:
-// the lot's deferred money comes to the worth of its units left, the cash
-// paying for it (refund_deferred or chargeback_deferred) and any of it beyond
-// the cash going back against the contra account, so none is stranded; owed
-// it had repaid is receivable again at face, the money at the lot's rate
-// returning in cash and promotional_credit the rest (usage_reopened); the
-// rest of the cash was recognised, expired, forfeited or consumed, and is
-// contra-revenue (refund_recognized or chargeback_recognized).
+// ReverseCredit returns the credit line's cash. It reduces the lot's
+// deferred revenue to the value of its remaining units. Any other returned
+// cash reduces what the lot's redeemed units funded.
 func (b *Books) ReverseCredit(ctx context.Context, l CreditLot, r CreditReversal) error {
 	if !l.Booked() || r.Cash <= 0 {
 		return nil
@@ -391,17 +372,15 @@ func (b *Books) ReverseCredit(ctx context.Context, l CreditLot, r CreditReversal
 	coord := func(label string) Coord {
 		return Coord{Operation: OpCreditRefund, Source: label, SourceID: r.Reversal.String()}
 	}
-	deferred := max(l.Deferred()-l.Worth(l.deferredUnits()), 0)
+	deferred := max(l.Deferred()-l.Worth(l.Remaining), 0)
 	paid := min(deferred, r.Cash)
-	repaid := min(mulDiv(r.Repaid, l.PaidAmount, l.Units), r.Cash-paid, r.Repaid)
 	contra, deferredType, recognizedType := Refunds, RefundDeferred, RefundRecognized
 	if r.Chargeback {
 		contra, deferredType, recognizedType = Chargebacks, ChargebackDeferred, ChargebackRecognized
 	}
-	receivableRef := Ref{Type: UsageReceivable, Customer: ptrUUID(l.Customer)}
 	c := l.PaidCurrency
-	recognized := r.Cash - paid - repaid
-	shares, err := b.lotTakes(ctx, l, recognized, r.Consumed, r.Lapsed)
+	recognized := r.Cash - paid
+	shares, err := b.lotTakes(ctx, l, recognized)
 	if err != nil {
 		return err
 	}
@@ -416,8 +395,6 @@ func (b *Books) ReverseCredit(ctx context.Context, l CreditLot, r CreditReversal
 	}{
 		{l.deferredRef(), r.CashAccount, paid, deferredType, reversedDeferred},
 		{l.deferredRef(), Ref{Type: contra}, deferred - paid, deferredType, reversedExcess},
-		{receivableRef, r.CashAccount, repaid, UsageReopened, reversedRepaid},
-		{receivableRef, Ref{Type: PromotionalCredit}, r.Repaid - repaid, UsageReopened, reversedPromotion},
 		{Ref{Type: contra}, r.CashAccount, recognized, recognizedType, reversedRecognized},
 	} {
 		if err := b.postLot(ctx, l, leg.debit, leg.credit, leg.amount, c, leg.typ, coord(leg.label), r.At); err != nil {
@@ -434,53 +411,26 @@ func (b *Books) ReverseCredit(ctx context.Context, l CreditLot, r CreditReversal
 	return nil
 }
 
-// CreditRecovery is a won dispute restoring cash an earlier reversal of a
-// booked lot's payment took, l being the lot after the units book restored
-// its units.
+// CreditRecovery recovers the money a chargeback took from the credit
+// line, leaving the units it removed off the balance.
 type CreditRecovery struct {
-	// Recovery is the positive payment; Origin the reversal it recovers.
 	Recovery, Origin uuid.UUID
-	Chargeback       bool
-	// Cash is what this recovery restores of the origin's cash.
-	Cash        int64
-	CashAccount Ref
-	// Repaid is the units of owed the recovery repaid again; Retired the
-	// units it restored to a lapsed lot's expired account, whose money the
-	// caller then books as breakage (MoveCredit).
-	Repaid, Retired int64
-	// At is when the recovery settled, Now when it is booked.
-	At, Now time.Time
-	// Zone is the merchant's accounting zone, for the schedules the origin
-	// took from.
-	Zone *time.Location
+	Cash, Deferred   int64
+	CashAccount      Ref
+	At, Now          time.Time
+	Zone             *time.Location
 }
 
-// RecoverCredit posts a recovery as the units book allocated it, mirroring
-// ReverseCredit (dispute_won): the lot's deferred money comes to the worth of
-// its units left and retired, from the cash and, beyond it, back against the
-// contra account; owed it repaid again leaves the receivable at face, the
-// money at the lot's rate in cash and promotional_credit the rest; the rest
-// of the cash reverses contra-revenue.
+// RecoverCredit restores what the chargeback took from funded schedules and
+// contra revenue. Money formerly deferred on the credit lot stays unapplied.
 func (b *Books) RecoverCredit(ctx context.Context, l CreditLot, r CreditRecovery) error {
-	if !l.Booked() || r.Cash <= 0 {
+	if r.Cash <= 0 {
 		return nil
-	}
-	receivable, err := b.Receivable(ctx, l.Customer, l.Unit)
-	if err != nil {
-		return err
-	}
-	deferred := max(l.Worth(l.deferredUnits()+r.Retired)-l.Deferred(), 0)
-	paid := min(deferred, r.Cash)
-	owed := min(r.Repaid, max(receivable, 0))
-	repaid := min(mulDiv(owed, l.PaidAmount, l.Units), r.Cash-paid, owed)
-	contra := Refunds
-	if r.Chargeback {
-		contra = Chargebacks
 	}
 	coord := func(label string) Coord {
 		return Coord{Operation: OpCreditRefund, Source: label + "_restore:" + r.Origin.String(), SourceID: r.Recovery.String()}
 	}
-	recognized := r.Cash - paid - repaid
+	recognized := r.Cash - r.Deferred
 	shares, err := b.lotRestores(ctx, l, r.Origin, recognized)
 	if err != nil {
 		return err
@@ -488,24 +438,15 @@ func (b *Books) RecoverCredit(ctx context.Context, l CreditLot, r CreditRecovery
 	for _, sh := range shares {
 		recognized -= sh.amount
 	}
-	receivableRef := Ref{Type: UsageReceivable, Customer: ptrUUID(l.Customer)}
-	for _, leg := range []struct {
-		debit, credit Ref
-		amount        int64
-		label         string
-	}{
-		{r.CashAccount, l.deferredRef(), paid, reversedDeferred},
-		{Ref{Type: contra}, l.deferredRef(), deferred - paid, reversedExcess},
-		{r.CashAccount, receivableRef, repaid, reversedRepaid},
-		{Ref{Type: PromotionalCredit}, receivableRef, owed - repaid, reversedPromotion},
-		{r.CashAccount, Ref{Type: contra}, recognized, reversedRecognized},
-	} {
-		if err := b.postLot(ctx, l, leg.debit, leg.credit, leg.amount, l.PaidCurrency, DisputeWon, coord(leg.label), r.At); err != nil {
-			return err
-		}
+	contra := Ref{Type: Chargebacks}
+	if err := b.postLot(ctx, l, r.CashAccount, Ref{Type: UnappliedCash}, r.Deferred, l.PaidCurrency, DisputeWon, coord(reversedDeferred), r.At); err != nil {
+		return err
 	}
-	legs := scheduleLegs{lot: l, cash: r.CashAccount, contra: contra, coord: coord(reversedRecognized), deferredSource: coord(reversedRecognizedDeferred).Source,
-		at: r.At, now: r.Now, loc: r.Zone}
+	if err := b.postLot(ctx, l, r.CashAccount, contra, recognized, l.PaidCurrency, DisputeWon, coord(reversedRecognized), r.At); err != nil {
+		return err
+	}
+	legs := scheduleLegs{lot: l, cash: r.CashAccount, contra: Chargebacks, coord: coord(reversedRecognized),
+		deferredSource: coord(reversedRecognizedDeferred).Source, at: r.At, now: r.Now, loc: r.Zone}
 	for _, sh := range shares {
 		if err := b.changeSchedule(ctx, sh, false, legs); err != nil {
 			return err

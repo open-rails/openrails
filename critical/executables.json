@@ -1547,7 +1547,7 @@
       "TestMerchantCardRemoval/OR-J12-S73/a-card-an-unverified-membership-bills-is-kept"
     ],
     "OR-J22-S07": [
-      "TestMixedInvoiceCreditRefunds/OR-J22-S07/a-pending-credit-line-refund-takes-the-whole-lot-off-the-balance-at-once"
+      "TestMixedInvoiceCreditRefunds/OR-J22-S07/only-a-settled-credit-refund-draws-available-units"
     ],
     "OR-J22-S08": [
       "TestMixedInvoiceCreditRefunds/OR-J22-S08/refunds-and-chargebacks-reverse-the-credit-line-first/full-refund",

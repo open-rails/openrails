@@ -55,7 +55,7 @@ ORDER BY t.invoice_line_id, t.currency;
 -- invoice line (NULL: usage revenue): what the spends released, less what the
 -- lot's reversals took back of it, plus what recoveries restored.
 SELECT t.revenue_schedule_id, t.invoice_id, t.invoice_line_id, sum(CASE
-    WHEN t.transfer_type = 'credit_released' THEN t.amount
+    WHEN t.transfer_type IN ('credit_released', 'credit_breakage', 'usage_repaid') THEN t.amount
     WHEN t.operation = 'purchased_credit_refund' AND t.source = 'money_recognized' THEN -t.amount
     WHEN t.source LIKE 'money\_recognized\_%restore:%' THEN t.amount
     ELSE 0 END)::bigint AS held

@@ -69,20 +69,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			func(ctx context.Context) error { return p.lockedMaterializeLot(ctx, scope, lot) }))
 	}
 
-	// derive.credit_refunding.mismatch — a purchased lot whose refunding
-	// units disagree with its payment's pending refunds (a refund row changed
-	// without its writer). Repair = writing them again.
-	drifted, err := lots.RefundingDrifts(ctx, customer, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan credit refunds: %w", err)
-	}
-	markTruncated(ctx, len(drifted), findingCreditRefunding)
-	for i := range drifted {
-		lot := drifted[i]
-		out = append(out, creditLotFinding(findingCreditRefunding, ShapeMismatch, lot, "pending_refunds",
-			func(ctx context.Context) error { return p.lockedSyncRefunding(ctx, scope, lot) }))
-	}
-
 	// derive.grant.excess — a live window whose backing payment was refunded.
 	// Surface-only ADMIN, not gated: a refund that keeps access (goodwill) is
 	// legitimate, so an operator decides; never auto-retracted.
@@ -286,19 +272,6 @@ func (p *derivePass) lockedMaterializeLot(ctx context.Context, scope Scope, lot 
 			return err
 		}
 		return lots.Materialize(ctx, lot.ID)
-	})
-}
-
-// lockedSyncRefunding writes a lot's refunding units again under the
-// customer's lock, which every refund of its payment takes.
-func (p *derivePass) lockedSyncRefunding(ctx context.Context, scope Scope, lot gen.BillingCreditGrant) error {
-	ctx = merchant.WithID(ctx, scope.Merchant)
-	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		lots := credits.New(gen.New(tx), scope.Merchant.UUID(), p.e.Now)
-		if err := lots.LockCustomer(ctx, lot.CustomerID); err != nil {
-			return err
-		}
-		return lots.SyncRefunding(ctx, *lot.PaymentID)
 	})
 }
 
@@ -922,12 +895,11 @@ const (
 	findingDunningFunnel        = "life.dunning.funnel"
 	findingRenewalHeld          = "life.renewal.held"
 	findingDuplicateCharge      = "consistency.duplicate.provider_charge"
-	findingCreditRefunding      = "derive.credit_refunding.mismatch"
 )
 
 func (*derivePass) Standing() []string {
 	return []string{"derive.grant_effect.missing", "derive.grant.missing", "derive.grant.excess",
-		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", findingCreditRefunding, reconcile.FindingAccessUnjustified}
+		"derive.subscription.missing", "derive.wallet.missing", "derive.grant_effect.mismatch", reconcile.FindingAccessUnjustified}
 }
 
 // Standing leaves out the stuck and abandoned provider operations, which
