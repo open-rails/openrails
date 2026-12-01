@@ -639,85 +639,6 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 	return items, nil
 }
 
-const listAccessWindowsWiderThanGrant = `-- name: ListAccessWindowsWiderThanGrant :many
-SELECT pa.id AS access_id, pa.customer_id, pa.product_id, pa.grant_id,
-       pa.starts_at, pa.ends_at, g.starts_at AS grant_starts_at, g.ends_at AS grant_ends_at,
-       ((g.ends_at IS NULL OR pa.starts_at < g.ends_at) AND (pa.ends_at IS NULL OR g.starts_at < pa.ends_at))::boolean AS overlaps
-FROM billing.product_access pa
-JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
-WHERE pa.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR pa.customer_id = $2::uuid)
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
-  AND (pa.starts_at < g.starts_at OR g.ends_at IS NOT NULL AND (pa.ends_at IS NULL OR pa.ends_at > g.ends_at))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants t
-      WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-        AND t.event IN ('revoke', 'expire', 'supersede'))
-ORDER BY pa.created_at, pa.id
-LIMIT $4::int
-`
-
-type ListAccessWindowsWiderThanGrantParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	Now        time.Time
-	RowLimit   int32
-}
-
-type ListAccessWindowsWiderThanGrantRow struct {
-	AccessID      uuid.UUID
-	CustomerID    uuid.UUID
-	ProductID     uuid.UUID
-	GrantID       uuid.UUID
-	StartsAt      time.Time
-	EndsAt        *time.Time
-	GrantStartsAt time.Time
-	GrantEndsAt   *time.Time
-	Overlaps      bool
-}
-
-// derive.grant_effect.mismatch (window direction): a live window that starts
-// before its grant or ends after it. Every writer copies the grant's dates or
-// narrows them, so the wider part has no grant behind it. A window outside
-// its grant altogether has no trustworthy dates and goes to an operator.
-// Terminated grants are derive.grant_effect.excess's. NULL customer_id =
-// merchant-wide.
-func (q *Queries) ListAccessWindowsWiderThanGrant(ctx context.Context, arg ListAccessWindowsWiderThanGrantParams) ([]ListAccessWindowsWiderThanGrantRow, error) {
-	rows, err := q.db.Query(ctx, listAccessWindowsWiderThanGrant,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Now,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAccessWindowsWiderThanGrantRow
-	for rows.Next() {
-		var i ListAccessWindowsWiderThanGrantRow
-		if err := rows.Scan(
-			&i.AccessID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.GrantID,
-			&i.StartsAt,
-			&i.EndsAt,
-			&i.GrantStartsAt,
-			&i.GrantEndsAt,
-			&i.Overlaps,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listActionablePullFindingsForPSP = `-- name: ListActionablePullFindingsForPSP :many
 SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -833,8 +754,8 @@ WHERE s.merchant_id = $1::uuid
                 s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > $3::timestamptz))
   AND COALESCE(s.current_period_starts_at, s.started_at) <= $3::timestamptz
   AND EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = s.merchant_id AND g.event = 'grant'
+      SELECT 1 FROM billing.product_access g
+      WHERE g.merchant_id = s.merchant_id
         AND g.source_type = 'subscription' AND g.source_id = s.id::text
   )
   AND NOT EXISTS (
@@ -875,9 +796,9 @@ type ListActiveSubsMissingAccessProjectionRow struct {
 }
 
 // derive.grant_effect.mismatch (grant direction): an active subscription in a
-// running period with a subscription grant but no subscription window (live or
-// revoked) of its product overlapping the period; a recorded revoke is never
-// re-granted. Subscriptions without a grant are derive.subscription.missing's.
+// running period with subscription access but no window (live or revoked) of
+// its product overlapping the period; a recorded revoke is never re-granted.
+// Subscriptions without access are derive.subscription.missing's.
 // A period whose start no source recorded is held from now to its end. NULL
 // customer_id = merchant-wide.
 func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg ListActiveSubsMissingAccessProjectionParams) ([]ListActiveSubsMissingAccessProjectionRow, error) {
@@ -923,23 +844,14 @@ FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
   AND s.deleted_at IS NULL AND s.status = 'canceled' AND s.cancel_type = 'chargeback'
-  AND (EXISTS (
+  AND EXISTS (
       SELECT 1 FROM billing.product_access e
       WHERE e.merchant_id = s.merchant_id
         AND e.source_type = 'subscription' AND e.source_id = s.id::text
         AND e.revoked_at IS NULL AND e.deleted_at IS NULL
-        AND (e.ends_at IS NULL OR (e.ends_at > $3::timestamptz AND e.ends_at > s.canceled_at))
-  ) OR EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = s.merchant_id AND g.customer_id = s.customer_id
-        AND g.event = 'grant' AND g.source_type = 'subscription'
-        AND g.source_id = s.id::text AND g.starts_at >= s.canceled_at
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.grants t
-            WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-              AND t.event IN ('revoke', 'expire', 'supersede')
-        )
-  ))
+        AND (e.ends_at IS NULL OR (e.ends_at > $3::timestamptz AND e.ends_at > s.canceled_at)
+             OR e.starts_at >= s.canceled_at)
+  )
 ORDER BY s.canceled_at, s.id
 LIMIT $4::int
 `
@@ -1684,128 +1596,6 @@ func (q *Queries) ListSubscriptionVaultRefs(ctx context.Context, arg ListSubscri
 	for rows.Next() {
 		var i ListSubscriptionVaultRefsRow
 		if err := rows.Scan(&i.ID, &i.RailCustomerRef); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUnjustifiedAccessWindows = `-- name: ListUnjustifiedAccessWindows :many
-SELECT e.id AS access_id, e.customer_id, e.product_id,
-       e.source_type, e.source_id, e.starts_at, e.ends_at,
-       pay.id AS payment_id,
-       paid_line.product_id AS payment_product_id,
-       CASE
-           WHEN e.source_type = 'subscription' AND s.id IS NULL THEN 'missing_subscription'
-           ELSE 'refunded_payment'
-       END::text AS cause
-FROM billing.product_access e
-LEFT JOIN billing.subscriptions s
-       ON e.source_type = 'subscription' AND s.id::text = e.source_id AND s.merchant_id = e.merchant_id AND s.deleted_at IS NULL
-LEFT JOIN billing.payments pay
-       ON e.source_type = 'purchase' AND pay.id = e.payment_id AND pay.merchant_id = e.merchant_id AND pay.deleted_at IS NULL
-LEFT JOIN LATERAL (SELECT l.product_id FROM billing.invoice_lines l
-       WHERE l.merchant_id=e.merchant_id AND l.invoice_id=pay.invoice_id AND l.product_id=e.product_id
-       LIMIT 1) paid_line ON true
-LEFT JOIN LATERAL (SELECT true AS settled FROM billing.payments r
-       WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
-         AND r.deleted_at IS NULL AND r.status = 'succeeded'
-         AND r.amount < 0 AND r.reversal_kind = 'refund'
-       LIMIT 1) refund ON true
-WHERE e.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR e.customer_id = $2::uuid)
-  AND e.revoked_at IS NULL AND e.deleted_at IS NULL
-  AND e.starts_at <= $3::timestamptz
-  AND (e.ends_at IS NULL OR e.ends_at > $3::timestamptz)
-  AND e.source_type IN ('subscription', 'purchase')
-  -- no live un-terminated access grant covering now justifies the window
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants g
-      WHERE g.merchant_id = e.merchant_id
-        AND g.customer_id = e.customer_id
-        AND g.event = 'grant'
-        AND (g.id = e.grant_id OR (g.source_id = e.source_id AND g.source_type = e.source_type))
-        AND g.starts_at <= $3::timestamptz
-        AND (g.ends_at IS NULL OR g.ends_at > $3::timestamptz)
-        AND NOT EXISTS (
-            SELECT 1 FROM billing.grants t
-            WHERE t.merchant_id = g.merchant_id AND t.supersedes_id = g.id
-              AND t.event IN ('revoke', 'expire', 'supersede'))
-  )
-  -- a TERMINATED backing grant means derive.grant_effect.excess owns the retraction
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.grants tg
-      JOIN billing.grants t ON t.merchant_id = tg.merchant_id AND t.supersedes_id = tg.id
-                             AND t.event IN ('revoke', 'expire', 'supersede')
-      WHERE tg.merchant_id = e.merchant_id AND tg.id = e.grant_id
-  )
-  AND (
-      (e.source_type = 'subscription' AND s.id IS NULL)
-      OR (e.source_type = 'purchase' AND pay.id IS NOT NULL
-          AND (pay.status = 'refunded' OR refund.settled))
-  )
-ORDER BY e.starts_at, e.id
-LIMIT $4::int
-`
-
-type ListUnjustifiedAccessWindowsParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	Now        time.Time
-	RowLimit   int32
-}
-
-type ListUnjustifiedAccessWindowsRow struct {
-	AccessID         uuid.UUID
-	CustomerID       uuid.UUID
-	ProductID        uuid.UUID
-	SourceType       string
-	SourceID         string
-	StartsAt         time.Time
-	EndsAt           *time.Time
-	PaymentID        *uuid.UUID
-	PaymentProductID *uuid.UUID
-	Cause            string
-}
-
-// derive.access.unjustified (freeloader): a live window whose source is proven
-// absent or reversed: missing_subscription or refunded_payment. Never fires while
-// a live access grant covers now (a live window past paid-through is normal for
-// auto-renew), nor when the backing grant is terminated
-// (derive.grant_effect.excess's). Surface-only: revoking access is an operator
-// decision. NULL customer_id = merchant-wide.
-// Oldest window first, capped: truncation delays an operator decision rather
-// than losing one.
-func (q *Queries) ListUnjustifiedAccessWindows(ctx context.Context, arg ListUnjustifiedAccessWindowsParams) ([]ListUnjustifiedAccessWindowsRow, error) {
-	rows, err := q.db.Query(ctx, listUnjustifiedAccessWindows,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Now,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUnjustifiedAccessWindowsRow
-	for rows.Next() {
-		var i ListUnjustifiedAccessWindowsRow
-		if err := rows.Scan(
-			&i.AccessID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.StartsAt,
-			&i.EndsAt,
-			&i.PaymentID,
-			&i.PaymentProductID,
-			&i.Cause,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2934,7 +2724,7 @@ WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $11
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $9::uuid
   )
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at
 `
 
 type ReconcileMaterializeSubscriptionParams struct {
@@ -3023,10 +2813,6 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
 			&i.ResumedAt,
 			&i.ProviderReadAt,
 		); err != nil {

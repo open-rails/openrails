@@ -157,7 +157,7 @@ SELECT coalesce((EXISTS (SELECT 1 FROM billing.customers WHERE merchant_id = $1:
 	OR EXISTS (SELECT 1 FROM billing.custodians WHERE merchant_id = $1::uuid)
 	OR EXISTS (SELECT 1 FROM billing.webhook_events WHERE merchant_id = $1::uuid)
 	OR EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = $1::uuid)
-	OR EXISTS (SELECT 1 FROM billing.host_outbox WHERE merchant_id = $1::uuid)
+	OR EXISTS (SELECT 1 FROM billing.eventlog_events WHERE merchant_id = $1::uuid)
 	OR EXISTS (SELECT 1 FROM billing.products WHERE merchant_id = $1::uuid)
 	OR EXISTS (SELECT 1 FROM billing.catalog_meters WHERE merchant_id = $1::uuid)), false)::boolean AS used
 `

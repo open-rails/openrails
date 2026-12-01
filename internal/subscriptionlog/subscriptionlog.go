@@ -1,5 +1,5 @@
 // Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its status transitions, billing changes and
+// writer's transaction: its change log (status, card and retry changes), its
 // cancellations, its verification, the ownership claims it releases, the
 // stored-card check it needs, the park it closes, its MRR (mrrhistory), its
 // revenue schedules' end (books) and its ended renewals (renewals). Every
@@ -140,11 +140,8 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 
 // statusTransition records a status or paid-period change, and an insert.
 func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
-	p := gen.InsertSubscriptionStatusTransitionParams{
-		MerchantID: s.MerchantID, SubscriptionID: s.ID, ToStatus: s.Status, CancelType: s.CancelType, OccurredAt: s.UpdatedAt,
-		ToCurrentPeriodEndsAt: s.CurrentPeriodEndsAt, Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor),
-		OperationID: by.OperationID, Decision: text(by.Decision),
-	}
+	p := change(s, "status", by)
+	p.ToStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.CancelType, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
@@ -153,7 +150,7 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	default:
 		return nil
 	}
-	if err := q.InsertSubscriptionStatusTransition(ctx, p); err != nil {
+	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record status transition of %s: %w", s.ID, err)
 	}
 	return nil
@@ -165,29 +162,32 @@ func billingChanges(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubs
 	if old == nil {
 		return nil
 	}
-	base := gen.InsertSubscriptionBillingChangeParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, Decision: text(by.Decision),
-		Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}
 	if !sameID(old.PaymentMethodID, s.PaymentMethodID) {
-		p := base
-		p.Kind, p.FromPaymentMethodID, p.ToPaymentMethodID = "card_selection", old.PaymentMethodID, s.PaymentMethodID
-		if err := q.InsertSubscriptionBillingChange(ctx, p); err != nil {
+		p := change(s, "card_selection", by)
+		p.FromPaymentMethodID, p.ToPaymentMethodID = old.PaymentMethodID, s.PaymentMethodID
+		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 			return fmt.Errorf("record card selection of %s: %w", s.ID, err)
 		}
 	}
 	if !sameTime(old.NextRetryAt, s.NextRetryAt) || !sameTime(old.LastRetryAt, s.LastRetryAt) || !sameInt(old.RetryAttempts, s.RetryAttempts) ||
 		old.TransientRetries != s.TransientRetries || !sameTime(old.GraceEndsAt, s.GraceEndsAt) {
-		p := base
-		p.Kind = "retry_schedule"
+		p := change(s, "retry_schedule", by)
 		p.FromNextRetryAt, p.ToNextRetryAt = old.NextRetryAt, s.NextRetryAt
 		p.FromLastRetryAt, p.ToLastRetryAt = old.LastRetryAt, s.LastRetryAt
 		p.FromRetryAttempts, p.ToRetryAttempts = old.RetryAttempts, s.RetryAttempts
 		p.FromTransientRetries, p.ToTransientRetries = &old.TransientRetries, &s.TransientRetries
 		p.FromGraceEndsAt, p.ToGraceEndsAt = old.GraceEndsAt, s.GraceEndsAt
-		if err := q.InsertSubscriptionBillingChange(ctx, p); err != nil {
+		if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 			return fmt.Errorf("record retry schedule of %s: %w", s.ID, err)
 		}
 	}
 	return nil
+}
+
+// change is a change of kind that the write of s made, dated by its writer.
+func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertSubscriptionChangeParams {
+	return gen.InsertSubscriptionChangeParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, Kind: kind, OccurredAt: s.UpdatedAt,
+		Decision: text(by.Decision), Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}
 }
 
 // cancellation opens a cancel decision when a subscription becomes
@@ -323,8 +323,8 @@ func sortedUnique(ids []uuid.UUID) []uuid.UUID {
 	return slices.Compact(out)
 }
 
-// CardVersion records a new version of a card as a billing change of every
-// live subscription renewing on it, attributed to by (else to source).
+// CardVersion records a new version of a card as a change of every live
+// subscription renewing on it, attributed to by (else to source).
 func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, versionID uuid.UUID, kind, source string, by Attribution) error {
 	origin, executor := by.Origin, by.Executor
 	if origin == "" {
@@ -338,8 +338,8 @@ func CardVersion(ctx context.Context, q *gen.Queries, merchantID, customerID, me
 }
 
 // DefaultCardChanged records a customer's default card in a currency moving
-// from one card to another as a billing change of every live subscription
-// following it, and makes the new default due for a check.
+// from one card to another as a change of every live subscription following
+// it, and makes the new default due for a check.
 func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, from, to *uuid.UUID, by Attribution) error {
 	if sameID(from, to) {
 		return nil

@@ -12,7 +12,69 @@ import (
 	"github.com/google/uuid"
 )
 
+const listCurrentProviderTerms = `-- name: ListCurrentProviderTerms :many
+SELECT s.id AS subscription_id, t.amount, t.currency, t.cadence_months, t.cadence_hours
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+            (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
+     FROM billing.provider_schedules ps
+     WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= $1::timestamptz
+     ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
+    UNION ALL
+    (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+            (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
+     FROM billing.provider_schedules ps
+     WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
+     ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
+    ORDER BY pick LIMIT 1
+) t
+WHERE s.merchant_id = $2::uuid AND s.id = ANY($3::uuid[]) AND t.price_id = s.price_id
+`
+
+type ListCurrentProviderTermsParams struct {
+	At              time.Time
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
+}
+
+type ListCurrentProviderTermsRow struct {
+	SubscriptionID uuid.UUID
+	Amount         int64
+	Currency       string
+	CadenceMonths  int32
+	CadenceHours   int32
+}
+
+// The named subscriptions' terms at at: at most two index probes each.
+func (q *Queries) ListCurrentProviderTerms(ctx context.Context, arg ListCurrentProviderTermsParams) ([]ListCurrentProviderTermsRow, error) {
+	rows, err := q.db.Query(ctx, listCurrentProviderTerms, arg.At, arg.MerchantID, arg.SubscriptionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCurrentProviderTermsRow
+	for rows.Next() {
+		var i ListCurrentProviderTermsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.Amount,
+			&i.Currency,
+			&i.CadenceMonths,
+			&i.CadenceHours,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPriceMismatchSubjects = `-- name: ListPriceMismatchSubjects :many
+
 SELECT cause_key::text FROM billing.reconciliation_findings
 WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
 ORDER BY cause_key
@@ -23,6 +85,10 @@ type ListPriceMismatchSubjectsParams struct {
 	FindingType string
 }
 
+// A provider-run subscription's terms are its provider schedule's versions
+// (billing.provider_schedules), each in force from its first due until the
+// next one's (before the first, the first): its terms at an instant are the
+// version in force then, while it bills the subscription's price.
 // The subjects of the merchant's open price-mismatch findings.
 func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMismatchSubjectsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listPriceMismatchSubjects, arg.MerchantID, arg.FindingType)
@@ -45,76 +111,61 @@ func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMi
 }
 
 const listPriceTermsSubscriptions = `-- name: ListPriceTermsSubscriptions :many
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND price_id = $2::uuid AND deleted_at IS NULL
-  AND status <> 'canceled' AND provider_amount IS NOT NULL
-ORDER BY id
+SELECT s.id, s.psp_id, s.quantity, t.amount, t.currency, t.cadence_months, t.cadence_hours
+FROM billing.subscriptions s
+CROSS JOIN LATERAL (
+    (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+            (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 0 AS pick
+     FROM billing.provider_schedules ps
+     WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id AND ps.first_due_at <= $1::timestamptz
+     ORDER BY ps.first_due_at DESC, ps.accepted_version DESC LIMIT 1)
+    UNION ALL
+    (SELECT (ps.accepted_bill->>'Total')::bigint AS amount, (ps.accepted_bill->>'Currency')::text AS currency,
+            (ps.accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, ps.cadence_months, ps.cadence_hours, 1 AS pick
+     FROM billing.provider_schedules ps
+     WHERE ps.merchant_id = s.merchant_id AND ps.subscription_id = s.id
+     ORDER BY ps.first_due_at, ps.accepted_version LIMIT 1)
+    ORDER BY pick LIMIT 1
+) t
+WHERE s.merchant_id = $2::uuid AND s.price_id = $3::uuid AND s.deleted_at IS NULL
+  AND s.status <> 'canceled' AND t.price_id = s.price_id
+ORDER BY s.id
 `
 
 type ListPriceTermsSubscriptionsParams struct {
+	At         time.Time
 	MerchantID uuid.UUID
 	PriceID    uuid.UUID
 }
 
-// A price's live subscriptions whose provider states their terms.
-func (q *Queries) ListPriceTermsSubscriptions(ctx context.Context, arg ListPriceTermsSubscriptionsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, listPriceTermsSubscriptions, arg.MerchantID, arg.PriceID)
+type ListPriceTermsSubscriptionsRow struct {
+	ID            uuid.UUID
+	PspID         uuid.UUID
+	Quantity      *int32
+	Amount        int64
+	Currency      string
+	CadenceMonths int32
+	CadenceHours  int32
+}
+
+// A price's live subscriptions with their terms at at.
+func (q *Queries) ListPriceTermsSubscriptions(ctx context.Context, arg ListPriceTermsSubscriptionsParams) ([]ListPriceTermsSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listPriceTermsSubscriptions, arg.At, arg.MerchantID, arg.PriceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingSubscription
+	var items []ListPriceTermsSubscriptionsRow
 	for rows.Next() {
-		var i BillingSubscription
+		var i ListPriceTermsSubscriptionsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.CancelFeedback,
-			&i.GatewayResponse,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
 			&i.PspID,
-			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
-			&i.TransientRetries,
-			&i.LifecycleRev,
-			&i.RowVersion,
-			&i.DunningPolicy,
-			&i.AccessDurationHoursSnapshot,
 			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
-			&i.ResumedAt,
-			&i.ProviderReadAt,
+			&i.Amount,
+			&i.Currency,
+			&i.CadenceMonths,
+			&i.CadenceHours,
 		); err != nil {
 			return nil, err
 		}
@@ -126,95 +177,47 @@ func (q *Queries) ListPriceTermsSubscriptions(ctx context.Context, arg ListPrice
 	return items, nil
 }
 
-const setSubscriptionProviderTerms = `-- name: SetSubscriptionProviderTerms :many
-UPDATE billing.subscriptions
-SET provider_amount = $1::bigint, provider_currency = $2::text,
-    provider_interval_months = $3::integer, provider_interval_hours = $4::integer,
-    row_version = row_version + 1, updated_at = $5::timestamptz
-WHERE merchant_id = $6::uuid AND id = $7::uuid AND deleted_at IS NULL
-  AND ROW(provider_amount, provider_currency, provider_interval_months, provider_interval_hours)
-      IS DISTINCT FROM ROW($1::bigint, $2::text, $3::integer, $4::integer)
-RETURNING id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at
+const listProviderTermVersions = `-- name: ListProviderTermVersions :many
+SELECT subscription_id, first_due_at, (accepted_bill->>'Total')::bigint AS amount, (accepted_bill->>'Currency')::text AS currency,
+       (accepted_bill->'Lines'->0->>'PriceID')::uuid AS price_id, cadence_months, cadence_hours
+FROM billing.provider_schedules
+WHERE merchant_id = $1::uuid AND subscription_id = ANY($2::uuid[])
+ORDER BY subscription_id, first_due_at, accepted_version
 `
 
-type SetSubscriptionProviderTermsParams struct {
-	Amount         int64
-	Currency       string
-	IntervalMonths *int32
-	IntervalHours  *int32
-	Now            time.Time
-	MerchantID     uuid.UUID
-	ID             uuid.UUID
+type ListProviderTermVersionsParams struct {
+	MerchantID      uuid.UUID
+	SubscriptionIds []uuid.UUID
 }
 
-// The terms a read of the provider states for a subscription; the same terms
-// write nothing.
-func (q *Queries) SetSubscriptionProviderTerms(ctx context.Context, arg SetSubscriptionProviderTermsParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, setSubscriptionProviderTerms,
-		arg.Amount,
-		arg.Currency,
-		arg.IntervalMonths,
-		arg.IntervalHours,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
+type ListProviderTermVersionsRow struct {
+	SubscriptionID uuid.UUID
+	FirstDueAt     time.Time
+	Amount         int64
+	Currency       string
+	PriceID        uuid.UUID
+	CadenceMonths  int32
+	CadenceHours   int32
+}
+
+// Every version of the named subscriptions' terms in the order they govern.
+func (q *Queries) ListProviderTermVersions(ctx context.Context, arg ListProviderTermVersionsParams) ([]ListProviderTermVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listProviderTermVersions, arg.MerchantID, arg.SubscriptionIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingSubscription
+	var items []ListProviderTermVersionsRow
 	for rows.Next() {
-		var i BillingSubscription
+		var i ListProviderTermVersionsRow
 		if err := rows.Scan(
-			&i.ID,
+			&i.SubscriptionID,
+			&i.FirstDueAt,
+			&i.Amount,
+			&i.Currency,
 			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.GraceEndsAt,
-			&i.LastRetryAt,
-			&i.RetryAttempts,
-			&i.NextRetryAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.CancelFeedback,
-			&i.GatewayResponse,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.DestructiveRunID,
-			&i.DestructiveRunClass,
-			&i.TransientRetries,
-			&i.LifecycleRev,
-			&i.RowVersion,
-			&i.DunningPolicy,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.RetryAdvisedAt,
-			&i.CheckoutInvoiceID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
-			&i.ResumedAt,
-			&i.ProviderReadAt,
+			&i.CadenceMonths,
+			&i.CadenceHours,
 		); err != nil {
 			return nil, err
 		}

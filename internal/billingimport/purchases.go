@@ -8,7 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/grants"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
 // providerTransactionID: NMI and CCBill issue digits-only transaction ids, so
@@ -49,7 +49,7 @@ func (l *landing) purchases(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ledger := grants.New(l.q, l.merchant)
+	access := entitlements.NewAccess(l.q, l.merchant, func() time.Time { return l.now })
 	seen := map[string]bool{}
 	for _, p := range l.book.Purchases {
 		if reason := validSource(p.SourceID); reason != "" {
@@ -100,7 +100,7 @@ func (l *landing) purchases(ctx context.Context) error {
 				at := line.AccessEndsAt.UTC().Truncate(time.Microsecond)
 				end = &at
 			}
-			g, _, err := ledger.GrantProduct(ctx, p.Customer.UUID(), line.Product.UUID(), grantKey(p.SourceID, line.Product.UUID()), paid, end, "import", grants.ReasonImport, nil)
+			g, _, err := access.GrantProduct(ctx, p.Customer.UUID(), line.Product.UUID(), grantKey(p.SourceID, line.Product.UUID()), paid, end, "import", models.GrantReasonImport, nil)
 			if err != nil {
 				return fmt.Errorf("grant purchase %s: %w", p.SourceID, err)
 			}

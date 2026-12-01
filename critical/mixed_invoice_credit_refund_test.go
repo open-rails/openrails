@@ -237,11 +237,11 @@ func mixedRefusedRefund(t *testing.T) {
 
 	// The refund temporarily depleted the balance. The restore recovered it,
 	// so a later deduction can send another depletion event.
-	require.Len(t, balanceOutbox(t, a.world, m.customer, "balance.depleted"), 1)
+	require.Len(t, balanceFacts(t, a.world, m.customer, "balance.depleted"), 1)
 	meterForCapture(t, a.world)
 	a.clock.Advance(time.Second)
 	spend(t, a.alpha, m.customer, "refused-refund-later-spend", 25_000_000)
-	require.Len(t, balanceOutbox(t, a.world, m.customer, "balance.depleted"), 2)
+	require.Len(t, balanceFacts(t, a.world, m.customer, "balance.depleted"), 2)
 }
 
 func mixedRefundRefusedAcrossLapse(t *testing.T) {

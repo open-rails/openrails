@@ -145,7 +145,7 @@ FROM (
     UNION ALL
     SELECT customer_id, currency FROM billing.owed_items
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-      AND invoice_id IS NULL AND status = 'pending'
+      AND invoice_id IS NULL
     UNION ALL
     SELECT customer_id, currency FROM billing.invoices
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])

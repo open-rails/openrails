@@ -38,7 +38,7 @@ type Statement struct {
 // Statements are the plan's statements for merchantID, the depletion
 // family's prior read aside: what a plan reads, for EXPLAIN.
 func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
-	stmts, err := compile(plan, merchantID, nil)
+	stmts, err := compile(plan, merchantID, nil, delinquentSet{})
 	if err != nil {
 		return nil, err
 	}
@@ -52,8 +52,9 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 // compile builds one parameterized statement per source family involved.
 // Every SQL fragment comes from the registry; client values ride in args.
 // Usage families are the event store's (usage.go) and compile to none;
-// burns are the usage the depletion measure reads.
-func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
+// burns are the usage the depletion measure reads, del the customers
+// delinquent at the plan's instant that at-risk MRR and members read.
+func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement.
@@ -100,7 +101,7 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "snapshot":
 			st, err = compileSnapshot(plan, merchantID, fam, spec, leaves)
 		case "risk":
-			st, err = compileRisk(plan, merchantID, leaves)
+			st, err = compileRisk(plan, merchantID, leaves, del)
 		case "risk_moves":
 			// A case's episode of reason any counts its subscription once; by
 			// reason, each status reason's episodes (they exclude each other).
@@ -146,9 +147,9 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn) ([]stmt, error) {
 		case "card_testing":
 			st, err = compileCardTesting(plan, merchantID, leaves)
 		case "members":
-			st, err = compileMembers(plan, merchantID, leaves)
+			st, err = compileMembers(plan, merchantID, leaves, del)
 		case "member_moves":
-			st, err = compileMemberMoves(plan, merchantID, leaves)
+			st, err = compileMemberMoves(plan, merchantID, leaves, del)
 		case "ledger_balance":
 			st, err = compileLedgerBalance(plan, merchantID, fam, spec, leaves)
 		case "depletion":

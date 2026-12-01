@@ -41,11 +41,3 @@ LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = s.merchant_id AND 
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.currency = ANY(sqlc.arg(currencies)::text[])
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
 ORDER BY s.customer_id, s.currency;
-
--- name: GetCustomerPolicyInputs :one
--- What binds one customer's billing policy in a currency, settings or not.
-SELECT c.billing_policy, ms.tier, COALESCE(pt.net_paid_amount, 0)::bigint AS net_paid_amount, pt.first_paid_at
-FROM billing.customers c
-LEFT JOIN billing.money_settings ms ON ms.merchant_id = c.merchant_id AND ms.customer_id = c.id AND ms.currency = sqlc.arg(currency)::text
-LEFT JOIN billing.customer_paid_totals pt ON pt.merchant_id = c.merchant_id AND pt.customer_id = c.id AND pt.currency = sqlc.arg(currency)::text
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid;

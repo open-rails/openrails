@@ -296,12 +296,11 @@ func (q *Queries) ListDerivedEntitlementsPage(ctx context.Context, arg ListDeriv
 const listEntitlementSources = `-- name: ListEntitlementSources :many
 SELECT k.key::text AS entitlement, pa.id AS access_id, pa.product_id, p.key AS product_key,
        pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at,
-       g.grant_reason, g.actor, pe.added_at AS key_added_at, pe.added_by AS key_added_by
+       pa.grant_reason, pa.actor, pe.added_at AS key_added_at, pe.added_by AS key_added_by
 FROM unnest($1::text[]) AS k(key)
 JOIN billing.product_entitlements pe ON pe.merchant_id = $2::uuid AND pe.entitlement = k.key
 JOIN billing.product_access pa ON pa.merchant_id = pe.merchant_id AND pa.product_id = pe.product_id
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-JOIN billing.grants g ON g.merchant_id = pa.merchant_id AND g.customer_id = pa.customer_id AND g.id = pa.grant_id
 WHERE pe.added_at <= $3::timestamptz
   AND (pe.removed_at IS NULL OR pe.removed_at > $3::timestamptz)
   AND pa.customer_id = $4::uuid

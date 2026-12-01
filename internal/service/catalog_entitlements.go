@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -170,15 +171,27 @@ func announceKeyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UUI
 	for _, row := range rows {
 		holders[row.ProductID] = row.Holders
 	}
+	products, err := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: merchantID, Ids: ids})
+	if err != nil {
+		return err
+	}
+	revisions := make(map[uuid.UUID]int64, len(products))
+	for _, p := range products {
+		revisions[p.ID] = p.Revision
+	}
 	for _, c := range changes {
 		c.Holders = holders[c.ProductID.UUID()]
 		data, err := json.Marshal(billing.ProductEntitlementsChangedEvent{ProductID: c.ProductID, ProductKey: c.ProductKey, Added: nonNil(c.Added), Removed: nonNil(c.Removed), Holders: c.Holders})
 		if err != nil {
 			return err
 		}
-		if _, err := hostevents.With(ctx, q, func(q *gen.Queries) ([]gen.BillingHostOutbox, error) {
-			return q.EnqueueProductEntitlementsChanged(ctx, gen.EnqueueProductEntitlementsChangedParams{MerchantID: merchantID, ProductID: c.ProductID.UUID(), OccurredAt: at, Data: data})
-		}); err != nil {
+		revision, ok := revisions[c.ProductID.UUID()]
+		if !ok {
+			continue
+		}
+		// Keyed by the revision the edit produced: announcing it again collapses.
+		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: merchantID, EventType: string(billing.HostEventProductEntitlementsChanged), SubjectType: "product",
+			SubjectID: c.ProductID.UUID(), OccurredAt: at, Data: data, DedupeKey: fmt.Sprintf("product.entitlements_changed:%s:%d", c.ProductID.UUID(), revision)}); err != nil {
 			return err
 		}
 	}

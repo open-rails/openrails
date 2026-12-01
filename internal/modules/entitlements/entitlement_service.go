@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/grants"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -56,10 +55,8 @@ func (s *EntitlementService) now() time.Time {
 	return time.Now()
 }
 
-func (s *EntitlementService) ledger(q *gen.Queries, merchantID uuid.UUID) *grants.Ledger {
-	l := grants.New(q, merchantID)
-	l.SetClock(func() time.Time { return s.now().UTC() })
-	return l
+func (s *EntitlementService) access(q *gen.Queries, merchantID uuid.UUID) *Access {
+	return NewAccess(q, merchantID, func() time.Time { return s.now().UTC() })
 }
 
 // GetAccessByID reads one window.
@@ -112,9 +109,9 @@ func (s *EntitlementService) FirstLiveAccess(ctx context.Context, customer uuid.
 	}
 	r := rows[0]
 	return models.ProductAccessFromGen(gen.BillingProductAccess{
-		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID, GrantID: r.GrantID,
-		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt,
-		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		ID: r.ID, MerchantID: r.MerchantID, CustomerID: r.CustomerID, ProductID: r.ProductID,
+		SourceType: r.SourceType, SourceID: r.SourceID, PaymentID: r.PaymentID, StartsAt: r.StartsAt, EndsAt: r.EndsAt, GrantedEndsAt: r.GrantedEndsAt,
+		RevokedAt: r.RevokedAt, RevokeReason: r.RevokeReason, DeletedAt: r.DeletedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Quantity: r.Quantity,
 	}), nil
 }
 
@@ -166,7 +163,7 @@ type PushAccessParams struct {
 
 	// A free grant's attribution.
 	Actor       string
-	GrantReason grants.GrantReason
+	GrantReason models.GrantReason
 	Note        *string
 
 	// Quantity is the seats the window gives: a per-seat subscription's;
@@ -237,7 +234,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			return err
 		}
 		q := gen.New(tx)
-		l := s.ledger(q, merchantID.UUID())
+		access := s.access(q, merchantID.UUID())
 		if p.PaymentID != nil || p.SourceType == models.AccessSourceSubscription || p.SourceType == models.AccessSourceGrace {
 			start := now
 			if p.NotBefore != nil {
@@ -273,7 +270,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			if p.StartUnknown {
 				from = nil
 			}
-			if _, err := l.GrantSubscriptionWindow(ctx, p.CustomerID, subscription, p.ProductID, grants.Subscription, from, p.EndsAt, p.Quantity); err != nil {
+			if _, err := access.GrantSubscriptionWindow(ctx, p.CustomerID, subscription, p.ProductID, models.AccessSourceSubscription, from, p.EndsAt, p.Quantity); err != nil {
 				return err
 			}
 			row, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
@@ -335,27 +332,13 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			}
 			endAt = &e
 		}
-		product := p.ProductID
-		input := grants.GrantInput{
-			Customer: p.CustomerID, Product: product,
-			Source: grants.SourceType(p.SourceType), SourceID: p.SourceID, Payment: p.PaymentID,
-			StartsAt: start, EndsAt: endAt, Reason: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
+		window, _, err := access.Grant(ctx, GrantInput{
+			Customer: p.CustomerID, Product: p.ProductID,
+			Source: p.SourceType, SourceID: p.SourceID, Payment: p.PaymentID,
+			StartsAt: start, EndsAt: endAt, Note: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
 			Quantity: p.Quantity,
-		}
-		var g gen.BillingGrant
-		if p.SourceType == models.AccessSourceGrace {
-			g, err = l.Grant(ctx, input)
-		} else if g, _, err = l.GrantAccessOnce(ctx, input); err == nil {
-			err = l.MaterializeGrant(ctx, g)
-		}
-		if err != nil {
-			return err
-		}
-		window, err := q.GetProductAccessByGrant(ctx, gen.GetProductAccessByGrantParams{MerchantID: merchantID.UUID(), GrantID: g.ID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		})
+		if err != nil || window.DeletedAt != nil {
 			return err
 		}
 		created = models.ProductAccessFromGen(window)
@@ -405,7 +388,7 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 }
 
 // EndActiveByPayment ends a payment's access: started windows are revoked at
-// now and windows not yet started are removed; their grants record it.
+// now and windows not yet started are removed.
 func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID uuid.UUID, reason models.AccessRevokeReason) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("entitlement service not initialized")
@@ -445,8 +428,7 @@ func (s *EntitlementService) RevokeSourcesForSubscription(ctx context.Context, u
 }
 
 // RevokeSourcesForSubscriptionAsOf revokes a subscription's windows of the
-// given sources as of asOf, and terminates their grants in the same
-// transaction so the ledger agrees.
+// given sources as of asOf: started ones are revoked, future ones removed.
 func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Context, userID string, subscriptionID uuid.UUID, asOf time.Time, reason models.AccessRevokeReason, sourceTypes ...models.AccessSourceType) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("entitlement service not initialized")
@@ -464,10 +446,6 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 	}
 	at := asOf.UTC()
 	sid := subscriptionID.String()
-	sources := make([]grants.SourceType, 0, len(sourceTypes))
-	for _, st := range sourceTypes {
-		sources = append(sources, grants.SourceType(st))
-	}
 	return s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := lockOwner(ctx, q, mid.UUID(), customer); err != nil {
@@ -487,7 +465,7 @@ func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Contex
 				}
 			}
 		}
-		return s.ledger(q, mid.UUID()).RevokeBySourceAsOf(ctx, customer, sources, sid, "subscription source revoked", at)
+		return nil
 	})
 }
 
@@ -591,57 +569,6 @@ func revokeAccessTx(ctx context.Context, tx pgx.Tx, mid billing.MerchantID, p Re
 		return err
 	}
 	return accesslog.Changed(ctx, q, mid.UUID(), append(revoked, removed...))
-}
-
-// RevokeGrantedAccess revokes one window, as of asOf (nil: now). A free
-// grant is revoked in the grant ledger and its projection follows, so a
-// future window of it does not come back; a purchase or subscription window
-// is revoked on its own. actor is the staff subject the grant's revoke event
-// names, "" for none.
-func (s *EntitlementService) RevokeGrantedAccess(ctx context.Context, access *models.ProductAccess, reason models.AccessRevokeReason, actor string, asOf *time.Time) error {
-	if access.SourceType != models.AccessSourceGrant {
-		id := access.ID
-		return s.RevokeAccess(ctx, RevokeAccessParams{AccessID: &id, Reason: reason, AsOf: asOf})
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockAccessTimeline(ctx, tx, access.CustomerID.String(), access.ProductID); err != nil {
-			return err
-		}
-		q := gen.New(tx)
-		g, err := q.GetGrant(ctx, gen.GetGrantParams{MerchantID: mid.UUID(), ID: access.GrantID})
-		if err != nil {
-			return err
-		}
-		terminated, err := q.IsGrantTerminated(ctx, gen.IsGrantTerminatedParams{MerchantID: mid.UUID(), GrantID: g.ID})
-		if err != nil {
-			return err
-		}
-		l := s.ledger(q, mid.UUID())
-		if !terminated {
-			var at time.Time
-			if asOf != nil {
-				at = *asOf
-			}
-			if _, err := l.RevokeAsOf(ctx, g.ID, string(reason), actor, at); err != nil {
-				return err
-			}
-		}
-		if asOf != nil {
-			// The window ends when the revocation takes effect, not now.
-			revoked, err := q.RevokeProductAccessByGrant(ctx, gen.RevokeProductAccessByGrantParams{MerchantID: mid.UUID(), GrantID: g.ID, RevokedAt: *asOf, RevokeReason: "grant_revoked"})
-			if err != nil {
-				return err
-			}
-			if err := accesslog.Changed(ctx, q, mid.UUID(), revoked); err != nil {
-				return err
-			}
-		}
-		return l.MaterializeGrant(ctx, g)
-	})
 }
 
 // lockOwner takes the customer's mutex before a writer touches several of

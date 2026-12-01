@@ -731,7 +731,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
 | logs | to stderr at `logger.level`: JSON, or text on a terminal. Secrets, card data and SQL arguments are never logged |
 
-`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, delinquency, invoice expiry, usage billing) due since before the start of yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
+`openrails_job_progress` fails with no River leader, an overrunning job, or a billing pass that has not finished within a day or left critical work (usage postings, renewals and retries, credit expiry, invoice expiry, usage billing) due since before the start of yesterday (UTC). Fleets sharing a database each answer for the passes they queue (the fleet holding the pass's lease in `periodic_leases` queues it), and every fleet fails when none has queued one within a day.
 
 On SIGTERM the server fails readiness at once, keeps serving for 5 seconds,
 then stops within 20 seconds; give it a grace period of at least 25 seconds
@@ -983,21 +983,21 @@ openrails undo-run --merchant <name> --run <id>                          # plan
 openrails undo-run --merchant <name> --run <id> --apply --expect-rows N
 ```
 
-An undo restores rows in one transaction (a row changed since keeps its newer state), supersedes the run's unfired intents, lets convergence rebuild access, and reports what it could not undo: provider writes already sent. It never touches the ledger, grants or logs. Undoing an approval run also disarms the merchant's destructive actions until it is armed again ([merchant controls](#merchant-controls)).
+An undo restores rows in one transaction (a row changed since keeps its newer state), supersedes the run's unfired intents, gives the access windows an approval run only bounded their end back (a revoked or removed window stays), and reports what it could not undo: provider writes already sent. It never touches the ledger, credit lots or logs. Undoing an approval run also disarms the merchant's destructive actions until it is armed again ([merchant controls](#merchant-controls)).
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, grants, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, the before-images of destructive runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (the ledger, credit lots, payments, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, the before-images of destructive runs, MRR movements and scheduled MRR changes), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
-| `subscription_status_transitions`, `subscription_billing_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
+| `subscription_changes`, `operation_log`, `payment_attempts`, `rebill_cycles` | 25 months |
 | `provider_intents` | instruction-only intents 25 months after they last changed; the rest are permanent |
 | `reconciliation_findings` | resolved ones, 12 months after resolved and last seen |
 | `invoice_attempts`; `invoices`, `invoice_lines` | attempts that never reached a provider 90 days after `expires_at`; unpaid closed invoices with no attempt, 397 days |
 | `parked_provider_subscriptions` | 90 days after release |
 | `carts` | 30 days after `last_changed_at` |
-| `notification_events`, `host_outbox`, the event log | 90 days |
+| the event log | 90 days |
 | `webhook_events` | 90 days after completion |
 | `customer_messages` | two years (731 days) after created |
 | `idempotency_keys`, `solana_pay_references` | at expiry, after the 7-day watch |
@@ -1005,11 +1005,11 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `limit_windows` | a day after `window_ends_at`, 61 days once it reached capacity; a lifetime or rate limit's row stays |
 | `leases` (with their in-flight reports), `limit_adjustments` | 61 days after the last sync, or after the adjustment |
 | `webhook_health_daily` | 13 months |
-| `periodic_leases` | a kind unscheduled for 30 days |
+| `run_leases` | 30 days after it expires |
 
 The event store's tables expire by their own TTLs: raw usage events 90 days after they occurred and a limit window's usage a day after it ends (a lifetime limit's stays). Usage history, by UTC quarter hour, event type and meter, has no TTL; a merchant purge deletes its rows.
 
-The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_status_transitions` and `subscription_billing_changes` refuse other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a lease answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
+The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a lease answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
 ## Backup and restore
 

@@ -10,17 +10,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
-// balanceOutbox is the data of the customer's host events of eventType, in
-// the order they were recorded.
-func balanceOutbox(t *testing.T, w *world, customer billing.CustomerID, eventType string) []map[string]any {
+// balanceFacts is the data of the customer's host facts of eventType in the
+// event log, in the order they were recorded.
+func balanceFacts(t *testing.T, w *world, customer billing.CustomerID, eventType string) []map[string]any {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "host_outbox"}.Sanitize()+
-		" WHERE subject_id = $1 AND event_type = $2 ORDER BY recorded_at", customer.UUID(), eventType)
+	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'host' AND subject_type = 'customer' AND subject_id = $1 AND event_type = $2 ORDER BY position", customer.UUID().String(), eventType)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []map[string]any
@@ -97,10 +98,51 @@ func TestLowBalanceAmounts(t *testing.T) {
 		meterForCapture(t, w)
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		spend(t, w.alpha, customer, "to-the-amount", 400)
-		low := balanceOutbox(t, w, customer, "balance.low")
+		low := balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, 1, "a balance at its amount is low")
 		require.Equal(t, "600", low[0]["available_amount"])
 		require.Equal(t, "600", low[0]["low_balance_amount"])
+	})
+	t.Run("OR-J25-S51/a-customers-own-line-is-an-alert-setting-not-an-account", func(t *testing.T) {
+		w := newWorld(t, lowAt600)
+		meterForCapture(t, w)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		set := func(currency catalog.Currency, amount *int64) []billing.LowBalanceLine {
+			t.Helper()
+			res, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
+			require.NoError(t, err)
+			return res.Settings.LowBalanceLines
+		}
+		balances := func() map[catalog.Currency]billing.Balance {
+			t.Helper()
+			read, err := w.alpha.GetCustomer(t.Context(), customer)
+			require.NoError(t, err)
+			out := map[catalog.Currency]billing.Balance{}
+			for _, b := range read.Balances {
+				out[b.Currency] = b
+			}
+			return out
+		}
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "USD", Amount: ptr(int64(800))}}, set("USD", ptr(int64(800))))
+		spend(t, w.alpha, customer, "above-the-line", 150)
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "850 is above the customer's own 800")
+		spend(t, w.alpha, customer, "to-the-line", 50)
+		low := balanceFacts(t, w, customer, "balance.low")
+		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
+		require.Equal(t, "800", low[0]["low_balance_amount"])
+
+		// A line where the customer holds nothing opens no account there.
+		require.Len(t, set("EUR", ptr(int64(5))), 2)
+		require.NotContains(t, balances(), catalog.Currency("EUR"), "a line is no balance")
+		// Nor does it decide the account's billing mode: a credit line still
+		// opens it in arrears.
+		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		require.NoError(t, err)
+		require.Contains(t, balances(), catalog.Currency("EUR"))
+		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
+
+		// Cleared, USD inherits the merchant's line again.
+		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set("USD", nil))
 	})
 	t.Run("OR-J25-S48/a-running-charge-is-low-at-the-amount-at-its-exact-instant-not-a-runway-ahead", func(t *testing.T) {
 		w := newWorld(t, futureNoon, lowAt600)
@@ -109,16 +151,16 @@ func TestLowBalanceAmounts(t *testing.T) {
 		start := w.clock.Now()
 		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
-		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
 		// 100 an hour takes 1000 to 600 in four hours exactly.
 		lowAt := start.Add(4 * time.Hour)
 		job := balanceDeadline(t, fleet, customer, lowAt)
 		require.True(t, lowAt.Equal(job.ScheduledAt))
 		advanceTo(w, lowAt.Add(-time.Second))
-		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "a second before it, nothing")
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a second before it, nothing")
 		advanceTo(w, lowAt)
 		runBalanceDeadline(t, fleet, job)
-		low := balanceOutbox(t, w, customer, "balance.low")
+		low := balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, 1, "at the instant, once")
 		require.Equal(t, "600", low[0]["available_amount"])
 		require.Equal(t, "600", low[0]["low_balance_amount"])
@@ -131,17 +173,17 @@ func TestLowBalanceAmounts(t *testing.T) {
 		start := w.clock.Now()
 		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
-		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"), "no amount, no low line")
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "no amount, no low line")
 		depletesAt := start.Add(10 * time.Hour)
 		job := balanceDeadline(t, fleet, customer, depletesAt)
 		require.True(t, depletesAt.Equal(job.ScheduledAt))
 		advanceTo(w, depletesAt)
 		runBalanceDeadline(t, fleet, job)
-		depleted := balanceOutbox(t, w, customer, "balance.depleted")
+		depleted := balanceFacts(t, w, customer, "balance.depleted")
 		require.Len(t, depleted, 1)
 		require.Equal(t, "0", depleted[0]["available_amount"])
 		require.Equal(t, "0", depleted[0]["low_balance_amount"])
-		require.Empty(t, balanceOutbox(t, w, customer, "balance.low"))
+		require.Empty(t, balanceFacts(t, w, customer, "balance.low"))
 		require.Zero(t, lowNotices(t, w, customer), "the customer has no low notice either")
 	})
 	t.Run("OR-J25-S37/funding-supersedes-the-earlier-low-balance-deadline", func(t *testing.T) {
@@ -175,7 +217,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.False(t, runPass(t, fleet))
 
 		requireDepletedNotice(t, w, customer, "expired")
-		events := balanceOutbox(t, w, customer, "balance.depleted")
+		events := balanceFacts(t, w, customer, "balance.depleted")
 		require.Equal(t, "0", events[0]["available_amount"])
 		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
 		balance(t, w.alpha, customer, 0, 0, 0)

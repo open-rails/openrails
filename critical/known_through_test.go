@@ -152,13 +152,13 @@ func pspEvents(t *testing.T, client *openrails.Client, kind billing.HostEventTyp
 // problem or an ending.
 func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int {
 	t.Helper()
-	ids := make([]uuid.UUID, 0, len(customers))
+	ids := make([]string, 0, len(customers))
 	for _, c := range customers {
-		ids = append(ids, c.UUID())
+		ids = append(ids, c.UUID().String())
 	}
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "notification_events"}.Sanitize()+
-		` WHERE customer_id = ANY($1) AND event_type IN ('premium_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		` WHERE source = 'notification' AND subject_id = ANY($1) AND event_type IN ('premium_ended', 'subscription_canceled', 'payment_method_failed', 'payment_method_update_required', 'payment_authentication_required')`, ids).Scan(&n))
 	return n
 }
 
@@ -166,7 +166,7 @@ func troubleNotices(t *testing.T, w *world, customers []billing.CustomerID) int 
 func unverifiedTransitions(t *testing.T, w *world, id billing.SubscriptionID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "subscription_status_transitions"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "subscription_changes"}.Sanitize()+
 		" WHERE subscription_id = $1 AND to_status = 'unverified'", id.UUID()).Scan(&n))
 	return n
 }

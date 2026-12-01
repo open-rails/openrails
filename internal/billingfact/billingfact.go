@@ -1,6 +1,7 @@
-// Package billingfact records a billing fact, a notification_events row, with
-// its customer's message and the message's send job in the caller's
-// transaction: the job exists exactly when the fact commits. It sits below
+// Package billingfact records a billing fact about a customer on its
+// merchant's event log, with the customer's message and the message's send
+// job in the caller's transaction: the job exists exactly when the fact
+// commits. It sits below
 // the modules that write facts and the messages package that sends them.
 package billingfact
 
@@ -54,18 +55,17 @@ type Fact struct {
 	CreatedAt time.Time
 }
 
-// Record writes f once by its id in q's transaction, with its email message
-// (queued) and that message's send job. It returns when f happened; zero,
-// writing nothing, when f was recorded before. A fact whose message was
-// logged before queues no message. A new fact is appended to its merchant's
-// event log. While the
-// merchant's provider writes are readonly the message ends readonly, with no
-// job: it is never sent. Without a River producer bound to q's transaction it
-// is refused with db.ErrNoRiverProducer: a fact never commits without its
+// Record writes f once by its id in q's transaction: its email message
+// (queued), that message's send job, and the fact on its merchant's event log.
+// It returns when f happened; zero, writing nothing, when f was recorded
+// before: its message is logged, or the log holds it (erased or not). While
+// the merchant's provider writes are readonly the message ends readonly, with
+// no job: it is never sent. Without a River producer bound to q's transaction
+// it is refused with db.ErrNoRiverProducer: a fact never commits without its
 // message's job.
 func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
-	row, err := q.RecordNotification(ctx, gen.RecordNotificationParams{
-		ID: f.ID, MerchantID: f.MerchantID, CustomerID: f.CustomerID, EventType: f.EventType, Data: f.Data, CreatedAt: f.CreatedAt,
+	message, err := q.RecordNotification(ctx, gen.RecordNotificationParams{
+		ID: f.ID, MerchantID: f.MerchantID, CustomerID: f.CustomerID, EventType: f.EventType,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
@@ -73,25 +73,27 @@ func Record(ctx context.Context, q *gen.Queries, f Fact) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	if err := appendEvent(ctx, q, f, row.CreatedAt); err != nil {
+	at := f.CreatedAt
+	if at.IsZero() {
+		at = message.CreatedAt
+	}
+	if err := appendEvent(ctx, q, f, at); err != nil {
 		return time.Time{}, err
 	}
-	if row.MessageID != nil {
-		c, err := controls.Load(ctx, q, f.MerchantID)
-		if err != nil {
-			return time.Time{}, err
-		}
-		if c.Posture().ReadOnly() {
-			_, err := q.SettleCustomerMessage(ctx, gen.SettleCustomerMessageParams{
-				MerchantID: f.MerchantID, ID: *row.MessageID, Status: string(billing.MessageReadOnly), Now: row.CreatedAt,
-			})
-			return row.CreatedAt, err
-		}
-		if _, err := db.InsertRiverJobWith(ctx, q, SendArgs{MerchantID: f.MerchantID, MessageID: *row.MessageID}, nil); err != nil {
-			return time.Time{}, fmt.Errorf("queue the customer message of %s: %w", f.EventType, err)
-		}
+	c, err := controls.Load(ctx, q, f.MerchantID)
+	if err != nil {
+		return time.Time{}, err
 	}
-	return row.CreatedAt, nil
+	if c.Posture().ReadOnly() {
+		_, err := q.SettleCustomerMessage(ctx, gen.SettleCustomerMessageParams{
+			MerchantID: f.MerchantID, ID: message.ID, Status: string(billing.MessageReadOnly), Now: message.CreatedAt,
+		})
+		return at, err
+	}
+	if _, err := db.InsertRiverJobWith(ctx, q, SendArgs{MerchantID: f.MerchantID, MessageID: message.ID}, nil); err != nil {
+		return time.Time{}, fmt.Errorf("queue the customer message of %s: %w", f.EventType, err)
+	}
+	return at, nil
 }
 
 // appendEvent publishes a new fact on its merchant's event log, with an

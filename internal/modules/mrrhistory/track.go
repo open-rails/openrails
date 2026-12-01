@@ -141,7 +141,7 @@ func changeCause(c Change) (string, bool) {
 		return CancelCause(n.CancelType), true
 	case o == nil || o.StartedAt == nil:
 		return CauseSubscribed, true
-	case !sameUUID(o.PriceID, n.PriceID) || !sameTerms(o, n):
+	case !sameUUID(o.PriceID, n.PriceID):
 		return CausePriceChange, true
 	case !sameInt32(o.Quantity, n.Quantity):
 		return CauseSeatChange, true
@@ -157,18 +157,12 @@ func changeCause(c Change) (string, bool) {
 func levelInputsDiffer(o, n *gen.BillingSubscription) bool {
 	return o.Status != n.Status || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
-		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
-		!sameTerms(o, n)
+		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType)
 }
 
 // endUnknown is a canceled subscription whose end no source dated: it adds
 // nothing until one does.
 func endUnknown(s *gen.BillingSubscription) bool { return s.Status == "canceled" && s.EndedAt == nil }
-
-func sameTerms(o, n *gen.BillingSubscription) bool {
-	return sameInt64(o.ProviderAmount, n.ProviderAmount) && sameString(o.ProviderCurrency, n.ProviderCurrency) &&
-		sameInt32(o.ProviderIntervalMonths, n.ProviderIntervalMonths) && sameInt32(o.ProviderIntervalHours, n.ProviderIntervalHours)
-}
 
 // levelWork is one subscription's level to compute at an instant.
 type levelWork struct {
@@ -261,6 +255,10 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	if err != nil {
 		return nil, err
 	}
+	versions, err := loadVersions(ctx, q, merchant, subIDs)
+	if err != nil {
+		return nil, err
+	}
 	written := map[uuid.UUID]*mrrRow{}
 	var order []uuid.UUID
 	for _, w := range work {
@@ -268,7 +266,8 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 		if !ok {
 			continue
 		}
-		next, changed := level(w.sub, p, prev[w.sub.ID], truncate(w.at), w.cause)
+		at := truncate(w.at)
+		next, changed := level(w.sub, p, termsAt(versions[w.sub.ID], p.ID, at), prev[w.sub.ID], at, w.cause)
 		if !changed {
 			continue
 		}
@@ -300,9 +299,9 @@ func writeMerchantLevels(ctx context.Context, q *gen.Queries, merchant uuid.UUID
 	return customers, nil
 }
 
-// level is what s adds to MRR at at, from prev (nil before its first), and
-// whether the row changes.
-func level(s *gen.BillingSubscription, p *gen.BillingPrice, prev *mrrRow, at time.Time, cause string) (*mrrRow, bool) {
+// level is what s adds to MRR at at on its provider terms t (nil without),
+// from prev (nil before its first), and whether the row changes.
+func level(s *gen.BillingSubscription, p *gen.BillingPrice, t *Terms, prev *mrrRow, at time.Time, cause string) (*mrrRow, bool) {
 	live := false
 	var ends *time.Time
 	// One whose start no source recorded adds nothing until a read of its
@@ -327,7 +326,7 @@ func level(s *gen.BillingSubscription, p *gen.BillingPrice, prev *mrrRow, at tim
 	}
 	var amount int64
 	if live {
-		amount = TermsMRR(s, p)
+		amount = TermsMRR(s, p, t)
 	} else {
 		ends = nil
 	}
@@ -335,7 +334,7 @@ func level(s *gen.BillingSubscription, p *gen.BillingPrice, prev *mrrRow, at tim
 	if prev != nil {
 		prevRisk = prev.Risk
 	}
-	next := mrrRow{SubscriptionID: s.ID, CustomerID: s.CustomerID, Currency: TermsCurrency(s, p), ProductID: s.ProductID, PriceID: *s.PriceID,
+	next := mrrRow{SubscriptionID: s.ID, CustomerID: s.CustomerID, Currency: TermsCurrency(p, t), ProductID: s.ProductID, PriceID: *s.PriceID,
 		MRR: amount, EndsAt: truncatePtr(ends), Risk: riskReasons(s, amount, prevRisk)}
 	// An end that has come is history: until the subscription adds MRR
 	// again its row keeps what it added and when that ended, which a
@@ -401,6 +400,53 @@ func loadPrices(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []u
 	out := make(map[uuid.UUID]*gen.BillingPrice, len(rows))
 	for i := range rows {
 		out[rows[i].ID] = &rows[i]
+	}
+	return out, nil
+}
+
+// version is one version of a subscription's provider terms: what its
+// provider bills on price from its first due until the next one's.
+type version struct {
+	from  time.Time
+	price uuid.UUID
+	terms Terms
+}
+
+// inForce is the version of vs (in the order they govern) in force at at:
+// the last one due by then, else the first.
+func inForce(vs []version, at time.Time) *version {
+	if len(vs) == 0 {
+		return nil
+	}
+	in := &vs[0]
+	for i := range vs {
+		if !vs[i].from.After(at) {
+			in = &vs[i]
+		}
+	}
+	return in
+}
+
+// termsAt are a subscription's provider terms at at: the version of vs in
+// force then, while it bills price; nil without.
+func termsAt(vs []version, price uuid.UUID, at time.Time) *Terms {
+	if v := inForce(vs, at); v != nil && v.price == price {
+		return &v.terms
+	}
+	return nil
+}
+
+// loadVersions reads every version of the named subscriptions' provider
+// terms, in the order they govern.
+func loadVersions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]version, error) {
+	rows, err := q.ListProviderTermVersions(ctx, gen.ListProviderTermVersionsParams{MerchantID: merchant, SubscriptionIds: sortedUnique(ids)})
+	if err != nil {
+		return nil, fmt.Errorf("mrr: read provider terms: %w", err)
+	}
+	out := map[uuid.UUID][]version{}
+	for _, v := range rows {
+		out[v.SubscriptionID] = append(out[v.SubscriptionID], version{from: v.FirstDueAt, price: v.PriceID,
+			terms: termsOf(v.Amount, v.Currency, v.CadenceMonths, v.CadenceHours)})
 	}
 	return out, nil
 }

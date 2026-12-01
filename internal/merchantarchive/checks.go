@@ -22,22 +22,17 @@ import (
 // Every OpenRails-owned table has an explicit decision. These are deployment/operations
 // data or unsupported opaque evidence, not additional archive row profiles.
 var excludedTables = map[string]string{
-	"eventlog_migrations":               "shared event-log schema version ledger",
 	"eventlog_events":                   "retained deployment facts; readers resynchronize at the destination",
 	"eventlog_streams":                  "deployment cursor identity; never import source cursors",
 	"customer_destructive_reservations": "rolling-day abuse reservations; never imported or reset by merchant restore",
 	"destructive_actions":               "deployment command admissions; never imported, re-exported or reset by merchant restore",
 	"destructive_holds":                 "deployment incident authority and clears; never imported or reset by merchant restore",
-	"notification_events":               "private producer deduplication journal; retained public facts and receiving applications own delivery",
 	"notification_issue_revisions":      "account-notification ordering transferred explicitly, not financial history",
-	"notification_channel_state":        "destination restore guard; cleared only by RestoreNotificationOrdering",
 	"merchants":                         "destination identity is explicitly provisioned",
 	"merchant_slug_aliases":             "former names are directory identity, not billing history",
-	"periodic_leases":                   "deployment-wide fleet leases on periodic work",
-	"merchant_leases":                   "a running pull's lease at the source; the destination's pulls take their own",
+	"run_leases":                        "deployment-wide leases on running work; the destination's runs take their own",
 	"solana_crankers":                   "the deployment's Solana cranker pins",
-	"book_identity":                     "the deployment's database identity",
-	"event_store":                       "the deployment's event store identity",
+	"book_identity":                     "the deployment's database and event store identity",
 	"merchant_controls":                 "operator controls: export sets the source's writes readonly, restore the destination's; never moved",
 	"psp_sync_state":                    "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "webhook_health_daily": "telemetry",
 	"usage_deliveries":              "outstanding event-store delivery: an archive requires a complete usage snapshot",
@@ -75,17 +70,14 @@ var excludedTables = map[string]string{
 // Explicit exclusions cover only these reviewed columns. A later column is
 // unclassified even on a diagnostic table and must receive a new decision.
 var excludedColumns = map[string]string{
-	"eventlog_migrations":               "version",
-	"eventlog_events":                   "source scope position id boundary event_source event_type version occurred_at recorded_at subject_type subject_id data merchant_id",
-	"eventlog_streams":                  "source scope epoch position head_id pruned_through pruned_id recorded_at merchant_id",
+	"eventlog_events":                   "merchant_id position id source event_type version occurred_at recorded_at subject_type subject_id data erased_at",
+	"eventlog_streams":                  "merchant_id epoch position head_id pruned_through pruned_id recorded_at",
 	"customer_destructive_reservations": "merchant_id action_key customer_id kind reserved_at",
 	"destructive_actions":               "merchant_id id admission_sequence kind target action_key request_digest origin actor_issuer actor_id actor_key credential units admitted_at state started_at finished_at completion_sequence result",
 	"destructive_holds":                 "merchant_id id scope scope_key actor_issuer actor_id credential action_kind target window_name observed requested ceiling opened_at cleared_at clear_through_sequence cleared_by_issuer cleared_by_id clear_reason",
-	"book_identity":                     "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at",
-	"event_store":                       "singleton store_id attached_at",
-	"merchant_controls":                 "merchant_id writes rebills_held destructive_armed first_pull_completed_at changed_by reason changed_at",
-	"periodic_leases":                   "kind holder expires_at claimed_at",
-	"merchant_leases":                   "merchant_id kind holder expires_at claimed_at",
+	"book_identity":                     "singleton system_identifier database_oid schema_oid armed_by armed_at book_id tagging_started_at event_store_id event_store_attached_at",
+	"merchant_controls":                 "merchant_id writes rebills_held destructive_armed first_pull_completed_at inbox_restore_required changed_by reason changed_at",
+	"run_leases":                        "key holder expires_at claimed_at",
 	"solana_crankers":                   "name public_key pinned_at",
 	"merchants":                         "id slug status permission_group_id tenant_id created_at updated_at deleted_at retired_at group_release_completed_at catalog_revision slug_changed_at",
 	"merchant_slug_aliases":             "slug merchant_id expires_at created_at",
@@ -102,9 +94,7 @@ var excludedColumns = map[string]string{
 	"customer_contacts":                 "merchant_id customer_id email display_name user_name active provisioned_at directory_updated_at created_at updated_at",
 	"customer_messages":                 "merchant_id id customer_id event_id event_type channel status attempts last_error_code recipient sent_at created_at updated_at",
 	"provisioning_tokens":               "merchant_id id name declared token_sha256 last_used_at created_at",
-	"notification_events":               "merchant_id id customer_id event_type data created_at inserted_at",
 	"notification_issue_revisions":      "merchant_id customer_id issue_key revision withdrawn source_event",
-	"notification_channel_state":        "merchant_id restore_required",
 	"operation_log":                     "merchant_id id occurred_at actor source object_type object_id action changes reason request_id operation_id rail psp_id custodian_id subscription_id",
 	"subscription_verifications":        "merchant_id subscription_id unverified_at reads last_read_at last_error",
 	"stored_card_checks":                "merchant_id payment_method_id due_at",
@@ -155,9 +145,6 @@ var omittedColumns = map[string]string{
 	"price_migrations": "destructive_action_id",
 	// Derived from the lines: a restored open invoice is not found by it.
 	"invoices": "lines_digest",
-	// When time alone next changes a customer's delinquency: restore schedules
-	// every customer again.
-	"customer_delinquency": "next_evaluation_at",
 	// When a usage account is next checked: restore schedules it again.
 	"money_settings": "usage_due_at",
 	// The lines the last look stored: a restored watch looks at each change

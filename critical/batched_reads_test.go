@@ -112,12 +112,14 @@ func TestBatchedProviderReads(t *testing.T) {
 		// Cal and Dan are live on the same price, NMI billing them $12.00 a
 		// week too: one cause.
 		joined, paid := c.now.Add(-10*claimDay).Truncate(time.Second), c.now.Add(4*claimDay).Truncate(time.Second)
+		var live []billing.CustomerID
 		for _, who := range []string{"cal", "dan"} {
 			vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 			id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "12.00", Days: 7, Created: joined, NextBilling: paid, Order: "legacy-" + vault})
 			c.p.core.AddScheduleSale(id, joined)
 			c.p.core.AddScheduleSale(id, joined.Add(7*claimDay))
 			customer := billing.CustomerID(uuid.New())
+			live = append(live, customer)
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + who, Customer: customer, Price: c.price, Rail: "nmi",
 				RailSubscriptionID: id})
@@ -133,8 +135,16 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		annID := uuid.UUID(onlySubscription(t, c.a.alpha, ann.customer).ID)
 		beaID := uuid.UUID(onlySubscription(t, c.a.alpha, bea.customer).ID)
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND provider_amount = 12000000 AND provider_currency = 'USD' AND provider_interval_hours = 168", annID),
-			"the read records what NMI charges")
+		// The read accepts what NMI charges a live one as its terms, though
+		// its price says otherwise: $12.00 a week, and its charges are
+		// payments at that.
+		for _, customer := range live {
+			id := uuid.UUID(onlySubscription(t, c.a.alpha, customer).ID)
+			require.Equal(t, 1, c.count(t, "provider_schedules", "subscription_id = $2 AND accepted_bill->>'Total' = '12000000' AND accepted_bill->>'Currency' = 'USD' AND cadence_hours = 168", id),
+				"the read records what NMI charges")
+			require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND status = 'succeeded' AND amount = 12000000", id), "each charge is a payment, $12.00 exactly")
+		}
+		require.Zero(t, c.count(t, "provider_schedules", "subscription_id IN ($2, $3)", annID, beaID), "an ended one's record bills nothing")
 		// Its history is what NMI charged: $12.00 a week from its start to its end.
 		const annMRR, beaMRR = int64(52_000_000), int64(43_333_333)
 		for _, m := range []struct {
@@ -382,15 +392,13 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
 
 		// Its window has no stated start: it starts when OpenRails recorded it,
-		// and that is its grant's start, never null.
-		var started, granted, held time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, g.starts_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
-			pgx.Identifier{c.a.schema, "grants"}.Sanitize()+" g ON g.merchant_id = s.merchant_id AND g.source_type = 'subscription' AND g.source_id = s.id::text AND g.event = 'grant' JOIN "+
-			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = g.merchant_id AND pa.grant_id = g.id WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
-			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted, &held), "its grant states a start")
+		// never null.
+		var started, granted time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
+			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = s.merchant_id AND pa.source_type = 'subscription' AND pa.source_id = s.id::text WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted), "its grant states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		require.False(t, granted.Before(c.now), "recorded when it landed, not dated by NMI: %s", granted)
-		require.True(t, held.Equal(granted), "the window starts where its grant does")
 		windows, err := c.a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
 		require.NoError(t, err)
 		paid := 0

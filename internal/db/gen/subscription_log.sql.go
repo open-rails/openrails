@@ -98,51 +98,66 @@ func (q *Queries) GetSubscriptionDefaultCard(ctx context.Context, arg GetSubscri
 	return default_payment_method_id, err
 }
 
-const insertSubscriptionBillingChange = `-- name: InsertSubscriptionBillingChange :exec
-INSERT INTO billing.subscription_billing_changes
-    (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, method_version_id,
+const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
+INSERT INTO billing.subscription_changes
+    (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status, cancel_type,
+     from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id, method_version_id,
      from_next_retry_at, to_next_retry_at, from_last_retry_at, to_last_retry_at, from_retry_attempts, to_retry_attempts,
      from_transient_retries, to_transient_retries, from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::text,
-        $5::uuid, $6::uuid, $7::uuid,
-        $8::timestamptz, $9::timestamptz,
-        $10::timestamptz, $11::timestamptz,
-        $12::int, $13::int,
-        $14::int, $15::int,
+VALUES ($1::uuid, $2::uuid, $3::text, $4::timestamptz,
+        $5::text, $6::text, $7::text, $8::text,
+        $9::timestamptz, $10::timestamptz,
+        $11::uuid, $12::uuid, $13::uuid,
+        $14::timestamptz, $15::timestamptz,
         $16::timestamptz, $17::timestamptz,
-        $18::text, $19::text, $20::text, $21::uuid)
+        $18::int, $19::int,
+        $20::int, $21::int,
+        $22::timestamptz, $23::timestamptz,
+        $24::text, $25::text, $26::text, $27::uuid)
 `
 
-type InsertSubscriptionBillingChangeParams struct {
-	MerchantID           uuid.UUID
-	SubscriptionID       uuid.UUID
-	Kind                 string
-	Decision             *string
-	FromPaymentMethodID  *uuid.UUID
-	ToPaymentMethodID    *uuid.UUID
-	MethodVersionID      *uuid.UUID
-	FromNextRetryAt      *time.Time
-	ToNextRetryAt        *time.Time
-	FromLastRetryAt      *time.Time
-	ToLastRetryAt        *time.Time
-	FromRetryAttempts    *int32
-	ToRetryAttempts      *int32
-	FromTransientRetries *int32
-	ToTransientRetries   *int32
-	FromGraceEndsAt      *time.Time
-	ToGraceEndsAt        *time.Time
-	Origin               *string
-	Actor                *string
-	Executor             *string
-	OperationID          *uuid.UUID
+type InsertSubscriptionChangeParams struct {
+	MerchantID              uuid.UUID
+	SubscriptionID          uuid.UUID
+	Kind                    string
+	OccurredAt              time.Time
+	Decision                *string
+	FromStatus              *string
+	ToStatus                *string
+	CancelType              *string
+	FromCurrentPeriodEndsAt *time.Time
+	ToCurrentPeriodEndsAt   *time.Time
+	FromPaymentMethodID     *uuid.UUID
+	ToPaymentMethodID       *uuid.UUID
+	MethodVersionID         *uuid.UUID
+	FromNextRetryAt         *time.Time
+	ToNextRetryAt           *time.Time
+	FromLastRetryAt         *time.Time
+	ToLastRetryAt           *time.Time
+	FromRetryAttempts       *int32
+	ToRetryAttempts         *int32
+	FromTransientRetries    *int32
+	ToTransientRetries      *int32
+	FromGraceEndsAt         *time.Time
+	ToGraceEndsAt           *time.Time
+	Origin                  *string
+	Actor                   *string
+	Executor                *string
+	OperationID             *uuid.UUID
 }
 
-func (q *Queries) InsertSubscriptionBillingChange(ctx context.Context, arg InsertSubscriptionBillingChangeParams) error {
-	_, err := q.db.Exec(ctx, insertSubscriptionBillingChange,
+func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscriptionChangeParams) error {
+	_, err := q.db.Exec(ctx, insertSubscriptionChange,
 		arg.MerchantID,
 		arg.SubscriptionID,
 		arg.Kind,
+		arg.OccurredAt,
 		arg.Decision,
+		arg.FromStatus,
+		arg.ToStatus,
+		arg.CancelType,
+		arg.FromCurrentPeriodEndsAt,
+		arg.ToCurrentPeriodEndsAt,
 		arg.FromPaymentMethodID,
 		arg.ToPaymentMethodID,
 		arg.MethodVersionID,
@@ -164,54 +179,9 @@ func (q *Queries) InsertSubscriptionBillingChange(ctx context.Context, arg Inser
 	return err
 }
 
-const insertSubscriptionStatusTransition = `-- name: InsertSubscriptionStatusTransition :exec
-INSERT INTO billing.subscription_status_transitions
-    (merchant_id, subscription_id, from_status, to_status, cancel_type, occurred_at, decision,
-     from_current_period_ends_at, to_current_period_ends_at, origin, actor, executor, operation_id)
-VALUES ($1::uuid, $2::uuid, $3::text, $4::text,
-        $5::text, $6::timestamptz, $7::text,
-        $8::timestamptz, $9::timestamptz,
-        $10::text, $11::text, $12::text, $13::uuid)
-`
-
-type InsertSubscriptionStatusTransitionParams struct {
-	MerchantID              uuid.UUID
-	SubscriptionID          uuid.UUID
-	FromStatus              *string
-	ToStatus                string
-	CancelType              *string
-	OccurredAt              time.Time
-	Decision                *string
-	FromCurrentPeriodEndsAt *time.Time
-	ToCurrentPeriodEndsAt   *time.Time
-	Origin                  *string
-	Actor                   *string
-	Executor                *string
-	OperationID             *uuid.UUID
-}
-
-func (q *Queries) InsertSubscriptionStatusTransition(ctx context.Context, arg InsertSubscriptionStatusTransitionParams) error {
-	_, err := q.db.Exec(ctx, insertSubscriptionStatusTransition,
-		arg.MerchantID,
-		arg.SubscriptionID,
-		arg.FromStatus,
-		arg.ToStatus,
-		arg.CancelType,
-		arg.OccurredAt,
-		arg.Decision,
-		arg.FromCurrentPeriodEndsAt,
-		arg.ToCurrentPeriodEndsAt,
-		arg.Origin,
-		arg.Actor,
-		arg.Executor,
-		arg.OperationID,
-	)
-	return err
-}
-
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
-SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, provider_amount, provider_currency, provider_interval_months, provider_interval_hours, resumed_at, provider_read_at FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, grace_ends_at, last_retry_at, retry_attempts, next_retry_at, canceled_at, cancel_type, cancel_feedback, gateway_response, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, destructive_run_id, destructive_run_class, transient_retries, lifecycle_rev, row_version, dunning_policy, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, retry_advised_at, checkout_invoice_id, unverified_reason, provider_ended_at, resumed_at, provider_read_at FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 FOR UPDATE
@@ -278,10 +248,6 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.CheckoutInvoiceID,
 			&i.UnverifiedReason,
 			&i.ProviderEndedAt,
-			&i.ProviderAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalMonths,
-			&i.ProviderIntervalHours,
 			&i.ResumedAt,
 			&i.ProviderReadAt,
 		); err != nil {
@@ -338,7 +304,7 @@ func (q *Queries) OpenSubscriptionCancellation(ctx context.Context, arg OpenSubs
 }
 
 const recordCardVersionChanges = `-- name: RecordCardVersionChanges :exec
-INSERT INTO billing.subscription_billing_changes
+INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, decision, from_payment_method_id, to_payment_method_id, method_version_id, origin, actor, executor, operation_id)
 SELECT s.merchant_id, s.id, 'card_version', $1::text, $2::uuid, $2::uuid,
        $3::uuid, $4::text, $5::text, $6::text, $7::uuid
@@ -360,8 +326,8 @@ type RecordCardVersionChangesParams struct {
 	CustomerID      uuid.UUID
 }
 
-// A new version of a card is a billing change of every live subscription
-// renewing on it.
+// A new version of a card is a change of every live subscription renewing on
+// it.
 func (q *Queries) RecordCardVersionChanges(ctx context.Context, arg RecordCardVersionChangesParams) error {
 	_, err := q.db.Exec(ctx, recordCardVersionChanges,
 		arg.Kind,
@@ -378,7 +344,7 @@ func (q *Queries) RecordCardVersionChanges(ctx context.Context, arg RecordCardVe
 }
 
 const recordDefaultCardChanges = `-- name: RecordDefaultCardChanges :exec
-INSERT INTO billing.subscription_billing_changes
+INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, from_payment_method_id, to_payment_method_id, origin, actor, executor, operation_id)
 SELECT s.merchant_id, s.id, 'default_card', $1::uuid, $2::uuid,
        $3::text, $4::text, $5::text, $6::uuid
@@ -401,8 +367,8 @@ type RecordDefaultCardChangesParams struct {
 	Currency            string
 }
 
-// A customer's default card changing in a currency is a billing change of
-// every live subscription that follows it there.
+// A customer's default card changing in a currency is a change of every live
+// subscription that follows it there.
 func (q *Queries) RecordDefaultCardChanges(ctx context.Context, arg RecordDefaultCardChangesParams) error {
 	_, err := q.db.Exec(ctx, recordDefaultCardChanges,
 		arg.FromPaymentMethodID,

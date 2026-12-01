@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -719,7 +720,13 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	q := r.db.Gen(ctx)
 	var rows []gen.BillingSubscription
 	if f.AtRisk {
+		var statuses map[delinquency.Key]delinquency.Status
+		if statuses, err = delinquency.Read(ctx, r.db, nil, f.At); err != nil {
+			return nil, err
+		}
+		delinquent, currencies, _ := delinquency.Delinquent(statuses)
 		rows, err = r.listAtRiskPage(ctx, q, f, gen.ListAtRiskSubscriptionsPageParams{
+			DelinquentCustomerIds: delinquent, DelinquentCurrencies: currencies,
 			MerchantID: mid.UUID(), At: f.At, RiskReason: optional(f.RiskReason), ScheduledChangeBefore: f.ScheduledChangeBefore,
 			CustomerID: customer, Status: status, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,

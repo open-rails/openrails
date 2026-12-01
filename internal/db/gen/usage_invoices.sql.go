@@ -15,13 +15,11 @@ import (
 const attachPendingOwedItemsToInvoice = `-- name: AttachPendingOwedItemsToInvoice :execrows
 UPDATE billing.owed_items
 SET invoice_id = $1::uuid,
-    status = 'billed',
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid
   AND customer_id = $4::uuid
   AND currency = $5
   AND invoice_id IS NULL
-  AND status = 'pending'
   AND accrued_at >= $6::timestamptz
   AND accrued_at < $7::timestamptz
 `
@@ -199,7 +197,7 @@ func (q *Queries) CreateUsageInvoiceLine(ctx context.Context, arg CreateUsageInv
 const earliestPendingOwedAccrual = `-- name: EarliestPendingOwedAccrual :one
 SELECT accrued_at FROM billing.owed_items
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
 ORDER BY accrued_at
 LIMIT 1
 `
@@ -223,7 +221,7 @@ SELECT COALESCE(MIN(LEAST(accrued_at, COALESCE((metadata ->> 'period_starts_at')
     $1::timestamptz)::timestamptz AS starts_at
 FROM billing.owed_items
 WHERE merchant_id = $2::uuid AND customer_id = $3::uuid AND currency = $4::text
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= $1::timestamptz
   AND accrued_at < $5::timestamptz
 `
@@ -1366,7 +1364,7 @@ SELECT COALESCE(NULLIF(metadata ->> 'source', ''), source_type)::text AS source,
        COUNT(*)::bigint AS item_count
 FROM billing.owed_items
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3
-  AND invoice_id IS NULL AND status = 'pending'
+  AND invoice_id IS NULL
   AND accrued_at >= $4::timestamptz
   AND accrued_at < $5::timestamptz
 GROUP BY 1

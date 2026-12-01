@@ -22,7 +22,6 @@ var freshTables = map[string]string{
 	"merchant_controls":                 "checked apart: armed or surveyed is not empty",
 	"change_log":                        "the destination's own control changes",
 	"customer_destructive_reservations": "rolling-day abuse reservations, never restored",
-	"notification_channel_state":        "the destination's restore guard",
 	"notification_issue_revisions":      "account-notification ordering, transferred explicitly",
 }
 

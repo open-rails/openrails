@@ -169,20 +169,6 @@ func ValidateValues(p Profile, values []*string) error {
 				return fmt.Errorf("sensitive text in %s.%s", p.Name, c.Name)
 			}
 		}
-		// The settlement trigger derives this key from the payment row, and the
-		// archive restores it verbatim, so it must still name its own payment on
-		// its own event. This is a coordinate check, not a card exemption: the
-		// card scan above runs on it like on any other text.
-		if p.Name == "host_outbox" && c.Name == "dedupe_key" {
-			event := value(p, values, "event_type")
-			settlement := event != nil && *event == "payment.settled"
-			if settlement || strings.HasPrefix(v, "payment:") {
-				payment := value(p, values, "payment_id")
-				if !settlement || payment == nil || !uuidPattern.MatchString(*payment) || v != "payment:"+*payment {
-					return fmt.Errorf("invalid payment settlement dedupe key")
-				}
-			}
-		}
 		bad := func() error { return fmt.Errorf("unsupported or invalid value in %s.%s", p.Name, c.Name) }
 		if c.Name == "currency" && strings.HasPrefix(v, "credit:") {
 			return bad()
@@ -199,15 +185,15 @@ func ValidateValues(p Profile, values []*string) error {
 				return bad()
 			}
 			switch p.Name + "." + c.Name {
-			case "prices.access_duration_hours", "prices.billing_interval_hours", "prices.trial_duration_hours", "subscriptions.access_duration_hours_snapshot", "subscriptions.provider_interval_hours":
+			case "prices.access_duration_hours", "prices.billing_interval_hours", "prices.trial_duration_hours", "subscriptions.access_duration_hours_snapshot":
 				if x <= 0 || x > int64(syntax.MaxDurationHours) {
 					return bad()
 				}
-			case "prices.billing_interval_months", "invoice_lines.billing_interval_months", "subscriptions.provider_interval_months":
+			case "prices.billing_interval_months", "invoice_lines.billing_interval_months":
 				if x < 1 || x > 1200 {
 					return bad()
 				}
-			case "subscriptions.quantity", "payments.quantity", "grants.quantity", "product_access.quantity":
+			case "subscriptions.quantity", "payments.quantity", "product_access.quantity":
 				if x < 1 {
 					return bad()
 				}
