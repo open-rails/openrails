@@ -429,7 +429,8 @@ func TestMRR(t *testing.T) {
 	})
 
 	t.Run("OR-J42-S05/ccbill-upgrade-replacing-a-subscription-is-one-expansion", func(t *testing.T) {
-		a := ccbillWebhookWorld(t)
+		// Bob buys on CCBill's FlexForm: the merchant takes payments.
+		a := ccbillWebhookWorld(t, fullWrites)
 		price := ccbillMemberPrice(t, a.alpha)
 		upper, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
 		require.NoError(t, err)

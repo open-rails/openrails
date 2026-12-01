@@ -754,9 +754,9 @@ async function idle(page: Page) {
   const seen = { inflight: 0, metrics: 0, bell: 0 }
   page.on("request", (request) => {
     seen.inflight++
-    const reads = metricsReads(request)
-    seen.metrics += reads.length
-    if (reads.some((body) => body.includes('"finding_status"'))) seen.bell++
+    seen.metrics += metricsReads(request).length
+    if (new URL(request.url()).pathname === "/v1/merchant/findings/summary")
+      seen.bell++
   })
   const done = () => seen.inflight--
   page.on("requestfinished", done)
@@ -1200,7 +1200,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
     })
     .toBeGreaterThan(reads)
   await expect(page.getByRole("menu")).toContainText(
-    "consistency.merchant_config.undeclared_account"
+    "Configuration names an undeclared account"
   )
   await page.keyboard.press("Escape")
   // So does a navigation, there and back.
@@ -1232,8 +1232,10 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
     .click()
   const resolve = page.getByRole("dialog")
   await resolve.getByRole("textbox").fill("Declared elsewhere")
-  await resolve.getByRole("button", { name: "Ignore", exact: true }).click()
-  await expect(page.getByText("Finding ignored")).toBeVisible()
+  await resolve
+    .getByRole("button", { name: "Mark resolved", exact: true })
+    .click()
+  await expect(page.getByText("Issue resolved")).toBeVisible()
   await soft(bell, "the bell after a resolve").toHaveText(String(fx.open - 1), {
     timeout: 3_000,
   })
@@ -1380,7 +1382,6 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
     "Total spent",
     "Created",
   ])
-  await expect(rows.filter({ hasText: fx.member })).toContainText(fx.spent)
   // The page is kept in the URL: a customer's page and Back return to it.
   await page.getByRole("button", { name: "Next page" }).click()
   await expect(page.getByText(/^Showing 26–/)).toBeVisible()
@@ -1389,11 +1390,12 @@ test("console-customers-are-a-customer-book", async ({ page }) => {
   await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/)
   await page.goBack()
   await expect(page.getByText(/^Showing 26–/)).toBeVisible()
-  // Members are the customers holding access now.
+  // Members are the customers holding access now, with what they paid.
   await page.getByRole("tab", { name: "Members" }).click()
   await expect(page).toHaveURL(/members=true/)
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText(fx.member)
+  await expect(rows).toContainText(fx.spent)
   // A search finds a customer by its id's start or its email.
   await page.getByRole("tab", { name: "All customers" }).click()
   for (const term of [fx.carol.id.slice(0, 8), fx.carol.email]) {

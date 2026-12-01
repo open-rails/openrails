@@ -20,7 +20,7 @@ import (
 // failed-payment ends.
 func TestOverviewRange(t *testing.T) {
 	t.Run("OR-J53-S24/the-top-row-follows-the-pages-range-against-the-period-before-and-members-draws-joins-by-day", rangeTiles)
-	t.Run("OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-or-undated-one-on-none", voluntaryCancelsByDay)
+	t.Run("OR-J53-S28/the-voluntary-churn-tile-draws-cancel-decisions-each-day-a-resumed-one-on-none", voluntaryCancelsByDay)
 	t.Run("OR-J53-S29/the-involuntary-churn-tile-draws-the-customers-ended-for-a-failed-payment-each-day", failedPaymentEndsByDay)
 }
 
@@ -44,9 +44,11 @@ func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Forma
 
 // Alice cancels twenty days ago; Bob cancels and takes it back an hour
 // later; the merchant cancels Carol's eight days ago. Of a host's book,
-// Ann's cancel was decided twenty-five days ago and Ben's no one dated. The
-// voluntary churn tile draws each day's cancel decisions, by when they were
-// made: Alice's, Carol's and Ann's on their days, Bob's and Ben's on none.
+// Ann's cancel was decided twenty-five days ago and Ben's no one dated: it is
+// dated by his end, fifteen days ago. The voluntary churn tile draws each
+// day's cancel decisions, by when they were made: Alice's, Carol's, Ann's and
+// Ben's on their days, Bob's on none; the book's are unknown until NMI is
+// read.
 func voluntaryCancelsByDay(t *testing.T) {
 	day := 24 * time.Hour
 	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-22 * day) })
@@ -80,12 +82,12 @@ func voluntaryCancelsByDay(t *testing.T) {
 	// A host's book: Ann's cancel was decided twenty-five days ago, Ben's no
 	// one dated.
 	c := newClaimWorld(t)
-	decided := c.now.Add(-25 * day)
+	decided, benEnd := c.now.Add(-25*day), c.now.Add(-15*day)
 	book := billing.DeclaredBilling{}
 	for _, m := range []struct {
 		end time.Time
 		at  *time.Time
-	}{{c.now.Add(-10 * day), &decided}, {c.now.Add(-15 * day), nil}} {
+	}{{c.now.Add(-10 * day), &decided}, {benEnd, nil}} {
 		member := c.schedule(t, c.now.Add(-60*day), m.end)
 		c.p.core.DeleteSchedule(member.schedule)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: member.customer})
@@ -95,8 +97,18 @@ func voluntaryCancelsByDay(t *testing.T) {
 	require.Len(t, res.Imported, 2, "%v", res.Reasons)
 	board, err = c.a.alpha.GetDashboard(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, map[string]int64{dayOf(decided): 1}, chartByDay(t, c.a.alpha, widget(t, board.Widgets, "kpi-voluntary-churn")),
-		"Ann's cancel on the day the book dated it; Ben's no one dated is on no day")
+	tile = widget(t, board.Widgets, "kpi-voluntary-churn")
+	// Until NMI is read, the book's PSP is known through no instant: each
+	// day's cancellations are unknown, never none.
+	q := billing.QueryMetricsParams{Measures: tile.Chart.Measures, Filters: tile.Chart.Filters, By: []string{"time"}, Grain: "day", Range: &billing.MetricsRange{Last: "30d"}}
+	unread := metricTable(t, c.a.alpha, q)
+	require.NotEmpty(t, unread)
+	for _, row := range unread {
+		require.Nil(t, row[tile.Chart.Measures[0]], "on %v", row["time"])
+	}
+	readNMI(t, c)
+	require.Equal(t, map[string]int64{dayOf(decided): 1, dayOf(benEnd): 1}, chartByDay(t, c.a.alpha, tile),
+		"Ann's cancel on the day the book dated it, Ben's on his end")
 }
 
 // Of a host's book, Dee's membership ended twelve days ago on a failed

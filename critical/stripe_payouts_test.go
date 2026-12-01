@@ -203,8 +203,9 @@ func TestStripePayouts(t *testing.T) {
 
 		// No account was opened late, and the books hold.
 		var late int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "reconciliation_findings")+" WHERE merchant_id=$1 AND finding_type='books.account.opened_late'"+
-			" AND subject_key LIKE ANY (ARRAY['cash_in_transit/%', 'processor_reserve/%', 'bank_cash/%'])", mid).Scan(&late))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "reconciliation_findings")+" f JOIN "+booksTable(w, "finding_subjects")+
+			" s ON s.merchant_id=f.merchant_id AND s.finding_id=f.id WHERE f.merchant_id=$1 AND f.finding_type='books.account.opened_late'"+
+			" AND s.subject_key LIKE ANY (ARRAY['cash_in_transit/%', 'processor_reserve/%', 'bank_cash/%'])", mid).Scan(&late))
 		require.Zero(t, late)
 		require.Contains(t, hostCLI(t, w, "ledger-audit", "--merchant", "id:"+mid.String()), "Ledger integrity OK")
 	})

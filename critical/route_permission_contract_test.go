@@ -726,10 +726,13 @@ func raiseProposal(t *testing.T, a *authorityWorld, kind billing.ChangeKind) bil
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	var finding reconcile.FindingRecord
+	// A cancel or a revoke ends access, as the change builder marks them.
+	change := billing.FindingChange{Kind: kind, ObservedAt: a.clock.Now().UTC()}
+	change.Effects.EndsAccess = kind == billing.ChangeCancelSubscription || kind == billing.ChangeRevokeAccess
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		finding, err = (&reconcile.PGStore{DB: database, Now: a.clock.Now}).UpsertFinding(ctx, uuid.New(), reconcile.Finding{Type: reconcile.FindingLocalActiveRemoteDead,
 			SubjectKey: "subscription:" + uuid.NewString(), Severity: reconcile.SeverityHigh, Status: reconcile.FindingStatusRequiresReview,
-			Change: &reconcile.Change{FindingChange: billing.FindingChange{Kind: kind}}})
+			Change: &reconcile.Change{FindingChange: change}})
 		return err
 	}))
 	return billing.FindingID(finding.ID)
