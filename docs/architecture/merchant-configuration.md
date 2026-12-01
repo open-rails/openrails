@@ -20,7 +20,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   (KV v2, check-and-set).
 - **PSP and custodian identities**: `billing.psps` and `billing.custodians` rows;
   their settings and credentials are their documents.
-- **Controls**: `billing.merchant_controls`, the merchant's operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, with the last change; no row is readonly, rebills held and disarmed. Each change is a `controls` entry of `change_log`.
+- **Controls**: `billing.merchant_controls`, the merchant's operator controls (`internal/controls`): `writes` (`full`, `limited`, `readonly`), `rebills_held` and `destructive_armed`, with the last change; no row is readonly, rebills held and disarmed. Each change is a `controls` entry of `merchant_config_changes`.
 
 ## How it works
 
@@ -82,10 +82,10 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 
 ### History
 
-Every change to a merchant, messages, PSP or custodian document is appended to `change_log` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`, an alert webhook's URL) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
+Every change to a merchant, messages, PSP or custodian document is appended to `merchant_config_changes` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`, an alert webhook's URL) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
 
 - **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
-- **Outside OpenRails.** Each load (`RecordConfigLoad`, after reconciliation) compares what it serves with what the history last recorded of each document, folded from `change_log` and compared as JSON values, and records the difference with source `reload` and actor `vault` or `file`. A Vault document is recorded once per new version; a version older than the recorded one is a load that started first and is skipped; a missing document is read from Vault again under the lock before it is recorded deleted. A file's document is recorded when its fields differ. Several replicas loading one change record it once. A credential changed outside OpenRails is marked `"changed"` only when the replica held the version the history last recorded; one changed in a file while no process ran is not seen, since nothing outside the file keeps its value.
+- **Outside OpenRails.** Each load (`RecordConfigLoad`, after reconciliation) compares what it serves with what the history last recorded of each document, folded from `merchant_config_changes` and compared as JSON values, and records the difference with source `reload` and actor `vault` or `file`. A Vault document is recorded once per new version; a version older than the recorded one is a load that started first and is skipped; a missing document is read from Vault again under the lock before it is recorded deleted. A file's document is recorded when its fields differ. Several replicas loading one change record it once. A credential changed outside OpenRails is marked `"changed"` only when the replica held the version the history last recorded; one changed in a file while no process ran is not seen, since nothing outside the file keeps its value.
 
 ### PSPs, custodians and card vaults
 
@@ -203,7 +203,7 @@ The directory, alias, controls, book, PSP and custodian tables are `State`;
 `maintenance_runs` (inventories, purges, restore receipts) is `Permanent`. The
 archive refuses an OpenRails table or column without a reviewed decision.
 
-`change_log` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). A restore does not require it empty (`merchantarchive.freshTables`): the destination records history as soon as its configuration loads.
+`merchant_config_changes` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). A restore does not require it empty (`merchantarchive.freshTables`): the destination records history as soon as its configuration loads.
 
 Checks:
 - `internal/retention/tables.go` classifies `merchants`, `merchant_slug_aliases`,
@@ -237,7 +237,7 @@ Checks:
 Configuration edits have their own limit of 120 an hour per merchant across the API, console, and in-process host. A purge needs its phrase, row count, inventory, the destructive gate, and an actor. Retirement refuses active billing or service. Archives fence provider writes until an operator arms them (`set_by`). Purge clears the customer contact fields and deletes provisioning tokens. `SoftDelete`, `Restore`, and `Rename` omit actor attribution.
 
 Checks:
-- `RecordConfigWrite` checks API, console and in-process host edits under `LockConfigurationHistory`, counting their configuration entries in `change_log` over the preceding hour.
+- `RecordConfigWrite` checks API, console and in-process host edits under `LockConfigurationHistory`, counting their configuration entries in `merchant_config_changes` over the preceding hour.
 - `Service.Purge` checks `PurgeConfirmPhrase`, `ExpectRows`, `AllowDestructive` and
   `CountMatchingPurgeInventories` before deleting.
 - `DestructiveArchiveBarrier` refuses an export or a restore beside a destructive action still `reserved`, `started` or `uncertain` (an ordinary catalog edit aside) or an uncleared hold, and a restore within 24 hours, by the deployment's clock, of a prune or approval run that can still be undone (OR-J34-S41, S42, S43).

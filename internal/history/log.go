@@ -23,7 +23,7 @@ type Log string
 const (
 	// ChangeLog is configuration history: the catalog and merchant
 	// configuration.
-	ChangeLog Log = "change_log"
+	ChangeLog Log = "merchant_config_changes"
 	// OperationLog is operations history: what OpenRails did to the outside
 	// world, each phase of each provider operation.
 	OperationLog Log = "operation_log"

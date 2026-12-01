@@ -208,7 +208,7 @@ COMMENT ON COLUMN billing.merchant_controls.destructive_armed IS 'Destructive co
 COMMENT ON COLUMN billing.merchant_controls.first_pull_completed_at IS 'When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.';
 COMMENT ON COLUMN billing.merchant_controls.inbox_restore_required IS 'Set by a billing restore: no account-notification inbox publication until RestoreNotificationOrdering restores the ordering.';
 
-CREATE TABLE billing.change_log (
+CREATE TABLE billing.merchant_config_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     occurred_at timestamptz NOT NULL DEFAULT now(),
@@ -223,21 +223,21 @@ CREATE TABLE billing.change_log (
     operation_id uuid,
     PRIMARY KEY (merchant_id, id)
 );
-COMMENT ON TABLE billing.change_log IS 'History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.change_log.actor IS 'staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.';
-COMMENT ON COLUMN billing.change_log.object_id IS 'The object''s key: product:price for a price, the merchant id for the merchant and messages.';
-COMMENT ON COLUMN billing.change_log.changes IS 'The changed fields before and after, versioned; a credential reads "changed".';
+COMMENT ON TABLE billing.merchant_config_changes IS 'History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.merchant_config_changes.actor IS 'staff:<invoker>, customer:<invoker>, provider:<rail>, or system, file or vault.';
+COMMENT ON COLUMN billing.merchant_config_changes.object_id IS 'The object''s key: product:price for a price, the merchant id for the merchant and messages.';
+COMMENT ON COLUMN billing.merchant_config_changes.changes IS 'The changed fields before and after, versioned; a credential reads "changed".';
 
-CREATE INDEX change_log_object_idx ON billing.change_log (merchant_id, object_type, object_id, occurred_at);
-CREATE INDEX change_log_occurred_at_idx ON billing.change_log (merchant_id, occurred_at);
+CREATE INDEX merchant_config_changes_object_idx ON billing.merchant_config_changes (merchant_id, object_type, object_id, occurred_at);
+CREATE INDEX merchant_config_changes_occurred_at_idx ON billing.merchant_config_changes (merchant_id, occurred_at);
 
 -- Append-only. A merchant purge keeps it, like the ledger.
 -- It is not in the billing restore guard: a destination records its own
 -- configuration's history as soon as that configuration loads, and could
 -- never delete it, so an archive's entries join it.
-CREATE TRIGGER immutable_change_log BEFORE DELETE OR UPDATE ON billing.change_log
+CREATE TRIGGER immutable_merchant_config_changes BEFORE DELETE OR UPDATE ON billing.merchant_config_changes
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_change_log_truncate BEFORE TRUNCATE ON billing.change_log
+CREATE TRIGGER immutable_merchant_config_changes_truncate BEFORE TRUNCATE ON billing.merchant_config_changes
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 CREATE TABLE billing.provisioning_tokens (

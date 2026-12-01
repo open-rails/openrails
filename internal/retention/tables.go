@@ -52,7 +52,7 @@ var Tables = map[string]Table{
 	"running_charges":               {Permanent, permanent},
 	"solana_pay_receipts":           {Permanent, "permanent for credited and review receipts; an ignored receipt goes with its settled reference."},
 	"catalog_applications":          {Permanent, permanent},
-	"change_log":                    {Permanent, permanent},
+	"merchant_config_changes":       {Permanent, permanent},
 	"maintenance_runs":              {Permanent, permanent},
 	"destructive_run_before_images": {Permanent, permanent},
 	"payment_method_versions":       {Permanent, permanent},

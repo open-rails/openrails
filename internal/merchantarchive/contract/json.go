@@ -452,7 +452,7 @@ var jsonRules = map[string]jsonRule{
 
 	// A configuration history entry: its fields' values as the catalog and
 	// configuration documents hold them, credentials only as "changed".
-	"change_log.changes": object(map[string]jsonRule{"version": integerValue, "revision": integerValue, "application_id": textValue,
+	"merchant_config_changes.changes": object(map[string]jsonRule{"version": integerValue, "revision": integerValue, "application_id": textValue,
 		"fields": historyFields,
 		"move":   object(map[string]jsonRule{"price_id": textValue, "archived": booleanValue}),
 		"keys":   array(textValue), "from": textValue, "to": textValue, "price_id": textValue, "archived": booleanValue}),
