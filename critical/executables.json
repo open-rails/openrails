@@ -3490,6 +3490,12 @@
     "OR-J15-S34": [
       "TestEmailDuplicates/OR-J15-S34/the-kept-subscription-ending-clears-an-email-matched-record-at-once"
     ],
+    "OR-J15-S35": [
+      "TestRosterGaps/OR-J15-S35/the-roster-is-walked-once-an-import-is-read-not-on-a-later-drain-and-again-the-next-day"
+    ],
+    "OR-J15-S36": [
+      "TestRosterGaps/OR-J15-S36/an-archived-psps-roster-is-never-walked"
+    ],
     "OR-J15-S121": [
       "TestSharedCards/OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe"
     ],

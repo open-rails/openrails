@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -24,7 +25,8 @@ import (
 // page, and placed and recorded as the history read places them: money
 // facts are recorded, anything that would end access is decided as a read
 // decides it, through the cancel gate. The reads are paced and write nothing
-// to the provider. A PSP never read starts its mark at its first read.
+// to the provider. A PSP never read starts its mark at its first read. The
+// read then walks the PSP's live roster, once a day (walkRosterDaily).
 
 // KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
 // daily pass that queues every armed NMI PSP's.
@@ -88,7 +90,14 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 		if client == nil {
 			return nil
 		}
-		return nmiNewTransactions(ctx, v.DB, client, mid.UUID(), psp, now)
+		if err := nmiNewTransactions(ctx, v.DB, client, mid.UUID(), psp, now); err != nil {
+			return err
+		}
+		// Once a day its live roster is walked for schedules the book lacks.
+		if err := v.walkRosterDaily(ctx, armed, provider, mid, psp, now); err != nil {
+			v.Log.WarnContext(ctx, "psp transactions: the roster walk failed; the next daily read walks it", "psp_id", psp, logx.Err(err))
+		}
+		return nil
 	})
 }
 

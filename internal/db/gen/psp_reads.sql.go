@@ -52,8 +52,27 @@ func (q *Queries) DeletePSPReads(ctx context.Context, arg DeletePSPReadsParams) 
 	return err
 }
 
+const getPSPRosterMark = `-- name: GetPSPRosterMark :one
+SELECT watermark_at FROM billing.psp_refresh_watermarks
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'roster'
+`
+
+type GetPSPRosterMarkParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// When the PSP's live roster was last walked.
+func (q *Queries) GetPSPRosterMark(ctx context.Context, arg GetPSPRosterMarkParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getPSPRosterMark, arg.MerchantID, arg.PspID)
+	var watermark_at time.Time
+	err := row.Scan(&watermark_at)
+	return watermark_at, err
+}
+
 const listDuePSPReads = `-- name: ListDuePSPReads :many
-SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts
+SELECT s.id AS subscription_id, max(r.attempts)::int AS attempts,
+    bool_or(r.reason IN ('import', 'resolve_schedule'))::boolean AS imported
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
@@ -72,11 +91,13 @@ type ListDuePSPReadsParams struct {
 type ListDuePSPReadsRow struct {
 	SubscriptionID uuid.UUID
 	Attempts       int32
+	Imported       bool
 }
 
 // The PSP's subscriptions due by now, whatever their reasons: one read
-// answers every reason. A subscription not ended reads before an ended one,
-// then oldest due first, so what is live is known first.
+// answers every reason, and imported says an import queued one. A
+// subscription not ended reads before an ended one, then oldest due first,
+// so what is live is known first.
 func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams) ([]ListDuePSPReadsRow, error) {
 	rows, err := q.db.Query(ctx, listDuePSPReads,
 		arg.MerchantID,
@@ -91,7 +112,7 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 	var items []ListDuePSPReadsRow
 	for rows.Next() {
 		var i ListDuePSPReadsRow
-		if err := rows.Scan(&i.SubscriptionID, &i.Attempts); err != nil {
+		if err := rows.Scan(&i.SubscriptionID, &i.Attempts, &i.Imported); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -248,4 +269,23 @@ func (q *Queries) QueuePSPReads(ctx context.Context, arg QueuePSPReadsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertPSPRosterMark = `-- name: UpsertPSPRosterMark :exec
+INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
+VALUES ($1::uuid, $2::uuid, 'roster', $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, event_domain)
+DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now()
+`
+
+type UpsertPSPRosterMarkParams struct {
+	MerchantID  uuid.UUID
+	PspID       uuid.UUID
+	WatermarkAt time.Time
+}
+
+// The PSP's live roster was walked whole at watermark_at.
+func (q *Queries) UpsertPSPRosterMark(ctx context.Context, arg UpsertPSPRosterMarkParams) error {
+	_, err := q.db.Exec(ctx, upsertPSPRosterMark, arg.MerchantID, arg.PspID, arg.WatermarkAt)
+	return err
 }
