@@ -427,6 +427,14 @@ if _, err := tx.Exec(ctx, `INSERT INTO app.jobs (id, customer_id) VALUES ($1, $2
 return tx.Commit(ctx)
 ```
 
+A fact either method records (a balance crossing, say) is numbered in your
+transaction, so it holds the merchant's event log until you commit or roll
+back: every other billing transaction of that merchant that records a fact
+waits for it. Call these methods last, commit promptly, and run the
+transaction at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE it fails with
+a serialization error once another fact of the merchant commits after its
+snapshot.
+
 `LocalClient.Client()` returns the merchant's ordinary handle.
 
 ### Account inbox
