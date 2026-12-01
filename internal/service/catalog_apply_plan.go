@@ -100,7 +100,12 @@ func planCatalogApplication(params catalogwire.Application, live catalogState, r
 				product.ProviderPrices[name] = price
 			}
 		}
-		if apply || len(product.Prices)+len(product.ProviderPrices) > 0 {
+		children := len(product.Prices) + len(product.ProviderPrices)
+		// A price-only wrapper with no admitted children needs no product write.
+		if current == nil && !decl.DisplayName.Set && children == 0 && len(decl.Prices)+len(decl.ProviderPrices) > 0 {
+			continue
+		}
+		if apply || children > 0 {
 			plan.document.Products[key] = product
 		}
 	}

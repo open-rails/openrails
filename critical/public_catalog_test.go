@@ -857,6 +857,21 @@ products:
 		require.True(t, replay.Replayed)
 		require.Equal(t, first.ApplicationID, replay.ApplicationID)
 		require.Equal(t, first.AppliedRevision, replay.AppliedRevision)
+
+		// Clients can address a price key without editing its product. If the
+		// product disappeared, the stale price still leaves its peers eligible.
+		missing := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: map[string]catalog.ApplyProduct{
+			"retired-product": {Prices: map[string]catalog.ApplyPrice{
+				"retired-price": {ExpectedRevision: &price.Items[0].Revision, Archived: catalog.Value(true)},
+			}},
+			"peer-of-missing": {DisplayName: catalog.Value("Still created")},
+		}}
+		absent, err := a.alphaRemote.ApplyCatalog(ctx, missing)
+		require.NoError(t, err)
+		require.Len(t, absent.Conflicts, 1)
+		require.Equal(t, billing.CatalogObjectPrice, absent.Conflicts[0].Object)
+		require.Nil(t, absent.Conflicts[0].CurrentRevision)
+		require.Equal(t, 1, absent.ProductsChanged)
 	})
 	t.Run("OR-J05-S04/archive-keeps-purchased-access-and-money-history", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
