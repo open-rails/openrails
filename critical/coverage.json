@@ -3188,6 +3188,11 @@
       "name": "A staff member grants a full batch of credit at once, one batch a minute; the merchant's own application is not metered"
     },
     {
+      "id": "OR-J22-S59",
+      "journey": "J22",
+      "name": "Without payments.credit_grant_snapshot, a credit pack sells, its payment reads, and the merchant archive exports and restores"
+    },
+    {
       "id": "OR-J39-S01",
       "journey": "J39",
       "name": "A paid one-off invoice sends one receipt: a replayed settlement queues no second message and a refused send is retried once"
@@ -4830,7 +4835,7 @@
     {
       "id": "OR-J14-S08",
       "journey": "J14",
-      "name": "NMI engine renewal gateway refusals settle through dunning"
+      "name": "NMI engine renewal card refusals (300, 461) settle through dunning"
     },
     {
       "id": "OR-J14-S09",
@@ -4881,6 +4886,11 @@
       "id": "OR-J14-S18",
       "journey": "J14",
       "name": "An unconfirmed NMI vault read on a renewal raises no finding"
+    },
+    {
+      "id": "OR-J14-S71",
+      "journey": "J14",
+      "name": "A merchant-side NMI renewal refusal skips dunning: no notice, no retry spent, access kept, operator alerted, retried later"
     },
     {
       "id": "OR-J04-S90",

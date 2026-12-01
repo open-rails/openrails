@@ -636,6 +636,20 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 		if err := recordEngineAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: reference}, declined); err != nil {
 			return err
 		}
+		if in.Rail == "nmi" {
+			switch code {
+			case "410", "411", "440", "441", "460":
+				// NMI refused our account (410, 411) or our request (440, 441, 460),
+				// never the card: no dunning, access kept, the next billing pass retries.
+				if err := h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure()); err != nil {
+					return err
+				}
+				if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
+					return h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, true)
+				}
+				return nil
+			}
+		}
 		reason := string(verdict.Reason)
 		failure := verdict.Reason.Failure()
 		if in.Rail == "stripe" && code == "canceled" {
@@ -680,8 +694,14 @@ func (h *SubscriptionCollectionHandler) completeNotExecuted(ctx context.Context,
 	outcome := intents.TerminalWithEvidence(reason, map[string]any{"not_executed": true, "declined": false, "not_executed_code": code})
 	return h.completion(ctx, in, p, outcome, func(ctx context.Context, d *db.DB, sub *models.Subscription, current gen.BillingProviderIntent) error {
 		if intents.EvidenceString(current, unresolvedRenewalGraceKey) != "" && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
-			if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
+			refused, err := d.Gen(ctx).CycleHasMerchantRefusal(ctx, gen.CycleHasMerchantRefusalParams{MerchantID: in.MerchantID, SubscriptionID: sub.ID, DueAt: p.PreviousPeriodEnd})
+			if err != nil {
 				return err
+			}
+			if !refused {
+				if err := h.lifecycle(d).SetSubmittedRenewalGrace(ctx, d, sub, false); err != nil {
+					return err
+				}
 			}
 		}
 		return h.renewalInvoiceUnpaid(ctx, d, in, p, billing.DeclineReason("try_again_later").Failure())
