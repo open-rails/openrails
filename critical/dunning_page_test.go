@@ -44,7 +44,7 @@ func TestDunningPage(t *testing.T) {
 			map[string]any{"reason": "audited backlog", "stop_dunning": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
-		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType, "a stopped case ends as a failed payment")
+		require.Equal(t, "expired", *ended.CancelType, "a stopped case ends as a failed payment")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access ends now")
 		require.Empty(t, n.p.charges(), "nothing more is charged")
 		require.True(t, n.p.core.ScheduleLive(n.schedule), "disarmed, NMI's schedule stop waits")
