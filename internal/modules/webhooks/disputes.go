@@ -57,9 +57,9 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 		payment.RefundedPaymentID != nil || payment.ReversalKind != nil {
 		return errors.New("payment must be a succeeded NMI charge with rail money movement on the dispute's PSP")
 	}
-	finding, err := q.GetPSPFindingByIdentity(ctx, gen.GetPSPFindingByIdentityParams{
-		MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked),
-		SubjectKey: unmatchedChargebackKey(dispute.ProviderRef, dispute.PspID),
+	key := unmatchedChargebackKey(dispute.ProviderRef, dispute.PspID)
+	finding, err := q.GetOpenFindingSubjectByType(ctx, gen.GetOpenFindingSubjectByTypeParams{
+		MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: key,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("no unmatched chargeback finding records this entry")
@@ -133,9 +133,9 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 	if err := errors.Join(effects.ledgerAlertErr, effects.terminationErr); err != nil {
 		return fmt.Errorf("apply attached NMI chargeback: %w", err)
 	}
-	_, err = q.AdminResolveReconciliationFinding(ctx, gen.AdminResolveReconciliationFindingParams{ID: finding.ID, ResolvedBy: &actor, OperatorNotes: &reason})
-	if err != nil {
-		return fmt.Errorf("resolve unmatched chargeback finding: %w", err)
+	// The chargeback's record clears; its finding closes with its last record.
+	if _, err = q.ClearFindingSubject(ctx, gen.ClearFindingSubjectParams{MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: key}); err != nil {
+		return fmt.Errorf("clear unmatched chargeback record: %w", err)
 	}
 	return nil
 }

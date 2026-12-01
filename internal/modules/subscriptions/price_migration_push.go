@@ -172,7 +172,7 @@ func (s *PriceMigrationService) raiseMigrationBlocked(ctx context.Context, d *db
 		return err
 	}
 	action := "The provider cannot move these subscriptions to the migration's price, and nothing retries it: they keep billing their old price. " + blockedRemedy(refused.Reason)
-	_, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
 		MerchantID: change.MerchantID, FindingType: MigrationBlockedFindingType, SubjectKey: billing.PriceMigrationID(*change.PriceMigrationID).String() + "/" + refused.Reason,
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
 	})

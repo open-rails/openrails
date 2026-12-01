@@ -236,6 +236,38 @@ func (q *Queries) FindingGroupAlerted(ctx context.Context, arg FindingGroupAlert
 	return alerted, err
 }
 
+const getOpenFindingSubjectByType = `-- name: GetOpenFindingSubjectByType :one
+SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at FROM billing.finding_subjects
+WHERE merchant_id = $1::uuid AND finding_type = $2::text
+  AND subject_key = $3::text AND cleared_at IS NULL
+ORDER BY last_seen_at DESC
+LIMIT 1
+`
+
+type GetOpenFindingSubjectByTypeParams struct {
+	MerchantID  uuid.UUID
+	FindingType string
+	SubjectKey  string
+}
+
+// An open record of a type by its key, on whichever of the type's findings holds it.
+func (q *Queries) GetOpenFindingSubjectByType(ctx context.Context, arg GetOpenFindingSubjectByTypeParams) (BillingFindingSubject, error) {
+	row := q.db.QueryRow(ctx, getOpenFindingSubjectByType, arg.MerchantID, arg.FindingType, arg.SubjectKey)
+	var i BillingFindingSubject
+	err := row.Scan(
+		&i.MerchantID,
+		&i.FindingID,
+		&i.FindingType,
+		&i.SubjectKey,
+		&i.LastSeenAt,
+		&i.ClearedAt,
+		&i.Evidence,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const findingSubjectRecorded = `-- name: FindingSubjectRecorded :one
 SELECT EXISTS (SELECT 1 FROM billing.finding_subjects
     WHERE merchant_id = $1::uuid AND finding_type = $2::text

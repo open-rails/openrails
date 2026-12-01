@@ -919,7 +919,7 @@ func (s *PriceMigrationService) StopWalk(ctx context.Context, args PriceMigratio
 			return err
 		}
 		remedy := "A price migration stopped reaching its subscribers after its page failed every attempt; those it had not reached keep their price. Fix the cause, then migrate them again."
-		_, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
+		_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: MigrationStoppedFindingType,
 			SubjectKey: public, Status: "requires_review", RecommendedAction: &remedy, Evidence: evidence})
 		if err != nil {
 			return err

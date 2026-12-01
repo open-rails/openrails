@@ -112,7 +112,7 @@ func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d 
 	if err != nil {
 		return err
 	}
-	_, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
+	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
 		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
 	if err != nil {
 		return fmt.Errorf("record held terminal outcome for %s: %w", sub.ID, err)

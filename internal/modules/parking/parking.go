@@ -418,7 +418,7 @@ func SyncPriceFinding(ctx context.Context, q *gen.Queries, mid, pspID uuid.UUID,
 		return nil, err
 	}
 	row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid, FindingType: FindingPriceUnmapped, CauseKey: ref, SubjectKey: priceSubject(ref),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence, PspID: &pspID})
+		Status: "requires_review", Severity: severity, RecommendedAction: &action, Evidence: evidence, PspID: &pspID})
 	if err != nil {
 		return nil, err
 	}
