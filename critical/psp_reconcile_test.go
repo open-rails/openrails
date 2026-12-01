@@ -417,7 +417,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Empty(t, res.Imported)
 		require.Equal(t, []string{decl.SourceID}, res.Skipped)
 		var count int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "grants"}.Sanitize()).Scan(&count))
-		require.Equal(t, 4, count, "one root, its supersede and replacement, one removal")
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()).Scan(&count))
+		require.Equal(t, 2, count, "one root and its replacement")
 	})
 }

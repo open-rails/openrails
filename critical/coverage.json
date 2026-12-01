@@ -4900,7 +4900,7 @@
     {
       "id": "OR-J04-S93",
       "journey": "J04",
-      "name": "A normal successful renewal adds only its existing three grant rows and two product access rows"
+      "name": "A normal successful renewal adds only its two product access rows"
     },
     {
       "id": "OR-J04-S94",
