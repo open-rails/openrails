@@ -12,7 +12,7 @@ import (
 )
 
 const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customer_contacts WHERE merchant_id = $1
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
 
 func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -257,7 +257,9 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 }
 
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
-DELETE FROM billing.customer_contacts WHERE merchant_id = $1
+UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
+    contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
+WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
 `
 
 func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) error {

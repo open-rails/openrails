@@ -194,24 +194,18 @@ type BillingCustomer struct {
 	InvoiceMemo             *string
 	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
 	LowBalanceAmounts []byte
-}
-
-// A customer's email, name and username as the merchant's directory last reported them (SCIM, its import or the customer's sign-in), used to address and show it.
-type BillingCustomerContact struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Email       *string
-	DisplayName *string
-	UserName    *string
+	// The email from the merchant directory, its import or the customer's sign-in.
+	ContactEmail       *string
+	ContactDisplayName *string
+	ContactUserName    *string
 	// SCIM active, shown but never enforced.
-	Active *bool
-	// The User's SCIM meta.created; NULL when no SCIM client holds it.
-	ProvisionedAt *time.Time
-	// When the directory last changed these values: a SCIM write or erasure by OpenRails' clock, an import by its as_of; NULL from a sign-in's undated claims. An older write is ignored.
-	DirectoryUpdatedAt *time.Time
-	CreatedAt          time.Time
-	// Last write here, served as SCIM meta.lastModified.
-	UpdatedAt time.Time
+	ContactActive *bool
+	// The User's SCIM meta.created. NULL when no SCIM client holds it.
+	ContactProvisionedAt *time.Time
+	// The last directory report, dated by the OpenRails clock for SCIM and erasure, by as_of for imports, or by the sign-in claims. Undated claims leave this NULL.
+	ContactDirectoryUpdatedAt *time.Time
+	// The last write to the kept directory contact, served as SCIM meta.lastModified. NULL until a contact is kept.
+	ContactUpdatedAt *time.Time
 }
 
 // A customer's own capacity for a limit, overriding the product's allowance. No row inherits the product's allowance.
