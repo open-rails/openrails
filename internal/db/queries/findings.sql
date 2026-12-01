@@ -3,6 +3,34 @@
 -- episode per opening. internal/findings raises, clears and resolves them,
 -- keeps subject_count and closes a finding with its last record.
 
+-- name: LockFindings :exec
+-- Locks findings in id order, before any of their records.
+SELECT id FROM billing.reconciliation_findings
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(finding_ids)::uuid[])
+ORDER BY id
+FOR UPDATE;
+
+-- name: LockObservationFindings :exec
+-- Locks, in id order, the finding of an observation's cause and every finding
+-- of its type holding its record open, before Raise touches any record.
+SELECT f.id FROM billing.reconciliation_findings f
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
+  AND ((f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid AND f.cause_key = sqlc.arg(cause_key)::text)
+       OR EXISTS (SELECT 1 FROM billing.finding_subjects s
+                  WHERE s.merchant_id = f.merchant_id AND s.finding_id = f.id
+                    AND s.subject_key = sqlc.arg(subject_key)::text AND s.cleared_at IS NULL))
+ORDER BY f.id
+FOR UPDATE;
+
+-- name: ClearSelectedFindingSubjects :many
+-- Clear only the selected pairs still open after their findings were locked.
+UPDATE billing.finding_subjects s
+SET cleared_at = now(), updated_at = now()
+FROM unnest(sqlc.arg(finding_ids)::uuid[], sqlc.arg(subject_keys)::text[]) AS selected (finding_id, subject_key)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_id = selected.finding_id
+  AND s.subject_key = selected.subject_key AND s.cleared_at IS NULL
+RETURNING s.*;
+
 -- name: UpsertReconciliationFinding :one
 -- Opens, or observes again, the finding of a cause. A closed finding opens a
 -- new episode whose alert is pending (the sweep sends it after the digest
@@ -109,8 +137,8 @@ RETURNING *;
 
 -- name: UpsertFindingSubject :exec
 -- Records one affected record of a finding, open or cleared as its finding
--- is. A record seen again is open again. The caller holds the finding's row
--- lock and recounts it (RecountFindingSubjects).
+-- is. A record seen again is open again. The caller locks all affected findings
+-- in id order before touching records, then recounts (RecountFindingSubjects).
 INSERT INTO billing.finding_subjects AS s (merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_id)::uuid, sqlc.arg(finding_type)::text, sqlc.arg(subject_key)::text, now(),
         CASE WHEN sqlc.arg(cleared)::boolean THEN now() END, sqlc.narg(evidence)::jsonb)
@@ -120,20 +148,17 @@ ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
     evidence = COALESCE(EXCLUDED.evidence, s.evidence),
     updated_at = now();
 
--- name: ClearFindingSubject :many
--- An affected record that recovered clears from every open finding of its
--- type (findings.SubjectsCleared settles the counts).
-UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
+-- name: ListFindingSubjectToClear :many
+-- Select open records of this type and key to clear after locking their findings.
+SELECT * FROM billing.finding_subjects
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL
-RETURNING *;
+  AND subject_key = sqlc.arg(subject_key)::text AND cleared_at IS NULL;
 
--- name: ClearFindingSubjects :many
--- ClearFindingSubject for many records of one type.
-UPDATE billing.finding_subjects SET cleared_at = now(), updated_at = now()
+-- name: ListFindingSubjectsToClear :many
+-- Select open records of one type and the given keys to clear.
+SELECT * FROM billing.finding_subjects
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text
-  AND subject_key = ANY(sqlc.arg(subject_keys)::text[]) AND cleared_at IS NULL
-RETURNING *;
+  AND subject_key = ANY(sqlc.arg(subject_keys)::text[]) AND cleared_at IS NULL;
 
 -- name: ClearFindingSubjectOf :many
 -- One record of one finding clears.
@@ -150,7 +175,8 @@ RETURNING *;
 
 -- name: ShiftFindingSubjectCounts :exec
 -- Moves each finding's open-record count by its delta; an open finding whose
--- count reaches zero closes (auto_vanished). Ids come sorted, the lock order.
+-- count reaches zero closes (auto_vanished). The caller already holds all
+-- affected finding locks, taken in id order before touching records.
 UPDATE billing.reconciliation_findings f
    SET subject_count = f.subject_count + d.delta,
        status = CASE WHEN f.subject_count + d.delta = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
@@ -163,8 +189,8 @@ UPDATE billing.reconciliation_findings f
 
 -- name: RecountFindingSubjects :exec
 -- Sets each finding's open-record count from its records. The caller holds
--- the findings' row locks, so this statement's snapshot sees every committed
--- record write; an open finding whose count falls to zero closes.
+-- findings' row locks, taken in id order before touching records, so this
+-- snapshot sees every committed record write; an open finding at zero closes.
 UPDATE billing.reconciliation_findings f
    SET subject_count = c.n,
        status = CASE WHEN c.n = 0 AND f.status IN ('reconcile_required', 'requires_review') THEN 'fixed' ELSE f.status END,
@@ -351,18 +377,17 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.finding_type = sqlc.arg(
   AND f.psp_id = sqlc.arg(psp_id)::uuid AND s.cleared_at IS NULL
 ORDER BY s.subject_key;
 
--- name: ClearSettledImportRecords :many
--- The records of the merchant's import findings whose subscription's import
+-- name: ListSettledImportRecords :many
+-- Select records of the merchant's import findings whose subscription's import
 -- record no longer holds the state the finding names (unresolved, conflict).
-UPDATE billing.finding_subjects fs SET cleared_at = now(), updated_at = now()
+SELECT fs.* FROM billing.finding_subjects fs
 WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
   AND fs.finding_type IN ('import.subscription.unreadable', 'import.subscription.conflict')
   AND fs.cleared_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.import_records r
       WHERE r.merchant_id = fs.merchant_id AND r.kind = 'subscription' AND r.object_id IS NOT NULL
         AND 'subscription:' || r.object_id::text = fs.subject_key
-        AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END)
-RETURNING fs.*;
+        AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END);
 
 -- name: DismissFindingSubject :many
 -- A person dismisses one open record of a finding: it clears as theirs, and

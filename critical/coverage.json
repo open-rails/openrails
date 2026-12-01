@@ -1733,6 +1733,11 @@
       "name": "An ended subscription raises nothing and leaves its cause's finding"
     },
     {
+      "id": "OR-J06-S121",
+      "journey": "J06",
+      "name": "Clearing a record while it is raised again, and moving records between two causes in opposite directions, never deadlock: every path locks the finding first"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"

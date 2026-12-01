@@ -5,6 +5,8 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,6 +196,92 @@ func TestFindingIncidents(t *testing.T) {
 		require.Len(t, shown.Items, 1)
 		sweepAlerts(t, a.world, database)
 		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
+	})
+
+	t.Run("OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		database := incidentDB(t, a.world)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		mid := a.alpha.MerchantID().UUID()
+
+		t.Run("clear-and-raise", func(t *testing.T) {
+			for i := range 5 {
+				raise(t, a.world, database, findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: fmt.Sprintf("record_%d", i)})
+			}
+			id := onlyFinding(t, a.world, "life.due_pass.refused").ID
+			for batch := range 6 {
+				var wg sync.WaitGroup
+				errs := make(chan error, 10)
+				start := make(chan struct{})
+				for j := range 10 {
+					i := batch*10 + j
+					wg.Go(func() {
+						errs <- database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+							<-start
+							subject := fmt.Sprintf("record_%d", i%5)
+							if i%2 == 0 {
+								_, err := findings.Clear(ctx, database.Gen(ctx), mid, "life.due_pass.refused", subject)
+								return err
+							}
+							_, err := findings.Raise(ctx, database.Gen(ctx), findings.Observation{MerchantID: mid, FindingType: "life.due_pass.refused", SubjectKey: subject})
+							return err
+						})
+					})
+				}
+				close(start)
+				wg.Wait()
+				close(errs)
+				for err := range errs {
+					require.NoError(t, err, "clearing and raising a record must not deadlock")
+				}
+			}
+			finding, err := a.alpha.GetFinding(t.Context(), id)
+			require.NoError(t, err)
+			require.EqualValues(t, len(findingRecords(t, a.alpha, finding.ID)), finding.SubjectCount)
+		})
+
+		t.Run("opposite-moves", func(t *testing.T) {
+			for round := range 30 {
+				x, y := fmt.Sprintf("x_%d", round), fmt.Sprintf("y_%d", round)
+				raise(t, a.world, database, findings.Observation{FindingType: "life.schedule.unresolved", CauseKey: "c2", SubjectKey: x})
+				raise(t, a.world, database, findings.Observation{FindingType: "life.schedule.unresolved", CauseKey: "c1", SubjectKey: y})
+				var wg sync.WaitGroup
+				errs := make(chan error, 2)
+				start := make(chan struct{})
+				for _, o := range []findings.Observation{
+					{MerchantID: mid, FindingType: "life.schedule.unresolved", CauseKey: "c1", SubjectKey: x},
+					{MerchantID: mid, FindingType: "life.schedule.unresolved", CauseKey: "c2", SubjectKey: y},
+				} {
+					wg.Go(func() {
+						errs <- database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+							<-start
+							_, err := findings.Raise(ctx, database.Gen(ctx), o)
+							return err
+						})
+					})
+				}
+				close(start)
+				wg.Wait()
+				close(errs)
+				for err := range errs {
+					require.NoError(t, err, "opposite cause moves must not deadlock, round %d", round)
+				}
+				page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.schedule.unresolved"})
+				require.NoError(t, err)
+				require.Len(t, page.Items, 2)
+				for _, finding := range page.Items {
+					records := findingRecords(t, a.alpha, finding.ID)
+					if finding.CauseKey == "c1" {
+						require.Contains(t, records, x)
+						require.NotContains(t, records, y)
+					} else {
+						require.Equal(t, "c2", finding.CauseKey)
+						require.Contains(t, records, y)
+						require.NotContains(t, records, x)
+					}
+				}
+			}
+		})
 	})
 }
 

@@ -966,6 +966,9 @@
     "OR-J06-S12": [
       "TestFindingIncidents/OR-J06-S12/an-ended-subscription-raises-nothing-and-leaves-its-finding"
     ],
+    "OR-J06-S121": [
+      "TestFindingIncidents/OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],
