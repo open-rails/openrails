@@ -641,7 +641,6 @@ CREATE INDEX maintenance_runs_kind_started_at_idx ON billing.maintenance_runs (m
 CREATE UNIQUE INDEX maintenance_runs_merchant_id_key ON billing.maintenance_runs (merchant_id)
     WHERE kind = 'billing_restore';
 
-
 CREATE FUNCTION billing.require_finished_billing_restore() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -664,9 +663,6 @@ CREATE TRIGGER immutable_maintenance_runs_truncate BEFORE TRUNCATE ON billing.ma
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE CONSTRAINT TRIGGER require_finished_billing_restore AFTER INSERT OR UPDATE ON billing.maintenance_runs DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION billing.require_finished_billing_restore();
-
-
-
 
 CREATE TABLE billing.destructive_run_before_images (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -981,45 +977,6 @@ CREATE UNIQUE INDEX psp_customers_psp_id_remote_customer_ref_key ON billing.psp_
 -- Catalog
 -- ---------------------------------------------------------------------------
 
-CREATE FUNCTION billing.assign_object_revision() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF TG_OP='INSERT' THEN
-        NEW.revision := COALESCE(NEW.revision, 1);
-    ELSIF NEW.revision IS DISTINCT FROM OLD.revision
-       OR (to_jsonb(NEW)-ARRAY['updated_at','revision']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['updated_at','revision']) THEN
-        NEW.revision := OLD.revision + 1;
-    ELSE
-        NEW.revision := OLD.revision;
-    END IF;
-    RETURN NEW;
-END $$;
-
--- Individual services acquire the merchant lock first. This trigger also
--- fences direct imports and module writes, keeping them visible to application CAS.
-CREATE FUNCTION billing.catalog_authored_write() RETURNS trigger
-LANGUAGE plpgsql AS $$
-DECLARE mid uuid;
-BEGIN
-    IF TG_OP='UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN RETURN NEW; END IF;
-    IF TG_OP='DELETE' THEN mid := OLD.merchant_id; ELSE mid := NEW.merchant_id; END IF;
-    IF current_setting('openrails.catalog_batch_merchant_id',true) IS DISTINCT FROM mid::text
-        AND NOT (mid::text = ANY(string_to_array(COALESCE(current_setting('openrails.catalog_revision_merchant_ids',true),''),','))) THEN
-        -- A writer that did not lock the merchant first (a direct import or a
-        -- module write) may already hold a child-row lock. Rather than wait
-        -- behind a merchant-first transaction while holding it, it is refused
-        -- with a retryable serialization conflict instead of deadlocking.
-        BEGIN
-            PERFORM id FROM billing.merchants WHERE id=mid FOR NO KEY UPDATE NOWAIT;
-        EXCEPTION WHEN lock_not_available THEN
-            RAISE EXCEPTION 'concurrent catalog authoring; retry the transaction' USING ERRCODE='40001';
-        END;
-        UPDATE billing.merchants SET catalog_revision=catalog_revision+1 WHERE id=mid;
-        PERFORM set_config('openrails.catalog_revision_merchant_ids',concat_ws(',',NULLIF(current_setting('openrails.catalog_revision_merchant_ids',true),''),mid::text),true);
-    END IF;
-    IF TG_OP='DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
-END $$;
-
 CREATE TABLE billing.products (
     id uuid NOT NULL DEFAULT uuidv7(),
     key text NOT NULL,
@@ -1031,7 +988,7 @@ CREATE TABLE billing.products (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    revision bigint NOT NULL CHECK (revision >= 1),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     credit_grant jsonb,
     ownership text CHECK (ownership IN ('unique', 'consumable', 'extend')),
     deleted_at timestamptz,
@@ -1069,59 +1026,12 @@ BEGIN
 END;
 $$;
 
--- Product identity cannot change underneath live billing or paid access.
--- The product UPDATE owns the row lock; subscription inserts and reactivations take
--- FOR SHARE on that same row before copying tier_group, serializing both orders.
-CREATE FUNCTION billing.products_guard_tier_group() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.tier_group IS DISTINCT FROM OLD.tier_group AND EXISTS (
-        SELECT 1 FROM billing.subscriptions s
-        WHERE s.merchant_id = OLD.merchant_id AND s.product_id = OLD.id
-          AND s.deleted_at IS NULL
-          AND s.status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified')
-          AND (EXISTS (
-                SELECT 1 FROM billing.scheduled_changes c
-                WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
-            OR EXISTS (
-                SELECT 1 FROM billing.provider_intents i
-                WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
-                  AND i.intent_type IN ('nmi_upgrade', 'stripe_tier_change', 'initial_membership')
-                  AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')))
-    ) THEN
-        RAISE EXCEPTION 'product tier group cannot change while a live subscription has a plan change in flight'
-            USING ERRCODE = '23514', CONSTRAINT = 'products_live_subscription_tier_group';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.products_propagate_tier_group() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.tier_group IS DISTINCT FROM OLD.tier_group THEN
-        UPDATE billing.subscriptions SET tier_group = NEW.tier_group
-        WHERE merchant_id = NEW.merchant_id AND product_id = NEW.id AND deleted_at IS NULL;
-    END IF;
-    RETURN NULL;
-END;
-$$;
-
-CREATE TRIGGER catalog_authored_product BEFORE INSERT OR DELETE OR UPDATE ON billing.products
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-
 CREATE TRIGGER immutable_product_identity BEFORE UPDATE ON billing.products
     FOR EACH ROW EXECUTE FUNCTION billing.guard_product_identity();
 CREATE TRIGGER no_product_delete BEFORE DELETE ON billing.products
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 CREATE TRIGGER no_product_truncate BEFORE TRUNCATE ON billing.products
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER product_revision BEFORE INSERT OR UPDATE ON billing.products
-    FOR EACH ROW EXECUTE FUNCTION billing.assign_object_revision();
-CREATE TRIGGER trg_products_guard_tier_group BEFORE UPDATE OF tier_group ON billing.products
-    FOR EACH ROW EXECUTE FUNCTION billing.products_guard_tier_group();
-CREATE TRIGGER trg_products_propagate_tier_group AFTER UPDATE OF tier_group ON billing.products
-    FOR EACH ROW EXECUTE FUNCTION billing.products_propagate_tier_group();
 
 CREATE TABLE billing.product_entitlements (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -1148,25 +1058,6 @@ CREATE UNIQUE INDEX product_entitlements_live_key ON billing.product_entitlement
 CREATE INDEX product_entitlements_product_idx ON billing.product_entitlements (merchant_id, product_id, entitlement, added_at) INCLUDE (removed_at);
 COMMENT ON INDEX billing.product_entitlements_product_idx IS 'One product''s keys in byte order: prefix reads probe it once per held product.';
 
-CREATE FUNCTION billing.catalog_authored_entitlements() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE mid uuid;
-BEGIN
-    FOR mid IN SELECT DISTINCT merchant_id FROM changed LOOP
-        IF current_setting('openrails.catalog_batch_merchant_id',true) IS DISTINCT FROM mid::text
-        AND NOT (mid::text = ANY(string_to_array(COALESCE(current_setting('openrails.catalog_revision_merchant_ids',true),''),','))) THEN
-            BEGIN
-                PERFORM id FROM billing.merchants WHERE id=mid FOR NO KEY UPDATE NOWAIT;
-            EXCEPTION WHEN lock_not_available THEN
-                RAISE EXCEPTION 'concurrent catalog authoring; retry the transaction' USING ERRCODE='40001';
-            END;
-            UPDATE billing.merchants SET catalog_revision=catalog_revision+1 WHERE id=mid;
-            PERFORM set_config('openrails.catalog_revision_merchant_ids',concat_ws(',',NULLIF(current_setting('openrails.catalog_revision_merchant_ids',true),''),mid::text),true);
-        END IF;
-    END LOOP;
-    RETURN NULL;
-END $$;
-
 CREATE FUNCTION billing.guard_product_entitlement_history() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -1180,33 +1071,10 @@ BEGIN
     RETURN NEW;
 END $$;
 
-CREATE TRIGGER catalog_authored_entitlements_insert AFTER INSERT ON billing.product_entitlements REFERENCING NEW TABLE AS changed
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.catalog_authored_entitlements();
-CREATE TRIGGER catalog_authored_entitlements_update AFTER UPDATE ON billing.product_entitlements REFERENCING NEW TABLE AS changed
-    FOR EACH STATEMENT EXECUTE FUNCTION billing.catalog_authored_entitlements();
 CREATE TRIGGER immutable_product_entitlement_history BEFORE DELETE OR UPDATE ON billing.product_entitlements
     FOR EACH ROW EXECUTE FUNCTION billing.guard_product_entitlement_history();
 CREATE TRIGGER immutable_product_entitlement_history_truncate BEFORE TRUNCATE ON billing.product_entitlements
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-CREATE FUNCTION billing.escape_price_key(key text) RETURNS text
-LANGUAGE plpgsql IMMUTABLE STRICT SET search_path TO 'pg_catalog' AS $$
-DECLARE
-    bytes bytea := convert_to(key, 'UTF8');
-    result text := '';
-    value integer;
-BEGIN
-    FOR i IN 0..length(bytes)-1 LOOP
-        value := get_byte(bytes, i);
-        IF value BETWEEN 65 AND 90 OR value BETWEEN 97 AND 122 OR value BETWEEN 48 AND 57 OR value IN (45, 46, 95, 126) THEN
-            result := result || chr(value);
-        ELSE
-            result := result || '%' || upper(lpad(to_hex(value), 2, '0'));
-        END IF;
-    END LOOP;
-    RETURN result;
-END;
-$$;
 
 CREATE TABLE billing.prices (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -1293,54 +1161,10 @@ CREATE INDEX prices_created_at_id_idx ON billing.prices (merchant_id, created_at
 CREATE UNIQUE INDEX prices_key_key ON billing.prices (merchant_id, product_id, key) WHERE NOT archived;
 CREATE INDEX prices_public_id_idx ON billing.prices (merchant_id, sha256(public_id::bytea));
 
-CREATE FUNCTION billing.assign_price_public_id() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
-DECLARE product_key text;
-BEGIN
-    SELECT key INTO STRICT product_key FROM billing.products
-    WHERE merchant_id = NEW.merchant_id AND id = NEW.product_id;
-    NEW.public_id := billing.escape_price_key(product_key) || ':'
-        || billing.escape_price_key(NEW.key) || ':v' || (NEW.revision + 1)::text;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.assign_price_revision() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF NEW.revision IS NULL THEN
-        SELECT COALESCE(MAX(revision) + 1, 0) INTO NEW.revision FROM billing.prices
-        WHERE merchant_id=NEW.merchant_id AND product_id=NEW.product_id AND key=NEW.key;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION billing.step_price_key() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-BEGIN
-    IF TG_OP='UPDATE' AND (to_jsonb(NEW)-ARRAY['updated_at']) IS NOT DISTINCT FROM (to_jsonb(OLD)-ARRAY['updated_at']) THEN
-        RETURN NULL;
-    END IF;
-    INSERT INTO billing.price_keys AS k (merchant_id, product_id, key, revision)
-    VALUES (NEW.merchant_id, NEW.product_id, NEW.key, 1)
-    ON CONFLICT (merchant_id, product_id, key) DO UPDATE SET revision = k.revision + 1, updated_at = now();
-    RETURN NULL;
-END $$;
-
-CREATE TRIGGER catalog_authored_price BEFORE INSERT OR DELETE OR UPDATE ON billing.prices
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-
 CREATE TRIGGER immutable_price_terms BEFORE DELETE OR UPDATE ON billing.prices
     FOR EACH ROW EXECUTE FUNCTION billing.guard_billing_fact_columns('archived', 'updated_at', 'deleted_at', 'sell_via');
 CREATE TRIGGER no_price_truncate BEFORE TRUNCATE ON billing.prices
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER price_key_revision AFTER INSERT OR UPDATE ON billing.prices
-    FOR EACH ROW EXECUTE FUNCTION billing.step_price_key();
-CREATE TRIGGER price_revision BEFORE INSERT ON billing.prices
-    FOR EACH ROW EXECUTE FUNCTION billing.assign_price_revision();
-CREATE TRIGGER price_z_public_id BEFORE INSERT ON billing.prices
-    FOR EACH ROW EXECUTE FUNCTION billing.assign_price_public_id();
 
 CREATE TABLE billing.price_keys (
     merchant_id uuid NOT NULL,
@@ -1352,7 +1176,7 @@ CREATE TABLE billing.price_keys (
     PRIMARY KEY (merchant_id, product_id, key),
     CONSTRAINT price_keys_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id) ON DELETE CASCADE
 );
-COMMENT ON TABLE billing.price_keys IS 'One row per price key of a product: its revision advances on every change to any of its versions or their PSP links. Written only by the prices and price_psp_bindings triggers, which rebuild it on restore.';
+COMMENT ON TABLE billing.price_keys IS 'One row per price key of a product: its revision advances on every change to any of its versions or their PSP links. Written by the writers of prices and price_psp_bindings (catalogrev.StepPriceKeys) and rebuilt by a restore.';
 
 -- Account identity owns provider price objects. Labels live only on psps.
 CREATE TABLE billing.price_psp_bindings (
@@ -1385,52 +1209,6 @@ CREATE UNIQUE INDEX price_psp_bindings_psp_id_recurring_billing_option_id_key ON
     WHERE recurring_billing_option_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_price_one_binding_key ON billing.price_psp_bindings (merchant_id, price_id)
     WHERE plan_pda IS NULL AND (plan_id IS NOT NULL OR price_ref IS NOT NULL OR flex_id IS NOT NULL OR recurring_billing_option_id IS NOT NULL);
-
-CREATE FUNCTION billing.guard_price_binding_owner() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE owned boolean; binding_rail text;
-BEGIN
-    SELECT p.provider_owned INTO owned FROM billing.prices p WHERE p.merchant_id = NEW.merchant_id AND p.id = NEW.price_id FOR UPDATE;
-    SELECT s.rail INTO binding_rail FROM billing.psps s WHERE s.merchant_id = NEW.merchant_id AND s.id = NEW.psp_id;
-    IF owned IS DISTINCT FROM (binding_rail IN ('nmi', 'stripe', 'ccbill')) THEN
-        RAISE EXCEPTION 'price % cannot bind a % object: our prices bind only Solana plans, provider prices only their provider''s object', NEW.price_id, binding_rail USING ERRCODE = '23514';
-    END IF;
-    IF owned AND EXISTS (SELECT 1 FROM billing.price_psp_bindings b WHERE b.merchant_id = NEW.merchant_id AND b.price_id = NEW.price_id AND b.psp_id <> NEW.psp_id) THEN
-        RAISE EXCEPTION 'provider price % binds one PSP', NEW.price_id USING ERRCODE = '23514';
-    END IF;
-    IF owned AND (NEW.plan_pda IS NOT NULL
-        OR (binding_rail = 'nmi' AND (NEW.plan_id IS NULL OR NEW.price_ref IS NOT NULL OR NEW.flex_id IS NOT NULL OR NEW.recurring_billing_option_id IS NOT NULL))
-        OR (binding_rail = 'stripe' AND (NEW.price_ref IS NULL OR NEW.plan_id IS NOT NULL OR NEW.flex_id IS NOT NULL OR NEW.recurring_billing_option_id IS NOT NULL))
-        OR (binding_rail = 'ccbill' AND (NEW.plan_id IS NOT NULL OR NEW.price_ref IS NOT NULL OR (NEW.flex_id IS NULL AND NEW.recurring_billing_option_id IS NULL)))) THEN
-        RAISE EXCEPTION 'provider price % must name its provider object on %', NEW.price_id, binding_rail USING ERRCODE = '23514';
-    END IF;
-    IF NOT owned AND (NEW.price_ref IS NOT NULL OR NEW.flex_id IS NOT NULL OR NEW.recurring_billing_option_id IS NOT NULL OR (NEW.plan_id IS NOT NULL AND NEW.plan_pda IS NULL)) THEN
-        RAISE EXCEPTION 'our price % binds only a published Solana plan', NEW.price_id USING ERRCODE = '23514';
-    END IF;
-    RETURN NEW;
-END $$;
-
-CREATE FUNCTION billing.step_price_key_binding() RETURNS trigger
-LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
-DECLARE binding billing.price_psp_bindings%ROWTYPE;
-BEGIN
-    IF TG_OP='UPDATE' AND NEW IS NOT DISTINCT FROM OLD THEN
-        RETURN NULL;
-    END IF;
-    IF TG_OP='DELETE' THEN binding := OLD; ELSE binding := NEW; END IF;
-    UPDATE billing.price_keys k SET revision = k.revision + 1, updated_at = now()
-      FROM billing.prices p
-     WHERE p.merchant_id = binding.merchant_id AND p.id = binding.price_id
-       AND k.merchant_id = p.merchant_id AND k.product_id = p.product_id AND k.key = p.key;
-    RETURN NULL;
-END $$;
-
-CREATE TRIGGER catalog_authored_binding BEFORE INSERT OR DELETE OR UPDATE ON billing.price_psp_bindings
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-CREATE TRIGGER price_binding_owner BEFORE INSERT OR UPDATE ON billing.price_psp_bindings
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_price_binding_owner();
-CREATE TRIGGER price_key_binding_revision AFTER INSERT OR DELETE OR UPDATE ON billing.price_psp_bindings
-    FOR EACH ROW EXECUTE FUNCTION billing.step_price_key_binding();
 
 CREATE TABLE billing.price_migrations (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -1482,7 +1260,7 @@ CREATE TABLE billing.catalog_meters (
     aggregation text,
     unit text,
     group_by jsonb NOT NULL,
-    revision bigint NOT NULL CHECK (revision >= 1),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     PRIMARY KEY (merchant_id, key),
     CONSTRAINT catalog_meters_key_nonempty_check CHECK (btrim(key) <> ''),
     CHECK (aggregation IS NULL OR aggregation IN ('sum', 'count', 'max', 'min', 'unique_count', 'latest'))
@@ -1495,11 +1273,6 @@ COMMENT ON COLUMN billing.catalog_meters.group_by IS 'Dimension name -> event me
 COMMENT ON COLUMN billing.catalog_meters.revision IS 'Advances on every change to the meter or its rate card.';
 
 CREATE INDEX catalog_meters_event_type_idx ON billing.catalog_meters (merchant_id, COALESCE(NULLIF(event_type, ''::text), key));
-
-CREATE TRIGGER catalog_authored_meter BEFORE INSERT OR DELETE OR UPDATE ON billing.catalog_meters
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-CREATE TRIGGER catalog_meter_revision BEFORE INSERT OR UPDATE ON billing.catalog_meters
-    FOR EACH ROW EXECUTE FUNCTION billing.assign_object_revision();
 
 CREATE TABLE billing.catalog_rate_cards (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -1526,9 +1299,6 @@ CREATE UNIQUE INDEX catalog_rate_cards_meter_key_key ON billing.catalog_rate_car
     WHERE meter_key IS NOT NULL;
 CREATE UNIQUE INDEX catalog_rate_cards_product_id_ordinal_key ON billing.catalog_rate_cards (merchant_id, product_id, ordinal);
 
-CREATE TRIGGER catalog_authored_rate_card BEFORE INSERT OR DELETE OR UPDATE ON billing.catalog_rate_cards
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-
 CREATE TABLE billing.catalog_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
@@ -1537,7 +1307,7 @@ CREATE TABLE billing.catalog_limits (
     window_seconds integer CHECK (window_seconds BETWEEN 1 AND 31622400),
     reset_anchor text CHECK (reset_anchor IN ('subscription', 'first_use')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
-    revision bigint NOT NULL CHECK (revision >= 1),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     counts jsonb NOT NULL,
@@ -1554,11 +1324,6 @@ COMMENT ON COLUMN billing.catalog_limits.reset_anchor IS 'What a fixed window ti
 COMMENT ON COLUMN billing.catalog_limits.revision IS 'Advances on every change to the limit.';
 COMMENT ON COLUMN billing.catalog_limits.counts IS 'How usage counts toward the limit: each count (meter, weight, per, filter) adds an event''s quantity × weight ÷ per, rounded half up, in declaration order.';
 
-CREATE TRIGGER catalog_authored_limit BEFORE INSERT OR DELETE OR UPDATE ON billing.catalog_limits
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
-CREATE TRIGGER catalog_limit_revision BEFORE INSERT OR UPDATE ON billing.catalog_limits
-    FOR EACH ROW EXECUTE FUNCTION billing.assign_object_revision();
-
 CREATE TABLE billing.catalog_product_limits (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     product_id uuid NOT NULL,
@@ -1573,9 +1338,6 @@ CREATE TABLE billing.catalog_product_limits (
 COMMENT ON TABLE billing.catalog_product_limits IS 'The capacity a product gives a limit in each window. A customer''s capacity is the sum over its live products, unless an override replaces it.';
 
 CREATE INDEX catalog_product_limits_limit_key_idx ON billing.catalog_product_limits (merchant_id, limit_key);
-
-CREATE TRIGGER catalog_authored_product_limit BEFORE INSERT OR DELETE OR UPDATE ON billing.catalog_product_limits
-    FOR EACH ROW EXECUTE FUNCTION billing.catalog_authored_write();
 
 CREATE TABLE billing.catalog_applications (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -2036,7 +1798,6 @@ CREATE INDEX subscriptions_status_idx ON billing.subscriptions (status);
 CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions (merchant_id, psp_id, started_at)
     WHERE deleted_at IS NULL AND (price_id IS NULL OR started_at IS NULL);
 
-
 CREATE FUNCTION billing.preserve_subscription_collection_policy() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'billing', 'pg_catalog' AS $$
 BEGIN
@@ -2046,7 +1807,6 @@ BEGIN
  RETURN NEW;
 END;
 $$;
-
 
 -- A writer that states what was unknown clears its bound.
 CREATE FUNCTION billing.subscriptions_bounds_stated() RETURNS trigger
@@ -2081,7 +1841,6 @@ CREATE TRIGGER subscriptions_facts_authority_one_way BEFORE UPDATE OF facts_auth
 
 CREATE TRIGGER trg_subscriptions_bounds_stated BEFORE UPDATE OF started_at, ended_at, status ON billing.subscriptions
     FOR EACH ROW EXECUTE FUNCTION billing.subscriptions_bounds_stated();
-
 
 CREATE TABLE billing.subscription_status_transitions (
     id uuid NOT NULL DEFAULT uuidv7(),
@@ -2604,7 +2363,6 @@ CREATE TRIGGER immutable_books_starts BEFORE DELETE OR UPDATE ON billing.books_s
 CREATE TRIGGER immutable_books_starts_truncate BEFORE TRUNCATE ON billing.books_starts
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-
 CREATE FUNCTION billing.check_billing_restore_ledger(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
@@ -2871,7 +2629,6 @@ CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_
     WHERE origin = 'usage' AND status IN ('open', 'processing', 'uncollectible');
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
-
 
 ALTER TABLE billing.subscriptions ADD CONSTRAINT subscriptions_checkout_invoice_id_fkey
     FOREIGN KEY (merchant_id, checkout_invoice_id) REFERENCES billing.invoices (merchant_id, id) ON DELETE SET NULL (checkout_invoice_id) DEFERRABLE INITIALLY DEFERRED;
@@ -3218,7 +2975,6 @@ CREATE INDEX product_access_product_idx ON billing.product_access (merchant_id, 
     WHERE revoked_at IS NULL AND deleted_at IS NULL;
 COMMENT ON INDEX billing.product_access_product_idx IS 'A product''s live holders in customer order: reverse lookups and affected-holder counts.';
 CREATE INDEX product_access_source_idx ON billing.product_access (merchant_id, source_type, source_id);
-
 
 CREATE TABLE billing.invoice_lines (
     merchant_id uuid NOT NULL,
@@ -5308,6 +5064,4 @@ CREATE INDEX mrr_risk_episodes_left_at_idx ON billing.mrr_risk_episodes (merchan
 
 CREATE TRIGGER immutable_mrr_risk_episodes_delete BEFORE DELETE ON billing.mrr_risk_episodes
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-
-
 

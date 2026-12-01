@@ -17,7 +17,7 @@ SELECT key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts, rev
 FROM billing.catalog_limits
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND key = sqlc.arg(limit_key)::text;
 
--- name: UpsertCatalogLimit :exec
+-- name: UpsertCatalogLimit :execrows
 INSERT INTO billing.catalog_limits (merchant_id, key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts)
 VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(limit_key)::text, sqlc.arg(unit)::text, sqlc.arg(reset_kind)::text,
@@ -25,7 +25,10 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET unit = EXCLUDED.unit, reset_kind = EXCLUDED.reset_kind,
     window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor, overrun = EXCLUDED.overrun,
-    counts = EXCLUDED.counts, updated_at = now();
+    counts = EXCLUDED.counts, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_limits.unit, catalog_limits.reset_kind, catalog_limits.window_seconds, catalog_limits.reset_anchor, catalog_limits.overrun, catalog_limits.counts)
+        IS DISTINCT FROM ROW(EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun, EXCLUDED.counts)
+        THEN catalog_limits.revision + 1 ELSE catalog_limits.revision END;
 
 -- name: CatalogLimitHasWindows :one
 SELECT EXISTS (
@@ -54,12 +57,12 @@ JOIN billing.products p ON p.merchant_id = pl.merchant_id AND p.id = pl.product_
 WHERE pl.merchant_id = sqlc.arg(merchant_id)::uuid AND pl.limit_key = ANY(sqlc.arg(limit_keys)::text[])
 ORDER BY pl.limit_key, p.key;
 
--- name: UpsertCatalogProductLimit :exec
+-- name: UpsertCatalogProductLimit :execrows
 INSERT INTO billing.catalog_product_limits (merchant_id, product_id, limit_key, capacity)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(limit_key)::text, sqlc.arg(capacity)::bigint)
 ON CONFLICT (merchant_id, product_id, limit_key) DO UPDATE SET capacity = EXCLUDED.capacity, updated_at = now();
 
--- name: DeleteCatalogProductLimit :exec
+-- name: DeleteCatalogProductLimit :execrows
 DELETE FROM billing.catalog_product_limits
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid
   AND limit_key = sqlc.arg(limit_key)::text;

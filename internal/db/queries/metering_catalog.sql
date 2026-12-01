@@ -3,7 +3,7 @@
 -- name: LockUsageMeterKey :exec
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 0));
 
--- name: UpsertUsageMeter :exec
+-- name: UpsertUsageMeter :execrows
 INSERT INTO billing.catalog_meters
     (merchant_id, key, event_type, value_property, aggregation, unit, group_by)
 VALUES (
@@ -14,12 +14,15 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET event_type = EXCLUDED.event_type,
     value_property = EXCLUDED.value_property, aggregation = EXCLUDED.aggregation,
-    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now();
+    unit = EXCLUDED.unit, group_by = EXCLUDED.group_by, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_meters.event_type, catalog_meters.value_property, catalog_meters.aggregation, catalog_meters.unit, catalog_meters.group_by)
+        IS DISTINCT FROM ROW(EXCLUDED.event_type, EXCLUDED.value_property, EXCLUDED.aggregation, EXCLUDED.unit, EXCLUDED.group_by)
+        THEN catalog_meters.revision + 1 ELSE catalog_meters.revision END;
 
 -- name: LockUsageRateCardProduct :exec
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 1));
 
--- name: UpsertUsageRateCard :exec
+-- name: UpsertUsageRateCard :execrows
 INSERT INTO billing.catalog_rate_cards
     (merchant_id, product_id, ordinal, meter_key, payment_term, filter, allowance, price, id, created_at)
 VALUES (
@@ -67,7 +70,7 @@ SELECT EXISTS (
       AND meter_key = sqlc.arg(meter_key)::text
 );
 
--- name: DeleteDefaultUsageRateCard :exec
+-- name: DeleteDefaultUsageRateCard :execrows
 DELETE FROM billing.catalog_rate_cards
 WHERE merchant_id = sqlc.arg(merchant_id)
   AND meter_key = sqlc.arg(meter_key)::text;

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -121,9 +122,11 @@ func (s *Service) syncCatalogSidecars(ctx context.Context, desired SyncCatalogSi
 			if err != nil {
 				return err
 			}
-			if err := q.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
-				MerchantID: merchantID, MeterKey: meter.Key, EventType: meter.EventType, ValueProperty: meter.ValueProperty,
-				Aggregation: string(meter.Aggregation), Unit: meter.Unit, GroupBy: groupBy,
+			if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+				return q.UpsertUsageMeter(ctx, gen.UpsertUsageMeterParams{
+					MerchantID: merchantID, MeterKey: meter.Key, EventType: meter.EventType, ValueProperty: meter.ValueProperty,
+					Aggregation: string(meter.Aggregation), Unit: meter.Unit, GroupBy: groupBy,
+				})
 			}); err != nil {
 				return err
 			}
@@ -144,13 +147,17 @@ func (s *Service) syncCatalogSidecars(ctx context.Context, desired SyncCatalogSi
 			if keep && sameCatalogCards([]CatalogRateCardSpec{card}, []CatalogRateCardSpec{replacement}) {
 				continue
 			}
-			if err := q.DeleteDefaultCatalogRateCard(ctx, gen.DeleteDefaultCatalogRateCardParams{MerchantID: merchantID, ID: card.id}); err != nil {
+			if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+				return q.DeleteDefaultCatalogRateCard(ctx, gen.DeleteDefaultCatalogRateCardParams{MerchantID: merchantID, ID: card.id})
+			}); err != nil {
 				return err
 			}
 		}
 		for _, meter := range current.Meters {
 			if !nextMeters[meter.Key] {
-				if err := q.DeleteCatalogMeter(ctx, gen.DeleteCatalogMeterParams{MerchantID: merchantID, MeterKey: meter.Key}); err != nil {
+				if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+					return q.DeleteCatalogMeter(ctx, gen.DeleteCatalogMeterParams{MerchantID: merchantID, MeterKey: meter.Key})
+				}); err != nil {
 					return err
 				}
 			}
@@ -423,11 +430,14 @@ func syncRateCard(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, spe
 		id = &spec.id
 		created = &spec.createdAt
 	}
-	return q.UpsertUsageRateCard(ctx, gen.UpsertUsageRateCardParams{
-		MerchantID: merchantID, ProductID: productID, Ordinal: int64(spec.Ordinal), MeterKey: spec.MeterKey,
-		PaymentTerm: spec.PaymentTerm, Filter: filter, Allowance: spec.Allowance, Price: spec.Price,
-		ID: id, CreatedAt: created,
+	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+		return q.UpsertUsageRateCard(ctx, gen.UpsertUsageRateCardParams{
+			MerchantID: merchantID, ProductID: productID, Ordinal: int64(spec.Ordinal), MeterKey: spec.MeterKey,
+			PaymentTerm: spec.PaymentTerm, Filter: filter, Allowance: spec.Allowance, Price: spec.Price,
+			ID: id, CreatedAt: created,
+		})
 	})
+	return err
 }
 
 func derefString(s *string) string {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -68,25 +69,45 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 			return err
 		}
 	}
-	row, err := s.db.Gen(ctx).CreatePrice(ctx, gen.CreatePriceParams{
-		Quantity:             quantity,
-		ID:                   price.ID,
-		MerchantID:           price.MerchantID,
-		ProductID:            price.ProductID,
-		Archived:             price.Archived,
-		Amount:               price.Amount,
-		Currency:             price.Currency,
-		CustomerAmount:       customAmount,
-		AccessDurationHours:  models.IntPtrTo32(price.AccessDurationHours),
-		BillingIntervalHours: models.IntPtrTo32(price.BillingIntervalHours),
-		TrialUnitAmount:      price.TrialUnitAmount,
-		TrialDurationHours:   models.IntPtrTo32(price.TrialDurationHours),
-		Key:                  price.Key,
-		ProviderOwned:        price.ProviderOwned,
-		ProviderPspID:        price.ProviderPSPID, ProviderSnapshot: providerSnapshot, BillingIntervalMonths: models.IntPtrTo32(price.BillingIntervalMonths), ProviderAccessDefault: price.ProviderAccessDefault,
-		SellVia:   normalize.Strings[string](price.SellVia),
-		CreatedAt: price.CreatedAt,
-		UpdatedAt: price.UpdatedAt,
+	q := s.db.Gen(ctx)
+	var row gen.BillingPrice
+	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		revision, publicID, ok, err := catalogrev.PriceIdentity(ctx, q, price.MerchantID, price.ProductID, price.Key)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return pgx.ErrNoRows
+		}
+		row, err = q.CreatePrice(ctx, gen.CreatePriceParams{
+			Revision:             revision,
+			PublicID:             publicID,
+			Quantity:             quantity,
+			ID:                   price.ID,
+			MerchantID:           price.MerchantID,
+			ProductID:            price.ProductID,
+			Archived:             price.Archived,
+			Amount:               price.Amount,
+			Currency:             price.Currency,
+			CustomerAmount:       customAmount,
+			AccessDurationHours:  models.IntPtrTo32(price.AccessDurationHours),
+			BillingIntervalHours: models.IntPtrTo32(price.BillingIntervalHours),
+			TrialUnitAmount:      price.TrialUnitAmount,
+			TrialDurationHours:   models.IntPtrTo32(price.TrialDurationHours),
+			Key:                  price.Key,
+			ProviderOwned:        price.ProviderOwned,
+			ProviderPspID:        price.ProviderPSPID, ProviderSnapshot: providerSnapshot, BillingIntervalMonths: models.IntPtrTo32(price.BillingIntervalMonths), ProviderAccessDefault: price.ProviderAccessDefault,
+			SellVia:   normalize.Strings[string](price.SellVia),
+			CreatedAt: price.CreatedAt,
+			UpdatedAt: price.UpdatedAt,
+		})
+		if err != nil {
+			return err
+		}
+		if err := catalogrev.StepPriceKeys(ctx, q, row.MerchantID, []catalogrev.PriceKey{{ProductID: row.ProductID, Key: row.Key}}); err != nil {
+			return err
+		}
+		return catalogrev.Authored(ctx, q, row.MerchantID)
 	})
 	if err != nil {
 		return err
@@ -391,14 +412,16 @@ func (s *PriceService) SetSellVia(ctx context.Context, id uuid.UUID, methods []c
 	if err != nil {
 		return err
 	}
-	n, err := s.db.Gen(ctx).UpdatePriceSellVia(ctx, gen.UpdatePriceSellViaParams{MerchantID: mid.UUID(), ID: id, SellVia: normalize.Strings[string](methods)})
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return pgx.ErrNoRows
-	}
-	return nil
+	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		rows, err := q.UpdatePriceSellVia(ctx, gen.UpdatePriceSellViaParams{MerchantID: mid.UUID(), ID: id, SellVia: normalize.Strings[string](methods)})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return pgx.ErrNoRows
+		}
+		return priceWritten(ctx, q, mid.UUID(), rows[0].ProductID, rows[0].Key, rows[0].Changed)
+	})
 }
 
 func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived bool) error {
@@ -407,17 +430,19 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 		return queryScopeErr
 	}
 
-	rows, err := s.db.Gen(ctx).UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: queryMerchant.UUID(),
-		ID:       id,
-		Archived: archived,
+	return db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		rows, err := q.UpdatePriceStatus(ctx, gen.UpdatePriceStatusParams{MerchantID: queryMerchant.UUID(),
+			ID:       id,
+			Archived: archived,
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) < 1 {
+			return pgx.ErrNoRows
+		}
+		return priceWritten(ctx, q, queryMerchant.UUID(), rows[0].ProductID, rows[0].Key, rows[0].Changed)
 	})
-	if err != nil {
-		return err
-	}
-	if rows < 1 {
-		return pgx.ErrNoRows
-	}
-	return nil
 }
 
 // A price key is a product-local handle pointing at the current row of a
@@ -550,4 +575,15 @@ func (s *PriceService) FindByTerms(ctx context.Context, req billing.CreatePriceP
 		return nil, err
 	}
 	return s.db.PriceFromGen(ctx, row)
+}
+
+// priceWritten advances the catalog revision for a price write, and its
+// key's revision when the price changed beyond its updated_at.
+func priceWritten(ctx context.Context, q *gen.Queries, merchantID, productID uuid.UUID, key string, changed bool) error {
+	if changed {
+		if err := catalogrev.StepPriceKeys(ctx, q, merchantID, []catalogrev.PriceKey{{ProductID: productID, Key: key}}); err != nil {
+			return err
+		}
+	}
+	return catalogrev.Authored(ctx, q, merchantID)
 }

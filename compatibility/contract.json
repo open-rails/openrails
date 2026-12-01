@@ -5545,6 +5545,7 @@
       "billing": "github.com/open-rails/openrails/billing",
       "billingauth": "github.com/open-rails/openrails/internal/billingauth",
       "catalog": "github.com/open-rails/openrails/internal/modules/catalog",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
       "gen": "github.com/open-rails/openrails/internal/db/gen",
@@ -5561,6 +5562,7 @@
       "apperr": "github.com/open-rails/openrails/internal/shared/apperr",
       "billing": "github.com/open-rails/openrails/billing",
       "bytes": "bytes",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "catalogwire": "github.com/open-rails/openrails/catalog",
       "context": "context",
@@ -5581,6 +5583,7 @@
     "internal/service/catalog_sidecars.go": {
       "bytes": "bytes",
       "catalog": "github.com/open-rails/openrails/catalog",
+      "catalogrev": "github.com/open-rails/openrails/internal/catalogrev",
       "catalogrules": "github.com/open-rails/openrails/internal/catalogrules",
       "context": "context",
       "errors": "errors",

@@ -66,7 +66,7 @@ func (q *Queries) CatalogLimitHasWindows(ctx context.Context, arg CatalogLimitHa
 	return exists, err
 }
 
-const deleteCatalogProductLimit = `-- name: DeleteCatalogProductLimit :exec
+const deleteCatalogProductLimit = `-- name: DeleteCatalogProductLimit :execrows
 DELETE FROM billing.catalog_product_limits
 WHERE merchant_id = $1::uuid AND product_id = $2::uuid
   AND limit_key = $3::text
@@ -78,9 +78,12 @@ type DeleteCatalogProductLimitParams struct {
 	LimitKey   string
 }
 
-func (q *Queries) DeleteCatalogProductLimit(ctx context.Context, arg DeleteCatalogProductLimitParams) error {
-	_, err := q.db.Exec(ctx, deleteCatalogProductLimit, arg.MerchantID, arg.ProductID, arg.LimitKey)
-	return err
+func (q *Queries) DeleteCatalogProductLimit(ctx context.Context, arg DeleteCatalogProductLimitParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCatalogProductLimit, arg.MerchantID, arg.ProductID, arg.LimitKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteCustomerLimitOverride = `-- name: DeleteCustomerLimitOverride :exec
@@ -811,7 +814,7 @@ func (q *Queries) RecordLimitAdjustment(ctx context.Context, arg RecordLimitAdju
 	return err
 }
 
-const upsertCatalogLimit = `-- name: UpsertCatalogLimit :exec
+const upsertCatalogLimit = `-- name: UpsertCatalogLimit :execrows
 INSERT INTO billing.catalog_limits (merchant_id, key, unit, reset_kind, window_seconds, reset_anchor, overrun, counts)
 VALUES (
     $1::uuid, $2::text, $3::text, $4::text,
@@ -819,7 +822,10 @@ VALUES (
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET unit = EXCLUDED.unit, reset_kind = EXCLUDED.reset_kind,
     window_seconds = EXCLUDED.window_seconds, reset_anchor = EXCLUDED.reset_anchor, overrun = EXCLUDED.overrun,
-    counts = EXCLUDED.counts, updated_at = now()
+    counts = EXCLUDED.counts, updated_at = now(),
+    revision = CASE WHEN ROW(catalog_limits.unit, catalog_limits.reset_kind, catalog_limits.window_seconds, catalog_limits.reset_anchor, catalog_limits.overrun, catalog_limits.counts)
+        IS DISTINCT FROM ROW(EXCLUDED.unit, EXCLUDED.reset_kind, EXCLUDED.window_seconds, EXCLUDED.reset_anchor, EXCLUDED.overrun, EXCLUDED.counts)
+        THEN catalog_limits.revision + 1 ELSE catalog_limits.revision END
 `
 
 type UpsertCatalogLimitParams struct {
@@ -833,8 +839,8 @@ type UpsertCatalogLimitParams struct {
 	Counts        []byte
 }
 
-func (q *Queries) UpsertCatalogLimit(ctx context.Context, arg UpsertCatalogLimitParams) error {
-	_, err := q.db.Exec(ctx, upsertCatalogLimit,
+func (q *Queries) UpsertCatalogLimit(ctx context.Context, arg UpsertCatalogLimitParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertCatalogLimit,
 		arg.MerchantID,
 		arg.LimitKey,
 		arg.Unit,
@@ -844,10 +850,13 @@ func (q *Queries) UpsertCatalogLimit(ctx context.Context, arg UpsertCatalogLimit
 		arg.Overrun,
 		arg.Counts,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const upsertCatalogProductLimit = `-- name: UpsertCatalogProductLimit :exec
+const upsertCatalogProductLimit = `-- name: UpsertCatalogProductLimit :execrows
 INSERT INTO billing.catalog_product_limits (merchant_id, product_id, limit_key, capacity)
 VALUES ($1::uuid, $2::uuid, $3::text, $4::bigint)
 ON CONFLICT (merchant_id, product_id, limit_key) DO UPDATE SET capacity = EXCLUDED.capacity, updated_at = now()
@@ -860,14 +869,17 @@ type UpsertCatalogProductLimitParams struct {
 	Capacity   int64
 }
 
-func (q *Queries) UpsertCatalogProductLimit(ctx context.Context, arg UpsertCatalogProductLimitParams) error {
-	_, err := q.db.Exec(ctx, upsertCatalogProductLimit,
+func (q *Queries) UpsertCatalogProductLimit(ctx context.Context, arg UpsertCatalogProductLimitParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertCatalogProductLimit,
 		arg.MerchantID,
 		arg.ProductID,
 		arg.LimitKey,
 		arg.Capacity,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertCustomerLimitOverride = `-- name: UpsertCustomerLimitOverride :exec
