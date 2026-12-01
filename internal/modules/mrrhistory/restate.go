@@ -264,8 +264,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 
 // spanLines are the lines of one subscription's history: from its start on
 // its first bill's terms (its own without one), at each bill that changed
-// them, and, adding MRR at its cutoff, at what it adds then from the cutoff;
-// then its end.
+// them and at each later version of its provider terms on its price, and,
+// adding MRR at its cutoff, at what it adds then from the cutoff; then its
+// end.
 func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*gen.BillingPrice) []historyLine {
 	s := sp.sub
 	starts := *s.StartedAt
@@ -312,7 +313,14 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 		}
 		segs = append(segs, segment{at: at, ord: n + 1, price: b.price, quantity: b.quantity, billed: &kept[n].mrr})
 	}
-	if sp.cut.mrr > 0 && len(kept) > 0 {
+	// A later version of its terms on its price governs from its first due.
+	for n := 1; n < len(versions); n++ {
+		v := versions[n]
+		if v.price == *s.PriceID && v.from.After(since) && !v.from.After(sp.cutoff) && (ends == nil || v.from.Before(*ends)) {
+			segs = append(segs, segment{at: v.from, ord: 1, price: v.price, quantity: subQuantity})
+		}
+	}
+	if sp.cut.mrr > 0 && (len(kept) > 0 || len(versions) > 0) {
 		segs = append(segs, segment{at: sp.cutoff, ord: math.MaxInt32, price: sp.cut.price, quantity: subQuantity})
 	}
 	slices.SortStableFunc(segs, func(a, b segment) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.ord, b.ord)) })

@@ -5218,6 +5218,11 @@
       "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"
     },
     {
+      "id": "OR-J60-S41",
+      "journey": "J60",
+      "name": "A provider-run subscription's terms are versions of its provider schedule: when NMI's record bills $12.00 a week instead of $10.00 from its next charge, a read accepts that as a new version from then and a read of the same terms adds none. Its MRR history values each stretch no bill paid by the version in force then: $10.00 a week from its start, $12.00 a week from the change and never before it; its MRR now is the version in force, and the price it disagrees with raises one life.subscription.price_mismatch finding"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"
