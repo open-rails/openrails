@@ -223,26 +223,22 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 			return
 		}
-		platform, platformErr := registry.PlatformCardCustodian(r.Request.Context(), mid)
-		if platformErr != nil {
-			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
-			return
-		}
-		// The same verified token-intent flow supports a merchant-owned BT
-		// tenant. Preserve its actual custody kind; it is not a platform vault.
-		if platform == nil && found && psp.CustodianID != nil {
+		// A PSP storing its cards in Basis Theory, the merchant's tenant or the
+		// hosted vault, saves them through one verified token-intent flow.
+		var tokenVault *merchants.CustodianScope
+		if found && psp.CustodianID != nil {
 			custodian, ok, err := registry.CustodianScopeByID(r.Request.Context(), mid, *psp.CustodianID)
 			if err != nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 				return
 			}
-			if ok && !custodian.Archived && custodian.Kind == models.CustodianBasisTheory {
-				platform = &custodian
+			if ok && !custodian.Archived && (custodian.Kind == models.CustodianBasisTheory || custodian.Kind == models.CustodianPlatform) {
+				tokenVault = &custodian
 			}
 		}
-		if platform != nil {
+		if tokenVault != nil {
 			if !found || psp.Archived || psp.Rail != string(models.RailNMI) {
-				r.APIError(api.Coded(billing.CodeInvalidParam, "platform card setup requires an available NMI PSP").WithParam("psp_id"))
+				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
 				return
 			}
 			if r.State.PurchaseService == nil {
@@ -254,7 +250,7 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, platform.ID), req, user)
+			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, tokenVault.ID), req, user)
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}

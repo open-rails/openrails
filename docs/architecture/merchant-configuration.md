@@ -90,11 +90,7 @@ Every change to a merchant, messages, PSP or custodian document is appended to `
   (`probePaymentProviderCredentials`, bounded by `providerCredentialProbeTimeout`).
   `UpdatePSP` changes settings, rotates or archives against `expected_revision`;
   archiving a rail's last active PSP is `409 psp_last_active` unless `allow_last`.
-- `settings.card_vault` is a card PSP's key or `platform`; `charge_psps` lists at most
-  `MaxChargePSPs` (20). `CardVaultRefusal` refuses a charge PSP that cannot charge the
-  vault's cards (`charge_psp_incompatible`), unknown keys and an unusable platform
-  vault (`platform_vault_unavailable` and its siblings). Custody:
-  [payment methods](payment-methods.md).
+- A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. `charge_psps` lists at most `MaxChargePSPs` (20) live card PSPs (`charge_psp_unknown`). Custody: [payment methods](payment-methods.md).
 
 ### Webhook routing
 

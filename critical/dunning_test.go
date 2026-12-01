@@ -187,7 +187,6 @@ func TestDunning(t *testing.T) {
 		a, provider, stuck := purchasedMembershipWith(t, 24, func(w *world) {
 			beta := cfgMerchant(w.cfg, "beta")
 			beta.PSPs = billing.PSPs{"stripe": openrails.StripePSP{AccountID: "acct_e2e_beta", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_beta", PublishableKey: "pk_test_critical"}.PSPConfig()}
-			beta.CardVault = "stripe"
 			setCfgMerchant(&w.cfg, "beta", beta)
 		})
 		a.clock.Advance(time.Hour)

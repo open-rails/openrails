@@ -183,9 +183,15 @@ func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, page billi
 	if err != nil {
 		return billing.ListPage[billing.PSP]{}, err
 	}
+	j, err := s.load(ctx, id)
+	if err != nil {
+		return billing.ListPage[billing.PSP]{}, err
+	}
 	out := billing.ListPage[billing.PSP]{Items: make([]billing.PSP, 0, len(page.Items)), Next: page.Next}
 	for _, p := range page.Items {
-		out.Items = append(out.Items, pspView(p, obligations[p.ID]))
+		view := pspView(p, obligations[p.ID])
+		view.CardStorageOptions = s.cardStorageOptions(j, p)
+		out.Items = append(out.Items, view)
 	}
 	return out, nil
 }
@@ -254,7 +260,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 		}
 		return s.pspByKey(ctx, id, key)
 	}
-	if err := s.refusePSPForCardVault(set.Merchant.Value.MerchantSettings, set.PSPs, key, doc); err != nil {
+	if err := s.refusePSPCustody(ctx, id, set.PSPs, key, doc); err != nil {
 		return billing.PSP{}, err
 	}
 	// An identity this merchant declared under the same key (imported
@@ -414,7 +420,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, err
 				}
 				next.Custodian = *req.Custodian
-				if err := s.refusePSPForCardVault(j.set.Merchant.Value.MerchantSettings, j.set.PSPs, scope.Key, next); err != nil {
+				if err := s.refusePSPCustody(ctx, id, j.set.PSPs, scope.Key, next); err != nil {
 					return billing.PSP{}, err
 				}
 			}
@@ -722,11 +728,11 @@ func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 }
 
 func (s *Service) pspWithObligations(ctx context.Context, id billing.MerchantID, scope PSPScope) (billing.PSP, error) {
-	obligations, err := s.pspOpenObligations(ctx, id, []uuid.UUID{scope.ID})
+	page, err := s.pspPage(ctx, id, billing.ListPage[PSPScope]{Items: []PSPScope{scope}})
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	return pspView(scope, obligations[scope.ID]), nil
+	return page.Items[0], nil
 }
 
 func (s *Service) pspOpenObligations(ctx context.Context, id billing.MerchantID, pspIDs []uuid.UUID) (map[uuid.UUID]int64, error) {

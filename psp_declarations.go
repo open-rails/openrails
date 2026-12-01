@@ -26,8 +26,9 @@ type NMIPSP struct {
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
-	// Custodian is the key of a declared custodian holding this PSP's cards;
-	// "" means NMI's customer vault holds them.
+	// Custodian is where this PSP stores the cards it takes: a declared
+	// custodian's key, or billing.PlatformCustodian for the deployment's
+	// hosted vault; "" means NMI's customer vault.
 	Custodian string `psp:"custodian"`
 
 	// SecurityKey is the gateway's private API key.

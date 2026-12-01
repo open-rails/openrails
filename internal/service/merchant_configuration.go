@@ -65,7 +65,6 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	}
 	return &billing.MerchantConfigurationState{
 		Revision: set.Merchant.Revision, DisplayName: set.Merchant.Value.DisplayName, MerchantSettings: set.Merchant.Value.MerchantSettings,
-		PlatformVault: billing.PlatformVaultState{Available: s.rt.Merchants.PlatformVaultAvailable()},
 	}, nil
 }
 
@@ -156,7 +155,7 @@ func (s *Service) UpdateMerchantConfiguration(ctx context.Context, params billin
 				}
 			}
 		}
-		if err := s.rt.Merchants.CheckCardVault(ctx, mid, next, set.PSPs); err != nil {
+		if err := merchants.ChargePSPRefusal(next.MerchantSettings, set.PSPs); err != nil {
 			return nil, err
 		}
 		put := func(ctx context.Context) (merchantdocs.Set, error) { return cache.PutMerchant(ctx, mid, next, cas) }
@@ -266,9 +265,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	}
 	if patch.BillingPeriodBoundary != "" {
 		current.BillingPeriodBoundary = patch.BillingPeriodBoundary
-	}
-	if patch.CardVault != "" {
-		current.CardVault = patch.CardVault
 	}
 	if patch.ChargePSPs != nil {
 		current.ChargePSPs = patch.ChargePSPs

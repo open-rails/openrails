@@ -286,7 +286,7 @@ A merchant renames at most every 72 hours, and a former name forwards and stays 
 | `vault.secrets_path` | a directory whose `VAULT_SECRET_ID` file is re-read at every re-authentication |
 | `vault.token` | a token (development, or one a sidecar manages; `VAULT_TOKEN`) |
 | `vault.auth_mount` | where the auth method is mounted, without `auth/`; default its name |
-| `card_vault.tenant_id` | the operator's platform card vault: its Basis Theory tenant |
+| `card_vault.tenant_id` | the operator's hosted card vault, which a PSP stores its cards in with `custodian: platform`: its Basis Theory tenant |
 | `card_vault.kv_mount` | where its credential document lives (`platform_vault/<tenant_id>`); default `vault.kv_mount`. Setting only this keeps merchant configuration in files |
 | `solana.crankers` | the deployment's Solana crankers, in order: `{mode: vault_transit, key}` (the key never leaves Transit) or `{mode: local_keypair, private_key}`. The first publishes new plans; each pulls the plans it owns; none turns Solana rebilling off. `SOLANA_CRANKERS` takes the list as JSON |
 | `hyperswitch.api_base_url`, `hyperswitch.sdk_url` | a deployment's HyperSwitch custodian endpoints; http only on a loopback IP literal, a fixture refused beside a live PSP |

@@ -24,10 +24,8 @@ export type OpenRailsErrorCode =
   | "card_declined"
   | "card_not_saved"
   | "card_requires_https"
-  | "card_vault_unknown"
   | "catalog_benefit_overlap"
   | "catalog_revision_conflict"
-  | "charge_psp_incompatible"
   | "charge_psp_unknown"
   | "credential_expired"
   | "credential_revoked"
@@ -124,7 +122,6 @@ export type OpenRailsErrorCode =
   | "person_required"
   | "platform_vault_mixed_class"
   | "platform_vault_unavailable"
-  | "platform_vault_unreachable"
   | "price_change_currency_mismatch"
   | "price_change_target_archived"
   | "price_increase_notice_too_short"
@@ -236,10 +233,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_declined: { status: 402, type: "card_error", meaning: "The provider declined the card; metadata.decline_reason says why." },
   card_not_saved: { status: 409, type: "api_error", meaning: "The card was not saved; enter it again." },
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
-  card_vault_unknown: { status: 409, type: "invalid_request_error", meaning: "settings.card_vault names no live card PSP of the merchant, nor platform." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
-  charge_psp_incompatible: { status: 409, type: "invalid_request_error", meaning: "A charge PSP cannot charge cards from the card vault: a PSP-vaulted card charges only through its own account, a custodian's card through the PSPs naming that custodian." },
   charge_psp_unknown: { status: 409, type: "invalid_request_error", meaning: "settings.charge_psps names a PSP that is not a live card PSP of the merchant." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
@@ -334,9 +329,8 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   payment_provider_rejected: { status: 502, type: "api_error", meaning: "The provider refused to process the charge for a gateway or account reason." },
   permission_required: { status: 403, type: "authorization_error", meaning: "The credential lacks the permission the route requires." },
   person_required: { status: 403, type: "authorization_error", meaning: "Only a person signed in, or the embedding host in process, may take this action; an API key or service token may not." },
-  platform_vault_mixed_class: { status: 409, type: "invalid_request_error", meaning: "The platform vault's charge PSPs mix live and test; one platform identity holds one money class." },
-  platform_vault_unavailable: { status: 409, type: "invalid_request_error", meaning: "The deployment has no platform vault for its posture, or its identity for this merchant names another vault tenant; save cards at a PSP's vault." },
-  platform_vault_unreachable: { status: 409, type: "invalid_request_error", meaning: "A charge PSP cannot charge cards from the platform vault (Stripe, or card_entry server); leave it out of charge_psps or save cards at a PSP's vault." },
+  platform_vault_mixed_class: { status: 409, type: "invalid_request_error", meaning: "PSPs storing cards in the hosted vault mix live and test; the merchant's hosted vault holds one money class." },
+  platform_vault_unavailable: { status: 409, type: "invalid_request_error", meaning: "The deployment has no hosted vault for its posture, or this merchant's identity in it names another vault tenant; store the PSP's cards in its own vault or a declared custodian." },
   price_change_currency_mismatch: { status: 422, type: "invalid_request_error", meaning: "The target price must be in the subscription's currency." },
   price_change_target_archived: { status: 422, type: "invalid_request_error", meaning: "The target price is archived." },
   price_increase_notice_too_short: { status: 422, type: "invalid_request_error", meaning: "effective_at is inside the merchant's notice window for a price increase." },

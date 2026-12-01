@@ -226,8 +226,8 @@ var ErrPriceKeyCadenceConflict error = newCodedError(CodePriceKeyCadenceConflict
 // price on another cadence is refused with ErrPriceKeyCadenceConflict.
 // Creating a price under the key of a live price with other terms makes it
 // the key's current version and archives the previous one. The price is ours:
-// OpenRails sells it by card through the merchant's card_vault and
-// charge_psps, and on Solana; it does not synchronize provider catalogs.
+// OpenRails sells it by card through the merchant's charge PSPs, and on
+// Solana; it does not synchronize provider catalogs.
 type CreatePriceParams struct {
 	CustomerAmount *catalog.CustomerAmount `json:"customer_amount,omitempty"`
 	// Quantity sells a recurring price per seat within its bounds.

@@ -683,6 +683,9 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(row).toContainText("Secret key: Set")
   await expect(row).not.toContainText("_previous")
   await expect(row.getByTestId("psp-status")).toHaveText("Active")
+  await expect(row.getByTestId("psp-card-storage")).toHaveText(
+    "Card storage: Stripe"
+  )
   await expect(page.locator("#provider-access")).toContainText(
     "Provider access"
   )
@@ -702,6 +705,11 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
     "Leave blank to keep"
   )
   await expect(edit).toContainText("Saved values are never shown.")
+  // A Stripe account stores its cards at Stripe: shown, not chosen.
+  await expect(edit).toContainText("Card storage")
+  await expect(edit).toContainText(
+    "Changing this moves no saved card; existing cards and subscriptions keep where they are."
+  )
   await expect(
     page.getByRole("button", { name: "Rotate", exact: true })
   ).toHaveCount(0)

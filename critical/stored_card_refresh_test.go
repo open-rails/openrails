@@ -58,9 +58,9 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 		}
 	}}, configure...)...)
 	v := &vaultCards{authorityWorld: a, vendor: vendor, journal: journal, platform: platform, vault: vault}
-	custody, cardVault := "owned", "nmi"
+	custody := "owned"
 	if platform {
-		custody, cardVault = "", "platform"
+		custody = billing.PlatformCustodian
 		v.armPlatform(t, armed)
 	} else {
 		_, err := a.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
@@ -68,8 +68,6 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 		require.NoError(t, err)
 	}
 	_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
-	require.NoError(t, err)
-	_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: cardVault}})
 	require.NoError(t, err)
 	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 	require.NoError(t, err)

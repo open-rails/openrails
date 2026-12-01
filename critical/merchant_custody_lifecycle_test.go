@@ -321,9 +321,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 					w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
 				}
 			})
-			custody, newVault := "owned", "nmi"
+			custody := "owned"
 			if profile == "hosted-isolated-vault" {
-				custody, newVault = "", "platform"
+				custody = billing.PlatformCustodian
 				_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/openrails/platform_vault/"+merchantBTTenant, map[string]any{"data": map[string]any{"api_key": "private-merchant", "collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 				require.NoError(t, err)
 			} else {
@@ -331,8 +331,6 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 				require.NoError(t, err)
 			}
 			_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
-			require.NoError(t, err)
-			_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: newVault}})
 			require.NoError(t, err)
 			psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
 			require.NoError(t, err)
@@ -398,11 +396,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, "engine", string(sub.CollectionPolicy))
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			due := *sub.CurrentPeriodEndsAt
-			if profile == "hosted-isolated-vault" {
-				_, err = a.alpha.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &billing.MerchantSettings{CardVault: "nmi"}})
-			} else {
-				_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
-			}
+			_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
 			require.NoError(t, err, "changing new-card custody must preserve existing mandates")
 			a.clock.Advance(due.Sub(a.clock.Now()))
 			runRegistered(t, fleet, "openrails.billing_pass", 2)

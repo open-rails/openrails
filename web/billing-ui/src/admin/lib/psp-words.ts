@@ -106,3 +106,20 @@ export const toneClass: Record<Tone, string> = {
   held: "bg-held-surface text-held",
   muted: "",
 }
+
+const VAULT_KINDS: Record<string, string> = {
+  basis_theory: "Basis Theory",
+  hyperswitch: "HyperSwitch",
+}
+
+// cardStorageLabel names where a PSP stores the cards it takes: its own
+// vault (""), the hosted vault, or one of the merchant's vaults by key.
+export function cardStorageLabel(
+  rail: string,
+  custodian: string | undefined,
+  vaultKinds: Record<string, string>
+): string {
+  if (!custodian) return rail === "nmi" ? "NMI customer vault" : railName(rail)
+  if (custodian === "platform") return "Hosted vault"
+  return `${VAULT_KINDS[vaultKinds[custodian] ?? ""] ?? "Vault"} · ${custodian}`
+}

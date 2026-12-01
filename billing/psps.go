@@ -66,7 +66,13 @@ type PSP struct {
 	// Freshness is how far OpenRails' record of the PSP is complete.
 	Freshness PSPFreshness `json:"freshness"`
 	PSPFields
-	Credentials map[string]PSPCredential `json:"credentials"`
+	// CardStorageOptions are where the PSP may store the cards it takes, the
+	// values its Custodian can name: "" (its own vault) first, then each
+	// declared custodian of its environment whose cards its rail charges,
+	// then PlatformCustodian when the deployment has a hosted vault for it.
+	// Null when its rail stores no cards.
+	CardStorageOptions []string                 `json:"card_storage_options"`
+	Credentials        map[string]PSPCredential `json:"credentials"`
 	// Revision advances with every change; an update may name the revision
 	// it read.
 	Revision  int64     `json:"revision"`
@@ -121,8 +127,9 @@ func (a PSPAccount) Fields() map[string]string {
 // ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
-	// Custodian is the key of the custodian holding the PSP's cards; empty
-	// when the PSP holds its own.
+	// Custodian is where the PSP stores the cards it takes: a declared
+	// custodian's key, or PlatformCustodian for the hosted vault; empty when
+	// the PSP holds its own.
 	Custodian string `json:"custodian,omitempty"`
 	// TokenizationKey is NMI's public Collect.js key; TokenizationURL
 	// overrides the script URL.
@@ -168,7 +175,8 @@ type CreatePSPParams struct {
 	Key         string      `json:"key"`
 	Rail        Rail        `json:"rail"`
 	Environment Environment `json:"environment,omitempty"`
-	// Custodian names a declared merchant-owned vault; empty keeps PSP custody.
+	// Custodian is where the PSP stores the cards it takes, one of its
+	// CardStorageOptions; empty keeps them in its own vault.
 	Custodian string `json:"custodian,omitempty"`
 	PSPAccount
 	TokenizationKey string            `json:"tokenization_key,omitempty"`
@@ -185,8 +193,9 @@ type UpdatePSPParams struct {
 	TokenizationKey  *string           `json:"tokenization_key,omitempty"`
 	PublishableKey   *string           `json:"publishable_key,omitempty"`
 	Credentials      map[string]string `json:"credentials"`
-	// Custodian changes new-card custody only; existing saved instruments and
-	// accepted obligations retain their original custodian. Empty selects PSP custody.
+	// Custodian changes where the PSP stores the cards it takes next, one of
+	// its CardStorageOptions; empty selects its own vault. It moves no saved
+	// card: existing cards and subscriptions keep where they are.
 	Custodian *string `json:"custodian,omitempty"`
 	// RetireWebhookOverlap refuses the rotated-out webhook signing secret at
 	// once instead of at the end of its overlap.

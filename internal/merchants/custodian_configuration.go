@@ -54,7 +54,20 @@ func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.Merchant
 	if key == "" {
 		return nil
 	}
-	if !merchantdocs.KeyShape.MatchString(key) || key == config.PlatformCustodianKey {
+	if !storesCards(rail) {
+		return apperr.Invalidf("a %s PSP stores no cards", rail).WithParam("custodian")
+	}
+	if key == config.PlatformCustodianKey {
+		proxy, _ := custodians.Get(models.CustodianBasisTheory)
+		if s.platformVault == nil {
+			return ErrPlatformVaultUnavailable
+		}
+		if !proxy.SupportsRail(models.Rail(rail)) {
+			return apperr.Invalidf("the hosted vault cannot present cards to a %s account", rail).WithParam("custodian")
+		}
+		return nil
+	}
+	if !merchantdocs.KeyShape.MatchString(key) {
 		return apperr.Invalidf("custodian must name this merchant's declared vault").WithParam("custodian")
 	}
 	scope, found, err := s.CustodianScopeByKey(ctx, mid, key)

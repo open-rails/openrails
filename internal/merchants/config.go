@@ -70,6 +70,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 		}
 		if row.Kind == models.CustodianPlatform && row.Key == config.PlatformCustodianKey && s.platformVault != nil && row.AccountID == config.PlatformCustodianAccountID(s.platformVault, id.UUID()) {
 			scope.Archived = false
+			custodianIDs[config.PlatformCustodianKey] = row.ID
 		}
 		out.custodians = append(out.custodians, scope)
 	}

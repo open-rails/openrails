@@ -93,11 +93,11 @@ type PSPConfig struct {
 	// its account is its signer's public key.
 	AccountID string `yaml:"account_id,omitempty"`
 	Archived  bool   `yaml:"archived,omitempty"`
-	// Custodian (nmi) references a declared custodian by key:
-	// merchants.<slug>.custodians.<key>. "" = this PSP holds its own
-	// instruments (Stripe pm_, NMI customer vault), which is the common case
-	// and needs no configuration. A key with no matching custodian entry is a
-	// hard error, never an unarmed default.
+	// Custodian (nmi) is where the PSP stores the cards it takes: a declared
+	// custodian's key (merchants.<slug>.custodians.<key>) of its environment,
+	// or PlatformCustodian, the deployment's hosted vault. "" = its own vault
+	// (Stripe pm_, NMI customer vault), the common case. A key with no
+	// matching custodian entry is a hard error, never an unarmed default.
 	Custodian string            `yaml:"custodian,omitempty"`
 	Secrets   map[string]string `yaml:"secrets,omitempty"`
 	// Settings are the rail's other non-secret fields (nmi tokenization_key,
