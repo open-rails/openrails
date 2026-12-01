@@ -261,6 +261,49 @@ export function formatDate(iso?: string | null): string {
   })
 }
 
+// formatDay is a date without its time: "Dec 2, 2026".
+export function formatDay(iso?: string | null): string {
+  if (!iso) return "—"
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return "—"
+  return d.toLocaleDateString(undefined, { dateStyle: "medium" })
+}
+
+// TermsLike is what a subscription bills each cycle (Subscription.terms).
+export interface TermsLike {
+  amount: string
+  currency: string
+  interval_months: number | null
+  interval_hours: number | null
+  monthly_amount: string
+}
+
+// formatMoneyCode is an amount with its currency's code: "$19.00 USD".
+export function formatMoneyCode(amount: MoneyAmount, currency: string) {
+  return `${formatNativeAmount(amount, currency)} ${currency.toUpperCase()}`
+}
+
+// cycleLabel names a cycle: "month", "3 months", "week", "30 days".
+export function cycleLabel(months: number | null, hours: number | null) {
+  const n = (count: number, unit: string) =>
+    count === 1 ? unit : `${count} ${unit}s`
+  if (months) return months % 12 === 0 ? n(months / 12, "year") : n(months, "month")
+  if (!hours) return "cycle"
+  if (hours % 168 === 0) return n(hours / 168, "week")
+  if (hours % 24 === 0) return n(hours / 24, "day")
+  return n(hours, "hour")
+}
+
+// formatMonthly is what terms bill over a month: "$19.00 USD / month".
+export function formatMonthly(terms: TermsLike): string {
+  return `${formatMoneyCode(terms.monthly_amount, terms.currency)} / month`
+}
+
+// formatCycle is what terms bill each cycle: "$49.00 USD every 3 months".
+export function formatCycle(terms: TermsLike): string {
+  return `${formatMoneyCode(terms.amount, terms.currency)} every ${cycleLabel(terms.interval_months, terms.interval_hours)}`
+}
+
 // formatCard names a card by brand and last four digits.
 export function formatCard(
   card?: Pick<CardDetails, "brand" | "last4"> | null

@@ -93,6 +93,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getProduct,
     getRenewal,
     getSubscription,
+    getSubscriptionHistory,
     getUsageMeter,
     listCustomerEntitlements,
     listCustomerPaymentMethods,
@@ -324,6 +325,15 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
           listRenewals(filters, { limit, cursor }, signal),
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load renewals" },
+      }),
+    subscriptionHistory: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.subscriptions(), id, "history", { limit, cursor }],
+        queryFn: ({ signal }) =>
+          getSubscriptionHistory(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load subscription history" },
       }),
     cycle: (id: string) =>
       queryOptions({

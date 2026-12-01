@@ -61,6 +61,8 @@ import {
   formatCard,
   formatCardExpiry,
   formatDate,
+  formatDay,
+  formatMonthly,
   formatNativeAmount,
   railLabel,
   unitScales,
@@ -84,7 +86,7 @@ import {
   grantTerm,
   type GrantDuration,
 } from "./grant-duration"
-import { dunningSummary } from "#orck/admin/pages/subscriptions/dunning"
+import { SubscriptionStatus } from "#orck/admin/pages/subscriptions/status"
 import { useAdminUpdates, useCatalogSells } from "#orck/admin/lib/capabilities"
 import { useConfirm } from "#orck/admin/lib/confirm"
 import { MissingRecord } from "#orck/admin/components/missing-record"
@@ -283,19 +285,16 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Subscription"} />
+                  <AdminMessage id={"Product"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Status"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Rail"} />
+                  <AdminMessage id={"Amount"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
                   <AdminMessage id={"Period ends"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Dunning"} />
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -312,16 +311,17 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
                     </Link>
                   </TableCell>
                   <TableCell>
-                    <StatusBadge status={s.status} />
+                    <SubscriptionStatus sub={s} dunning />
                   </TableCell>
-                  <TableCell className="@max-[36rem]/page:hidden">
-                    {railLabel(s.rail)}
+                  <TableCell className="tabular-nums @max-[36rem]/page:hidden">
+                    {s.terms
+                      ? formatMonthly(s.terms)
+                      : adminText("Pending provider read")}
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
-                    {formatDate(s.current_period_ends_at)}
-                  </TableCell>
-                  <TableCell className="text-xs @max-[36rem]/page:hidden">
-                    {s.dunning ? dunningSummary(s.dunning) : "—"}
+                    {formatDay(
+                      s.state === "ended" ? s.ended_at : s.current_period_ends_at
+                    )}
                   </TableCell>
                 </LinkedTableRow>
               ))}

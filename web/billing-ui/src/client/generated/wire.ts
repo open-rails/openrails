@@ -2919,6 +2919,8 @@ export type Subscription = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id: string | null
   status: "active" | "awaiting_method" | "canceled" | "past_due" | "pending" | "unverified"
+  state: "active" | "ended" | "ending" | "needs_payment_method" | "overdue" | "pending" | "unconfirmed"
+  terms: SubscriptionTerms | null
   unverified_reason: "awaiting_provider" | "unconfirmed" | null
   scheduled_change: ScheduledChange | null
   payment_method_id: string | null
@@ -3094,6 +3096,15 @@ export type SubscriptionRetryNowResult = {
   subscription: Subscription
   status: string
   replayed: boolean
+}
+
+export type SubscriptionTerms = {
+  amount: string
+  currency: string
+  interval_months: number | null
+  interval_hours: number | null
+  monthly_amount: string
+  source: "price" | "provider"
 }
 
 export type SyncLeasesParams = {

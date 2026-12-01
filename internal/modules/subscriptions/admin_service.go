@@ -105,13 +105,54 @@ func (s *AdminSubscriptionService) ListSubscriptions(ctx context.Context, f GetS
 	if err != nil {
 		return billing.ListPage[*AdminSubscriptionResponse]{}, fmt.Errorf("failed to load subscription dunning: %w", err)
 	}
-	return pagination.Map(subs, func(sub *models.Subscription) *AdminSubscriptionResponse {
+	views := pagination.Map(subs, func(sub *models.Subscription) *AdminSubscriptionResponse {
 		out := &AdminSubscriptionResponse{Subscription: sub, Dunning: dunning[sub.ID]}
 		if price := prices[sub.PriceID]; price != nil {
-			out.Price, out.Product = price, price.Product
+			out.Price = price
 		}
 		return out
-	}), nil
+	})
+	if err := s.attachProducts(ctx, subs.Items); err != nil {
+		return billing.ListPage[*AdminSubscriptionResponse]{}, err
+	}
+	return views, nil
+}
+
+// attachProducts sets each subscription's product, the one it grants
+// (product_id), its price or none.
+func (s *AdminSubscriptionService) attachProducts(ctx context.Context, subs []*models.Subscription) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, 0, len(subs))
+	seen := map[uuid.UUID]bool{}
+	for _, sub := range subs {
+		if !seen[sub.ProductID] {
+			seen[sub.ProductID] = true
+			ids = append(ids, sub.ProductID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	d := s.SubscriptionService.Database()
+	rows, err := d.Gen(ctx).ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: mid.UUID(), Ids: ids})
+	if err != nil {
+		return fmt.Errorf("load subscription products: %w", err)
+	}
+	products := make(map[uuid.UUID]*models.Product, len(rows))
+	for _, row := range rows {
+		product, err := d.ProductFromGen(ctx, row)
+		if err != nil {
+			return err
+		}
+		products[product.ID] = product
+	}
+	for _, sub := range subs {
+		sub.Product = products[sub.ProductID]
+	}
+	return nil
 }
 
 // requireSubscription loads a subscription or returns the typed not-found
@@ -138,13 +179,13 @@ func (s *AdminSubscriptionService) GetSubscriptionByID(ctx context.Context, subs
 		return nil, err
 	}
 	response := &AdminSubscriptionResponse{Subscription: subscription}
-
-	if price, err := s.PriceService.GetByID(ctx, subscription.PriceID); err == nil {
-		response.Price = price
-
-		if product, err := s.ProductService.GetByID(ctx, price.ProductID); err == nil {
-			response.Product = product
+	if subscription.PriceID != uuid.Nil {
+		if price, err := s.PriceService.GetByID(ctx, subscription.PriceID); err == nil {
+			response.Price = price
 		}
+	}
+	if err := s.attachProducts(ctx, []*models.Subscription{subscription}); err != nil {
+		return nil, err
 	}
 
 	dunning, err := DunningViews(ctx, s.SubscriptionService.Database(), s.postures, []*models.Subscription{subscription}, map[uuid.UUID]*models.Price{subscription.PriceID: response.Price})
