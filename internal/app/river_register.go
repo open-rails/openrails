@@ -305,7 +305,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
 	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
-	rebill.DeferDelete = newProviderCancelScheduler(r.DB, r.RateCeiling(), intents.OriginSystem, "terminal recurring recovery")
+	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
 		intents.NewNMIRecurringConfirmationHandler(r.DB, r.Config, r.CollectionResolver, clock),
 		intents.NewNMIDeleteHandler(r.DB, r.Config, r.CollectionResolver, clock),
@@ -334,6 +334,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
 		intents.NewNMIPaymentMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
+		// A declined card's vault, removed on the breaker's cleanup allowance.
+		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
 		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewPlatformMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
@@ -365,11 +367,8 @@ func (r *Runtime) intentRunner(registry *intents.Registry, clock clockwork.Clock
 	runner := &intents.Runner{
 		CardAbuseGuard:    r.CardAbuseGuard,
 		CardFailureLedger: r.CardFailureLedger,
-		// Destructive user/admin enqueues pass the rate ceiling before the
-		// write-ahead intent is created.
-		Store:    intents.NewStoreGated(r.DB, r.RateCeiling()),
-		Registry: registry,
-		Breaker:  intents.NewVolumeBreaker(r.DB), // gates destructive types everywhere
+		Store:             intents.NewStore(r.DB),
+		Registry:          registry,
 		// The merchant's destructive arming: disarming it halts its destructive
 		// provider writes on every node.
 		Destructive: destructive.New(r.DB),
@@ -413,13 +412,6 @@ func (r *Runtime) IntentRunner() *intents.Runner {
 		clock = clockwork.NewRealClock()
 	}
 	return r.intentRunner(r.buildIntentRegistry(clock), clock)
-}
-
-// RateCeiling returns the destructive-op rate ceiling that bounds a compromised
-// credential, bound to the root pool. Producers wire it onto their enqueue
-// chokepoints; it is a thin DB wrapper, built fresh per call.
-func (r *Runtime) RateCeiling() *intents.RateCeiling {
-	return intents.NewRateCeiling(r.DB)
 }
 
 func (r *Runtime) validateBillingWorkerRuntime() error {

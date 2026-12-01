@@ -22,19 +22,20 @@ import (
 // Admissions owns the durable admission boundary. The root pool is retained
 // independently of domain transaction rebindings; no provider call runs here.
 type Admissions struct {
-	db      *db.DB
-	clock   clockwork.Clock
-	project HoldProjector
+	db         *db.DB
+	clock      clockwork.Clock
+	project    HoldProjector
+	operations ProviderOperations
 	// policy is DefaultLimits unless a test set others (SetLimits).
 	policy atomic.Pointer[Limits]
 }
 
-// NewAdmissions admits under DefaultLimits.
-func NewAdmissions(database *db.DB, clock clockwork.Clock, project HoldProjector) *Admissions {
+// NewAdmissions admits under DefaultLimits, counting ops' provider operations.
+func NewAdmissions(database *db.DB, clock clockwork.Clock, project HoldProjector, ops ProviderOperations) *Admissions {
 	if clock == nil {
 		clock = clockwork.NewRealClock()
 	}
-	return &Admissions{db: database, clock: clock, project: project}
+	return &Admissions{db: database, clock: clock, project: project, operations: ops}
 }
 
 func (a *Admissions) limitsNow() Limits {
@@ -55,37 +56,9 @@ func (a *Admissions) transaction(ctx context.Context, merchantID uuid.UUID, f fu
 		return f(ctx, q, tx)
 	})
 }
-func scopeKeys(actor Actor, mid uuid.UUID) []string {
-	return []string{"actor:" + actor.key(), "merchant:" + mid.String(), "deployment"}
-}
 
-// holdKeys are the scopes whose hold fences an admitted action's start; the
-// host's own work has none.
-func holdKeys(row gen.BillingDestructiveAction, mid uuid.UUID) []string {
-	switch row.Origin {
-	case "host":
-		return nil
-	case "automation":
-		return []string{automationKey(row.ActorID, mid)}
-	}
-	if Kind(row.Kind) == EraseContact {
-		return []string{erasureKey(mid)}
-	}
-	return scopeKeys(Actor{Issuer: row.ActorIssuer, ID: row.ActorID}, mid)
-}
-
-// DisputeSource is the autonomous source of dispute responses. It has a
-// budget of its own, so a burst of fraud reports and reconciliation cannot
-// hold each other.
+// DisputeSource is the autonomous source of dispute responses.
 const DisputeSource = "dispute_response"
-
-// automationKey is the budget an autonomous source draws on.
-func automationKey(source string, mid uuid.UUID) string {
-	if source == DisputeSource {
-		return "dispute:" + mid.String()
-	}
-	return "automation:" + mid.String()
-}
 
 // Admit reserves the entire validated command. A trip is committed before
 // HeldError escapes. A proven no-effect retry creates a fresh immutable attempt.
@@ -208,109 +181,14 @@ func (a *Admissions) admitTx(ctx context.Context, q *gen.Queries, tx pgx.Tx, com
 	return out, nil, nil
 }
 
+// admitUnits counts a command's units against the breaker, under the lock
+// the caller's transaction holds.
 func (a *Admissions) admitUnits(ctx context.Context, q *gen.Queries, tx pgx.Tx, c Command, units int64) (*HeldError, error) {
-	if c.originName() == "host" {
-		// The host's own work is trusted: audited, but never counted or held.
-		return nil, nil
-	}
-	keys := scopeKeys(c.Actor, c.MerchantID)
-	scopes := []Scope{ScopeActor, ScopeMerchant, ScopeDeployment}
-	if c.origin == "automation" {
-		keys = []string{automationKey(c.Actor.ID, c.MerchantID)}
-		scopes = []Scope{ScopeMerchant}
-	}
-	if h, err := q.FindOpenDestructiveHold(ctx, keys); err == nil {
-		return &HeldError{Hold: holdOf(h)}, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	now := a.clock.Now().UTC()
-	for i, scope := range scopes {
-		after, err := q.DestructiveScopeClearEpoch(ctx, keys[i])
-		if err != nil {
-			return nil, err
-		}
-		var hourly, daily int64
-		hourSince, daySince, reservedSince := now.Add(-time.Hour), now.Add(-24*time.Hour), now.Add(-ReservationLife)
-		switch scope {
-		case ScopeActor:
-			n, err := q.CountDestructiveUnitsForActor(ctx, gen.CountDestructiveUnitsForActorParams{ActorKey: c.Actor.key(), HourSince: hourSince, DaySince: daySince, ClearAfter: after, ReservedSince: reservedSince})
-			if err != nil {
-				return nil, err
-			}
-			hourly, daily = n.Hourly, n.Daily
-		case ScopeMerchant:
-			if c.origin == "automation" {
-				n, err := q.CountDestructiveUnitsForAutomation(ctx, gen.CountDestructiveUnitsForAutomationParams{MerchantID: c.MerchantID, HourSince: hourSince, DaySince: daySince, ClearAfter: after,
-					ReservedSince: reservedSince, Disputes: c.Actor.ID == DisputeSource})
-				if err != nil {
-					return nil, err
-				}
-				hourly, daily = n.Hourly, n.Daily
-			} else {
-				n, err := q.CountDestructiveUnitsForMerchant(ctx, gen.CountDestructiveUnitsForMerchantParams{MerchantID: c.MerchantID, HourSince: hourSince, DaySince: daySince, ClearAfter: after, ReservedSince: reservedSince})
-				if err != nil {
-					return nil, err
-				}
-				hourly, daily = n.Hourly, n.Daily
-			}
-		case ScopeDeployment:
-			n, err := q.CountDestructiveUnitsForDeployment(ctx, gen.CountDestructiveUnitsForDeploymentParams{HourSince: hourSince, DaySince: daySince, ClearAfter: after, ReservedSince: reservedSince})
-			if err != nil {
-				return nil, err
-			}
-			hourly, daily = n.Hourly, n.Daily
-		}
-		hourLimit, dayLimit := a.limits(scope, 0)
-		if c.origin == "automation" {
-			hourLimit, dayLimit = 50, 25
-		}
-		required := int64(0)
-		if scope != ScopeActor {
-			if hourly+units > hourLimit && c.origin != "automation" {
-				required = (hourly+units-1)*400 + 1
-			}
-			if daily+units > dayLimit {
-				required = max(required, (daily+units-1)*100+1)
-			}
-			if required > 0 && !(c.origin == "automation" && hourly+units > hourLimit) {
-				var active int64
-				if scope == ScopeMerchant {
-					active, err = q.DestructiveMerchantActivityAtLeast(ctx, gen.DestructiveMerchantActivityAtLeastParams{MerchantID: c.MerchantID, Since: now.Add(-30 * 24 * time.Hour), Required: required})
-				} else {
-					active, err = q.DestructiveDeploymentActivityAtLeast(ctx, gen.DestructiveDeploymentActivityAtLeastParams{Since: now.Add(-30 * 24 * time.Hour), Required: required})
-				}
-				if err != nil {
-					return nil, err
-				}
-				hourLimit, dayLimit = a.limits(scope, active)
-				if c.origin == "automation" {
-					hourLimit, dayLimit = 50, max(int64(25), ceil(active, 100))
-				}
-			}
-		}
-		window, count, limit := "hour", hourly, hourLimit
-		if hourly+units <= hourLimit {
-			window, count, limit = "day", daily, dayLimit
-		}
-		if count+units <= limit {
-			continue
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return nil, err
-		}
-		row, err := q.CreateDestructiveHold(ctx, gen.CreateDestructiveHoldParams{MerchantID: c.MerchantID, ID: id, Scope: string(scope), ScopeKey: keys[i], ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, Credential: optional(c.Actor.Credential), ActionKind: string(c.Kind), Target: c.Target, WindowName: window, Observed: count, Requested: units, Ceiling: limit, OpenedAt: now})
-		if err != nil {
-			return nil, err
-		}
-		h := holdOf(row)
-		if err := a.project(ctx, tx, h); err != nil {
-			return nil, fmt.Errorf("project destructive incident: %w", err)
-		}
-		return &HeldError{Hold: h}, nil
-	}
-	return nil, nil
+	return a.spend(ctx, q, tx, commandSpend(c, units), false)
+}
+
+func commandSpend(c Command, units int64) Spend {
+	return Spend{MerchantID: c.MerchantID, Class: Actions, Units: units, Actor: c.Actor, Kind: string(c.Kind), Target: c.Target}
 }
 
 // Start is the first-effect fence. Once a local or provider effect started,
@@ -341,13 +219,15 @@ func (a *Admissions) start(ctx context.Context, mid, id uuid.UUID, provenUnsent 
 			out.Replayed = true
 			return nil
 		}
-		if keys := holdKeys(row, mid); keys != nil {
-			if h, err := q.FindOpenDestructiveHold(ctx, keys); err == nil {
-				held = &HeldError{Hold: holdOf(h)}
-				return nil
-			} else if !errors.Is(err, pgx.ErrNoRows) {
+		if Kind(row.Kind) != EraseContact {
+			if held, err = a.spend(ctx, q, tx, commandSpend(commandOf(row), row.Units), true); err != nil || held != nil {
 				return err
 			}
+		} else if h, err := q.FindOpenDestructiveHold(ctx, []string{erasureKey(mid)}); err == nil {
+			held = &HeldError{Hold: holdOf(h)}
+			return nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
 		if row.State != string(StateReserved) {
 			out = actionOf(row)
@@ -459,20 +339,6 @@ func (a *Admissions) GetAction(ctx context.Context, mid, id uuid.UUID) (Action, 
 	return out, err
 }
 
-// limits are a scope's hourly and daily limits: an actor's are fixed; a
-// merchant's and the deployment's rise by one per 400 (hour) and 100 (day)
-// customers active in it.
-func (a *Admissions) limits(scope Scope, active int64) (int64, int64) {
-	p := a.limitsNow()
-	switch scope {
-	case ScopeActor:
-		return p.ActorPerHour, p.ActorPerDay
-	case ScopeMerchant:
-		return max(p.MerchantPerHour, ceil(active, 400)), max(p.MerchantPerDay, ceil(active, 100))
-	default:
-		return max(p.DeploymentPerHour, ceil(active, 400)), max(p.DeploymentPerDay, ceil(active, 100))
-	}
-}
 func ceil(n, d int64) int64 { return n/d + min(n%d, 1) }
 func optional(s string) *string {
 	if s == "" {
@@ -490,8 +356,11 @@ func actionOf(r gen.BillingDestructiveAction) Action {
 	return Action{Origin: r.Origin, ID: r.ID, MerchantID: r.MerchantID, Kind: Kind(r.Kind), Target: r.Target, Key: r.ActionKey, Digest: r.RequestDigest, Units: r.Units, Actor: Actor{Issuer: r.ActorIssuer, ID: r.ActorID, Credential: text(r.Credential)}, State: State(r.State), AdmittedAt: r.AdmittedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Result: text(r.Result)}
 }
 
-// Clear is called only after the boundary proves root human authority, or by
-// explicitly trusted operator code. It still refuses the triggering principal.
+// Clear is a person's reset of a breaker trip or an erasure hold, called only
+// after the boundary proves their authority over its scope: the merchant's
+// configuration manager for a merchant trip, provisioning for an erasure
+// hold, root for any. It refuses the triggering principal. A reset restarts
+// the scope's windows.
 func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, reason string) (Hold, error) {
 	if err := by.validate(); err != nil {
 		return Hold{}, err
@@ -514,6 +383,9 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 		}
 		if row.ActorIssuer == by.Issuer && row.ActorID == by.ID {
 			return ErrSelfClear
+		}
+		if row.ClearedAt != nil && row.ClearedByID == nil {
+			return ErrHoldEnded
 		}
 		if row.ClearedAt != nil {
 			if text(row.ClearedByIssuer) != by.Issuer || text(row.ClearedByID) != by.ID || text(row.ClearReason) != reason {
@@ -539,7 +411,7 @@ func (a *Admissions) Clear(ctx context.Context, mid, id uuid.UUID, by Actor, rea
 }
 func holdOf(r gen.BillingDestructiveHold) Hold {
 	h := Hold{ID: r.ID, MerchantID: r.MerchantID, Scope: Scope(r.Scope), ScopeKey: r.ScopeKey, TriggerActor: Actor{Issuer: r.ActorIssuer, ID: r.ActorID, Credential: text(r.Credential)}, ActionKind: Kind(r.ActionKind), Target: r.Target, Window: r.WindowName, Observed: r.Observed, Requested: r.Requested, Limit: r.Ceiling, OpenedAt: r.OpenedAt, ClearedAt: r.ClearedAt, ClearReason: text(r.ClearReason)}
-	if r.ClearedAt != nil {
+	if r.ClearedByID != nil {
 		h.ClearedBy = &Actor{Issuer: text(r.ClearedByIssuer), ID: text(r.ClearedByID)}
 	}
 	return h

@@ -2,6 +2,8 @@ package intents
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -55,7 +57,9 @@ func LedgerWriteContext(ctx context.Context) (context.Context, context.CancelFun
 // Runner applies financial claims and provider evidence. Production River
 // dispatch calls ExecuteDueByID/VerifyByID for one accepted operation.
 type Runner struct {
-	// Admissions rechecks the original staff command before its first effect.
+	// Admissions rechecks the original staff command before its first effect,
+	// and is the destructive-action breaker every irreversible write passes:
+	// nil parks them all.
 	Admissions *destructive.Admissions
 	// OnSuccessorCommitted is an internal worker handoff, not handler context.
 	// Only a top-level transition+wakeup commit can acknowledge this operation.
@@ -70,9 +74,6 @@ type Runner struct {
 	// fails closed: every intent parks, since a runner that cannot tell the
 	// posture must not attempt a provider write.
 	Config ModeView
-	// Breaker halts destructive intent execution on merchant-level volume
-	// anomalies. Required: nil parks every destructive intent.
-	Breaker *VolumeBreaker
 	// Destructive is the DB-backed operator kill switch, checked before every
 	// destructive intent. Required: nil denies (destructive.Gate fails closed).
 	Destructive *destructive.Gate
@@ -140,19 +141,23 @@ func (r *Runner) executeOne(ctx context.Context, intent gen.BillingProviderInten
 		return
 	}
 
-	// Volume breaker: destructive types park while the merchant is over its
-	// rolling execution budget or an operator finding is open. Fails closed:
-	// a breaker error parks rather than executing unexamined.
-	if intent.DestructiveActionID == nil && IsDestructiveIntentType(intent.IntentType) {
-		held, reason, err := r.Breaker.Check(ctx, intent, now, func(ctx context.Context, d *db.DB) error {
-			return NewStore(d).MarkSent(ctx, intent.MerchantID, intent.ID, intent.Attempts)
-		})
-		if err != nil {
-			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-volume breaker check failed: "+err.Error()))
-			return
+	// The destructive-action breaker: an irreversible write is held while its
+	// scope is tripped, and one no admitted action spent for counts now.
+	// Fails closed: a breaker error parks rather than executing unexamined.
+	if IsIrreversibleIntentType(intent.IntentType) {
+		err := errors.New("destructive-action breaker not wired")
+		if r.Admissions != nil {
+			err = r.Admissions.AdmitWrite(ctx, writeSpend(intent), spentAtAdmission(intent), func(ctx context.Context, d *db.DB) error {
+				return NewStore(d).MarkSent(ctx, intent.MerchantID, intent.ID, intent.Attempts)
+			})
 		}
-		if held {
-			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(reason))
+		var held *destructive.HeldError
+		switch {
+		case errors.As(err, &held):
+			r.park(withHistoryHold(ctx, "destructive_guard"), logEntry, stats, intent, now, Parked(fmt.Sprintf("destructive actions tripped their %s quota (%s, %d of %d); held until the window rolls back or a person resets it", held.Hold.Window, held.Hold.Scope, held.Hold.Observed, held.Hold.Limit)))
+			return
+		case err != nil:
+			r.park(withHistoryHold(ctx, "breaker_unavailable"), logEntry, stats, intent, now, Parked("destructive-action breaker check failed: "+err.Error()))
 			return
 		}
 	}
@@ -243,9 +248,11 @@ func (r *Runner) gates(ctx context.Context, intent gen.BillingProviderIntent, mo
 }
 
 // WaitsOnArming reports an intent the merchant's destructive arming holds: a
-// destructive type, but a customer's own accepted cancel.
+// delete convergence or an operator queues, but a customer's own accepted
+// cancel.
 func WaitsOnArming(in gen.BillingProviderIntent) bool {
-	return IsDestructiveIntentType(in.IntentType) && !isAcceptedCustomerCancel(in)
+	_, armed := armedIntentTypes[in.IntentType]
+	return armed && !isAcceptedCustomerCancel(in)
 }
 
 // Preview is the runner's gates for intent under mode, with the merchant's

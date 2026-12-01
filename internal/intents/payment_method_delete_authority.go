@@ -110,3 +110,24 @@ func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingProviderInt
 	}
 	return false
 }
+
+// ResolveActor picks the actor for a producing enqueue: an explicit override
+// wins, otherwise the invoker the route gate admitted (a merchant route's
+// staff, a customer route's customer). Empty for system/background paths.
+func ResolveActor(ctx context.Context, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if who, ok := admitted(ctx); ok {
+		return billingauth.InvokerKey(who)
+	}
+	return ""
+}
+
+// admitted is who the route gate admitted on ctx.
+func admitted(ctx context.Context) (billingauth.Identity, bool) {
+	if staff, ok := billingauth.StaffFromContext(ctx); ok {
+		return staff.Identity, true
+	}
+	return billingauth.IdentityFromContext(ctx)
+}

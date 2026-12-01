@@ -176,13 +176,14 @@ type Action struct {
 type Scope string
 
 const (
-	ScopeActor      Scope = "actor"
 	ScopeMerchant   Scope = "merchant"
 	ScopeDeployment Scope = "deployment"
 )
 
-// Hold is an incident episode. MerchantID is the triggering merchant, not
-// the authority boundary of an actor or deployment hold.
+// Hold is a breaker trip or an erasure hold. MerchantID is the triggering
+// merchant, not the authority boundary of a deployment trip. ClearedBy is
+// the person who reset it; a trip whose windows rolled back under quota ended
+// with none.
 type Hold struct {
 	ID           uuid.UUID
 	MerchantID   uuid.UUID
@@ -207,19 +208,21 @@ type Hold struct {
 type HoldProjector func(context.Context, pgx.Tx, Hold) error
 
 var (
-	ErrHeld        = errors.New("destructive actions held for operator review")
+	ErrHeld        = errors.New("too many destructive actions; try again later")
+	ErrHoldEnded   = errors.New("the breaker trip already ended")
 	ErrConflict    = errors.New("destructive action key already names another command")
 	ErrActionFinal = errors.New("destructive action is final")
 	ErrSelfClear   = errors.New("the triggering actor cannot clear a destructive hold")
 )
 
-// HeldRetryAfter is the Retry-After of a held command's 429: a hold lasts
-// until a person clears it, so it names when to look again, not a deadline.
+// HeldRetryAfter is the Retry-After of a refused action's 429: when to look
+// again, as a trip ends once its windows roll back under quota or a person
+// resets it.
 const HeldRetryAfter = time.Hour
 
-// HeldError is returned only after an existing or newly created incident is
-// durably committed. HTTP maps it to 429 with HeldRetryAfter; it has no
-// automatic retry deadline.
+// HeldError refuses a destructive action while its scope is tripped. It is
+// returned only once the trip is durably committed (or by AdmitTx to a caller
+// that commits it). HTTP maps it to 429 with HeldRetryAfter.
 type HeldError struct{ Hold Hold }
 
 func (e *HeldError) Error() string        { return ErrHeld.Error() }

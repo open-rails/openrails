@@ -426,113 +426,6 @@ func (q *Queries) CompleteTierChangeOutcome(ctx context.Context, arg CompleteTie
 	return result.RowsAffected(), nil
 }
 
-const countActiveSubscriptionsByMerchant = `-- name: CountActiveSubscriptionsByMerchant :one
-SELECT count(*) FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND status = 'active'
-  AND deleted_at IS NULL
-`
-
-// The breaker's budget baseline: max(floor, pct of active subscriptions).
-func (q *Queries) CountActiveSubscriptionsByMerchant(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countActiveSubscriptionsByMerchant, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countDestructiveIntentsByActorSince = `-- name: CountDestructiveIntentsByActorSince :one
-
-SELECT count(*)::bigint
-FROM billing.provider_intents
-WHERE actor = $1::text
-  AND destructive_action_id IS NULL
-  AND origin IN ('user', 'admin')
-  AND intent_type = ANY($2::text[])
-  AND created_at >= $3::timestamptz
-`
-
-type CountDestructiveIntentsByActorSinceParams struct {
-	Actor       string
-	IntentTypes []string
-	Since       time.Time
-}
-
-// Anti-credential-compromise rate ceiling: every destructive user/admin
-// operation posts an intent before it executes, so a rolling-window count over
-// created_at stops a burst at the producer.
-// Destructive user/admin intents this invoker created in the window, across
-// merchants: one stolen credential operating across merchants is the shape
-// this leg must see.
-func (q *Queries) CountDestructiveIntentsByActorSince(ctx context.Context, arg CountDestructiveIntentsByActorSinceParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countDestructiveIntentsByActorSince, arg.Actor, arg.IntentTypes, arg.Since)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countDestructiveIntentsForMerchantSince = `-- name: CountDestructiveIntentsForMerchantSince :one
-SELECT count(*)::bigint
-FROM billing.provider_intents
-WHERE merchant_id = $1::uuid
-  AND destructive_action_id IS NULL
-  AND origin = ANY($2::text[])
-  AND intent_type = ANY($3::text[])
-  AND created_at >= $4::timestamptz
-`
-
-type CountDestructiveIntentsForMerchantSinceParams struct {
-	MerchantID  uuid.UUID
-	Origins     []string
-	IntentTypes []string
-	Since       time.Time
-}
-
-// ONE merchant's destructive intents in the window, for a caller-supplied
-// origin set. {user,admin} is the anti-theft wall; {system} the automation
-// wall. They are separate windows over disjoint origin sets.
-func (q *Queries) CountDestructiveIntentsForMerchantSince(ctx context.Context, arg CountDestructiveIntentsForMerchantSinceParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countDestructiveIntentsForMerchantSince,
-		arg.MerchantID,
-		arg.Origins,
-		arg.IntentTypes,
-		arg.Since,
-	)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countDestructiveProviderIntentsExecutedSince = `-- name: CountDestructiveProviderIntentsExecutedSince :one
-SELECT count(*) FROM billing.provider_intents
-WHERE merchant_id = $1::uuid
-  AND destructive_action_id IS NULL
-  AND intent_type = ANY ($2::text[])
-  AND (
-        (executed_at IS NOT NULL AND executed_at >= $3::timestamptz)
-        OR (status IN ('unknown_needs_verify', 'failed_retryable', 'failed_terminal')
-            AND updated_at >= $3::timestamptz)
-        -- admitted by the breaker and executing now
-        OR (status = 'in_flight' AND sent_attempt = attempts)
-      )
-`
-
-type CountDestructiveProviderIntentsExecutedSinceParams struct {
-	MerchantID  uuid.UUID
-	IntentTypes []string
-	Since       time.Time
-}
-
-// Destructive intents that reached the provider in the rolling window: succeeded
-// by executed_at, unresolved outcomes (unknown_needs_verify, failed_*) by last
-// transition, and in_flight ones only once the breaker sent their current
-// attempt (a claim alone sends nothing). Parks were never attempted.
-func (q *Queries) CountDestructiveProviderIntentsExecutedSince(ctx context.Context, arg CountDestructiveProviderIntentsExecutedSinceParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countDestructiveProviderIntentsExecutedSince, arg.MerchantID, arg.IntentTypes, arg.Since)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countProviderIntents = `-- name: CountProviderIntents :one
 SELECT count(*) FROM billing.provider_intents
 WHERE provider_intents.merchant_id = $1::uuid AND ($2::text IS NULL OR status = $2::text)
@@ -755,10 +648,8 @@ WHERE pi.id = $1::uuid AND pi.merchant_id = $2::uuid AND (pi.status = 'failed_re
   AND NOT (
         pi.intent_type = ANY ($4::text[])
         AND EXISTS (
-            SELECT 1 FROM billing.reconciliation_findings f
-            WHERE f.merchant_id = $2::uuid AND f.merchant_id = pi.merchant_id
-              AND f.finding_type = 'life.provider_intent.held_bulk'
-              AND f.status IN ('reconcile_required', 'requires_review')
+            SELECT 1 FROM billing.destructive_holds h
+            WHERE h.cleared_at IS NULL AND h.scope_key = ANY ($5::text[])
         )
       )
   AND pi.intent_type <> 'subscription_collection'
@@ -769,6 +660,7 @@ type ExpireProviderIntentByIDParams struct {
 	MerchantID       uuid.UUID
 	Now              time.Time
 	BreakerHeldTypes []string
+	TripKeys         []string
 }
 
 func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProviderIntentByIDParams) (int64, error) {
@@ -777,6 +669,7 @@ func (q *Queries) ExpireProviderIntentByID(ctx context.Context, arg ExpireProvid
 		arg.MerchantID,
 		arg.Now,
 		arg.BreakerHeldTypes,
+		arg.TripKeys,
 	)
 	if err != nil {
 		return 0, err
@@ -1147,69 +1040,6 @@ func (q *Queries) GetProviderIntentByIdempotencyKey(ctx context.Context, arg Get
 		&i.SentAttempt,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
-	)
-	return i, err
-}
-
-const getReconciliationFindingByIdentity = `-- name: GetReconciliationFindingByIdentity :one
-SELECT id, merchant_id, finding_type, rail, psp_id, cause_key, severity, status, recommended_action, first_seen_run, last_seen_run, last_seen_at, resolved_at, resolution, operator_notes, created_at, updated_at, evidence, resolved_by, notified_at, notified_severity, change, source, evidence_digest, approval_run_id, import_id, dismissed_at, episode, opened_at, previous_resolved_at, subject_count, alert_pending_at, notified_episode, acknowledged_episode, acknowledged_at, acknowledged_by, snoozed_until, snoozed_episode, snoozed_severity, snoozed_by, last_subject_key FROM billing.reconciliation_findings
-WHERE merchant_id = $1::uuid
-  AND finding_type = $2
-  AND psp_id IS NULL AND cause_key = $3::text
-`
-
-type GetReconciliationFindingByIdentityParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// The breaker's per-merchant standing finding: one per (type, cause).
-func (q *Queries) GetReconciliationFindingByIdentity(ctx context.Context, arg GetReconciliationFindingByIdentityParams) (BillingReconciliationFinding, error) {
-	row := q.db.QueryRow(ctx, getReconciliationFindingByIdentity, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	var i BillingReconciliationFinding
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.FindingType,
-		&i.Rail,
-		&i.PspID,
-		&i.CauseKey,
-		&i.Severity,
-		&i.Status,
-		&i.RecommendedAction,
-		&i.FirstSeenRun,
-		&i.LastSeenRun,
-		&i.LastSeenAt,
-		&i.ResolvedAt,
-		&i.Resolution,
-		&i.OperatorNotes,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Evidence,
-		&i.ResolvedBy,
-		&i.NotifiedAt,
-		&i.NotifiedSeverity,
-		&i.Change,
-		&i.Source,
-		&i.EvidenceDigest,
-		&i.ApprovalRunID,
-		&i.ImportID,
-		&i.DismissedAt,
-		&i.Episode,
-		&i.OpenedAt,
-		&i.PreviousResolvedAt,
-		&i.SubjectCount,
-		&i.AlertPendingAt,
-		&i.NotifiedEpisode,
-		&i.AcknowledgedEpisode,
-		&i.AcknowledgedAt,
-		&i.AcknowledgedBy,
-		&i.SnoozedUntil,
-		&i.SnoozedEpisode,
-		&i.SnoozedSeverity,
-		&i.SnoozedBy,
-		&i.LastSubjectKey,
 	)
 	return i, err
 }
@@ -2304,17 +2134,6 @@ func (q *Queries) ListStuckProviderIntents(ctx context.Context, arg ListStuckPro
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockDestructiveBreaker = `-- name: LockDestructiveBreaker :exec
-SELECT pg_advisory_xact_lock(hashtextextended('openrails.destructive_breaker:' || $1::uuid::text, 0))
-`
-
-// Serializes one merchant's breaker admissions; an admission marks its
-// attempt sent before the lock is released, so the next check counts it.
-func (q *Queries) LockDestructiveBreaker(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, lockDestructiveBreaker, merchantID)
-	return err
 }
 
 const lockProviderIntentForCollectionCompletion = `-- name: LockProviderIntentForCollectionCompletion :one

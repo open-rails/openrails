@@ -88,7 +88,6 @@ var Tables = map[string]Table{
 	"payment_attempts":                  {Rows, "rows are deleted 25 months (761 days) after attempted_at."},
 	"rebill_cycles":                     {Rows, "rows are deleted 25 months (761 days) after due_at, once their attempts are gone."},
 	"idempotency_keys":                  {Rows, "rows are deleted at expires_at."},
-	"customer_destructive_reservations": {Rows, "rows are deleted 24 hours after reserved_at."},
 	"network_activity_daily":            {Class: State},
 	"customer_paid_totals":              {Class: State},
 	"limit_windows":                     {Rows, "rows are deleted a day after window_ends_at, 61 days after it once reached_at is set; a row without an end stays while its customer does."},

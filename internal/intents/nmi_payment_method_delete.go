@@ -45,7 +45,7 @@ import (
 // the instrument alone.
 //
 // The only other remote-vault deletes roll back a vault created moments
-// earlier in the same request (paymentmethods.CleanupPaymentMethodBestEffort).
+// earlier in the same request (paymentmethods.DiscardDeclinedCard).
 // The value is persisted in provider_intents.intent_type, so it never changes.
 const TypeNMIPaymentMethodDelete = "nmi_vault_delete"
 
@@ -453,8 +453,7 @@ func (h *NMIPaymentMethodDeleteHandler) complete(ctx context.Context, in gen.Bil
 // paymentmethods.PaymentMethodDeleteExecutor (paymentmethods cannot import intents —
 // import cycle via subscriptions — so the adapter lives here).
 type PaymentMethodDeleteThrough struct {
-	Runner           *Runner
-	BeforeUserDelete func(context.Context, *models.PaymentMethod) error
+	Runner *Runner
 }
 
 func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Context, pm *models.PaymentMethod) (paymentmethods.PaymentMethodDeleteOutcome, error) {
@@ -471,16 +470,8 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 	if found && prior.Status == StatusSucceeded {
 		return methodDeleteOutcome(prior), nil
 	}
-	// Only the customer's own removal spends the customer-action budget; a
-	// staff or host removal is admitted as a staff command below.
-	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin == OriginUser {
-		if t.BeforeUserDelete == nil {
-			return paymentmethods.PaymentMethodDeleteOutcome{}, errors.New("user card deletion limiter is not configured")
-		}
-		if err := t.BeforeUserDelete(ctx, pm); err != nil {
-			return paymentmethods.PaymentMethodDeleteOutcome{}, err
-		}
-	}
+	// A staff or host removal is admitted as a command here; a customer's own
+	// is admitted with its operation's record (t.record).
 	ctx, err = t.admitStaffDeletion(ctx, pm)
 	if err != nil {
 		return paymentmethods.PaymentMethodDeleteOutcome{}, err
@@ -495,7 +486,9 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 		if !ok || store == nil {
 			return paymentmethods.PaymentMethodDeleteOutcome{}, errors.New("platform delete admission is not wired")
 		}
-		row, err := h.admit(ctx, store, pm)
+		row, err := t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingProviderIntent, error) {
+			return h.admit(ctx, store, pm)
+		})
 		if err != nil {
 			return paymentmethods.PaymentMethodDeleteOutcome{}, err
 		}
@@ -511,7 +504,9 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 		if !ok || store == nil {
 			return paymentmethods.PaymentMethodDeleteOutcome{}, errors.New("custodian delete admission is not wired")
 		}
-		row, err := h.admit(ctx, store, pm)
+		row, err := t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingProviderIntent, error) {
+			return h.admit(ctx, store, pm)
+		})
 		if err != nil {
 			return paymentmethods.PaymentMethodDeleteOutcome{}, err
 		}
@@ -526,22 +521,24 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 		return paymentmethods.PaymentMethodDeleteOutcome{}, err
 	}
 	origin, actor := paymentMethodDeleteAuthority(ctx, pm.CustomerID)
-	row, err := t.Runner.Store.Enqueue(ctx, EnqueueParams{
-		MerchantID: tid.UUID(),
-		Provider:   strings.ToLower(string(pm.Rail)),
-		IntentType: TypeNMIPaymentMethodDelete,
-		PspID:      pm.HoldingPSP(),
-		Payload: NMIPaymentMethodDeletePayload{
-			UserID:          pm.CustomerID.String(),
-			PaymentMethodID: pm.ID,
-			RailCustomerRef: pm.RailCustomerRef,
-			RailMethodRef:   pm.RailMethodRef,
-		},
-		IdempotencyKey: manualMethodDeleteKey(TypeNMIPaymentMethodDelete, pm.ID),
-		NextAttemptAt:  t.Runner.now(),
-		Origin:         origin,
-		Actor:          actor,
-		OriginReason:   "user payment-method delete",
+	row, err := t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingProviderIntent, error) {
+		return store.Enqueue(ctx, EnqueueParams{
+			MerchantID: tid.UUID(),
+			Provider:   strings.ToLower(string(pm.Rail)),
+			IntentType: TypeNMIPaymentMethodDelete,
+			PspID:      pm.HoldingPSP(),
+			Payload: NMIPaymentMethodDeletePayload{
+				UserID:          pm.CustomerID.String(),
+				PaymentMethodID: pm.ID,
+				RailCustomerRef: pm.RailCustomerRef,
+				RailMethodRef:   pm.RailMethodRef,
+			},
+			IdempotencyKey: manualMethodDeleteKey(TypeNMIPaymentMethodDelete, pm.ID),
+			NextAttemptAt:  t.Runner.now(),
+			Origin:         origin,
+			Actor:          actor,
+			OriginReason:   "user payment-method delete",
+		})
 	})
 	if err != nil {
 		return paymentmethods.PaymentMethodDeleteOutcome{}, err
@@ -551,6 +548,48 @@ func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Cont
 		return paymentmethods.PaymentMethodDeleteOutcome{}, err
 	}
 	return methodDeleteOutcome(row), nil
+}
+
+// record writes a removal's operation through enqueue. A customer's own is
+// first admitted against the destructive-action breaker in the same
+// transaction, so the operation it writes is what counts it.
+func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.PaymentMethod, enqueue func(context.Context, *Store) (gen.BillingProviderIntent, error)) (gen.BillingProviderIntent, error) {
+	store := t.Runner.Store
+	if store == nil {
+		return gen.BillingProviderIntent{}, errors.New("payment method removal store is unavailable")
+	}
+	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin != OriginUser {
+		return enqueue(ctx, store)
+	}
+	if t.Runner.Admissions == nil {
+		return gen.BillingProviderIntent{}, errors.New("destructive-action breaker is not configured")
+	}
+	actor, err := destructive.ActorFromContext(ctx)
+	if err != nil {
+		return gen.BillingProviderIntent{}, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return gen.BillingProviderIntent{}, err
+	}
+	var row gen.BillingProviderIntent
+	var held *destructive.HeldError
+	err = store.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := t.Runner.Admissions.AdmitTx(ctx, tx, destructive.Spend{MerchantID: mid.UUID(), Class: destructive.Actions, Units: 1, Actor: actor,
+			Kind: string(destructive.DeletePaymentMethod), Target: pm.ID.String()})
+		if errors.As(err, &held) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		row, err = enqueue(ctx, store.withTxDB(store.db.NewWithPgxTx(tx)))
+		return err
+	})
+	if held != nil {
+		return gen.BillingProviderIntent{}, held
+	}
+	return row, err
 }
 
 func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMethodDeleteOutcome {

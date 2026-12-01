@@ -713,10 +713,8 @@ CREATE TABLE billing.destructive_actions (
     )
 );
 COMMENT ON TABLE billing.destructive_actions IS 'Immutable admissions and outcomes of destructive commands. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.destructive_actions.origin IS 'staff is counted and held; host (in-process work) is audited only; automation runs on its own budget.';
+COMMENT ON COLUMN billing.destructive_actions.origin IS 'Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.';
 
-CREATE INDEX destructive_actions_actor_recent_idx ON billing.destructive_actions (actor_key, GREATEST(admitted_at, finished_at)) INCLUDE (units)
-    WHERE state = 'succeeded' AND origin = 'staff';
 CREATE INDEX destructive_actions_completion_sequence_idx ON billing.destructive_actions (completion_sequence)
     WHERE completion_sequence IS NOT NULL;
 -- The erasure queue drains oldest first; its budget counts finished erasures.
@@ -727,14 +725,14 @@ CREATE INDEX destructive_actions_erasure_recent_idx ON billing.destructive_actio
 CREATE INDEX destructive_actions_key_history_idx ON billing.destructive_actions (merchant_id, action_key, admitted_at DESC, id DESC);
 CREATE UNIQUE INDEX destructive_actions_live_key ON billing.destructive_actions (merchant_id, action_key)
     WHERE state <> 'no_effect';
-CREATE INDEX destructive_actions_merchant_recent_idx ON billing.destructive_actions (merchant_id, origin, GREATEST(admitted_at, finished_at)) INCLUDE (units)
-    WHERE state = 'succeeded';
+CREATE INDEX destructive_actions_merchant_recent_idx ON billing.destructive_actions (merchant_id, GREATEST(admitted_at, finished_at)) INCLUDE (units)
+    WHERE state = 'succeeded' AND kind <> 'erase_contact';
 CREATE INDEX destructive_actions_pending_idx ON billing.destructive_actions (merchant_id, actor_key) INCLUDE (units)
     WHERE state IN ('reserved', 'started', 'uncertain');
 CREATE INDEX destructive_actions_pending_target_idx ON billing.destructive_actions (merchant_id, target, actor_issuer, actor_id, request_digest)
     WHERE state IN ('reserved', 'started', 'uncertain');
 CREATE INDEX destructive_actions_recent_idx ON billing.destructive_actions (GREATEST(admitted_at, finished_at)) INCLUDE (units)
-    WHERE state = 'succeeded' AND origin = 'staff';
+    WHERE state = 'succeeded' AND kind <> 'erase_contact';
 
 CREATE FUNCTION billing.guard_destructive_action_state() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -767,7 +765,7 @@ CREATE TRIGGER destructive_actions_state BEFORE UPDATE ON billing.destructive_ac
 CREATE TABLE billing.destructive_holds (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
-    scope text NOT NULL CHECK (scope IN ('actor', 'merchant', 'deployment', 'erasure')),
+    scope text NOT NULL CHECK (scope IN ('merchant', 'deployment', 'erasure')),
     scope_key text NOT NULL CHECK (btrim(scope_key) <> ''),
     actor_issuer text NOT NULL CHECK (btrim(actor_issuer) <> ''),
     actor_id text NOT NULL CHECK (btrim(actor_id) <> ''),
@@ -786,11 +784,12 @@ CREATE TABLE billing.destructive_holds (
     clear_reason text,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_holds_clear_check CHECK (
-        (cleared_at IS NULL AND clear_through_sequence IS NULL AND cleared_by_issuer IS NULL AND cleared_by_id IS NULL AND clear_reason IS NULL)
+        (clear_through_sequence IS NULL AND cleared_by_issuer IS NULL AND cleared_by_id IS NULL AND clear_reason IS NULL AND (cleared_at IS NULL OR scope <> 'erasure'))
         OR (cleared_at IS NOT NULL AND clear_through_sequence IS NOT NULL AND clear_through_sequence >= 0 AND cleared_by_issuer IS NOT NULL AND btrim(cleared_by_issuer) <> '' AND cleared_by_id IS NOT NULL AND btrim(cleared_by_id) <> '' AND clear_reason IS NOT NULL AND btrim(clear_reason) <> '' AND (cleared_by_issuer IS DISTINCT FROM actor_issuer OR cleared_by_id IS DISTINCT FROM actor_id))
     )
 );
-COMMENT ON TABLE billing.destructive_holds IS 'Destructive-action incident holds and their audited clears. Retention: permanent, never pruned.';
+COMMENT ON TABLE billing.destructive_holds IS 'Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.destructive_holds.cleared_at IS 'When it ended: a person''s reset (cleared_by_*), or a breaker trip whose windows rolled back under quota (no cleared_by).';
 
 CREATE INDEX destructive_holds_epoch_idx ON billing.destructive_holds (scope_key, cleared_at DESC)
     WHERE cleared_at IS NOT NULL;
@@ -814,19 +813,6 @@ CREATE TRIGGER destructive_holds_no_delete BEFORE DELETE ON billing.destructive_
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
 -- The NOT NULL constraints keep the names of the table's first spelling.
-CREATE TABLE billing.customer_destructive_reservations (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE CASCADE,
-    customer_id uuid NOT NULL,
-    action_key text NOT NULL CHECK (action_key <> '' AND octet_length(action_key) <= 512),
-    kind text NOT NULL CHECK (kind IN ('delete_payment_method', 'cancel_subscription')),
-    reserved_at timestamptz NOT NULL,
-    PRIMARY KEY (merchant_id, action_key)
-);
-COMMENT ON TABLE billing.customer_destructive_reservations IS 'Rolling-window reservations that rate-limit a customer''s card deletes and cancels. Retention: rows are deleted 24 hours after reserved_at.';
-
-CREATE INDEX customer_destructive_reservations_expiry_idx ON billing.customer_destructive_reservations (reserved_at, merchant_id, action_key);
-CREATE INDEX customer_destructive_reservations_window_idx ON billing.customer_destructive_reservations (merchant_id, reserved_at) INCLUDE (customer_id);
-
 -- ---------------------------------------------------------------------------
 -- Customers
 -- ---------------------------------------------------------------------------
@@ -1769,6 +1755,9 @@ COMMENT ON COLUMN billing.subscription_status_transitions.cancel_type IS 'The su
 COMMENT ON COLUMN billing.subscription_status_transitions.occurred_at IS 'When the change was made, by its writer''s clock (the subscription''s updated_at): an import''s at the instant it records.';
 
 CREATE INDEX subscription_status_transitions_occurred_at_idx ON billing.subscription_status_transitions (merchant_id, occurred_at);
+-- The destructive-action breaker counts customers' own cancels.
+CREATE INDEX subscription_status_transitions_customer_cancel_idx ON billing.subscription_status_transitions (occurred_at, merchant_id)
+    WHERE to_status = 'canceled' AND origin = 'user';
 CREATE INDEX subscription_status_transitions_subscription_id_occurred_at_idx ON billing.subscription_status_transitions (merchant_id, subscription_id, occurred_at);
 
 CREATE TRIGGER immutable_subscription_status_transitions BEFORE UPDATE ON billing.subscription_status_transitions
@@ -3377,6 +3366,10 @@ CREATE INDEX provider_intents_invoice_attempt_idx ON billing.provider_intents (m
 CREATE INDEX provider_intents_invoice_sale_idx ON billing.provider_intents (merchant_id, (payload ->> 'order_id'::text))
     WHERE intent_type = 'nmi_sale' AND status = 'succeeded' AND payload ? 'order_id';
 CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provider_intents (merchant_id, origin, created_at, intent_type);
+-- The destructive-action breaker counts irreversible provider writes no
+-- admitted command owns (intents.IrreversibleIntentTypes).
+CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
+    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
 CREATE INDEX provider_intents_psp_id_idx ON billing.provider_intents (merchant_id, psp_id)
     WHERE psp_id IS NOT NULL;
 CREATE UNIQUE INDEX provider_intents_subscription_collection_slot_key ON billing.provider_intents (merchant_id, subscription_id, (payload ->> 'previous_period_end'::text), (payload ->> 'attempt'::text))

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/modules/alerting"
 )
@@ -20,7 +21,7 @@ import (
 // NewDestructiveAdmissions is the shared admission owner, projecting its
 // incidents through this runtime.
 func (r *Runtime) NewDestructiveAdmissions(clock clockwork.Clock) *destructive.Admissions {
-	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold)
+	return destructive.NewAdmissions(r.DB, clock, r.projectDestructiveHold, intents.BreakerOperations())
 }
 
 // WireOneOffDestructiveAdmissions arms a one-off operator runtime (CLI tools
@@ -58,7 +59,7 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 		if err != nil {
 			return err
 		}
-		action := "Ask an authorized operator to review and explicitly clear this incident."
+		action := "Review the destructive actions that tripped the breaker: a compromised route, credential or job, or a real wave. New ones are refused and irreversible provider writes held until the window rolls back under quota or an authorized operator resets it."
 		if hold.Scope == destructive.ScopeErasure {
 			action = "Review the directory's contact erasures: they wait, the Users already gone from it, until a person holding merchant:provisioning:manage clears this hold."
 		}
@@ -72,8 +73,12 @@ func (r *Runtime) projectDestructiveHold(ctx context.Context, tx pgx.Tx, hold de
 	} else {
 		eventType = billing.HostEventDestructiveHoldCleared
 		at = *hold.ClearedAt
+		by, reason := "openrails:breaker", "its windows rolled back under quota"
+		if hold.ClearedBy != nil {
+			by, reason = hold.ClearedBy.Issuer+":"+hold.ClearedBy.ID, hold.ClearReason
+		}
 		if _, err := findings.CloseWith(ctx, q, hold.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: hold.ClearedBy.Issuer + ":" + hold.ClearedBy.ID, Reason: hold.ClearReason})
+			return q.ResolveDestructiveHoldFinding(ctx, gen.ResolveDestructiveHoldFindingParams{MerchantID: hold.MerchantID, HoldID: hold.ID.String(), Now: at, Actor: by, Reason: reason})
 		}); err != nil {
 			return err
 		}
