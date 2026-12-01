@@ -441,12 +441,15 @@ type vaultRoster struct {
 }
 
 // nmi is the PSP's NMI vault roster, paged whole (GET /v5/customers, 100 a
-// page, NMI's most) when none younger than vaultRosterTTL is kept.
+// page, NMI's most) when none younger than vaultRosterTTL is kept. The lock
+// guards the map only: paging holds none, so another PSP's read never waits
+// on it past its own context. One job reads a PSP, so a PSP pages alone.
 func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantID, psp uuid.UUID, now time.Time) (map[string][]vaultCard, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	key := [2]uuid.UUID{merchantID, psp}
-	if kept := r.byID[key]; kept != nil && now.Sub(kept.at) < vaultRosterTTL {
+	r.mu.Lock()
+	kept := r.byID[key]
+	r.mu.Unlock()
+	if kept != nil && now.Sub(kept.at) < vaultRosterTTL {
 		return kept.cards, nil
 	}
 	cards := map[string][]vaultCard{}
@@ -468,6 +471,8 @@ func (r *vaultRosters) nmi(ctx context.Context, client *nmi.NMIClient, merchantI
 		}
 		seen[next], cursor = true, next
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.byID == nil {
 		r.byID = map[[2]uuid.UUID]*vaultRoster{}
 	}

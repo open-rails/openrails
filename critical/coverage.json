@@ -5143,6 +5143,11 @@
       "name": "Once a day each armed NMI PSP's new transactions are read forward from its transactions mark in date windows and recorded through the history read's attachment rule, writing nothing to NMI"
     },
     {
+      "id": "OR-J60-S40",
+      "journey": "J60",
+      "name": "A psp_reads job whose NMI read waits out the account's rate-limit backoff in process (a 429 naming 25 seconds, within the read wait) ends when its context is canceled: the fleet's StopAndCancel returns within its 10 second timeout, nothing is read, and the subscription's read stays due with no failed attempt or error recorded"
+    },
+    {
       "id": "OR-J61-S01",
       "journey": "J61",
       "name": "A book lands customers, card references, provider subscriptions unverified awaiting their provider's read with no start or period, ended ones canceled with no defaulted reason, comps and their access, records each source id, queues a read of what it created, and books no money and no provider write"

@@ -280,6 +280,10 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		subs = append(subs, sub)
 	}
 	reads := reader.Read(ctx, subs, now)
+	if err := ctx.Err(); err != nil {
+		// The job ended (a shutdown): no read failed, and its rows stay due.
+		return nil, err
+	}
 	for _, r := range reads {
 		if r != nil {
 			if _, ok := BackoffUntil(r.Err); ok {
