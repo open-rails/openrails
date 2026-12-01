@@ -1058,6 +1058,23 @@ func (q *Queries) LastMigrationCohortID(ctx context.Context, arg LastMigrationCo
 	return id, err
 }
 
+const linkImportedSubscriptionPaymentMethod = `-- name: LinkImportedSubscriptionPaymentMethod :exec
+UPDATE billing.subscriptions SET payment_method_id = $1::uuid
+WHERE id = $2::uuid AND merchant_id = $3::uuid AND payment_method_id IS NULL
+  AND deleted_at IS NULL
+`
+
+type LinkImportedSubscriptionPaymentMethodParams struct {
+	PaymentMethodID uuid.UUID
+	ID              uuid.UUID
+	MerchantID      uuid.UUID
+}
+
+func (q *Queries) LinkImportedSubscriptionPaymentMethod(ctx context.Context, arg LinkImportedSubscriptionPaymentMethodParams) error {
+	_, err := q.db.Exec(ctx, linkImportedSubscriptionPaymentMethod, arg.PaymentMethodID, arg.ID, arg.MerchantID)
+	return err
+}
+
 const linkImportedSubscriptionsPaymentMethods = `-- name: LinkImportedSubscriptionsPaymentMethods :exec
 UPDATE billing.subscriptions s SET payment_method_id = r.payment_method_id
 FROM unnest($2::uuid[], $3::uuid[]) AS r(id, payment_method_id)

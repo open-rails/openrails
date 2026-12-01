@@ -709,6 +709,11 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_
   AND s.deleted_at IS NULL
 ORDER BY s.id;
 
+-- name: LinkImportedSubscriptionPaymentMethod :exec
+UPDATE billing.subscriptions SET payment_method_id = sqlc.arg(payment_method_id)::uuid
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND payment_method_id IS NULL
+  AND deleted_at IS NULL;
+
 -- Declared import: seed-time forensics land on the new row only.
 -- name: LinkImportedSubscriptionsPaymentMethods :exec
 -- LinkImportedSubscriptionPaymentMethod for many.

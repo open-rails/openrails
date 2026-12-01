@@ -46,7 +46,8 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.subscription_id = ANY(sq
 -- on a row no read of its provider has settled, when it ended. A decision
 -- never lands after the end.
 WITH e AS (
-    SELECT * FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
+    SELECT id, ended_at, canceled_at, cancel_type, cancel_feedback
+    FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text, cancel_feedback text)
 ), ended AS (
     SELECT s.id, e.cancel_type, e.cancel_feedback, e.canceled_at,
         CASE WHEN s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
@@ -136,7 +137,7 @@ WITH d AS (
         (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = d.id)) AS at
     FROM d
 )
-UPDATE billing.customers c SET created_at = e.at, updated_at = now()
+UPDATE billing.customers c SET created_at = e.at
 FROM e
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = e.id AND e.at < c.created_at;
 
