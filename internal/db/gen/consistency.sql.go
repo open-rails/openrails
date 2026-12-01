@@ -445,6 +445,86 @@ func (q *Queries) ConOrphanAccessSubscriptionSource(ctx context.Context, arg Con
 	return items, nil
 }
 
+const conOverlappingHistoryCharges = `-- name: ConOverlappingHistoryCharges :many
+WITH charges AS (
+    SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.purchased_at, p.transaction_id, p.rail,
+           o.total, o.period_ends_at,
+           p.amount + COALESCE((SELECT SUM(r.amount) FROM billing.payments r
+             WHERE r.merchant_id=p.merchant_id AND r.refunded_payment_id=p.id
+               AND r.status IN ('succeeded','pending') AND r.deleted_at IS NULL),0) AS net_amount,
+           lag(o.period_ends_at) OVER (PARTITION BY p.subscription_id ORDER BY p.purchased_at, p.id) AS prior_ends_at
+    FROM billing.payments p
+    JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id
+    WHERE p.merchant_id=$1::uuid AND p.deleted_at IS NULL
+      AND p.subscription_id IS NOT NULL AND p.status IN ('succeeded','refunded')
+      AND p.money_movement='rail' AND p.amount>0 AND p.refunded_payment_id IS NULL
+      AND o.period_ends_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM billing.provider_bills b WHERE b.merchant_id=o.merchant_id AND b.invoice_id=o.id AND b.source_kind='provider_pre_schedule')
+      AND ($3::uuid IS NULL OR p.customer_id=$3::uuid)
+), overlapping AS (
+    SELECT DISTINCT subscription_id FROM charges
+    WHERE (purchased_at AT TIME ZONE 'UTC')::date < (prior_ends_at AT TIME ZONE 'UTC')::date
+)
+SELECT c.subscription_id, MIN(c.customer_id::text)::text AS user_id, s.psp_id, s.product_id, prod.key::text AS product_key,
+       jsonb_agg(jsonb_build_object('id', c.id, 'amount', c.amount, 'net', c.net_amount, 'purchased_at', c.purchased_at,
+           'transaction_id', c.transaction_id, 'rail', c.rail, 'invoice_id', c.invoice_id, 'total', c.total, 'currency', c.currency,
+           'period_ends_at', c.period_ends_at) ORDER BY c.purchased_at, c.id) AS charges
+FROM charges c
+JOIN overlapping ov ON ov.subscription_id=c.subscription_id
+JOIN billing.subscriptions s ON s.merchant_id=$1::uuid AND s.id=c.subscription_id
+JOIN billing.products prod ON prod.merchant_id=s.merchant_id AND prod.id=s.product_id
+GROUP BY c.subscription_id, s.psp_id, s.product_id, prod.key
+ORDER BY c.subscription_id
+LIMIT $2::int
+`
+
+type ConOverlappingHistoryChargesParams struct {
+	MerchantID uuid.UUID
+	RowLimit   int32
+	CustomerID *uuid.UUID
+}
+
+type ConOverlappingHistoryChargesRow struct {
+	SubscriptionID *uuid.UUID
+	UserID         string
+	PspID          uuid.UUID
+	ProductID      uuid.UUID
+	ProductKey     string
+	Charges        []byte
+}
+
+// A subscription's charges no accepted schedule cycle holds, each its own
+// bill of one cadence from the charge (provider_pre_schedule), where one was
+// made on a day the bill before it still covered: a period charged twice
+// that no single bill shows. Oldest first, each with its bill and its net of
+// settled and pending refunds; the caller walks them into periods.
+func (q *Queries) ConOverlappingHistoryCharges(ctx context.Context, arg ConOverlappingHistoryChargesParams) ([]ConOverlappingHistoryChargesRow, error) {
+	rows, err := q.db.Query(ctx, conOverlappingHistoryCharges, arg.MerchantID, arg.RowLimit, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ConOverlappingHistoryChargesRow
+	for rows.Next() {
+		var i ConOverlappingHistoryChargesRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.UserID,
+			&i.PspID,
+			&i.ProductID,
+			&i.ProductKey,
+			&i.Charges,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const duplicateSubscriptionCharges = `-- name: DuplicateSubscriptionCharges :many
 SELECT pay.id, pay.amount, pay.currency, pay.purchased_at, pay.rail, pay.transaction_id,
        COALESCE((SELECT -sum(r.amount) FROM billing.payments r
