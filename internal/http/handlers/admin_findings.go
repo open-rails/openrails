@@ -231,7 +231,7 @@ func resolveActorIdentity(r *httprequest.Request) string {
 // of the finding, or of one record of it (subject_key), with params merged
 // with override_params, and marks it fixed or clears the record; resolve
 // closes the episode (a person handled its cause); dismiss closes one record
-// as the person's, never raised again. A failed run leaves the
+// as the person's, raised again when seen again. A failed run leaves the
 // finding open with the error in its notes; the next sweep re-measures, so a
 // fix that did not take reopens by re-detection. A pull.* finding is a
 // proposal, resolved only through internal/proposals. Approving a

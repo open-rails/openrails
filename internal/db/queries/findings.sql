@@ -145,6 +145,8 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(finding_id)::uuid, sqlc.arg(findin
 ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
     last_seen_at = now(),
     cleared_at = CASE WHEN sqlc.arg(cleared)::boolean THEN COALESCE(s.cleared_at, now()) END,
+    dismissed_at = CASE WHEN sqlc.arg(cleared)::boolean THEN s.dismissed_at END,
+    dismissed_by = CASE WHEN sqlc.arg(cleared)::boolean THEN s.dismissed_by END,
     evidence = COALESCE(EXCLUDED.evidence, s.evidence),
     updated_at = now();
 
@@ -396,8 +398,8 @@ WHERE fs.merchant_id = sqlc.arg(merchant_id)::uuid
         AND r.state = CASE fs.finding_type WHEN 'import.subscription.unreadable' THEN 'unresolved' ELSE 'conflict' END);
 
 -- name: DismissFindingSubject :many
--- A person dismisses one open record of a finding: it clears as theirs, and
--- its subject seen again raises nothing (SeeDismissedFindingSubject).
+-- A person dismisses one open record of a finding: it clears as theirs.
+-- Only proposals stay dismissed when seen again (SeeDismissedFindingSubject).
 UPDATE billing.finding_subjects
 SET cleared_at = now(), dismissed_at = now(), dismissed_by = sqlc.arg(dismissed_by)::text, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(finding_id)::uuid
@@ -405,9 +407,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_id = sqlc.arg(findin
 RETURNING *;
 
 -- name: SeeDismissedFindingSubject :many
--- A record a person dismissed, of the cause's finding, seen again: it and its
--- finding are seen now, so the dismissal outlives the finding's retention
--- while its subject persists. No row: the subject is not dismissed.
+-- A proposal record a person dismissed, of the cause's finding, seen again:
+-- it and its finding are seen now, so the dismissal outlives the finding's
+-- retention while its subject persists. Raise calls this only for proposals.
+-- No row: the subject is not dismissed.
 WITH seen AS (
     UPDATE billing.finding_subjects s SET last_seen_at = now()
     FROM billing.reconciliation_findings f

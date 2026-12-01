@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -197,6 +198,65 @@ func TestFindingIncidents(t *testing.T) {
 		require.Len(t, shown.Items, 1)
 		sweepAlerts(t, a.world, database)
 		require.Zero(t, fleetFindingAlerts(t, fleet, id), "its alert waits for the snooze's end")
+	})
+
+	t.Run("OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		fleet := hostFleet(t, a.world)
+		database := incidentDB(t, a.world)
+		issue := findings.Observation{FindingType: "life.due_pass.refused", SubjectKey: "sub-A"}
+		raise(t, a.world, database, issue)
+		id := onlyFinding(t, a.world, issue.FindingType).ID
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 1, fleetFindingAlerts(t, fleet, id))
+
+		dismissed, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{
+			Outcome: billing.FindingDismiss, SubjectKey: issue.SubjectKey, Notes: "this occurrence was handled",
+		})
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("fixed"), dismissed.Finding.Status)
+		require.NotNil(t, dismissed.Finding.ResolvedBy, "the last record closed as the person's")
+		records, err := a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 1)
+		require.NotNil(t, records.Items[0].ClearedAt)
+		require.NotNil(t, records.Items[0].DismissedAt)
+		require.NotNil(t, records.Items[0].DismissedBy)
+
+		raise(t, a.world, database, issue)
+		reopened, err := a.alpha.GetFinding(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("requires_review"), reopened.Status, "a dismissed issue record seen again raises again")
+		require.EqualValues(t, 2, reopened.Episode)
+		require.EqualValues(t, 1, reopened.SubjectCount)
+		require.Nil(t, reopened.ResolvedAt)
+		records, err = a.alpha.ListFindingSubjects(t.Context(), id, billing.FindingSubjectListParams{})
+		require.NoError(t, err)
+		require.Len(t, records.Items, 1)
+		require.Equal(t, issue.SubjectKey, records.Items[0].SubjectKey)
+		require.Nil(t, records.Items[0].ClearedAt)
+		require.Nil(t, records.Items[0].DismissedAt)
+		require.Nil(t, records.Items[0].DismissedBy)
+		sweepAlerts(t, a.world, database)
+		require.Equal(t, 2, fleetFindingAlerts(t, fleet, id), "the new occurrence alerts again")
+
+		change := reconcile.Change{FindingChange: billing.FindingChange{Kind: billing.ChangeAdoptSubscription}}
+		raw, err := json.Marshal(change)
+		require.NoError(t, err)
+		proposal := findings.Observation{FindingType: "pull.subscription.mismatch", SubjectKey: "sub-A",
+			Change: raw, Source: ptr(string(billing.ProposalSourcePull)), EvidenceDigest: ptr(change.Digest())}
+		raise(t, a.world, database, proposal)
+		proposalID := onlyFinding(t, a.world, proposal.FindingType).ID
+		result, err := a.alpha.DismissProposals(t.Context(), billing.DismissProposalsParams{IDs: []billing.FindingID{proposalID}, Notes: "keep these terms"})
+		require.NoError(t, err)
+		require.Len(t, result.Data, 1)
+		require.Equal(t, billing.ProposalDismissed, result.Data[0].Outcome)
+		raise(t, a.world, database, proposal)
+		closed, err := a.alpha.GetFinding(t.Context(), proposalID)
+		require.NoError(t, err)
+		require.Equal(t, billing.FindingStatus("ignored"), closed.Status, "unchanged proposal evidence stays dismissed")
+		require.EqualValues(t, 1, closed.Episode)
+		require.Empty(t, findingRecords(t, a.alpha, proposalID))
 	})
 
 	t.Run("OR-J06-S121/clearing-and-raising-records-concurrently-never-deadlocks", func(t *testing.T) {

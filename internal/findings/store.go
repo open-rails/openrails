@@ -95,12 +95,14 @@ func raise(ctx context.Context, q *gen.Queries, o Observation) (gen.BillingRecon
 		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
 		return gen.BillingReconciliationFinding{}, fmt.Errorf("lock %s findings: %w", o.FindingType, err)
 	}
-	// A record a person dismissed stays closed: seen again, it raises nothing.
-	if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
-		PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
-		return gen.BillingReconciliationFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
-	} else if len(dismissed) > 0 {
-		return dismissed[0], nil
+	// Only a proposal's dismissed record stays closed when seen again.
+	if spec.Class == ClassProposal {
+		if dismissed, err := q.SeeDismissedFindingSubject(ctx, gen.SeeDismissedFindingSubjectParams{MerchantID: o.MerchantID, FindingType: o.FindingType,
+			PspID: o.PspID, CauseKey: cause, SubjectKey: subject}); err != nil {
+			return gen.BillingReconciliationFinding{}, fmt.Errorf("read %s dismissal of %q: %w", o.FindingType, subject, err)
+		} else if len(dismissed) > 0 {
+			return dismissed[0], nil
+		}
 	}
 	row, err := q.UpsertReconciliationFinding(ctx, gen.UpsertReconciliationFindingParams{
 		MerchantID: o.MerchantID, FindingType: o.FindingType, CauseKey: cause, SubjectKey: subject, Severity: severity, Status: status,
@@ -298,9 +300,10 @@ func ClearByPerson(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, fi
 	return n, err
 }
 
-// Dismiss closes one open record of a finding as a person's: it clears, its
-// subject seen again raises nothing (Raise), and a finding whose last record
-// it was closes as theirs. It answers whether the record was open.
+// Dismiss closes one open record of a finding as a person's: it clears, and
+// a finding whose last record it was closes as theirs. Only a proposal's
+// dismissed record stays closed when seen again (Raise).
+// It answers whether the record was open.
 func Dismiss(ctx context.Context, q *gen.Queries, merchantID, findingID uuid.UUID, subject, actor, notes string) (dismissed bool, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: []uuid.UUID{findingID}}); err != nil {

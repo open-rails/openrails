@@ -361,8 +361,8 @@ type DismissFindingSubjectParams struct {
 	SubjectKey  string
 }
 
-// A person dismisses one open record of a finding: it clears as theirs, and
-// its subject seen again raises nothing (SeeDismissedFindingSubject).
+// A person dismisses one open record of a finding: it clears as theirs.
+// Only proposals stay dismissed when seen again (SeeDismissedFindingSubject).
 func (q *Queries) DismissFindingSubject(ctx context.Context, arg DismissFindingSubjectParams) ([]BillingFindingSubject, error) {
 	rows, err := q.db.Query(ctx, dismissFindingSubject,
 		arg.DismissedBy,
@@ -1325,9 +1325,10 @@ type SeeDismissedFindingSubjectParams struct {
 	SubjectKey  string
 }
 
-// A record a person dismissed, of the cause's finding, seen again: it and its
-// finding are seen now, so the dismissal outlives the finding's retention
-// while its subject persists. No row: the subject is not dismissed.
+// A proposal record a person dismissed, of the cause's finding, seen again:
+// it and its finding are seen now, so the dismissal outlives the finding's
+// retention while its subject persists. Raise calls this only for proposals.
+// No row: the subject is not dismissed.
 func (q *Queries) SeeDismissedFindingSubject(ctx context.Context, arg SeeDismissedFindingSubjectParams) ([]BillingReconciliationFinding, error) {
 	rows, err := q.db.Query(ctx, seeDismissedFindingSubject,
 		arg.MerchantID,
@@ -1555,6 +1556,8 @@ VALUES ($1::uuid, $2::uuid, $3::text, $4::text, now(),
 ON CONFLICT (merchant_id, finding_id, subject_key) DO UPDATE SET
     last_seen_at = now(),
     cleared_at = CASE WHEN $5::boolean THEN COALESCE(s.cleared_at, now()) END,
+    dismissed_at = CASE WHEN $5::boolean THEN s.dismissed_at END,
+    dismissed_by = CASE WHEN $5::boolean THEN s.dismissed_by END,
     evidence = COALESCE(EXCLUDED.evidence, s.evidence),
     updated_at = now()
 `

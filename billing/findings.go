@@ -54,7 +54,7 @@ const (
 	// cause. Seen again, it opens a new episode.
 	FindingResolve FindingOutcome = "resolve"
 	// FindingDismiss closes one record of the finding (SubjectKey) as the
-	// person's: seen again, that record raises nothing.
+	// person's. Seen again, an issue's record raises again.
 	FindingDismiss FindingOutcome = "dismiss"
 )
 
@@ -148,7 +148,7 @@ type FindingSubject struct {
 	LastSeenAt  time.Time      `json:"last_seen_at"`
 	ClearedAt   *time.Time     `json:"cleared_at"`
 	// DismissedAt is when a person dismissed the record (DismissedBy): it is
-	// not raised again.
+	// cleared when the record opens again.
 	DismissedAt *time.Time `json:"dismissed_at"`
 	DismissedBy *string    `json:"dismissed_by"`
 }

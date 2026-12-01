@@ -1748,6 +1748,11 @@
       "name": "An alert states its finding's own severity: a high finding is emailed as high, not critical"
     },
     {
+      "id": "OR-J06-S124",
+      "journey": "J06",
+      "name": "Dismissing an issue's record closes only that occurrence: the record seen again raises again; a dismissed proposal stays dismissed while its evidence is unchanged"
+    },
+    {
       "id": "OR-J06-S13",
       "journey": "J06",
       "name": "A finding that closed and opens again is a new episode and alerts again"
@@ -5500,7 +5505,7 @@
     {
       "id": "OR-J15-S25",
       "journey": "J15",
-      "name": "Dismissing a duplicate record closes it as the person's, and the pair seen again raises nothing"
+      "name": "Dismissing a duplicate issue record closes it as the person's, and the pair seen again raises a new episode"
     },
     {
       "id": "OR-J15-S26",

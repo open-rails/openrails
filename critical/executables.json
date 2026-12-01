@@ -975,6 +975,9 @@
     "OR-J06-S123": [
       "TestFindingAlerts/OR-J06-S123/an-alert-states-its-findings-severity"
     ],
+    "OR-J06-S124": [
+      "TestFindingIncidents/OR-J06-S124/a-dismissed-issue-record-raises-again-and-a-dismissed-proposal-stays-dismissed"
+    ],
     "OR-J06-S13": [
       "TestFindingIncidents/OR-J06-S13/a-reopened-finding-alerts-again"
     ],
@@ -3524,7 +3527,7 @@
       "TestDuplicateSubscriptions/OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes"
     ],
     "OR-J15-S25": [
-      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again"
+      "TestDuplicateSubscriptions/OR-J15-S25/a-dismissed-issue-record-closes-as-the-persons-and-raises-again"
     ],
     "OR-J15-S26": [
       "TestDuplicateSubscriptionMatches/OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate"
